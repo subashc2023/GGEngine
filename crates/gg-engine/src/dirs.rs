@@ -1,8 +1,9 @@
 //! The OS's per-user directories for an app's files, never beside the executable.
 //!
-//! They hold state the app keeps across runs (the dock's layout) and a cache it can remake. The
-//! module also does whole-file I/O: reading regular files, writing (a scene), creating (an asset's
-//! ID file), and writing private files (the tool API's session file).
+//! They hold the player's data (saves and mods), state the app keeps across runs (the dock's
+//! layout, logs) and a cache it can remake. The module also does whole-file I/O: reading regular
+//! files, writing (a scene), creating (an asset's ID file), and writing private files (the tool
+//! API's session file).
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -13,6 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// Which per-user directory a file goes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
+    /// What the player would miss: saves and mods.
+    Data,
+    /// What the app keeps for itself: logs, the window's placement, the dock's layout.
     State,
     /// Remakable, so the user may delete it: the pipeline cache.
     Cache,
@@ -20,11 +24,12 @@ pub(crate) enum Kind {
 
 /// Where app `app` keeps files of `kind`:
 ///
-/// - Windows, both kinds: `%LOCALAPPDATA%\GGEngine\<app>`.
+/// - Windows, every kind: `%LOCALAPPDATA%\GGEngine\<app>`.
 /// - macOS: `~/Library/Application Support/GGEngine/<app>`; caches in
 ///   `~/Library/Caches/GGEngine/<app>`.
-/// - Elsewhere: `$XDG_STATE_HOME/ggengine/<app>`, default `~/.local/state/ggengine/<app>`; caches
-///   in `$XDG_CACHE_HOME/ggengine/<app>`, default `~/.cache/ggengine/<app>`.
+/// - Elsewhere: `$XDG_DATA_HOME/ggengine/<app>`, default `~/.local/share/ggengine/<app>`; state in
+///   `$XDG_STATE_HOME/ggengine/<app>`, default `~/.local/state/ggengine/<app>`; caches in
+///   `$XDG_CACHE_HOME/ggengine/<app>`, default `~/.cache/ggengine/<app>`.
 ///
 /// `os` is [`std::env::consts::OS`]; `var` reads the environment. `None` without the variables.
 pub(crate) fn dir(
@@ -33,28 +38,61 @@ pub(crate) fn dir(
     os: &str,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Option<PathBuf> {
+    let vendor = if matches!(os, "windows" | "macos") {
+        "GGEngine"
+    } else {
+        "ggengine"
+    };
+    Some(base(kind, os, var)?.join(vendor).join(app))
+}
+
+/// Where the app of `identifier` ([`App::identifier`](crate::App::identifier)) keeps files of
+/// `kind`: like [`dir`], with the identifier's own folder in place of `GGEngine/<app>`.
+///
+/// So `com.studio.game` keeps its data in `~/Library/Application Support/com.studio.game` on macOS,
+/// and no other game shares it.
+pub(crate) fn own_dir(
+    identifier: &str,
+    kind: Kind,
+    os: &str,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> Option<PathBuf> {
+    Some(base(kind, os, var)?.join(identifier))
+}
+
+/// The OS's per-user directory for files of `kind`, which [`dir`] and [`own_dir`] are under.
+fn base(kind: Kind, os: &str, var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let var = |name| {
         var(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let dir = match (os, kind) {
-        ("windows", _) => var("LOCALAPPDATA")?.join("GGEngine"),
-        ("macos", Kind::State) => var("HOME")?.join("Library/Application Support/GGEngine"),
-        ("macos", Kind::Cache) => var("HOME")?.join("Library/Caches/GGEngine"),
+    match (os, kind) {
+        ("windows", _) => var("LOCALAPPDATA"),
+        ("macos", Kind::Data | Kind::State) => {
+            Some(var("HOME")?.join("Library/Application Support"))
+        }
+        ("macos", Kind::Cache) => Some(var("HOME")?.join("Library/Caches")),
         (_, kind) => {
             let (variable, in_home) = match kind {
+                Kind::Data => ("XDG_DATA_HOME", ".local/share"),
                 Kind::State => ("XDG_STATE_HOME", ".local/state"),
                 Kind::Cache => ("XDG_CACHE_HOME", ".cache"),
             };
             // The XDG spec says to ignore a relative path.
             var(variable)
                 .filter(|dir| dir.as_os_str().as_encoded_bytes().starts_with(b"/"))
-                .or_else(|| Some(var("HOME")?.join(in_home)))?
-                .join("ggengine")
+                .or_else(|| Some(var("HOME")?.join(in_home)))
         }
-    };
-    Some(dir.join(app))
+    }
+}
+
+/// Whether `identifier` names one folder on every OS: 1 to 255 ASCII letters, digits, `.`, `-` and
+/// `_`, not starting with `.`.
+pub(crate) fn is_folder_name(identifier: &str) -> bool {
+    (1..=255).contains(&identifier.len())
+        && !identifier.starts_with('.')
+        && (identifier.bytes()).all(|byte| byte.is_ascii_alphanumeric() || b".-_".contains(&byte))
 }
 
 /// Reads the first `most` bytes of the file at `path`. Regular files only, so a FIFO or device
@@ -338,7 +376,7 @@ pub(crate) mod tests {
             }
         };
         let windows = env(&[("LOCALAPPDATA", r"C:\Users\Ada\AppData\Local")]);
-        for kind in [Kind::State, Kind::Cache] {
+        for kind in [Kind::Data, Kind::State, Kind::Cache] {
             assert_eq!(
                 dir("Sandbox", kind, "windows", windows),
                 Some(Path::new(r"C:\Users\Ada\AppData\Local").join("GGEngine/Sandbox"))
@@ -346,19 +384,26 @@ pub(crate) mod tests {
         }
         let home = Path::new("/home/ada");
         let macos = env(&[("HOME", "/home/ada")]);
-        assert_eq!(
-            dir("Sandbox", Kind::State, "macos", macos),
-            Some(home.join("Library/Application Support/GGEngine/Sandbox"))
-        );
+        for kind in [Kind::Data, Kind::State] {
+            assert_eq!(
+                dir("Sandbox", kind, "macos", macos),
+                Some(home.join("Library/Application Support/GGEngine/Sandbox"))
+            );
+        }
         assert_eq!(
             dir("Sandbox", Kind::Cache, "macos", macos),
             Some(home.join("Library/Caches/GGEngine/Sandbox"))
         );
         let linux = env(&[
             ("HOME", "/home/ada"),
+            ("XDG_DATA_HOME", "/data"),
             ("XDG_STATE_HOME", "/state"),
             ("XDG_CACHE_HOME", "/cache"),
         ]);
+        assert_eq!(
+            dir("Sandbox", Kind::Data, "linux", linux),
+            Some(Path::new("/data/ggengine/Sandbox").to_owned())
+        );
         assert_eq!(
             dir("Sandbox", Kind::State, "linux", linux),
             Some(Path::new("/state/ggengine/Sandbox").to_owned())
@@ -372,10 +417,15 @@ pub(crate) mod tests {
             env(&[("HOME", "/home/ada")]),
             env(&[
                 ("HOME", "/home/ada"),
+                ("XDG_DATA_HOME", "data"),
                 ("XDG_STATE_HOME", "state"),
                 ("XDG_CACHE_HOME", "cache"),
             ]),
         ] {
+            assert_eq!(
+                dir("Sandbox", Kind::Data, "linux", linux),
+                Some(home.join(".local/share/ggengine/Sandbox"))
+            );
             assert_eq!(
                 dir("Sandbox", Kind::State, "linux", linux),
                 Some(home.join(".local/state/ggengine/Sandbox"))
@@ -386,6 +436,79 @@ pub(crate) mod tests {
             );
         }
         assert_eq!(dir("Sandbox", Kind::State, "windows", env(&[])), None);
+    }
+
+    /// An app keys the player's folders by its identifier, if it has one, else by its name.
+    #[test]
+    fn an_app_keys_its_player_s_folders_by_its_identifier() {
+        let named = crate::App::new("Game").user_dir(Kind::Data);
+        let identified = crate::App::new("Game").identifier("com.studio.game");
+        let identified = identified.user_dir(Kind::Data);
+        // `None` only without the OS's variables, as in a bare environment.
+        if let (Some(named), Some(identified)) = (named, identified) {
+            assert!(named.ends_with("Game"), "{}", named.display());
+            let vendor = named.parent().and_then(Path::file_name);
+            let vendor = vendor.and_then(|vendor| vendor.to_str());
+            assert!(
+                vendor.is_some_and(|vendor| vendor.eq_ignore_ascii_case("ggengine")),
+                "{}",
+                named.display()
+            );
+            assert!(identified.ends_with("com.studio.game"));
+            assert_eq!(
+                identified.parent(),
+                named.parent().and_then(Path::parent),
+                "beside the engine's folder, not in it"
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "identifier")]
+    fn an_identifier_that_isn_t_one_folder_is_refused() {
+        let _ = crate::App::new("Game").identifier("../up");
+    }
+
+    /// An app with an identifier has folders of its own, so two games of one name share none.
+    #[test]
+    fn an_identifier_s_folders_are_its_own() {
+        let env = |vars: &'static [(&str, &str)]| {
+            move |name: &str| {
+                let (_, value) = vars.iter().find(|(var, _)| *var == name)?;
+                Some(OsString::from(value))
+            }
+        };
+        let linux = env(&[("HOME", "/home/ada")]);
+        assert_eq!(
+            own_dir("com.studio.game", Kind::Data, "linux", linux),
+            Some(Path::new("/home/ada/.local/share/com.studio.game").to_owned())
+        );
+        let macos = env(&[("HOME", "/home/ada")]);
+        assert_eq!(
+            own_dir("com.studio.game", Kind::State, "macos", macos),
+            Some(Path::new("/home/ada/Library/Application Support/com.studio.game").to_owned())
+        );
+        let windows = env(&[("LOCALAPPDATA", r"C:\Users\Ada\AppData\Local")]);
+        assert_eq!(
+            own_dir("com.studio.game", Kind::Cache, "windows", windows),
+            Some(Path::new(r"C:\Users\Ada\AppData\Local").join("com.studio.game"))
+        );
+        for good in ["com.studio.game", "Shards", "my-game_2"] {
+            assert!(is_folder_name(good), "{good}");
+        }
+        for bad in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "a/b",
+            r"a\b",
+            "Café",
+            "a b",
+            &"x".repeat(256),
+        ] {
+            assert!(!is_folder_name(bad), "{bad:?}");
+        }
     }
 
     #[test]

@@ -40,10 +40,9 @@ cook = { path = "tools/cook" }
 
 ash = "0.38.0"
 ash-window = "0.13.0"
-# The OS's clipboard, which a game's text fields paste from and copy to, in every build: the one
-# egui-winit's `clipboard` reaches it through, at its version. Without its default `image-data`,
-# which pulls in the image crate, as games copy text alone; on Linux through X11, which Wayland's
-# sessions serve through XWayland.
+# The OS's clipboard, which a game's text fields and egui paste from and copy to, in every build.
+# Without its default `image-data`, which pulls in the image crate's TIFF codecs, as both copy text
+# alone; on Linux through X11, which Wayland's sessions serve through XWayland.
 arboard = { version = "3.7.0", default-features = false }
 # Decodes BC7 and BC5 on the CPU, as GPUs do, for the cooker's tests of what it compressed: bcdec's
 # port, in safe Rust alone.
@@ -67,12 +66,10 @@ ctt = { version = "0.6.1", default-features = false, features = [
     "ispc-prebuilt",
 ] }
 egui = { version = "0.37.0", features = ["default_fonts"] }
-# Without its default `links`, which opens a clicked link in the browser: no UI shows one.
-egui-winit = { version = "0.37.0", default-features = false, features = [
-    "clipboard",
-    "wayland",
-    "x11",
-] }
+# Without its default `links`, which opens a clicked link in the browser: no UI shows one. Without
+# its `clipboard`, whose arboard asks for `image-data`: egui copies and pastes through the engine's
+# arboard (gg-engine's viewports.rs).
+egui-winit = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
 epaint = { version = "0.37.0", features = ["bytemuck"] }
 # Fonts' multi-channel signed distance fields, in Rust alone: msdfgen's method, its error
 # correction among it, but not its handling of outlines that overlap themselves.

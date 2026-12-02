@@ -1,20 +1,22 @@
-//! 2D physics: bodies rapier moves in the XY plane at the world's ticks, and the resource holding
-//! rapier's bodies and contacts.
+//! 2D physics: bodies rapier moves in the XY plane at the world's ticks, characters, and the
+//! resource holding rapier's bodies and contacts.
 //!
-//! The bodies' entities' components describe them. Snapshots copy the resource, and snapshot
-//! files hold it.
+//! - Bodies: rapier moves them at the world's ticks, as their entities' components describe them.
+//! - Characters: a kinematic character controller moves them ([`character`]).
+//! - The resource: snapshots copy it, and snapshot files hold it.
 
 use std::collections::HashSet;
+use std::f64::consts::FRAC_PI_4;
 
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
 use gg_core::math::{DVec2, Mat4, Quat, Vec2, Vec3, libm};
-#[cfg(feature = "dev")]
-use rapier2d::prelude::Pose;
+use rapier2d::control::CharacterCollision;
+use rapier2d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier2d::prelude::{
     ActiveCollisionTypes, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle,
     ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
-    InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline,
+    InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, Pose,
     QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation,
     SoftBodySet, Vector,
 };
@@ -30,8 +32,11 @@ use crate::ecs::Saved;
 use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
 
+mod character;
 mod joint;
 
+use character::Character;
+pub use character::CharacterController2D;
 pub(super) use joint::joint_lines;
 pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
@@ -49,6 +54,8 @@ pub struct RigidBody2D {
     ///
     /// - Dynamic: by its velocity, which gravity and collisions change.
     /// - Kinematic: only by its velocity, pushing dynamic bodies aside, like a moving platform.
+    ///   A set transform, such as a tween's, moves it there as a velocity would
+    ///   ([`BodyType::Kinematic`]).
     /// - Static: not at all, like a floor.
     pub body_type: BodyType,
     /// Whether it never turns, like an upright character.
@@ -196,12 +203,9 @@ impl CircleCollider2D {
 /// A sensor finds kinematic and static bodies too, while rapier's default finds only dynamic ones.
 /// A static sensor doesn't find static bodies.
 fn met(shape: ColliderBuilder, sensor: bool, membership: u32, filter: u32) -> ColliderBuilder {
-    let groups = InteractionGroups::new(
-        Group::from_bits_retain(membership),
-        Group::from_bits_retain(filter),
-        InteractionTestMode::And,
-    );
-    let shape = shape.sensor(sensor).collision_groups(groups);
+    let shape = shape
+        .sensor(sensor)
+        .collision_groups(groups(membership, filter));
     if sensor {
         let types = ActiveCollisionTypes::all().difference(ActiveCollisionTypes::FIXED_FIXED);
         shape.active_collision_types(types)
@@ -210,17 +214,27 @@ fn met(shape: ColliderBuilder, sensor: bool, membership: u32, filter: u32) -> Co
     }
 }
 
+fn groups(membership: u32, filter: u32) -> InteractionGroups {
+    InteractionGroups::new(
+        Group::from_bits_retain(membership),
+        Group::from_bits_retain(filter),
+        InteractionTestMode::And,
+    )
+}
+
 /// The world's 2D physics, a [`Resource`](crate::Resource) holding rapier's state.
 ///
 /// It has rapier's bodies, colliders, joints and contacts, which each step continues from. It also
-/// has each body's and joint's entity, so a restored snapshot steps like its world did.
-/// [`step_physics`](crate::step_physics) adds it at the first step of a world with a
-/// [`RigidBody2D`] and no `Physics2D`. A game may insert one first, with its gravity. A world keeps
-/// it when cleared, or when a scene replaced its entities. The next step follows the entities
-/// there.
+/// has each body's, character's and joint's entity, so a restored snapshot steps like its world
+/// did. [`step_physics`](crate::step_physics) adds it at the first step of a world with a
+/// [`RigidBody2D`] or [`CharacterController2D`] and no `Physics2D`. A game may insert one first,
+/// with its gravity. A world keeps it when cleared, or when a scene replaced its entities. The next
+/// step follows the entities there.
 pub struct Physics2D {
     /// Which way dynamic bodies fall, and how fast they speed up, in units per second squared.
-    /// The default is down at 9.81, Earth's if a unit is a meter.
+    ///
+    /// The default is down at 9.81, Earth's if a unit is a meter. Each character falls as much as
+    /// its [`CharacterController2D::gravity`] says.
     pub gravity: Vec2,
     /// The fastest a body moves, in units per second. Each step slows a faster body to it,
     /// kinematic bodies and set velocities included.
@@ -234,7 +248,24 @@ pub struct Physics2D {
     /// rapier's workspace. A copy makes it anew, because no step carries over anything in it.
     pipeline: PhysicsPipeline,
     links: Links<Linked>,
+    characters: Links<Character>,
     joints: Links<Jointed>,
+    /// Controllers whose entities aren't characters (no box or circle collider, or a
+    /// `RigidBody2D`), warned of once each.
+    unmoved: Vec<Entity>,
+    /// What a character hit as it moved. It is a workspace like `pipeline`.
+    hits: Vec<CharacterCollision>,
+    /// For each character, what it hit as it moved in the last step, where, and the normal there,
+    /// in the world's space.
+    ///
+    /// It serves the Contacts overlay and the tool API's `entity`, because rapier's contacts leave
+    /// characters out. It is a workspace too.
+    touched: Vec<(Entity, Option<Entity>, Vector, Vector)>,
+    /// The kinematic bodies that go by their velocities, with those velocities, while characters
+    /// move. A workspace too.
+    moving: Vec<character::Moving>,
+    /// The kinematic bodies a transform's change drives this step ([`drive`]). A workspace too.
+    driven: Vec<Driven>,
     pub(super) contacts: Contacts,
 }
 
@@ -296,7 +327,13 @@ impl Default for Physics2D {
             },
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
+            characters: Links::default(),
             joints: Links::default(),
+            unmoved: Vec::new(),
+            hits: Vec::new(),
+            touched: Vec::new(),
+            moving: Vec::new(),
+            driven: Vec::new(),
             contacts: Contacts::default(),
         }
     }
@@ -310,7 +347,13 @@ impl Clone for Physics2D {
             rapier: self.rapier.clone(),
             pipeline: PhysicsPipeline::new(),
             links: self.links.clone(),
+            characters: self.characters.clone(),
             joints: self.joints.clone(),
+            unmoved: self.unmoved.clone(),
+            hits: Vec::new(),
+            touched: Vec::new(),
+            moving: Vec::new(),
+            driven: Vec::new(),
             contacts: self.contacts.clone(),
         }
     }
@@ -326,7 +369,9 @@ impl Clone for Physics2D {
         self.rapier.clone_from(&source.rapier);
         self.pipeline = PhysicsPipeline::new();
         self.links.clone_from(&source.links);
+        self.characters.clone_from(&source.characters);
         self.joints.clone_from(&source.joints);
+        self.unmoved.clone_from(&source.unmoved);
         self.contacts.clone_from(&source.contacts);
     }
 }
@@ -335,12 +380,13 @@ impl Clone for Physics2D {
 ///
 /// - Gravity.
 /// - rapier's state through its own serialization, which continues exactly.
-/// - Each body and joint with its entity's ID.
-/// - IDs of entities warned of as children.
+/// - Each body, character and joint with its entity's ID.
+/// - IDs of entities warned of as children, or as controllers that aren't characters.
 /// - Contacts and events.
 ///
-/// Missing joints or contacts read as none, and a missing speed cap as 400. So a world saved
-/// without them loads.
+/// Missing joints, characters or contacts read as none, and a missing speed cap as 400. So a
+/// world saved without them loads. A world without characters saves none of their fields, so it
+/// saves as it did before 2D had characters.
 #[derive(Serialize, Deserialize)]
 struct SavedPhysics<R> {
     gravity: [f32; 2],
@@ -349,10 +395,29 @@ struct SavedPhysics<R> {
     rapier: R,
     linked: Vec<SavedLinked>,
     children: Vec<Option<u64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    characters: Vec<SavedCharacter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    character_children: Vec<Option<u64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unmoved: Vec<Option<u64>>,
     #[serde(default)]
     joints: Vec<SavedJoint>,
     #[serde(default)]
     contacts: SavedContacts,
+}
+
+/// A character in a snapshot file, like [`SavedLinked`]. It holds the collider it moves as: its
+/// box, or its circle.
+#[derive(Serialize, Deserialize)]
+struct SavedCharacter {
+    entity: Option<u64>,
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    controller: String,
+    transform: String,
+    box_collider: Option<String>,
+    circle_collider: Option<String>,
 }
 
 /// A body in a snapshot file.
@@ -402,34 +467,42 @@ impl Saved for Physics2D {
             circle_collider: linked.circle_collider.as_ref().map(|it| value(it)),
             angle: linked.angle,
         });
-        let joints = self.joints.linked.iter().map(|jointed| SavedJoint {
-            entity: id(jointed.entity),
-            handle: jointed.handle,
-            bodies: jointed.bodies,
-            scales: jointed.scales.map(|scale| scale.to_array()),
-            joint: value(&jointed.joint),
-            warned: jointed.warned.clone(),
+        let characters = (self.characters.linked.iter()).map(|character| SavedCharacter {
+            entity: id(character.entity),
+            body: character.body,
+            collider: character.collider,
+            controller: value(&character.controller),
+            transform: value(&character.transform),
+            box_collider: character.box_collider.as_ref().map(|it| value(it)),
+            circle_collider: character.circle_collider.as_ref().map(|it| value(it)),
         });
+        let joints = joint::save(&self.joints, id, value);
+        let ids = |entities: &[Entity]| entities.iter().map(|&entity| id(entity)).collect();
         let saved = SavedPhysics {
             gravity: self.gravity.to_array(),
             max_speed: self.max_speed,
             rapier: &self.rapier,
             linked: linked.collect(),
-            children: self.links.children.iter().map(|&child| id(child)).collect(),
-            joints: joints.collect(),
+            children: ids(&self.links.children),
+            characters: characters.collect(),
+            character_children: ids(&self.characters.children),
+            unmoved: ids(&self.unmoved),
+            joints,
             contacts: self.contacts.save(),
         };
         ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
     }
 
-    /// Like [`save`](Saved::save), without the bodies (and their joints) of entities `hides`
-    /// says.
+    /// Like [`save`](Saved::save), without the bodies and characters (and their joints) of
+    /// entities `hides` says.
     ///
     /// They are taken out of a copy, like a world's next step without those entities would take
     /// them out. A client's world lacks those entities. It reads only the bodies it sees, with its
     /// rapier as its own step leaves it.
     fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
-        if !self.links.linked.iter().any(|linked| hides(linked.entity)) {
+        let bodies = self.links.linked.iter().map(|linked| linked.entity);
+        let characters = (self.characters.linked.iter()).map(|character| character.entity);
+        if !bodies.chain(characters).any(hides) {
             return self.save(world);
         }
         let mut seen = self.clone();
@@ -439,6 +512,13 @@ impl Saved for Physics2D {
                 return true;
             }
             remove_body(rapier, linked.body);
+            false
+        });
+        seen.characters.retain(|character| {
+            if !hides(character.entity) {
+                return true;
+            }
+            remove_body(rapier, character.body);
             false
         });
         seen.save(world)
@@ -470,6 +550,24 @@ impl Saved for Physics2D {
                 angle: body.angle,
             });
         }
+        let mut characters = Vec::with_capacity(saved.characters.len());
+        for character in saved.characters {
+            let boxed = character.box_collider.as_ref();
+            let circled = character.circle_collider.as_ref();
+            characters.push(Character {
+                entity: entity(character.entity),
+                body: character.body,
+                collider: character.collider,
+                controller: world.component_from_text(&character.controller)?,
+                transform: world.component_from_text(&character.transform)?,
+                box_collider: boxed
+                    .map(|text| world.component_from_text(text))
+                    .transpose()?,
+                circle_collider: circled
+                    .map(|text| world.component_from_text(text))
+                    .transpose()?,
+            });
+        }
         // A step reaches rapier by the links' handles. Text from elsewhere (a host or server) may
         // name them wrongly. So each body must be there and linked once, with its colliders on it,
         // and each entity must be linked once.
@@ -479,80 +577,67 @@ impl Saved for Physics2D {
             Error::new("physics.load", format!("{who}'s body {what}"))
         };
         let rapier = &mut saved.rapier;
-        let mut bodies = HashSet::with_capacity(linked.len());
-        for linked in &linked {
-            let body = rapier.bodies.get(linked.body);
-            let Some(body) = body.filter(|_| bodies.insert(linked.body)) else {
+        let bodies_of = (linked.iter().map(|it| (it.entity, it.body, it.colliders)))
+            .chain((characters.iter()).map(|it| (it.entity, it.body, [Some(it.collider), None])));
+        let mut bodies = HashSet::with_capacity(linked.len() + characters.len());
+        let mut entities = HashSet::with_capacity(linked.len() + characters.len());
+        for (entity, handle, colliders) in bodies_of {
+            let body = rapier.bodies.get(handle);
+            let Some(body) = body.filter(|_| bodies.insert(handle)) else {
                 let what = "names no rigid body of rapier's, or another body's";
-                return Err(refused(linked.entity, what));
+                return Err(refused(entity, what));
             };
-            let alive = linked.entity != Entity::DEAD;
+            let alive = entity != Entity::DEAD;
             // Text from a build whose bodies held no entity has user data 0, and no entity's bits
             // are 0. Set the user data, because contacts find the entity by it.
             if alive && body.user_data == 0 {
-                let body = rapier.bodies.get_mut(linked.body).expect("there");
-                body.user_data = user_data(linked.entity);
-            } else if alive && body.user_data != user_data(linked.entity) {
-                return Err(refused(
-                    linked.entity,
-                    "names another entity in rapier's state",
-                ));
+                let body = rapier.bodies.get_mut(handle).expect("there");
+                body.user_data = user_data(entity);
+            } else if alive && body.user_data != user_data(entity) {
+                return Err(refused(entity, "names another entity in rapier's state"));
+            }
+            if alive && !entities.insert(entity) {
+                return Err(refused(entity, "is its second"));
             }
             let on = |collider: &ColliderHandle| {
-                rapier.colliders.get(*collider).and_then(Collider::parent) == Some(linked.body)
+                rapier.colliders.get(*collider).and_then(Collider::parent) == Some(handle)
             };
-            if !linked.colliders.iter().flatten().all(on) {
+            if !colliders.iter().flatten().all(on) {
                 let what = "names a collider that isn't on its rigid body";
-                return Err(refused(linked.entity, what));
+                return Err(refused(entity, what));
             }
         }
-        // A joint's handle must be in rapier's set, and linked once.
-        let refused_joint = |entity: Entity, what: &str| {
-            let who = world.id(entity);
-            let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
-            Error::new("physics.load", format!("{who}'s joint {what}"))
-        };
-        let mut joints = Vec::with_capacity(saved.joints.len());
-        let mut handles = HashSet::with_capacity(saved.joints.len());
-        for joint in saved.joints {
-            let entity = entity(joint.entity);
-            if let Some(handle) = joint.handle
-                && (!rapier.impulse_joints.contains(handle) || !handles.insert(handle))
-            {
-                let what = "names no joint of rapier's, or another joint's";
-                return Err(refused_joint(entity, what));
-            }
-            joints.push(Jointed {
-                entity,
-                handle: joint.handle,
-                bodies: joint.bodies,
-                scales: joint.scales.map(Vec2::from_array),
-                joint: world.component_from_text(&joint.joint)?,
-                warned: joint.warned,
-            });
-        }
-        let children = saved.children.into_iter().map(entity).collect();
-        let links = Links::new(linked, children);
+        let joints = joint::load(saved.joints, &rapier.impulse_joints, world, entity)?;
+        let entities = |ids: Vec<Option<u64>>| ids.into_iter().map(entity).collect();
+        let links = Links::new(linked, entities(saved.children));
         let links = links.map_err(|twice| refused(twice, "is its second"))?;
-        let joints = Links::new(joints, Vec::new());
-        let joints = joints.map_err(|twice| refused_joint(twice, "is its second"))?;
+        let characters = Links::new(characters, entities(saved.character_children));
+        let characters = characters.map_err(|twice| refused(twice, "is its second"))?;
         Ok(Self {
             gravity: Vec2::from_array(saved.gravity),
             max_speed: saved.max_speed,
             rapier: saved.rapier,
             pipeline: PhysicsPipeline::new(),
             links,
+            characters,
             joints,
+            unmoved: entities(saved.unmoved),
+            hits: Vec::new(),
+            touched: Vec::new(),
+            moving: Vec::new(),
+            driven: Vec::new(),
             contacts: Contacts::load(saved.contacts, world),
         })
     }
 }
 
 /// Steps `world`'s 2D physics a tick ([`step_physics`](crate::step_physics)), adding
-/// [`Physics2D`] first if there's a [`RigidBody2D`] and no `Physics2D`.
+/// [`Physics2D`] first if there's a [`RigidBody2D`] or [`CharacterController2D`] and no
+/// `Physics2D`.
 pub(super) fn step(world: &mut World) {
     if world.resource::<Physics2D>().is_none() {
-        if world.query::<&RigidBody2D>().next().is_none() {
+        let bodies = world.query::<&RigidBody2D>().next().is_some();
+        if !bodies && world.query::<&CharacterController2D>().next().is_none() {
             return;
         }
         world.insert_resource(Physics2D::default());
@@ -561,10 +646,18 @@ pub(super) fn step(world: &mut World) {
 }
 
 impl Physics2D {
-    /// Takes in changes (joints after their bodies), steps rapier, writes back.
+    /// Takes in changes, moves characters, steps rapier, and writes back.
+    ///
+    /// Joints are taken in after the bodies and characters they join. Characters move as far as
+    /// what they move into lets them. Stepping rapier carries them there.
     fn step(&mut self, world: &mut World) {
         self.unlink_gone(world);
+        self.unlink_gone_characters(world);
         let rapier = &mut self.rapier;
+        let driven = &mut self.driven;
+        driven.clear();
+        let cap = normalized_speed(self.max_speed, rapier.parameters.length_unit)
+            * rapier.parameters.length_unit;
         let refused = |entity| {
             (unfinite::<Transform>(world, entity, "Transform"))
                 .or_else(|| unfinite::<RigidBody2D>(world, entity, "RigidBody2D"))
@@ -574,11 +667,32 @@ impl Physics2D {
         self.links
             .find::<RigidBody2D>(world, "RigidBody2D", refused, |links, entity| {
                 match links.get_mut(entity) {
-                    Some(linked) => take_changes(rapier, linked, world),
+                    Some(linked) => take_changes(rapier, linked, world, (cap, driven)),
                     None => links.push(make_body(rapier, world, entity)),
                 }
             });
+        self.find_characters(world);
         self.join(world);
+        self.move_characters(world);
+        self.step_rapier();
+        self.release_driven();
+        self.contacts.take(world, touching(&self.rapier));
+        self.write_back(world);
+        self.write_back_characters(world);
+    }
+
+    /// Puts each body a transform's change drove this step exactly where the change put it, going
+    /// at its own velocities again ([`drive`]).
+    fn release_driven(&mut self) {
+        for &(by, to, linvel, angvel) in &self.driven {
+            let body = &mut self.rapier.bodies[by];
+            body.set_linvel(linvel, false);
+            body.set_angvel(angvel, false);
+            body.set_position(to, false);
+        }
+    }
+
+    fn step_rapier(&mut self) {
         let Rapier {
             bodies,
             colliders,
@@ -608,8 +722,6 @@ impl Physics2D {
             &(),
             &(),
         );
-        self.contacts.take(world, touching(&self.rapier));
-        self.write_back(world);
     }
 
     /// Only 2D's part of [`World::contacts`].
@@ -630,9 +742,8 @@ impl Physics2D {
         let alive = |collider| body_entity(rapier, collider).filter(|&e| world.contains(e));
         let predicate = |handle: ColliderHandle, _: &Collider| alive(handle).is_some();
         let mut filter = QueryFilter::new().exclude_sensors().predicate(&predicate);
-        let excluded = exclude.and_then(|entity| self.links.get(entity));
-        if let Some(linked) = excluded {
-            filter = filter.exclude_rigid_body(linked.body);
+        if let Some(body) = exclude.and_then(|entity| self.body_of(entity)) {
+            filter = filter.exclude_rigid_body(body);
         }
         let dispatcher = rapier.narrow_phase.query_dispatcher();
         let queries = (rapier.broad_phase).as_query_pipeline(
@@ -643,6 +754,18 @@ impl Physics2D {
         );
         let holding = queries.intersect_point(at(point));
         (holding.filter_map(|(handle, _)| alive(handle))).min_by_key(|&entity| world.id(entity))
+    }
+
+    /// The body of `entity`, a body's or a character's.
+    fn body_of(&self, entity: Entity) -> Option<RigidBodyHandle> {
+        let body = self.links.get(entity).map(|linked| linked.body);
+        body.or_else(|| self.characters.get(entity).map(|character| character.body))
+    }
+
+    /// Each character and what it hit as it moved in the last step, one pair per hit.
+    #[cfg(feature = "dev")]
+    fn character_hits(&self) -> impl Iterator<Item = (Entity, Entity)> + '_ {
+        (self.touched.iter()).filter_map(|&(character, hit, ..)| Some((character, hit?)))
     }
 
     /// Takes out each body whose entity is gone, lost its `RigidBody2D` or `Transform`, or came
@@ -754,54 +877,66 @@ fn body_entity(rapier: &Rapier, collider: ColliderHandle) -> Option<Entity> {
 /// Adds what `entity` touches by 2D physics to `out`, each with whether it's a sensor's touch.
 /// See [`touching`](super::touching).
 ///
-/// The last step's contacts hold between bodies that haven't changed since. A body whose transform
-/// or colliders were set since is tested where it is now, against every other collider. Its
-/// colliders are made afresh from its components where they or its scale changed.
+/// The last step's contacts and characters' hits hold between bodies that haven't changed since. A
+/// body or character whose transform or colliders were set since is tested where it is now,
+/// against every other collider. Its colliders are made afresh from its components where they or
+/// its scale changed.
 #[cfg(feature = "dev")]
 pub(super) fn touching_now(world: &World, entity: Entity, out: &mut Vec<(Entity, bool)>) {
     let Some(physics) = world.resource::<Physics2D>() else {
         return;
     };
     let rapier = &physics.rapier;
-    let changed: Vec<Changed> = (physics.links.linked.iter())
-        .filter_map(|linked| changed(rapier, linked, world))
-        .collect();
+    let bodies = (physics.links.linked.iter()).filter_map(|it| changed(rapier, it, world));
+    let characters =
+        (physics.characters.linked.iter()).filter_map(|it| changed_character(rapier, it, world));
+    let changed: Vec<Changed> = bodies.chain(characters).collect();
     let has_changed = |entity: Entity| changed.iter().any(|it| it.entity == entity);
     let held =
         (physics.contacts()).filter_map(|contact| Some((contact.other(entity)?, contact.sensor)));
+    let hits = (physics.character_hits()).filter_map(|(character, hit)| match entity {
+        _ if character == entity => Some((hit, false)),
+        _ if hit == entity => Some((character, false)),
+        _ => None,
+    });
+    let held = held.chain(hits);
     out.extend(held.filter(|&(other, _)| !has_changed(entity) && !has_changed(other)));
-    let Some(own) = physics.links.get(entity).filter(|_| !changed.is_empty()) else {
+    let Some(own) = physics.body_of(entity).filter(|_| !changed.is_empty()) else {
         return;
     };
     // Each body's colliders where they are now: a changed body's as `Changed` has them, another's
     // as the last step left them.
-    let colliders = |linked: &Linked| -> Vec<(&Collider, Pose)> {
-        match changed.iter().find(|it| it.entity == linked.entity) {
+    let colliders = |entity: Entity, body: RigidBodyHandle| -> Vec<(&Collider, Pose)> {
+        match changed.iter().find(|it| it.entity == entity) {
             Some(changed) => changed.colliders(rapier),
-            None => (linked.colliders.iter().flatten())
+            None => (rapier.bodies.get(body).into_iter())
+                .flat_map(|body| body.colliders())
                 .filter_map(|&handle| rapier.colliders.get(handle))
                 .map(|collider| (collider, *collider.position()))
                 .collect(),
         }
     };
-    let own_colliders = colliders(own);
-    for other in &physics.links.linked {
+    let own_colliders = colliders(entity, own);
+    let others = (physics.links.linked.iter()).map(|it| (it.entity, it.body));
+    let others = others.chain((physics.characters.linked.iter()).map(|it| (it.entity, it.body)));
+    for (other_entity, other) in others {
         // The held contacts cover a pair where neither changed.
-        if other.body == own.body || !(has_changed(entity) || has_changed(other.entity)) {
+        if other == own || !(has_changed(entity) || has_changed(other_entity)) {
             continue;
         }
-        let other_colliders = colliders(other);
+        let other_colliders = colliders(other_entity, other);
         let touch = (own_colliders.iter()).find_map(|(a, at_a)| {
             (other_colliders.iter())
-                .find_map(|(b, at_b)| touches(rapier, (own.body, a, at_a), (other.body, b, at_b)))
+                .find_map(|(b, at_b)| touches(rapier, (own, a, at_a), (other, b, at_b)))
         });
         if let Some(sensor) = touch {
-            out.push((other.entity, sensor));
+            out.push((other_entity, sensor));
         }
     }
 }
 
-/// A body whose transform or colliders were set since the last step, as its components are now.
+/// A body or character whose transform or colliders were set since the last step, as its
+/// components are now.
 #[cfg(feature = "dev")]
 struct Changed {
     entity: Entity,
@@ -815,6 +950,50 @@ struct Changed {
 
 #[cfg(feature = "dev")]
 impl Changed {
+    /// A body of `colliders` (each the last step's handle, whether its component is unchanged, and
+    /// the collider its component makes now) at `transform`, if anything changed since it was
+    /// `was`. `None` if nothing did.
+    fn of(
+        rapier: &Rapier,
+        (entity, body): (Entity, RigidBodyHandle),
+        (transform, was): (Transform, Transform),
+        colliders: impl IntoIterator<Item = (Option<ColliderHandle>, bool, Option<Collider>)>,
+    ) -> Option<Self> {
+        let turned = transform.rotation != was.rotation;
+        let moved = transform.translation.truncate() != was.translation.truncate() || turned;
+        let rescaled = transform.scale.truncate() != was.scale.truncate();
+        let (mut held, mut made, mut reshaped) = (Vec::new(), Vec::new(), false);
+        for (handle, same, now) in colliders {
+            match handle {
+                Some(handle) if same && !rescaled => held.push(handle),
+                _ => {
+                    reshaped |= handle.is_some() || now.is_some();
+                    made.extend(now);
+                }
+            }
+        }
+        if !moved && !reshaped {
+            return None;
+        }
+        let body = rapier.bodies.get(body)?;
+        let at = if moved {
+            let rotation = if turned {
+                Rotation::new(angle(transform.rotation))
+            } else {
+                *body.rotation()
+            };
+            Pose::from_parts(at(transform.translation.truncate()), rotation)
+        } else {
+            *body.position()
+        };
+        Some(Self {
+            entity,
+            at,
+            held,
+            made,
+        })
+    }
+
     /// Its colliders, each with where it is now.
     fn colliders<'a>(&'a self, rapier: &'a Rapier) -> Vec<(&'a Collider, Pose)> {
         let held = (self.held.iter()).filter_map(|&handle| rapier.colliders.get(handle));
@@ -839,57 +1018,53 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     let box_collider = kept_collider(box_collider, linked.box_collider);
     let circle_collider = world.get::<CircleCollider2D>(entity).copied();
     let circle_collider = kept_collider(circle_collider, linked.circle_collider);
-    let turned = transform.rotation != was.rotation;
-    let moved = transform.translation.truncate() != was.translation.truncate() || turned;
-    let rescaled = transform.scale.truncate() != was.scale.truncate();
     let scale = transform.scale;
+    let [boxed, round] = linked.colliders;
     let slots = [
         (
+            boxed,
             box_collider == linked.box_collider,
             box_collider.map(|it| it.collider(scale)),
         ),
         (
+            round,
             circle_collider == linked.circle_collider,
             circle_collider.map(|it| it.collider(scale)),
         ),
     ];
-    let (mut held, mut made, mut reshaped) = (Vec::new(), Vec::new(), false);
-    for ((same, now), handle) in slots.into_iter().zip(linked.colliders) {
-        match handle {
-            Some(handle) if same && !rescaled => held.push(handle),
-            _ => {
-                reshaped |= handle.is_some() || now.is_some();
-                made.extend(now);
-            }
-        }
-    }
-    if !moved && !reshaped {
-        return None;
-    }
-    let body = rapier.bodies.get(linked.body)?;
-    let at = if moved {
-        let rotation = if turned {
-            Rotation::new(angle(transform.rotation))
-        } else {
-            *body.rotation()
-        };
-        Pose::from_parts(at(transform.translation.truncate()), rotation)
-    } else {
-        *body.position()
-    };
-    Some(Changed {
-        entity,
-        at,
-        held,
-        made,
-    })
+    Changed::of(rapier, (entity, linked.body), (transform, was), slots)
 }
 
-/// Whether `a` on `body_a` at `at_a` and `b` on `body_b` at `at_b` touch as a step's narrow phase
-/// would find them, and if so whether either is a sensor.
+/// `character` as its entity's components are now, if its transform or collider were set since
+/// the last step. Like [`changed`].
+#[cfg(feature = "dev")]
+fn changed_character(rapier: &Rapier, character: &Character, world: &World) -> Option<Changed> {
+    let entity = character.entity;
+    let transform = kept(*world.get::<Transform>(entity)?, character.transform);
+    let boxed = world.get::<BoxCollider2D>(entity).copied();
+    let round = world.get::<CircleCollider2D>(entity).copied();
+    let (boxed, round) = character::shaped(
+        kept_collider(boxed, character.box_collider),
+        kept_collider(round, character.circle_collider),
+    );
+    let same = (boxed, round) == (character.box_collider, character.circle_collider);
+    let rescaled = transform.scale.truncate() != character.transform.scale.truncate();
+    let made = (!same || rescaled).then(|| character::made(boxed, round, transform));
+    Changed::of(
+        rapier,
+        (entity, character.body),
+        (transform, character.transform),
+        [(Some(character.collider), same, made)],
+    )
+}
+
+/// Whether `a` on `body_a` at `at_a` and `b` on `body_b` at `at_b` touch as a step would find
+/// them, and if so whether either is a sensor.
 ///
-/// It filters pairs as rapier does: by body types, groups and joints. A sensor's pair overlaps,
-/// and another pair touches within rapier's prediction distance.
+/// - It filters pairs as rapier's narrow phase does: by body types, groups and joints.
+/// - A sensor's pair overlaps. Another pair touches within rapier's prediction distance.
+/// - A character's controller meets what its body type doesn't, such as floors. It also keeps a
+///   gap, a hundredth of its height, so a character's pair touches within that gap too.
 #[cfg(feature = "dev")]
 fn touches(
     rapier: &Rapier,
@@ -898,21 +1073,29 @@ fn touches(
 ) -> Option<bool> {
     let types = [body_a, body_b].map(|body| rapier.bodies.get(body).map(|it| it.body_type()));
     let types = [types[0]?, types[1]?];
+    let sensor = a.is_sensor() || b.is_sensor();
+    // Only characters are kinematic bodies moved by position.
+    let character = [(a, types[0]), (b, types[1])]
+        .into_iter()
+        .find(|&(_, kind)| kind == RigidBodyType::KinematicPositionBased && !sensor);
     let active = |collider: &Collider| collider.active_collision_types().test(types[0], types[1]);
+    let met = character.is_some() || active(a) || active(b);
     let mut joints = rapier.impulse_joints.joints_between(body_a, body_b);
     let apart = joints.any(|(_, joint)| !joint.data.contacts_enabled);
-    if apart || !(active(a) || active(b)) || !a.collision_groups().test(b.collision_groups()) {
+    if apart || !met || !a.collision_groups().test(b.collision_groups()) {
         return None;
     }
-    let sensor = a.is_sensor() || b.is_sensor();
     let dispatcher = rapier.narrow_phase.query_dispatcher();
     let between = at_a.inv_mul(at_b);
     let touch = if sensor {
         let test = dispatcher.intersection_test(&between, a.shape(), b.shape());
         test.ok()?.intersecting
     } else {
+        let gap = character.map_or(0.0, |(it, _)| {
+            0.01 * it.shape().compute_local_aabb().extents().y
+        });
         let distance = dispatcher.distance(&between, a.shape(), b.shape());
-        distance.ok()?.distance < rapier.parameters.prediction_distance()
+        distance.ok()?.distance < rapier.parameters.prediction_distance() + gap
     };
     touch.then_some(sensor)
 }
@@ -937,6 +1120,10 @@ pub(super) fn contact_points(world: &World, each: &mut impl FnMut(Option<Entity>
                 each(entity, middle, normal);
             }
         }
+    }
+    for &(entity, _, at, normal) in &physics.touched {
+        let [at, normal] = [at, normal].map(|v| DVec3::new(v.x, v.y, 0.0));
+        each(Some(entity), at, normal);
     }
 }
 
@@ -998,7 +1185,16 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
 /// Takes into `linked`'s body what changed in its components since the last step left them.
 ///
 /// It wakes the body. A component that isn't finite is taken as it was ([`Links`] refuses it).
-fn take_changes(rapier: &mut Rapier, linked: &mut Linked, world: &World) {
+///
+/// A kinematic body's new place or turn is reached by a velocity, if a step can reach it
+/// ([`drive`]): `cap` is the speed cap, in rapier's units, and `driven` takes the body. Else the
+/// body is put there.
+fn take_changes(
+    rapier: &mut Rapier,
+    linked: &mut Linked,
+    world: &World,
+    (cap, driven): (f64, &mut Vec<Driven>),
+) {
     let entity = linked.entity;
     let rigid_body = *world.get::<RigidBody2D>(entity).expect("found with one");
     let rigid_body = kept(rigid_body, linked.rigid_body);
@@ -1025,13 +1221,40 @@ fn take_changes(rapier: &mut Rapier, linked: &mut Linked, world: &World) {
     if rigid_body.angular_velocity != was.angular_velocity {
         body.set_angvel(rigid_body.angular_velocity.into(), true);
     }
-    let moved = transform.translation.truncate();
-    if moved != linked.transform.translation.truncate() {
-        body.set_translation(at(moved), true);
+    let moved = transform.translation.truncate() != linked.transform.translation.truncate();
+    let turned = transform.rotation != linked.transform.rotation;
+    let was_at = *body.position();
+    let to = Pose::from_parts(
+        if moved {
+            at(transform.translation.truncate())
+        } else {
+            was_at.translation
+        },
+        if turned {
+            Rotation::new(angle(transform.rotation))
+        } else {
+            was_at.rotation
+        },
+    );
+    let kinematic = rigid_body.body_type == BodyType::Kinematic;
+    let drove = ((moved || turned) && kinematic).then(|| drive(body, to, cap));
+    match drove.flatten() {
+        Some((linvel, angvel)) => {
+            driven.push((linked.body, to, body.linvel(), body.angvel()));
+            body.set_linvel(linvel, true);
+            body.set_angvel(angvel, true);
+        }
+        None => {
+            if moved {
+                body.set_translation(to.translation, true);
+            }
+            if turned {
+                body.set_rotation(to.rotation, true);
+            }
+        }
     }
-    if transform.rotation != linked.transform.rotation {
-        body.set_rotation(Rotation::new(angle(transform.rotation)), true);
-        linked.angle = body.rotation().angle();
+    if turned {
+        linked.angle = to.rotation.angle();
     }
     let rescaled = transform.scale.truncate() != linked.transform.scale.truncate();
     let [boxed, round] = &mut linked.colliders;
@@ -1067,6 +1290,28 @@ impl Finite for CircleCollider2D {
         let numbers = [self.radius, self.density, self.friction, self.restitution];
         self.offset.is_finite() && numbers.iter().all(|it| it.is_finite())
     }
+}
+
+/// A kinematic body a transform's change drives this step: its handle, where the change put it,
+/// and its velocities to go at again after the step.
+type Driven = (RigidBodyHandle, Pose, Vector, f64);
+
+/// The velocities that take a kinematic `body` to `to` in a step, if a step can.
+///
+/// A game or edit that sets a kinematic body's transform, such as a tween, moves it this way. What
+/// it carries and pushes, characters included, sees it move rather than appear there. It can't
+/// once it would go faster than `cap`, the speed cap, or turn more than an eighth of a turn,
+/// rapier's limit in a step. The step after, it goes at its own velocities again.
+fn drive(body: &RigidBody, to: Pose, cap: f64) -> Option<(Vector, f64)> {
+    let step = Tick::DT.as_secs_f64();
+    let poses = RigidBodyPosition {
+        position: *body.position(),
+        next_position: to,
+    };
+    let velocities = poses.interpolate_velocity(1.0 / step, body.local_center_of_mass());
+    let (linvel, angvel) = (velocities.linvel, velocities.angvel);
+    let reached = linvel.length() <= cap && angvel.abs() * step <= FRAC_PI_4;
+    (reached && linvel.is_finite() && angvel.is_finite()).then_some((linvel, angvel))
 }
 
 /// rapier's kind of body. A kinematic body moves by velocity, like Box2D's.
@@ -1969,6 +2214,90 @@ mod tests {
         step(&mut world, 120);
         assert!(angle(transform(&world, tipping).rotation).abs() > 0.3);
         assert_eq!(transform(&world, upright).rotation, Quat::IDENTITY);
+    }
+
+    /// A kinematic platform 8 wide and half a unit tall, its top at y 0.25, with no velocity.
+    fn still_platform(world: &mut World) -> Entity {
+        let body = RigidBody2D {
+            body_type: BodyType::Kinematic,
+            ..RigidBody2D::default()
+        };
+        let boxed = BoxCollider2D {
+            size: Vec2::new(8.0, 0.5),
+            ..BoxCollider2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, boxed))
+    }
+
+    /// A kinematic platform that a game moves by its transform, as a tween does, goes there as a
+    /// velocity would. A crate on it rides up, across and round with it as with a platform moved
+    /// by its velocities, rather than being left behind or passed through. The platform's
+    /// transform stays exactly as set, and its velocities at 0.
+    #[test]
+    fn a_kinematic_body_its_transform_moves_carries_what_it_holds() {
+        // The first world's platform goes by its velocities, the second's by its transform.
+        let mut worlds = [World::default(), World::default()];
+        let made = worlds.each_mut().map(|world| {
+            let carrier = still_platform(world);
+            let held = crate_at(world, 0.0, 0.75, 0.0);
+            step(world, 32);
+            (carrier, held)
+        });
+        assert_eq!(made[0], made[1], "the same entities");
+        let (carrier, held) = made[0];
+        let dt = Tick::DT.as_secs_f64();
+        let moves = [
+            (Vec2::new(0.0, 2.0), 0.0),
+            (Vec2::new(1.5, 0.0), 0.0),
+            (Vec2::ZERO, 0.125),
+        ];
+        let [by_velocity, by_transform] = &mut worlds;
+        for (velocity, turn) in moves {
+            let body = by_velocity.get_mut::<RigidBody2D>(carrier).expect("alive");
+            (body.velocity, body.angular_velocity) = (velocity, turn);
+            for _ in 0..64 {
+                let set = by_transform.get_mut::<Transform>(carrier).expect("alive");
+                set.translation += velocity.as_dvec2().extend(0.0) * dt;
+                set.rotation = Quat::from_rotation_z(turn * dt as f32) * set.rotation;
+                let want = *set;
+                step(by_velocity, 1);
+                step(by_transform, 1);
+                assert_eq!(transform(by_transform, carrier), want);
+                let body = by_transform.get::<RigidBody2D>(carrier).expect("alive");
+                assert_eq!((body.velocity, body.angular_velocity), (Vec2::ZERO, 0.0));
+            }
+            let [a, b] = [&*by_velocity, &*by_transform].map(|world| transform(world, held));
+            assert!(
+                a.translation.abs_diff_eq(b.translation, 0.01),
+                "{b:?}, not {a:?}, going {velocity}"
+            );
+            assert!((angle(a.rotation) - angle(b.rotation)).abs() < 0.01);
+        }
+    }
+
+    /// A kinematic body set further than the speed cap reaches in a step is put there, leaving
+    /// what it held where it was.
+    #[test]
+    fn a_kinematic_body_set_far_is_put_there() {
+        let mut world = World::default();
+        floor(&mut world);
+        let carrier = still_platform(&mut world);
+        world
+            .get_mut::<Transform>(carrier)
+            .expect("alive")
+            .translation
+            .y = 3.0;
+        let held = crate_at(&mut world, 0.0, 3.75, 0.0);
+        step(&mut world, 32);
+        let was = transform(&world, held).translation;
+        let set = world.get_mut::<Transform>(carrier).expect("alive");
+        set.translation.x = 100.0;
+        step(&mut world, 1);
+        assert_eq!(transform(&world, carrier).translation.x, 100.0);
+        let now = transform(&world, held).translation;
+        assert!((now.x - was.x).abs() < 0.01, "left behind: {now}");
+        let body = world.get::<RigidBody2D>(carrier).expect("alive");
+        assert_eq!(body.velocity, Vec2::ZERO);
     }
 
     /// `touching` right after a teleport shows what the entity touches where it is now, before

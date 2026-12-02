@@ -2,9 +2,8 @@
 
 use std::time::Duration;
 
-use gg_engine::math::DVec3;
+use gg_engine::Owner;
 use gg_engine::prelude::*;
-use gg_engine::{BodyType, Camera, Circle, CircleCollider2D, Name, Owner, Physics2D, RigidBody2D};
 
 use crate::components::{Match, Player, Shard};
 use crate::{
@@ -26,10 +25,7 @@ pub(crate) fn build(world: &mut World) {
         },
         primary: true,
     };
-    let above = Transform {
-        translation: DVec3::Z * 10.0,
-        ..Transform::IDENTITY
-    };
+    let above = Transform::from_xyz(0.0, 0.0, 10.0);
     world.spawn((above, camera, Name("Camera".to_owned())));
     world.spawn((
         Match {
@@ -40,11 +36,8 @@ pub(crate) fn build(world: &mut World) {
         Name("Match".to_owned()),
     ));
     for (index, start) in STARTS.into_iter().enumerate() {
-        let at = Transform {
-            translation: start.extend(PLAYER_Z).as_dvec3(),
-            scale: Vec3::splat(PLAYER_SIZE),
-            ..Transform::IDENTITY
-        };
+        let at = Transform::from_translation(start.extend(PLAYER_Z).as_dvec3())
+            .with_scale(Vec3::splat(PLAYER_SIZE));
         let body = RigidBody2D {
             body_type: BodyType::Dynamic,
             fixed_rotation: true,
@@ -72,10 +65,8 @@ pub(crate) fn build(world: &mut World) {
         world.spawn((at, body, collider, disc, player, owner, name));
     }
     for _ in 0..SHARDS {
-        let at = Transform {
-            scale: Vec3::new(SHARD_SIZE, SHARD_SIZE, 1.0) * std::f32::consts::FRAC_1_SQRT_2,
-            ..Transform::IDENTITY
-        };
+        let size = Vec3::new(SHARD_SIZE, SHARD_SIZE, 1.0) * std::f32::consts::FRAC_1_SQRT_2;
+        let at = Transform::IDENTITY.with_scale(size);
         let sprite = Sprite {
             color: Vec4::new(0.95, 0.85, 0.3, 1.0),
             ..Sprite::default()

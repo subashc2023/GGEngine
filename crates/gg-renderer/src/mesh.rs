@@ -26,7 +26,7 @@ pub(crate) use cull::SPIRV as CULL_SPIRV;
 pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
-pub(crate) use draw::{FrameData, Push, Runs, Way};
+pub(crate) use draw::{FrameData, Push, Runs, Uploaded, Way};
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
 pub(crate) use scene::Change as SceneChange;

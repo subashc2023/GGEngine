@@ -36,6 +36,21 @@ use crate::{AnimationPlayer, MeshDraw, ModelRoot, PrefabRoot, World};
 use crate::{Model, Prefab, Shape, prefab};
 
 impl Context {
+    /// The file `path` names, as the layers' adds and loads take it.
+    ///
+    /// A relative path is from the asset root ([`App::root`](crate::App::root) or the project's),
+    /// as scene text names assets: `ui/hud.ui` is the root's `ui/hud.ui` wherever the game runs,
+    /// and in its package. So code needn't join paths to `env!("CARGO_MANIFEST_DIR")`. An absolute
+    /// path, or any path without a root, is as given: a relative one is then from the working
+    /// directory.
+    pub fn resolve_path(&self, path: impl AsRef<Path>) -> PathBuf {
+        let path = path.as_ref();
+        match &self.root {
+            Some(root) if path.is_relative() => root.join(path),
+            _ => path.to_owned(),
+        }
+    }
+
     /// Compiles the Slang shader at `path` for layers to draw meshes of vertex type `V` with.
     ///
     /// Each draw takes parameters of type `P`, such as a color or texture, or `()` for none.
@@ -68,7 +83,8 @@ impl Context {
         path: impl AsRef<Path>,
         blend: Blend,
     ) -> Result<Shader<V, P>> {
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
         let added = &self.loaded.shaders;
@@ -141,7 +157,8 @@ impl Context {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
         let texture = match self.loaded_texture(&named, path, file.as_deref()) {
@@ -188,7 +205,8 @@ impl Context {
         path: impl AsRef<Path>,
         cell: [u32; 2],
     ) -> Result<SpriteSheet> {
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
         let sheet = match self.loaded_texture(&named, path, file.as_deref()) {
@@ -361,7 +379,8 @@ impl Context {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         zone.text(path.display());
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
@@ -659,7 +678,8 @@ impl Context {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
         let font = match self.loaded_font(&named, path, file.as_deref()) {
@@ -728,7 +748,8 @@ impl Context {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let named = assets::name_of(self.root.as_deref(), path);
         let file = self.files.file_of(path);
         let prefab = match self.loaded_prefab(&named, path, file.as_deref()) {
@@ -815,7 +836,7 @@ impl Context {
                 let at = self.asset_path(id, "UI", true)?;
                 self.named_file(id, &at)?
             }
-            None => path.to_owned(),
+            None => self.resolve_path(path),
         };
         if self.uis.disc.is_none() {
             let (size, pixels) = game_ui::disc();

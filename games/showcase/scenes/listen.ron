@@ -12,6 +12,9 @@
                 yaw: 0.0,
                 pitch: 0.0,
                 sensitivity: 0.0025,
+                min_pitch: -1.553343,
+                max_pitch: 1.553343,
+                turns: All,
             ),
             Name: ("Camera"),
             Transform: (

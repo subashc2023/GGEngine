@@ -13,6 +13,7 @@
 //! mod List([String("(name: \"rainbow\", ..."), String("rainbow.luau"), String("local ...")])
 //! named List([String("55bcfa88ac30e5a5"), String("assets/sheet.png")])
 //! refused String("assets/gone.png")
+//! saves List([Struct([("name", String("best")), ("value", Struct([("score", F64(42))]))])])
 //! attach 58183b6352a09a44 fb695ce29daa8479
 //! > 0 Variant("Swarm", [("0", UInt(10000))])
 //! 0 8c35cd01914c7df5 fb695ce29daa8479
@@ -28,6 +29,8 @@
 //! - Each asset that a scene file's load couldn't load as the layers attached, refusing its scene
 //!   (`Context::load_scene_file`): its name. A replay refuses it there too, instead of standing
 //!   in, so its scene fails to load where the run's did.
+//! - The scripts' saves as the run started, read from the player's disk (docs/LUAU.md's Saves), if
+//!   it had any. A replay starts from these, not from the disk.
 //! - The world's hash at attach: content, then layout.
 //! - Per tick, commands as `>`, the applying layer's index and the value as `text` writes it;
 //!   then the tick's number and the world's hash after it. The index past the layers is what
@@ -71,7 +74,10 @@ use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or to its values' text raises the version.
-const FORMAT: &str = "gg-recording 11";
+const FORMAT: &str = "gg-recording 12";
+
+/// The format before the `saves` line, and read too, as runs without saves.
+const BEFORE_SAVES: &str = "gg-recording 11";
 
 /// The format before `refused` lines, and read too, as runs whose scenes all loaded.
 const BEFORE_REFUSED: &str = "gg-recording 10";
@@ -183,6 +189,13 @@ impl Recorder {
             self.line.clear();
             self.line.push_str("refused ");
             text::write_string(&mut self.line, name);
+            self.line.push('\n');
+            self.flush();
+        }
+        if let Some(saves) = crate::luau::saves::line(world) {
+            self.line.clear();
+            self.line.push_str("saves ");
+            self.line.push_str(&saves);
             self.line.push('\n');
             self.flush();
         }
@@ -347,6 +360,8 @@ struct Recording {
     names: Vec<(Arc<str>, Arc<str>)>,
     /// The names of the assets whose scenes the run's `load_scene_file` refused.
     refused: Vec<Arc<str>>,
+    /// The scripts' saves as the run started, and their line, if it had any.
+    saves: Option<(String, usize)>,
     /// The world's hash at attach, and its line.
     attach: (WorldHash, usize),
     ticks: Vec<Ticked>,
@@ -422,9 +437,9 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_REFUSED | BEFORE_ACTIONS | BEFORE_UI_INPUT | BEFORE_FORCE
-                | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS | BEFORE_NAMES
-                | BEFORE_EDITS,
+                FORMAT | BEFORE_SAVES | BEFORE_REFUSED | BEFORE_ACTIONS | BEFORE_UI_INPUT
+                | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS
+                | BEFORE_NAMES | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -481,6 +496,9 @@ impl Recording {
             let name = name.ok_or_else(|| syntax(number, "a refused asset's is its name"))?;
             refused.push(name.into());
         }
+        let saves = lines
+            .next_if(|(_, line)| line.starts_with("saves "))
+            .map(|(number, line)| (line["saves ".len()..].to_owned(), number));
         let (number, attach) = header(&mut lines, "attach")?;
         let attach =
             parse_hash(attach).ok_or_else(|| syntax(number, "a hash is two of 16 hex digits"))?;
@@ -492,6 +510,7 @@ impl Recording {
             mods,
             names,
             refused,
+            saves,
             attach: (attach, number),
             ticks: Vec::new(),
             complete: false,
@@ -654,6 +673,11 @@ impl Replay {
         cx.follows = true;
         cx.refused.clone_from(&recording.refused);
         cx.start.clone_from(&app.start);
+        if let Some((saves, number)) = &recording.saves {
+            crate::luau::saves::put(cx.world_mut(), saves).map_err(|error| {
+                syntax(*number, format!("the scripts' saves don't read: {error:#}"))
+            })?;
+        }
         app.stack.attach(&mut cx)?;
         Ok(Self {
             app,
@@ -1403,9 +1427,9 @@ mod tests {
         }
 
         fn tick(&mut self, world: &mut World, _: Tick) {
-            let pressed = world.pressed("menu", "play");
-            let volume = match world.changed("menu", "volume") {
-                Some((crate::player_input::Change::Number(volume), _)) => Some(volume),
+            let pressed = world.ui_pressed("menu", "play");
+            let volume = match world.ui_changed("menu", "volume") {
+                Some((crate::UiChange::Number(volume), _)) => Some(volume),
                 _ => None,
             };
             let mut listened = world.query_mut::<&mut Listened>();
@@ -2002,6 +2026,67 @@ mod tests {
         assert_eq!(replayed, Ok((ticks, ended.hash())));
     }
 
+    /// Runs a script that keeps the score the run's saves hold in its component.
+    struct Saver(Option<crate::Scripts>, PathBuf);
+
+    impl Layer for Saver {
+        fn load(&mut self, cx: &mut Context) -> Result<()> {
+            let mut scripts = crate::Scripts::new()?;
+            scripts.load(cx, &self.1)?;
+            self.0 = Some(scripts);
+            Ok(())
+        }
+
+        fn attach(&mut self, cx: &mut Context) {
+            let world = cx.world_mut();
+            let entity = world.spawn(());
+            world.add_default(entity, "Best").expect("declared");
+        }
+
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            if let Some(scripts) = &mut self.0 {
+                scripts.run(world);
+            }
+        }
+    }
+
+    /// A run's saves go into its recording as it started with them, so a replay, which reads no
+    /// disk, loads what the run loaded.
+    #[test]
+    fn a_replay_starts_from_the_saves_its_run_started_with() {
+        use crate::reflect::Value;
+
+        let dir = Scratch::new("recording-saves");
+        fs::create_dir_all(&dir.0).expect("a directory");
+        let path = dir.0.join("best.luau");
+        let script = "local Best = gg.declare(\"Best\", { score = 0 })\n\
+            function Best.tick(entity)\n\
+                local best = gg.load(\"best\")\n\
+                entity[Best.score] = if best then best.score else -1\n\
+            end\n\
+            return Best\n";
+        fs::write(&path, script).expect("written");
+        let app = || App::new("Saved").layer(Saver(None, path.clone()));
+        let mut cx = Context::new(None);
+        let score = Value::Struct(vec![("score".into(), Value::F64(42.0))]);
+        let saves = crate::luau::saves::Saves::of("best", score);
+        cx.world_mut().insert_resource(saves);
+        let (text, ticks, ended) = recorded_in(app(), cx, &[Tick::DT; 3], |_, _, _| {});
+        assert!(
+            text.lines().any(|line| line.starts_with("saves ")),
+            "{text}"
+        );
+        let entity = ended.query::<crate::Entity>().next().expect("one entity");
+        let kept = ended.get_field(entity, "Best", "score").expect("a score");
+        assert_eq!(kept, Value::F64(42.0));
+        let replayed = replay_all(app(), &text).map_err(|(_, error)| error.to_string());
+        assert_eq!(replayed, Ok((ticks, ended.hash())));
+
+        // A run without saves writes no line.
+        let (text, ..) = recorded(two_layers(), &[Tick::DT; 2]);
+        assert!(!text.lines().any(|line| line.starts_with("saves ")));
+    }
+
     /// A recording of an app without layers, like the player, replays too.
     #[test]
     fn a_recording_of_no_layers_replays() {
@@ -2034,7 +2119,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 12"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 13"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),
@@ -2054,6 +2139,8 @@ mod tests {
             ),
             // A refused asset's line that isn't its name.
             (named("refused Bool(true)"), "replay.syntax", Some(6)),
+            // A saves line that isn't the scripts' saves.
+            (named("saves Bool(true)"), "replay.syntax", Some(6)),
             (
                 changed(&text, second, "named Bool(true)"),
                 "replay.syntax",

@@ -20,7 +20,7 @@ use tracing::{info, warn};
 
 use crate::ecs::{ComponentId, Kind};
 use crate::grant::{Capability, Grant};
-use crate::reflect::{Ident, Type, Value};
+use crate::reflect::{Ident, Shape, Type, Types, Value};
 use crate::{Context, Entity, Tick, World};
 
 #[cfg(doc)]
@@ -49,6 +49,7 @@ mod modules;
 mod random;
 #[cfg(test)]
 mod reference;
+pub(crate) mod saves;
 mod ui;
 
 #[cfg(feature = "dev")]
@@ -146,18 +147,23 @@ const BUDGET: u32 = 1_000_000;
 /// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
 /// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
 /// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`,
-/// `gg.change_scene`, `gg.ui`'s, `gg.action`'s or `math.random`, and writes no field
-/// (`script.loading`). The reason is that a
-/// chunk runs again as a lockstep joiner loads it. Failures keep the engine's codes, such as
-/// `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument of another
-/// kind.
+/// `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.time_scale`,
+/// `gg.save`, `gg.load`, `gg.quit`, `gg.ui`'s, `gg.action`'s or `math.random`, and writes no field
+/// (`script.loading`). The reason is that a chunk runs again as a lockstep joiner loads it.
+/// Failures keep the engine's codes, such as `ecs.no_entity` for a despawned entity and
+/// `script.bad_argument` for an argument of another kind.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
 /// [`World::play`] and [`World::set_param`]. `gg.change_scene` asks like
-/// [`World::change_scene`]. `gg.each`, `gg.has` and `gg.find` find entities by
-/// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
-/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s sets
+/// [`World::change_scene`], and `gg.set_time_scale` sets like [`World::set_time_scale`]. `gg.srgb`
+/// and `gg.hex` make linear colors like [`gg_core::math::srgb`] and [`gg_core::math::hex`].
+/// `gg.each`, `gg.has` and `gg.find` find entities by component and by [`Name`](crate::Name),
+/// ordered by ID. `gg.play_sound` queues a sound by the
+/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.play_music` and
+/// `gg.set_volume` queue like [`World::play_music`] and [`World::set_volume`]. `gg.send`'s `after`
+/// waits like [`World::send_after`]. `gg.save` keeps a save in the world, which `gg.load` reads,
+/// and asks the run to write the saves; `gg.quit` asks the run to end. `gg.ui`'s sets
 /// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
 /// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
 /// which is the tick's input. `gg.action`'s calls read the actions a layer shares
@@ -506,12 +512,17 @@ enum Field {
     MaybeEntity,
     /// A vector or nil, such as a [`NavAgent`](crate::NavAgent)'s destination.
     MaybeVec3,
+    /// A `String`, as a Luau string.
+    String,
+    /// An enum whose variants have no fields, such as a body's kind, as its variant's name.
+    Enum,
 }
 
 impl Field {
-    /// The kind of a field of type `ty`, if scripts reach it.
+    /// The kind of a field of type `ty`, if scripts reach it, without enums.
     fn of(ty: &Type) -> Option<Self> {
         Some(match ty {
+            Type::String => Self::String,
             Type::Bool => Self::Bool,
             Type::F32 => Self::F32,
             Type::F64 => Self::F64,
@@ -526,6 +537,19 @@ impl Field {
             Type::Option(inner) if **inner == Type::Vec3 => Self::MaybeVec3,
             _ => return None,
         })
+    }
+
+    /// Like [`of`](Self::of), with the enums of `types` whose variants have no fields.
+    fn of_in(ty: &Type, types: &Types) -> Option<Self> {
+        if let &Type::Named(index) = ty
+            && let Shape::Enum(variants) = &types.info(index).shape
+        {
+            return variants
+                .iter()
+                .all(|variant| variant.fields.is_empty())
+                .then_some(Self::Enum);
+        }
+        Self::of(ty)
     }
 }
 
@@ -628,9 +652,9 @@ impl Scripts {
 
     /// Loads the script at `path` and declares its component type in `cx`'s world.
     ///
-    /// Returns the type's name. [`World::add_default`] takes the name to give an entity the
-    /// script. A development build reloads the file as it's saved ([`Scripts`]), unless the run
-    /// reads its game's package ([`App::project`](crate::App::project)), which holds it. Loading
+    /// A relative `path` is from the asset root ([`Context::resolve_path`]). Returns the type's
+    /// name. [`World::add_default`] takes the name to give an entity the script. A development
+    /// build reloads the file as it's saved ([`Scripts`]), unless the run reads its game's package ([`App::project`](crate::App::project)), which holds it. Loading
     /// the same path again takes the script's own place. Register the Rust component types a
     /// script names first, because its chunk finds only those already registered.
     ///
@@ -645,7 +669,8 @@ impl Scripts {
     /// - `reflect.name_taken`: another has the component type.
     /// - Any error of declaring the type.
     pub fn load(&mut self, cx: &mut Context, path: impl AsRef<Path>) -> Result<String> {
-        let loaded = self.load_any(cx, path.as_ref(), false)?;
+        let path = cx.resolve_path(path);
+        let loaded = self.load_any(cx, &path, false)?;
         Ok(loaded.expect("a script loaded by its path declares a component"))
     }
 
@@ -714,9 +739,10 @@ impl Scripts {
     /// names they declare.
     ///
     /// A script is a file whose extension is `luau`, in any case. They load in the order of their
-    /// paths' bytes, `/` between parts, on every OS. Each loads like [`load`](Self::load). A file
-    /// whose chunk declares no component is a module ([`Scripts`]), whether a script requires it
-    /// or not. A folder not there holds no scripts.
+    /// paths' bytes, `/` between parts, on every OS. A relative `folder` is from the asset root,
+    /// like [`load`](Self::load)'s path. Each loads like [`load`](Self::load). A file whose chunk
+    /// declares no component is a module ([`Scripts`]), whether a script requires it or not. A
+    /// folder not there holds no scripts.
     ///
     /// In a development build, a script added to the folder later loads between ticks, through the
     /// same edit as a reload ([`Scripts`]). So recordings and lockstep peers take it too. This
@@ -732,7 +758,8 @@ impl Scripts {
         cx: &mut Context,
         folder: impl AsRef<Path>,
     ) -> Result<Vec<String>> {
-        let folder = folder.as_ref();
+        let folder = cx.resolve_path(folder);
+        let folder = folder.as_path();
         let name = crate::assets::name_of(cx.root.as_deref(), folder);
         {
             let mut host = self.host.borrow_mut();

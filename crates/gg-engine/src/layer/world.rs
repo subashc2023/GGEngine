@@ -85,7 +85,8 @@ impl Context {
         // `ping` says the game is loading, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let text = crate::ecs::read_scene_from(path, &self.files)?;
         let mut loaded = self.world_mut().load_scene(&text);
         // This is seldom: a scene that names only what's loaded is read once.
@@ -174,19 +175,34 @@ impl Context {
                  change, so it's dropped: a layer asks in its tick, as for a command it queued"
             );
         }
+        // Likewise the edits queued outside a tick, such as in `attach`: a replay wouldn't have
+        // them.
+        let dropped = self.world.drop_deferred();
+        if dropped > 0 {
+            warn!(
+                code = "ecs.deferred_not_in_tick",
+                edits = dropped,
+                "A layer queued {dropped} deferred edits outside its tick, so they're dropped: a \
+                 layer queues them in its tick, or applies them with `World::apply_deferred`"
+            );
+        }
     }
 
-    /// Puts the scene the world's last tick asked for in place of the world's entities.
+    /// Applies the world's deferred edits, then puts the scene the world's last tick asked for in
+    /// place of the world's entities.
+    ///
+    /// This runs as each layer's tick returns, in a rollback or a SyncTest too. The edits apply in
+    /// the order queued ([`World::apply_deferred`]), so the scene replaces the world they made.
     ///
     /// The tick asks with [`World::change_scene`], and this calls
-    /// [`change_scene`](Self::change_scene) as each layer's tick returns, in a rollback or a
-    /// SyncTest too. Logs `scene.entered` at the debug level.
+    /// [`change_scene`](Self::change_scene). Logs `scene.entered` at the debug level.
     ///
     /// On an error the world stays as it was and notes the error for
     /// [`confirm_scene`](Self::confirm_scene) to log once the tick is final. Logging it now is
     /// wrong: a tick that may run again would log it twice, and a tick that never runs again would
     /// log a refusal that didn't happen.
     pub(crate) fn change_asked_scene(&mut self) {
+        self.world.apply_deferred();
         let Some(scene) = self.world.take_asked_scene() else {
             return;
         };

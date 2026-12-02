@@ -2976,9 +2976,9 @@ fn a_capture_rides_with_frames_until_one_brings_the_view_back() {
         |api, cx, stepper| {
             // The frame that rode with a capture comes back; the first two rode with each had
             // nothing to render into.
-            if frame.capture {
+            if frame.dev.capture {
                 rides += 1;
-                frame.captured = match rides {
+                frame.dev.captured = match rides {
                     3 => Some(Err(Error::new("api.no_view", "the view has no area"))),
                     6 => Some(Ok(Shot {
                         size: [2, 1],
@@ -3001,7 +3001,7 @@ fn a_capture_rides_with_frames_until_one_brings_the_view_back() {
     assert_eq!(info.color_type, png::ColorType::Rgb);
     let rgb = &pixels[..info.buffer_size()];
     assert_eq!(rgb, [255, 0, 0, 0, 128, 255], "alpha goes");
-    assert!(!frame.capture, "nothing rides once both are answered");
+    assert!(!frame.dev.capture, "nothing rides once both are answered");
 }
 
 /// The RGB bytes of the PNG at `path`, and its size.
@@ -3024,6 +3024,29 @@ fn at_z(z: f32) -> gg_api::Viewpoint {
             near: 0.1,
         },
     }
+}
+
+/// A restart in place's new context takes the viewport the clients set, revision included, so an
+/// embedded run's tool keeps its camera and cap.
+#[test]
+fn a_restarted_context_takes_the_clients_viewport() {
+    let (mut api, _) = started("Api Rehanded");
+    let mut cx = Context::seeded(4);
+    let given = gg_api::ViewportSettings {
+        viewpoint: Some(Some(at_z(3.0))),
+        max_fps: Some(std::num::NonZeroU32::new(30)),
+        ..gg_api::ViewportSettings::default()
+    };
+    api.set_viewport(&mut cx, given, "editor");
+    let mut restored = Context::seeded(4);
+    assert_eq!(restored.dev.viewport.revision, 0, "a new context's");
+    api.hand_viewport(&mut restored);
+    let (set, handed) = (&cx.dev.viewport, &restored.dev.viewport);
+    assert_eq!(handed.revision, set.revision);
+    assert!(handed.revision > 0);
+    assert_eq!(handed.max_fps, std::num::NonZeroU32::new(30));
+    let at = handed.viewpoint.expect("the client's viewpoint").position;
+    assert_eq!(at.z, 3.0);
 }
 
 /// A film is refused as its docs say.
@@ -3077,11 +3100,11 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
             // The last frame comes back, drawn from the viewport's viewpoint as made. Each pixel is
             // its place and the frame's number.
             frame.viewpoint = drawn_from;
-            if frame.capture {
+            if frame.dev.capture {
                 rendered += 1;
                 let pixels = (0..2u8).flat_map(|y| (0..4u8).map(move |x| (x, y)));
                 let pixels = pixels.flat_map(|(x, y)| [x, y, rendered, 255]).collect();
-                frame.captured = Some(Ok(Shot {
+                frame.dev.captured = Some(Ok(Shot {
                     size: [4, 2],
                     pixels,
                 }));
@@ -3129,7 +3152,7 @@ fn frames_are_captured_in_a_row_from_their_viewpoints() {
         cx.dev.viewport.viewpoint,
         Some(engine_viewpoint(&at_z(9.0)))
     );
-    assert!(!frame.capture, "nothing reads its view back after them");
+    assert!(!frame.dev.capture, "nothing reads its view back after them");
 }
 
 /// A frame of a film that comes back without its view fails the film.
@@ -3158,9 +3181,9 @@ fn frames_fail_at_a_frame_back_without_its_view() {
         session,
         client,
         |api, cx, stepper| {
-            if frame.capture {
+            if frame.dev.capture {
                 rendered += 1;
-                frame.captured = (rendered != 2).then(|| {
+                frame.dev.captured = (rendered != 2).then(|| {
                     Ok(Shot {
                         size: [1, 1],
                         pixels: vec![0; 4],
@@ -3811,7 +3834,7 @@ fn the_view_is_published_to_the_memory_a_client_names() {
         back,
     );
     assert_eq!(refused, "api.view");
-    let publish = frame.publish.as_ref().expect("the view published");
+    let publish = frame.dev.publish.as_ref().expect("the view published");
     assert_eq!(publish.writer.asked(), Some([8, 4]));
     // So the client lists the assets again only once they change.
     let changes = reader.asset_changes();
@@ -3834,7 +3857,7 @@ fn the_view_is_published_to_the_memory_a_client_names() {
             far: 1.0,
         },
     };
-    let publish = frame.publish.as_mut().expect("the view published");
+    let publish = frame.dev.publish.as_mut().expect("the view published");
     let published = (publish.writer).publish([8, 4], 0, SystemTime::now(), seen, 0, |_| {});
     published.expect("a frame");
     let run = reader.take().and_then(|frame| frame.run);
@@ -3862,7 +3885,7 @@ fn the_view_is_published_to_the_memory_a_client_names() {
         client,
         back,
     );
-    assert!(frame.publish.is_none());
+    assert!(frame.dev.publish.is_none());
     assert_eq!(api.handing(), None);
     drop(reader);
 }
@@ -4233,7 +4256,7 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
         (viewpoint, expected.outline)
     );
     assert_eq!(
-        (frame.viewport_revision, cx.dev.viewport.seen),
+        (frame.dev.viewport_revision, cx.dev.viewport.seen),
         (1, Some(viewpoint))
     );
     assert!(!cx.colliders_shown(), "as the layers set");
@@ -4241,7 +4264,7 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     assert!(frame.from_viewport && !expected.from_viewport);
     let depth = ViewMode::Image("view depth".into());
     assert_eq!(
-        frame.view_mode,
+        frame.dev.view_mode,
         Some(depth.clone()),
         "the viewport's view mode"
     );
@@ -4250,7 +4273,7 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     cx.dev.viewport.captured = Some(rough.clone());
     set(&mut cx);
     assert_eq!(
-        drawn(&mut cx).view_mode,
+        drawn(&mut cx).dev.view_mode,
         Some(rough.clone()),
         "what the capture shows"
     );
@@ -4266,12 +4289,15 @@ fn the_viewport_draws_over_what_the_layers_set_but_in_a_bare_frame() {
     assert_eq!(frame.draws, expected.draws);
     assert_eq!((frame.viewpoint, frame.outline), (theirs, expected.outline));
     assert!(!frame.from_viewport, "a bare frame is the game's own view");
-    assert_eq!(frame.view_mode, None, "without the viewport's view mode");
+    assert_eq!(
+        frame.dev.view_mode, None,
+        "without the viewport's view mode"
+    );
     // Bare, but showing what a capture of the game's own view asks.
     cx.dev.viewport.captured = Some(rough.clone());
     set(&mut cx);
     assert_eq!(
-        drawn(&mut cx).view_mode,
+        drawn(&mut cx).dev.view_mode,
         Some(rough),
         "what the capture shows"
     );
@@ -4393,12 +4419,12 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
         let (bare, shows) = (cx.dev.viewport.bare, cx.dev.viewport.for_frame().is_some());
         let asked = api.picks[0].ticket.is_some();
         api.frame_back(&mut frame, &cx, &stepper);
-        let skip = frame.publish.as_ref().expect("published").skip;
+        let skip = frame.dev.publish.as_ref().expect("published").skip;
         let paced = api.handing().is_some();
-        frames.push((bare, shows, frame.capture, !skip, paced, asked));
+        frames.push((bare, shows, frame.dev.capture, !skip, paced, asked));
         // As the renderer reads back a frame riding with captures: a bare one is 1 pixel wide, one
         // showing a part of shading 3, another 2.
-        frame.captured = frame.capture.then(|| {
+        frame.dev.captured = frame.dev.capture.then(|| {
             let width = if bare {
                 1
             } else if shows {
@@ -4483,13 +4509,13 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
     for (loading, streaming) in [(1, 0), (0, 2), (1, 2), (0, 0)] {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
         api.frame_back(&mut frame, &cx, &stepper);
-        assert!(frame.capture, "a capture rides with the frame");
+        assert!(frame.dev.capture, "a capture rides with the frame");
         frame.loading = loading;
         frame.streaming = Streaming {
             assets: streaming,
             bytes: 64 * streaming as u64,
         };
-        frame.captured = Some(Ok(Shot {
+        frame.dev.captured = Some(Ok(Shot {
             size: [1, 1],
             pixels: vec![0; 4],
         }));
@@ -4502,7 +4528,7 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
         Some((2, Some(false))),
         "once nothing is on its way"
     );
-    assert!(!frame.capture, "nothing rides once both are answered");
+    assert!(!frame.dev.capture, "nothing rides once both are answered");
 }
 
 /// A capture of paths traced rides on while the frames' pixels have taken fewer than
@@ -4552,9 +4578,9 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     for taken in [4, 512, gg_api::PATH_SAMPLES] {
         api.serve(&mut cx, &mut Stack::default(), &mut stepper);
         api.frame_back(&mut frame, &cx, &stepper);
-        assert!(frame.capture, "a capture rides with the frame");
-        frame.path_traced = Some(taken);
-        frame.captured = Some(Ok(Shot {
+        assert!(frame.dev.capture, "a capture rides with the frame");
+        frame.dev.path_traced = Some(taken);
+        frame.dev.captured = Some(Ok(Shot {
             size: [1, 1],
             pixels: vec![0; 4],
         }));
@@ -4567,7 +4593,7 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
     api.frame_back(&mut frame, &cx, &stepper);
     let (id, code, _) = answer(DEADLINE).expect("an answer once all are taken");
     assert_eq!((id, code), (2, None));
-    assert!(!frame.capture, "nothing rides once both are answered");
+    assert!(!frame.dev.capture, "nothing rides once both are answered");
 }
 
 /// An `images` has frames list their images until one frame brings its images back.
@@ -4586,13 +4612,13 @@ fn images_ride_with_frames_until_one_brings_them_back() {
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     assert!(!api.is_idle(&stepper), "waiting for a frame");
     api.frame_back(&mut frame, &cx, &stepper);
-    assert!(frame.list_images, "the frame lists");
+    assert!(frame.dev.list_images, "the frame lists");
     // That frame didn't render, and brings none back.
     api.frame_back(&mut frame, &cx, &stepper);
-    assert!(frame.list_images, "the next lists too");
+    assert!(frame.dev.list_images, "the next lists too");
     let waiting = answers.recv_timeout(Duration::from_millis(200));
     assert!(waiting.is_err(), "unanswered");
-    frame.images = Some(vec![gg_renderer::FrameImage {
+    frame.dev.images = Some(vec![gg_renderer::FrameImage {
         name: "bloom 1",
         kind: gg_renderer::ImageKind::Hdr,
         size: [32, 16],
@@ -4603,7 +4629,7 @@ fn images_ride_with_frames_until_one_brings_them_back() {
     assert_eq!(answer["id"], 1);
     let listed = json!({"images": [{"name": "bloom 1", "kind": "hdr", "size": [32, 16]}]});
     assert_eq!(answer["result"], listed);
-    assert!(!frame.list_images, "nothing rides once it's answered");
+    assert!(!frame.dev.list_images, "nothing rides once it's answered");
     assert!(api.is_idle(&stepper), "nothing waits");
 }
 
@@ -4652,9 +4678,9 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     }
     api.serve(&mut cx, &mut Stack::default(), &mut stepper);
     api.frame_back(&mut frame, &cx, &stepper);
-    assert!(frame.capture, "the captures ride with the frame");
+    assert!(frame.dev.capture, "the captures ride with the frame");
     // A 2 by 2 view: top row, then bottom.
-    frame.captured = Some(Ok(Shot {
+    frame.dev.captured = Some(Ok(Shot {
         size: [2, 2],
         pixels: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     }));

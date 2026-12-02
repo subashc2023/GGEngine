@@ -27,7 +27,7 @@ pub(crate) fn save(path: &Path, text: &str, later: u64) {
 
 /// Looks at `cx`'s scene files at once, without waiting a [`LOOK`].
 pub(crate) fn look_now(cx: &mut Context, stack: &mut Stack) {
-    cx.scenes.looked = None;
+    cx.scenes.dev.looked = None;
     look(cx, stack);
 }
 
@@ -188,14 +188,14 @@ fn a_scene_file_saved_applies_as_an_edit_of_its_own() {
     assert_eq!(roots.len(), 1);
     let mut stack = Stack::default();
     let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scenes.looked = None;
+        cx.scenes.dev.looked = None;
         look(cx, stack);
     };
     // A first look sees it as loaded, and says when it looked. `status` gives that time.
-    assert_eq!(cx.scenes.looked_at, None);
+    assert_eq!(cx.scenes.dev.looked_at, None);
     let before = SystemTime::now();
     look(&mut cx, &mut stack);
-    assert!(cx.scenes.looked_at.is_some_and(|at| at >= before));
+    assert!(cx.scenes.dev.looked_at.is_some_and(|at| at >= before));
     assert_eq!(cx.authors.logs(cx.world()).count(), 0);
     let moved = Transform {
         translation: DVec3::new(1.0, 2.0, 3.0),
@@ -313,7 +313,7 @@ fn a_scene_file_saved_while_a_copy_plays_applies_to_both_worlds() {
     let roots = cx.load_scene_file(&path).expect("loaded");
     let mut stack = Stack::default();
     let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scenes.looked = None;
+        cx.scenes.dev.looked = None;
         look(cx, stack);
     };
     look(&mut cx, &mut stack);
@@ -871,7 +871,7 @@ fn a_file_put_back_before_its_save_applies_applies_as_put_back() {
     let code = crate::net::TESTED;
     stack.lockstep(Lockstep::start(&net, code, "Tested", crate::net::BUILD, &[]).expect("hosting"));
     let look = |cx: &mut Context, stack: &mut Stack| {
-        cx.scenes.looked = None;
+        cx.scenes.dev.looked = None;
         look(cx, stack);
     };
     look(&mut cx, &mut stack);

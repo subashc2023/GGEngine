@@ -35,31 +35,12 @@
             radius: 14.0,
             padding: (24.0, 20.0),
             children: [
-                Row(
-                    gap: 12.0,
-                    children: [
-                        Panel(
-                            name: "life1",
-                            width: Fixed(40.0),
-                            height: Fixed(40.0),
-                            color: (0.3, 1.0, 0.45, 1.0),
-                            radius: 10.0,
-                        ),
-                        Panel(
-                            name: "life2",
-                            width: Fixed(40.0),
-                            height: Fixed(40.0),
-                            color: (0.3, 1.0, 0.45, 1.0),
-                            radius: 10.0,
-                        ),
-                        Panel(
-                            name: "life3",
-                            width: Fixed(40.0),
-                            height: Fixed(40.0),
-                            color: (0.3, 1.0, 0.45, 1.0),
-                            radius: 10.0,
-                        ),
-                    ],
+                Panel(
+                    name: "life_bar",
+                    width: Fixed(144.0),
+                    height: Fixed(40.0),
+                    color: (0.3, 1.0, 0.45, 1.0),
+                    radius: 10.0,
                 ),
             ],
         ),

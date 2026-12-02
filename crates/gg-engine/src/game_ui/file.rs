@@ -5,13 +5,15 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::fmt;
 use std::mem;
 use std::path::Path;
 use std::sync::Arc;
 
-use gg_core::math::{Vec2, Vec4};
+use gg_core::math::{self, Vec2, Vec4};
 use gg_core::{Error, Result};
 use ron::extensions::Extensions;
+use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::{Document, Kind, Look, Named, Node, Size, Widget};
@@ -227,7 +229,7 @@ struct Fields {
     gap: Option<Units>,
     align: Option<(Side, Side)>,
     children: Option<Vec<Checked>>,
-    color: Option<(f32, f32, f32, f32)>,
+    color: Option<RawColor>,
     texture: Option<String>,
     radius: Option<Units>,
     slice: Option<(f32, Units)>,
@@ -236,7 +238,7 @@ struct Fields {
     size: Option<Units>,
     disabled: Option<bool>,
     looks: Option<RawLooks>,
-    accent: Option<(f32, f32, f32, f32)>,
+    accent: Option<RawColor>,
     clip: Option<bool>,
     min: Option<Number>,
     max: Option<Number>,
@@ -261,8 +263,8 @@ struct RawLooks {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct RawLook {
-    color: Option<(f32, f32, f32, f32)>,
-    text_color: Option<(f32, f32, f32, f32)>,
+    color: Option<RawColor>,
+    text_color: Option<RawColor>,
     texture: Option<String>,
 }
 
@@ -290,6 +292,57 @@ impl<'de> Deserialize<'de> for Units {
             return Err(refuse("ui.bad_value", &message));
         }
         Ok(Self(units))
+    }
+}
+
+/// A color as a file writes it: linear RGBA, as `(r, g, b, a)`, or sRGB as CSS writes it, as
+/// `"#rrggbb"`, `"#rrggbbaa"`, `"#rgb"` or `"#rgba"`.
+///
+/// Designs, palettes and CSS give colors in sRGB, which the hex form takes as they are. The tuple
+/// is linear, as the engine's colors are, so a design's sRGB typed into it shows too light.
+#[derive(Clone, Copy)]
+struct RawColor(Vec4);
+
+impl<'de> Deserialize<'de> for RawColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Written;
+
+        impl<'de> Visitor<'de> for Written {
+            type Value = Vec4;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str(
+                    "a color: linear RGBA as (r, g, b, a), or sRGB as \"#rrggbb\" or \"#rrggbbaa\"",
+                )
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> std::result::Result<Vec4, E> {
+                math::hex(text).ok_or_else(|| {
+                    let message = format!(
+                        "{text:?} isn't a color: a hex color is sRGB as CSS writes it, \"#rrggbb\", \
+                         \"#rrggbbaa\", \"#rgb\" or \"#rgba\""
+                    );
+                    refuse("ui.bad_value", &message)
+                })
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> std::result::Result<Vec4, A::Error> {
+                let mut channels = [0.0; 4];
+                for (at, channel) in channels.iter_mut().enumerate() {
+                    let given = seq.next_element()?;
+                    *channel = given.ok_or_else(|| serde::de::Error::invalid_length(at, &self))?;
+                }
+                if seq.next_element::<f32>()?.is_some() {
+                    return Err(serde::de::Error::invalid_length(5, &self));
+                }
+                Ok(Vec4::from(channels))
+            }
+        }
+
+        deserializer.deserialize_any(Written).map(Self)
     }
 }
 
@@ -629,13 +682,13 @@ fn bad(called: &str, field: &str, value: String, why: &str) -> (&'static str, St
 fn colored(
     called: &str,
     field: &str,
-    given: (f32, f32, f32, f32),
+    given: RawColor,
 ) -> std::result::Result<Vec4, (&'static str, String)> {
-    let color = Vec4::from(given);
-    color
-        .is_finite()
-        .then_some(color)
-        .ok_or_else(|| bad(called, field, format!("{given:?}"), "a color is finite"))
+    let RawColor(color) = given;
+    color.is_finite().then_some(color).ok_or_else(|| {
+        let given = format!("{:?}", color.to_array());
+        bad(called, field, given, "a color is finite")
+    })
 }
 
 /// A button's or widget's four looks: `looks` over its kind's defaults.
@@ -679,7 +732,7 @@ fn widget_looks(
 fn plain_looks(
     called: &str,
     kind: Kind,
-    color: Option<(f32, f32, f32, f32)>,
+    color: Option<RawColor>,
     texture: Option<String>,
 ) -> std::result::Result<[Look; 4], (&'static str, String)> {
     // A list is clear unless its file gives a color.
@@ -728,7 +781,7 @@ fn dropdown(
     called: &str,
     options: Option<Vec<String>>,
     choice: Option<u32>,
-    color: Option<(f32, f32, f32, f32)>,
+    color: Option<RawColor>,
 ) -> std::result::Result<Widget, (&'static str, String)> {
     let Some(options) = options.filter(|options| !options.is_empty()) else {
         return Err(("ui.bad_field", format!("{called} names no `options`")));

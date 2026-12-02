@@ -1,5 +1,6 @@
 //! The showcase's components, which its scenes give entities.
 
+use gg_engine::Look;
 use gg_engine::prelude::*;
 #[cfg(doc)]
 use gg_engine::{AnimationStates, Joint3D, ParticleEmitter, Text};
@@ -96,24 +97,6 @@ pub(crate) struct Plasma {
     pub(crate) speed: f32,
 }
 
-/// Turns its entity, a camera, by the mouse while the cursor is grabbed, in `listen.ron`.
-/// A click in the view grabs the cursor, and Escape lets it go.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
-pub(crate) struct Look {
-    /// Its turn to its left about the world's up, in radians, from facing -Z.
-    pub(crate) yaw: f32,
-    /// Its turn up, in radians, no further than [`MAX_PITCH`] either way.
-    #[reflect(min = -1.553_343, max = 1.553_343)]
-    pub(crate) pitch: f32,
-    /// How far a unit of the mouse's motion turns it, in radians.
-    #[reflect(min = 0.0, default = 0.0025)]
-    pub(crate) sensitivity: f32,
-}
-
-/// The furthest a [`Look`] turns up or down: 89°. It stops short of straight, where its yaw would
-/// spin.
-pub(crate) const MAX_PITCH: f32 = 1.553_343;
-
 /// Has its entity's [`Text`] give `of`'s state machine's state and `speed`, in `states.ron`.
 /// The text reads like `Move  ·  speed 3.3`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -146,7 +129,8 @@ pub(crate) struct Launch {
     pub(crate) time: f32,
 }
 
-/// Registers the game's own components with `world`.
+/// Registers the game's own components with `world`, and the engine's [`Look`], which the engine
+/// leaves to games.
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {

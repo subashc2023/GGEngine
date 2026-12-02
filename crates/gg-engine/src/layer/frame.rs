@@ -392,6 +392,47 @@ impl Context {
         }
     }
 
+    /// The game's UIs, to set and read through [`GameUi`], lent beside the world, to read.
+    ///
+    /// So a layer sets its UI from what it reads of the world, without copying that out first.
+    pub fn uis_and_world(&mut self) -> (game_ui::GameUis<'_>, &crate::World) {
+        let parts = game_ui::Parts {
+            uis: &mut self.uis,
+            fonts: &mut self.fonts,
+            drawn: &mut self.canvas,
+            shaders: &mut self.shaders,
+            view: self.view,
+            input: &self.input,
+        };
+        (game_ui::GameUis(parts), &self.world)
+    }
+
+    /// The texture `name` names, by asset ID or path from the asset root, and its size in pixels
+    /// if a file gave it, for [`GameUi::set_image`].
+    ///
+    /// With `load`, a texture nothing loaded yet loads like a UI file's
+    /// ([`load_named`](Self::load_named)).
+    ///
+    /// Fails with `asset.no_texture`, saying why.
+    pub(crate) fn ui_texture(
+        &mut self,
+        name: &str,
+        load: bool,
+    ) -> gg_core::Result<(gg_renderer::Texture, Option<gg_core::math::Vec2>)> {
+        if load && self.assets.live_texture(name).is_none() {
+            self.load_named([crate::assets::Asset::Texture(name)], self.follows);
+        }
+        let Some(texture) = self.assets.live_texture(name) else {
+            let why = self.assets.not_found("texture", name);
+            return Err(gg_core::Error::new("asset.no_texture", why));
+        };
+        let loaded = self.loaded.textures.values();
+        let size = loaded.copied().find(|&(loaded, _)| loaded == texture);
+        let size =
+            size.map(|(_, [width, height])| gg_core::math::Vec2::new(width as f32, height as f32));
+        Ok((texture, size))
+    }
+
     /// What players did since the last tick, for the next. For tests.
     #[cfg(test)]
     pub(crate) fn player_input(&mut self) -> &mut Vec<crate::player_input::PlayerInput> {
@@ -558,7 +599,8 @@ impl Context {
     /// Each entity draws `alpha` of the way from where it was as the latest of the `ticks` ticks
     /// run started to where that tick left it. `time` is the simulation's time, in seconds.
     /// Emitters' particles draw too. Colliders' outlines draw over the rest while shown, or while
-    /// the viewport shows them. It also finds the world's camera, environment and lights. Before
+    /// the viewport shows them. It also finds the world's camera, shaken by its
+    /// [`CameraShake`](crate::CameraShake), environment and lights. Before
     /// the entities, a development build draws the viewport's grid, unless the frame is bare. The
     /// grid is drawn as seen from the viewpoint the frame sees from so far.
     pub(crate) fn draw_world(&mut self, alpha: f32, time: f32, ticks: u64) {
@@ -578,6 +620,8 @@ impl Context {
         );
         let (world, past, placed) = (&self.world, &self.past, &self.placed);
         self.seen = camera::seen(world, past, placed, alpha, &mut self.tie);
+        let shaken = |(id, seen)| (id, crate::camera_rig::shaken(world, id, seen, time));
+        self.seen = self.seen.map(shaken);
         self.environment = environment::seen(world, &mut self.environment_tie);
         (self.lit).find(world, past, placed, (alpha, self.origin), self.tick_started);
         self.time = time;
@@ -844,6 +888,16 @@ impl Context {
         let outline = layers;
         let (seer, viewpoint) = seen;
         let viewpoint = camera::checked(viewpoint, seer, &mut self.projection);
+        // A camera's pixel art fits it to the view, and draws without antialiasing unless a layer
+        // set one.
+        let pixel_art = match seer {
+            Seer::Camera(camera) => camera::pixel_art(&self.world, camera),
+            _ => None,
+        };
+        let viewpoint = pixel_art.map_or(viewpoint, |art| art.fitted(viewpoint, viewport.size));
+        if pixel_art.is_some() && self.antialiasing.is_none() {
+            frame.antialiasing = Antialiasing::None;
+        }
         frame.viewpoint = viewpoint;
         self.drawn = Some(viewpoint);
         frame.origin = self.origin;
@@ -863,12 +917,12 @@ impl Context {
         #[cfg(feature = "dev")]
         {
             self.dev.viewport.seen = Some(frame.viewpoint);
-            frame.viewport_revision = self.dev.viewport.revision;
-            frame.bare = self.dev.viewport.bare;
+            frame.dev.viewport_revision = self.dev.viewport.revision;
+            frame.dev.bare = self.dev.viewport.bare;
             // Shows the viewport's view mode, else the overlays' Render menu's.
             let bare = self.dev.viewport.bare;
             let channel = (self.dev.overlays.view_mode).filter(|_| !bare);
-            frame.view_mode =
+            frame.dev.view_mode =
                 (self.dev.viewport.for_frame()).or(channel.map(crate::api::ViewMode::Shading));
             // The game's own scale stays in `render_scale`, which a layer reads back.
             if let Some(scale) = self

@@ -33,7 +33,7 @@ use super::hierarchy::Links;
 use super::id::IdStream;
 use super::scene::NO_HINTS;
 use super::table::ComponentId;
-use super::{Component, Entity, EntityId, Meta, Parent, World, next_serial};
+use super::{Component, Deferred, Entity, EntityId, Meta, Parent, World, next_serial};
 use crate::cells::Seen;
 use crate::recording::text::Text;
 use crate::reflect::{Field, Ident, Meta as Hints, Shape, Type, Value};
@@ -428,6 +428,7 @@ impl World {
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
+            deferred: Deferred::default(),
             resources: self.resources.emptied(),
             assets: self.assets.clone(),
         };

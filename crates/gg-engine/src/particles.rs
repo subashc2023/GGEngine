@@ -8,9 +8,9 @@ use std::collections::HashMap;
 
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 pub use gg_renderer::EmitterShape;
-use gg_renderer::{Births, Bursts, Emission, MAX_PARTICLES, Particles};
+use gg_renderer::{Births, Bursts, Draws, Emission, MAX_PARTICLES, Particles};
 
-use crate::{Component, EntityId, Reflect, Texture, Tick};
+use crate::{Component, Entity, EntityId, Reflect, Texture, Tick, World};
 
 /// How an emitter's particles go over what's behind them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -37,8 +37,14 @@ pub enum ParticleBlend {
 ///   frames draw the same particles every run.
 /// - Each particle's randomness hashes its emitter's ID and its number.
 ///
-/// A frame that doesn't draw the emitter (its entity is gone) lets go of its particles. So does
-/// world time going back more than a tick, like the tool API's `stop` does. Births then restart.
+/// Particles outlive their emitter. Once a frame doesn't draw the emitter (its entity is gone, or
+/// lost the component), its particles live out their lifetimes with births stopped, where they
+/// are. They draw last of the world's draws, whatever their z. World time going back more
+/// than a tick, like the tool API's `stop` does, lets go of them. A drawn emitter's births then
+/// restart.
+///
+/// A one-shot effect adds [`DespawnWhenDone`], so its entity leaves the world once its particles
+/// are gone.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 pub struct ParticleEmitter {
     /// Particles born a second: 0 for only bursts.
@@ -138,6 +144,54 @@ impl ParticleEmitter {
             additive: self.blend == ParticleBlend::Additive,
         }
     }
+
+    /// The most lifetime in ticks: infinite for one that isn't finite, and 0 for none.
+    fn lifetime_ticks(&self) -> f64 {
+        let lifetime = f64::from(self.lifetime[0].max(self.lifetime[1]));
+        if lifetime.is_nan() || lifetime <= 0.0 {
+            return 0.0;
+        }
+        lifetime / Tick::DT.as_secs_f64()
+    }
+}
+
+/// Despawns its entity, with its descendants, once its [`ParticleEmitter`] is done: for a one-shot
+/// effect, such as an explosion or a hit's sparks.
+///
+/// Done is a `rate` of 0 and no burst for as long as the most lifetime, plus a tick, so the last
+/// burst has drawn. [`step_animation`](crate::step_animation) counts that in `quiet` and despawns
+/// the entity at a tick, so peers and replays agree. An entity without an emitter stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct DespawnWhenDone {
+    /// Ticks since its emitter last bore particles: since its `rate` was more than 0, or its
+    /// `burst_count` was other than `bursts`.
+    pub quiet: u32,
+    /// The emitter's `burst_count` that `quiet` counts from. Another count starts `quiet` again.
+    pub bursts: u32,
+}
+
+/// Despawns the entities of `world` that are done, per [`DespawnWhenDone`], as a system at a tick.
+///
+/// It steps each one's `quiet`. It allocates only while it despawns.
+pub(crate) fn finish_emitters(world: &mut World) {
+    let mut done = None::<Vec<Entity>>;
+    let finishing = world.query_mut::<(Entity, &ParticleEmitter, &mut DespawnWhenDone)>();
+    for (entity, emitter, finish) in finishing {
+        if emitter.rate > 0.0 || emitter.burst_count != finish.bursts {
+            finish.quiet = 0;
+            finish.bursts = emitter.burst_count;
+            continue;
+        }
+        finish.quiet = finish.quiet.saturating_add(1);
+        // A tick past the lifetime: the last burst's tick may end after the frame that drew it.
+        if f64::from(finish.quiet) > emitter.lifetime_ticks() + 1.0 {
+            done.get_or_insert_with(Vec::new).push(entity);
+        }
+    }
+    for entity in done.into_iter().flatten() {
+        // A descendant despawned earlier in the loop is already gone.
+        let _ = world.despawn(entity);
+    }
 }
 
 /// The world's time for a frame.
@@ -162,7 +216,8 @@ impl Clock {
 
 /// The frames' state of emitters by entity ID, outside the world.
 ///
-/// An emitter's state is dropped the frame after one that doesn't draw the emitter.
+/// An emitter a frame doesn't draw lingers: [`finish`](Emitters::finish) draws its particles,
+/// with no births, until the last could have died. Its state is dropped then.
 #[derive(Default)]
 pub(crate) struct Emitters {
     by_id: HashMap<EntityId, Emitting>,
@@ -170,6 +225,8 @@ pub(crate) struct Emitters {
     frame: u64,
     /// The last frame's origin. Each `from` is relative to it.
     origin: DVec3,
+    /// The emitters [`finish`](Self::finish) draws, kept so it doesn't allocate.
+    lingering: Vec<EntityId>,
 }
 
 /// What a frame emits an emitter's particles from.
@@ -189,16 +246,19 @@ struct Emitting {
     /// Where the frame before drew the emitter, and that frame's world time in ticks.
     from: Mat4,
     then: f64,
+    /// The world time in ticks by which every particle born so far has died: infinite for an
+    /// emitter whose lifetime isn't finite.
+    until: f64,
+    /// The last drawn emitter's most alive at once and emission, which its lingering draws by.
+    most: u32,
+    emission: Emission,
 }
 
 impl Emitters {
     /// Begins a frame relative to `origin`.
     ///
-    /// It drops emitters the last frame didn't draw. It moves the other emitters' last positions
-    /// into `origin`'s space.
+    /// It moves the emitters' last positions into `origin`'s space.
     pub(crate) fn begin(&mut self, origin: DVec3) {
-        let last = self.frame;
-        self.by_id.retain(|_, emitting| emitting.seen == last);
         self.frame += 1;
         let moved = (self.origin - origin).as_vec3();
         self.origin = origin;
@@ -237,6 +297,7 @@ impl Emitters {
         let alive = (f64::from(rate) * f64::from(lifetime)).ceil();
         // Saturating: infinity exceeds any count.
         let most = (alive as u32).saturating_add(size);
+        let emission = emitter.emission();
         let started = Emitting {
             seen: self.frame,
             start: latest,
@@ -246,6 +307,9 @@ impl Emitters {
             burst_count: 0,
             from: drawn,
             then: now,
+            until: latest,
+            most,
+            emission,
         };
         let mut fresh = false;
         let emitting = self.by_id.entry(id).or_insert_with(|| {
@@ -280,6 +344,10 @@ impl Emitters {
         let bursts = bursts(emitting, emitter.burst_count, size, latest, ticked, limit);
         emitting.from = drawn;
         emitting.then = now;
+        // Births and bursts are born by the latest tick's end.
+        emitting.until = latest + emitter.lifetime_ticks();
+        emitting.most = most;
+        emitting.emission = emission;
         Particles {
             id: id.get(),
             fresh,
@@ -288,7 +356,45 @@ impl Emitters {
             tick: Tick::DT.as_secs_f32(),
             births,
             bursts,
-            emission: emitter.emission(),
+            emission,
+        }
+    }
+
+    /// Ends a frame at `clock`: draws into `draws` the particles of each emitter the frame didn't
+    /// draw, until the last could have died.
+    ///
+    /// They draw where they are, with no births or bursts, after the frame's other draws. An
+    /// emitter whose particles are all dead, or whose world time went back more than a tick, is
+    /// dropped. So is one whose lifetime isn't finite, whose particles would never go.
+    pub(crate) fn finish(&mut self, clock: Clock, draws: &mut Draws) {
+        let (frame, now) = (self.frame, clock.drawn);
+        let lingering = &mut self.lingering;
+        lingering.clear();
+        self.by_id.retain(|&id, emitting| {
+            if emitting.seen == frame {
+                return true;
+            }
+            let alive = emitting.until.is_finite() && now < emitting.until;
+            let kept = alive && now >= emitting.then - 1.0;
+            if kept {
+                lingering.push(id);
+            }
+            kept
+        });
+        // In ID order, so the draws' order doesn't follow the map's.
+        lingering.sort_unstable();
+        for id in &self.lingering {
+            let emitting = &self.by_id[id];
+            draws.push_particles(Particles {
+                id: id.get(),
+                fresh: false,
+                most: emitting.most,
+                now,
+                tick: Tick::DT.as_secs_f32(),
+                births: Births::none(emitting.from),
+                bursts: Bursts::none(emitting.from),
+                emission: emitting.emission,
+            });
         }
     }
 }
@@ -574,6 +680,78 @@ mod tests {
         let spawned = particles.iter().find(|particles| particles.fresh);
         let spawned = spawned.expect("the new emitter's");
         assert_eq!(bursts(std::slice::from_ref(spawned)), (1, 1, 12));
+    }
+
+    /// A despawned emitter's particles draw on, with no births, until the last could have died.
+    ///
+    /// They draw where the emitter last drew, after the other emitters' particles. Then the
+    /// emitter is let go of, and a frame draws no particles.
+    #[test]
+    fn particles_outlive_their_emitter() {
+        let mut world = World::default();
+        // A second's life: 64 ticks.
+        let gone = world.spawn((Transform::IDENTITY, at_rate(64.0)));
+        let stays = world.spawn((Transform::IDENTITY, at_rate(64.0)));
+        let id = world.id(gone).expect("alive").get();
+        let mut scratch = Scratch::default();
+        let first = drawn(&world, 10, &mut scratch);
+        assert_eq!(first.len(), 2);
+        world.despawn(gone).expect("alive");
+        for ticks in [11, 40, 73] {
+            let particles = drawn(&world, ticks, &mut scratch);
+            assert_eq!(particles.len(), 2, "at {ticks} ticks");
+            let lingering = particles[1];
+            assert_eq!((lingering.id, lingering.fresh), (id, false));
+            assert_eq!((lingering.births.count, lingering.bursts.count), (0, 0));
+            assert_eq!(lingering.most, first[0].most);
+        }
+        // The last birth was at tick 10, so by 74 it has lived its second.
+        let particles = drawn(&world, 74, &mut scratch);
+        assert_eq!(particles.len(), 1);
+        world.despawn(stays).expect("alive");
+        assert_eq!(drawn(&world, 75, &mut scratch).len(), 1);
+        // World time going back further than a tick lets go of what lingers.
+        assert!(drawn(&world, 20, &mut scratch).is_empty());
+    }
+
+    /// An effect that despawns when done goes a tick past its most lifetime after its last burst.
+    ///
+    /// Each burst, and each tick of births, starts the count again. An emitter without
+    /// [`DespawnWhenDone`] stays.
+    #[test]
+    fn a_one_shot_effect_despawns_when_done() {
+        let mut world = World::default();
+        let once = ParticleEmitter {
+            rate: 0.0,
+            burst_size: 8,
+            burst_count: 1,
+            lifetime: [0.25, 0.5],
+            ..ParticleEmitter::default()
+        };
+        let finish = DespawnWhenDone::default();
+        let one_shot = world.spawn((Transform::IDENTITY, once, finish));
+        let child = world.spawn(Transform::IDENTITY);
+        world.set_parent(child, Some(one_shot)).expect("alive");
+        let kept = world.spawn((Transform::IDENTITY, once));
+        // Half a second is 32 ticks. The first tick sees the burst, and 33 more go quietly.
+        for _ in 0..33 {
+            crate::step_animation(&mut world);
+        }
+        assert!(world.contains(one_shot));
+        // Another burst starts the count again.
+        world
+            .get_mut::<ParticleEmitter>(one_shot)
+            .expect("alive")
+            .burst_count += 1;
+        for _ in 0..34 {
+            crate::step_animation(&mut world);
+        }
+        let finish = world.get::<DespawnWhenDone>(one_shot).expect("alive");
+        assert_eq!((finish.quiet, finish.bursts), (33, 2));
+        crate::step_animation(&mut world);
+        assert!(!world.contains(one_shot));
+        assert!(!world.contains(child));
+        assert!(world.contains(kept));
     }
 
     /// A paused world's time stands still.

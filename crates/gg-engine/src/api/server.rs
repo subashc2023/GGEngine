@@ -1644,6 +1644,7 @@ impl Drop for Api {
 fn files_looked(cx: &Context) -> Option<u64> {
     let looks = cx
         .scenes
+        .dev
         .looked_at
         .into_iter()
         .chain(cx.dev.scripts.looked_at())

@@ -13,8 +13,9 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, play, play_sound,
-    print, set_param, tween, unit_axis, written,
+    cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex, play, play_music,
+    play_sound, print, set_param, set_time_scale, set_volume, srgb, time_scale, tween, unit_axis,
+    written,
 };
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
@@ -24,7 +25,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
-    entities, events, finding, hooks, modules, random, ui,
+    entities, events, finding, hooks, modules, random, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -203,9 +204,16 @@ impl Host {
         gg.raw_set("play", lua.create_function(play)?)?;
         gg.raw_set("set_param", lua.create_function(set_param)?)?;
         gg.raw_set("play_sound", lua.create_function(play_sound)?)?;
+        gg.raw_set("play_music", lua.create_function(play_music)?)?;
+        gg.raw_set("set_volume", lua.create_function(set_volume)?)?;
         gg.raw_set("change_scene", lua.create_function(change_scene)?)?;
+        gg.raw_set("set_time_scale", lua.create_function(set_time_scale)?)?;
+        gg.raw_set("time_scale", lua.create_function(time_scale)?)?;
+        gg.raw_set("srgb", lua.create_function(srgb)?)?;
+        gg.raw_set("hex", lua.create_function(hex)?)?;
         contacts::install(&lua, &gg)?;
         events::install(&lua, &gg)?;
+        saves::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
         finding::install(&lua, &gg)?;
         ui::install(&lua, &gg)?;
@@ -595,7 +603,7 @@ impl Host {
         }
         loaded.requires = chunk.requires;
         loaded.failed = false;
-        info!(script = path, "Script reloaded");
+        info!(code = "script.reloaded", script = path, "Script reloaded");
         Ok(())
     }
 
@@ -749,7 +757,8 @@ impl Host {
             let found = world.component_named(&field.component).and_then(|id| {
                 let mut fields = world.fields_of(id).iter();
                 let at = fields.position(|found| {
-                    found.name == field.name && Field::of(&found.ty) == Some(field.ty)
+                    found.name == field.name
+                        && Field::of_in(&found.ty, world.types()) == Some(field.ty)
                 })?;
                 Some((id, at))
             });
@@ -857,11 +866,12 @@ fn last(
         let (true, Lua_::LightUserData(key)) = (kept, key) else {
             continue;
         };
-        let value = match *slot {
-            Slot::Bool(b) => Lua_::Boolean(b),
-            Slot::Number(x) => Lua_::Number(x),
-            Slot::Vector(v) => Lua_::Vector(vector3_of(v)),
-            Slot::Entity(entity) => entity.map_or(Lua_::Nil, |entity| {
+        let value = match slot {
+            Slot::Text(text) => Lua_::String(lua.create_string(text)?),
+            &Slot::Bool(b) => Lua_::Boolean(b),
+            &Slot::Number(x) => Lua_::Number(x),
+            &Slot::Vector(v) => Lua_::Vector(vector3_of(v)),
+            &Slot::Entity(entity) => entity.map_or(Lua_::Nil, |entity| {
                 Lua_::LightUserData(handle(entity.to_bits()))
             }),
         };

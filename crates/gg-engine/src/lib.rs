@@ -98,6 +98,10 @@
 extern crate self as gg_engine;
 
 mod actions;
+// Counting a unit test's allocations takes a global allocator: unsafe code, allowed only here.
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod allocations;
 mod animation;
 // The tool API's viewpoints, for tools that show the game's view, like the editor.
 #[doc(hidden)]
@@ -113,6 +117,7 @@ mod bounds;
 #[allow(unsafe_code)]
 mod bundle;
 mod camera;
+mod camera_rig;
 mod canvas;
 mod cells;
 // Only `dev` has the UI.
@@ -179,6 +184,7 @@ mod main_loop;
 #[allow(unsafe_code)]
 mod memory;
 mod model;
+mod mouse_look;
 mod name;
 mod navigation;
 mod net;
@@ -216,6 +222,7 @@ mod snapshot;
 mod sync_test;
 #[cfg(test)]
 mod testing;
+mod time_scale;
 mod tint;
 mod transform;
 // Only `dev` has the UI.
@@ -261,15 +268,17 @@ pub use animation::{
     Flipbook, ParamCondition, ParamTest, ParamValue, Play, Playback, StateMotion, StateTransition,
     Tween, TweenValue, Tweens, step_animation,
 };
-pub use audio::{Bus, Music, Place, Sound};
+pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 pub use camera::{
-    Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController,
+    Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController, PixelArt,
 };
+pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use canvas::{CANVAS_HEIGHT, Canvas};
 pub use cells::{Cell, Cells, Streamed, StreamingSource};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
 pub use dock::Ui;
+pub use ecs::Deferred;
 #[doc(inline)]
 pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, World};
 /// The UI library [`Layer::ui`] draws with. Apps use it from here to share the engine's version.
@@ -278,7 +287,7 @@ pub use egui;
 pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use font::{Align, Font, Text, TextStyle};
-pub use game_ui::{GameUi, UiEvent, UiValue};
+pub use game_ui::{GameUi, GameUis, UiEvent, UiHost, UiValue};
 /// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
 /// version.
 pub use gg_core::math;
@@ -319,18 +328,20 @@ pub use light::{Light, LightKind};
 pub use luau::{Mods, Scripts};
 use main_loop::run_headless;
 pub use model::{Model, ModelNode, ModelRoot};
+pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
 pub use navigation::{NavAgent, NavMeshVolume, Navigation, step_navigation};
 pub use net::{SessionPhase, SessionStatus};
 pub use owner::Owner;
-pub use particles::{EmitterShape, ParticleBlend, ParticleEmitter};
+pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitter};
 pub use perf::PerfPanel;
 pub use physics::{
-    BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D,
-    CircleCollider2D, Contact, ContactEvent, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D,
-    MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
-    step_physics,
+    BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController2D,
+    CharacterController3D, CircleCollider2D, Contact, ContactEvent, Hit3D, Joint2D, Joint3D,
+    JointKind2D, JointKind3D, MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D,
+    SphereCollider3D, step_physics,
 };
+pub use player_input::{ActionState, UiChange};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;
 pub use reflect::Reflect;
@@ -339,6 +350,7 @@ pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 use snapshot::Snapshot;
+pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
 /// console.
@@ -353,13 +365,20 @@ pub mod prelude {
     pub use crate::math::{Mat4, Quat, Vec2, Vec2Swizzles, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
     pub use crate::tracing::{debug, error, info, warn};
     pub use crate::{
-        ActionFile, ActionName, Actions, Align, App, Binding, Blend, Bus, Camera, Change, Circle,
-        Commands, Component, Context, Control, Controls, Direction, Emissive, Entity, Error, Event,
-        Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name, NavAgent, PadButton,
-        Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound, Source, Sprite, Stick,
-        TextStyle, Tick, Tint, Transform, UiEvent, UiFolder, UiValue, World, step_animation,
-        step_navigation, step_physics,
+        ActionFile, ActionName, ActionState, Actions, Align, App, Binding, Blend, Bus, Camera,
+        Change, Circle, Commands, Component, Context, Control, Controls, Direction, Emissive,
+        Entity, Error, Event, Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name,
+        NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound,
+        Source, Sprite, Stick, TextStyle, Tick, Tint, Transform, UiChange, UiEvent, UiFolder,
+        UiValue, World, step_animation, step_navigation, step_physics,
     };
+    // A `Transform`'s translation, and the bodies and colliders most games make.
+    pub use crate::math::{DVec2, DVec3};
+    pub use crate::{
+        BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CharacterController3D,
+        CircleCollider2D, Physics2D, Physics3D, RigidBody2D, RigidBody3D, SphereCollider3D,
+    };
+    pub use crate::{CameraFollow, CameraShake, step_cameras};
 }
 
 const BUILD: &str = if cfg!(debug_assertions) {
@@ -372,6 +391,11 @@ const BUILD: &str = if cfg!(debug_assertions) {
 /// `gg_engine::run(gg_engine::App::new("Sandbox").layer(Sandbox::new()))`.
 pub struct App {
     name: &'static str,
+    /// What keys the player's folders in place of the name ([`identifier`](Self::identifier)).
+    identifier: Option<String>,
+    /// The package's file stem, which keys a [`from_package`](Self::from_package) app's folders
+    /// under `GGEngine` in place of its name, unless it has an identifier.
+    package_stem: Option<String>,
     stack: Stack,
     #[cfg(feature = "dev")]
     custom_title_bar: bool,
@@ -425,6 +449,8 @@ impl App {
     pub fn new(name: &'static str) -> Self {
         Self {
             name,
+            identifier: None,
+            package_stem: None,
             stack: Stack::default(),
             #[cfg(feature = "dev")]
             custom_title_bar: false,
@@ -521,6 +547,41 @@ impl App {
         self
     }
 
+    /// Keys the player's folders by `identifier`, such as `com.studio.game`, in place of the app's
+    /// name.
+    ///
+    /// The folders hold saves ([`Context::save_state`]), installed mods and the window's place.
+    /// Without an identifier, they're the OS's per-user folders' `GGEngine/<name>`, which another
+    /// engine game of that name shares. With one, they're the identifier's own folder there, such
+    /// as `~/Library/Application Support/com.studio.game` on macOS. Logs and caches stay under the
+    /// name.
+    ///
+    /// # Panics
+    ///
+    /// - If `identifier` isn't 1 to 255 ASCII letters, digits, `.`, `-` and `_`, or starts with
+    ///   `.`, so that it names one folder on every OS.
+    #[must_use]
+    pub fn identifier(mut self, identifier: &str) -> Self {
+        assert!(
+            dirs::is_folder_name(identifier),
+            "an app's identifier is 1 to 255 ASCII letters, digits, `.`, `-` and `_`, not \
+             starting with `.`, not {identifier:?}"
+        );
+        self.identifier = Some(identifier.to_owned());
+        self
+    }
+
+    /// The per-user folder for the app's files of `kind`, keyed as
+    /// [`identifier`](Self::identifier) says. `None` without the OS's variables.
+    pub(crate) fn user_dir(&self, kind: dirs::Kind) -> Option<PathBuf> {
+        let (os, var) = (std::env::consts::OS, |name: &str| std::env::var_os(name));
+        match (&self.identifier, &self.package_stem) {
+            (Some(identifier), _) => dirs::own_dir(identifier, kind, os, var),
+            (None, Some(stem)) => dirs::dir(stem, kind, os, var),
+            (None, None) => dirs::dir(self.name, kind, os, var),
+        }
+    }
+
     /// Gives the window the icon `png`, a PNG's bytes, such as `include_bytes!(env!("GG_ICON"))`.
     ///
     /// gg-api's `build` names `GG_ICON` from the manifest. Only Windows and X11 show a window's own
@@ -537,6 +598,8 @@ impl App {
     /// `env!("CARGO_MANIFEST_DIR")`. Scenes, snapshots, recordings and the tool API name textures
     /// this way, so another run or machine finds them. Without a root, or for a file outside it,
     /// an asset is named by the path the layer gave.
+    ///
+    /// A relative path a layer gives is from the root too ([`Context::resolve_path`]).
     ///
     /// In a development build, each texture, model, font and prefab under `root` has an ID in an ID
     /// file beside it. A run serving the tool API writes missing ID files. A lockstep joiner is the
@@ -586,7 +649,8 @@ impl App {
     /// Assets are named by the package's IDs, from its asset root under the package's directory.
     /// For a project's game the root is under the project's directory.
     /// [`Context::load_start_scene`] loads its start scene. [`Context::package_files`] lists its
-    /// files.
+    /// files. Without an [`identifier`](Self::identifier), the player's folders are keyed by the
+    /// package's file name without `.ggpk`, so each game the app runs keeps its own saves.
     #[must_use]
     pub fn from_package(mut self) -> Self {
         self.from_package = true;
@@ -642,6 +706,12 @@ impl App {
             None => return Ok(()),
         };
         let package = Arc::new(Package::open(&path)?);
+        if self.from_package {
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            self.package_stem = stem
+                .filter(|stem| dirs::is_folder_name(stem))
+                .map(str::to_owned);
+        }
         let dir = (self.project_dir.clone())
             .or_else(|| path.parent().map(Path::to_owned))
             .unwrap_or_default();
@@ -847,19 +917,17 @@ impl App {
     /// function.
     ///
     /// A run can restart in place if it is a development build's app that names its function. It
-    /// must run on its own or as a lockstep peer. It must be neither recorded, sync-tested nor
-    /// embedded, because those would hold the run's state across the restart. A rollback peer may
-    /// have predicted past the tick it would restart before. A server and its clients would part
-    /// from each other.
+    /// must run on its own or as a lockstep peer, windowed, headless or embedded in a tool. It must
+    /// be neither recorded nor sync-tested, because those would hold the run's state across the
+    /// restart. A rollback peer may have predicted past the tick it would restart before. A server
+    /// and its clients would part from each other.
     fn restarts_in_place(&self, args: &args::Args) -> (bool, Option<&'static str>) {
         #[cfg(feature = "dev")]
         {
             if self.hot.is_none() {
                 return (false, None);
             }
-            let cold = if args.embedded {
-                Some("it's embedded in a tool, which restarts it")
-            } else if args.sync_test {
+            let cold = if args.sync_test {
                 Some("it's sync-tested, and its SyncTest couldn't follow a restart in place")
             } else if args.record.is_some() {
                 Some("it's recorded, and its replay couldn't follow a restart in place")

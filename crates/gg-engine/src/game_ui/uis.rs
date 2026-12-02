@@ -40,10 +40,11 @@ pub(crate) struct Uis {
     pub(super) consumed: bool,
     /// What [`GameUi::set_text_fmt`] writes, kept for its room.
     pub(super) written: String,
-    /// The scripts' sets warned of ([`Context::set_queued_ui`](crate::Context::set_queued_ui)).
+    /// The scripts' sets and reads warned of
+    /// ([`Context::set_queued_ui`](crate::Context::set_queued_ui)).
     ///
-    /// Kept so each warns once. An entry is a UI name no UI has, with no node, or a node of a UI
-    /// of that name that refused a set.
+    /// Kept so each warns once. An entry is a UI name no UI has, with no node, or a node a script
+    /// read that no UI of that name has. Each UI keeps the refusals of its own sets.
     pub(super) warned: Vec<(Arc<str>, Option<Arc<str>>)>,
     /// What [`GameUi::event`] gave the layers since [`heed`](Self::heed), by UI.
     ///

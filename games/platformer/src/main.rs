@@ -2,8 +2,8 @@
 //!
 //! The player runs with A and D, the arrows or a pad's left stick, and jumps with Space or a pad's
 //! south button. A held jump floats near its top. A jump let go of early is cut short. One more
-//! press in the air jumps again. `Player` has the values. Rapier's 2D physics moves the player, and
-//! the camera follows it along the level.
+//! press in the air jumps again. `Player` has the values. A 2D character controller moves the
+//! player, and the camera follows it along the level (`CameraFollow`).
 //!
 //! The level is in `scenes/main.ron`:
 //!
@@ -17,14 +17,11 @@
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use gg_engine::CharacterController2D;
 use gg_engine::prelude::*;
-use gg_engine::{
-    Camera, Direction, Entity, GameUi, PadButton, Physics2D, RigidBody2D, Source, step_physics,
-};
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -42,12 +39,10 @@ fn app() -> App {
 
 /// Ticks a jump press waits for the ground, so a press just before landing still counts.
 const JUMP_BUFFER: u32 = 6;
-/// How far below a player's feet a platform's top may be for the player to stand on it.
-const FOOT_SLACK: f64 = 0.05;
 /// Downward pull, in units a second squared.
 const GRAVITY: f32 = -25.0;
 
-/// What the keys steer: a body that runs and jumps.
+/// What the keys steer: a character that runs and jumps.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     /// Units a second along the level at full run.
@@ -73,7 +68,7 @@ struct Player {
     air_jumps: u32,
     /// Jumps in the air it has left before it lands.
     air_jumps_left: u32,
-    /// The run the last run command set, from -1 to 1.
+    /// The run as the last tick read it, from -1 to 1.
     run: f32,
     /// Ticks a jump press stays wanted.
     jump_buffer: u32,
@@ -116,22 +111,12 @@ struct Mover {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Coin;
 
-/// The box that ends the level.
+/// The sensor box that ends the level.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 struct Goal;
 
-/// What the keys and pads do, applied at the next tick. Recordings keep them.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-enum Command {
-    /// Runs every player along `run`, from -1 to 1, until the next run command.
-    Run { run: f32 },
-    /// Asks every player to jump as soon as it stands.
-    Jump,
-    /// Lets go of jump. A rising player's jump is cut short.
-    JumpReleased,
-}
-
-/// What the keys and pads are bound to.
+/// What the keys and pads are bound to. Ticks read them as the input left them
+/// (`World::action_state`), and recordings keep that input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Run,
@@ -141,11 +126,8 @@ enum Act {
 /// The game's layer.
 struct Game {
     actions: Actions<Act>,
-    commands: Vec<Command>,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
-    /// Whether a failed HUD update was logged. It makes the failure log only once.
-    hud_warned: bool,
 }
 
 impl Game {
@@ -171,8 +153,7 @@ impl Game {
         ]);
         bound.expect("each action's bindings are of one kind");
         // What `gg actions` says each control does.
-        let run = "Runs the player: -1 left, 1 right; 1 is `Player.speed` units a second, less \
-                   what the ground's friction takes";
+        let run = "Runs the player: -1 left, 1 right; 1 is `Player.speed` units a second";
         actions.describe(Act::Run, run);
         let jump = format!(
             "Asks the player to jump, and the press stays wanted for {JUMP_BUFFER} ticks: the \
@@ -186,12 +167,7 @@ impl Game {
             -GRAVITY
         );
         actions.describe(Act::Jump, jump);
-        Self {
-            actions,
-            commands: Vec::new(),
-            hud: None,
-            hud_warned: false,
-        }
+        Self { actions, hud: None }
     }
 }
 
@@ -200,70 +176,52 @@ impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
             .register_all::<(Player, Goal, Coin, Mover, Spikes, Checkpoint)>()?;
-        let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/hud.ui");
-        self.hud = Some(cx.add_ui("hud", ui)?);
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         let mut physics = Physics2D::default();
         physics.gravity = Vec2::new(0.0, GRAVITY);
         cx.world_mut().insert_resource(physics);
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
-    fn restored(&mut self, _: &mut Context) {
-        self.commands.push(Command::Run { run: 0.0 });
-        self.commands.push(Command::JumpReleased);
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.commands.drain(..) {
-            for player in world.query_mut::<&mut Player>() {
-                match command {
-                    Command::Run { run } => player.run = run,
-                    Command::Jump => {
-                        player.jump_buffer = JUMP_BUFFER;
-                        player.jump_down = true;
-                    }
-                    Command::JumpReleased => player.jump_down = false,
-                }
+        // The run's player is 0 outside a session.
+        let run = world.action_state(0, Act::Run).axis();
+        let jump = world.action_state(0, Act::Jump);
+        for player in world.query_mut::<&mut Player>() {
+            player.run = run;
+            player.jump_down = jump.held();
+            if jump.pressed {
+                player.jump_buffer = JUMP_BUFFER;
             }
-            if command == Command::JumpReleased {
-                for (player, body) in world.query_mut::<(&Player, &mut RigidBody2D)>() {
-                    if body.velocity.y > 0.0 {
-                        body.velocity.y *= player.cut;
-                    }
+        }
+        // Letting go cuts a rising jump short.
+        if jump.released {
+            for (player, controller) in world.query_mut::<(&Player, &mut CharacterController2D)>() {
+                if controller.velocity.y > 0.0 {
+                    controller.velocity.y *= player.cut;
                 }
             }
         }
         drive(world);
         step_physics(world);
         finish(world);
-        follow(world);
+        step_cameras(world);
     }
 
     /// Draws the HUD: the first player's coins.
     fn update(&mut self, cx: &mut Context, _: Duration) {
         let Some(hud) = self.hud else { return };
-        let coins = cx.world().query::<&Player>().next().map(|p| p.coins);
-        if let Some(coins) = coins {
-            let set = hud.set_text_fmt(cx, "coins", format_args!("COINS {coins}"));
-            if let Err(error) = set
-                && !self.hud_warned
-            {
-                self.hud_warned = true;
-                warn!(code = "platformer.hud", error = %error, "the HUD's coins text can't be set");
-            }
+        let (mut uis, world) = cx.uis_and_world();
+        if let Some(player) = world.query::<&Player>().next() {
+            // A node the HUD lacks warns once, by itself.
+            let _ = hud.set_text_fmt(&mut uis, "coins", format_args!("COINS {}", player.coins));
         }
         hud.draw(cx);
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -272,39 +230,18 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
-        let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| match change {
-            Change::Axis(Act::Run, run) => commands.push(Command::Run { run }),
-            Change::Pressed(Act::Jump) => commands.push(Command::Jump),
-            Change::Released(Act::Jump) => commands.push(Command::JumpReleased),
-            _ => {}
-        });
+        // Queued as input for the next tick, which reads it.
+        self.actions.event_shared(cx, event, |_| {});
         ControlFlow::Continue(())
     }
 }
 
-/// The body `player` stands on: a body it touches whose top is at its feet or below.
-fn grounded(world: &World, player: Entity) -> Option<Entity> {
-    let feet = |world: &World, entity| {
-        let at = world.get::<Transform>(entity)?;
-        Some(at.translation.y - f64::from(at.scale.y) * 0.5)
-    };
-    let feet = feet(world, player)?;
-    world.contacts_of(player).find_map(|contact| {
-        let other = contact.other(player).filter(|_| !contact.sensor)?;
-        let at = world.get::<Transform>(other)?;
-        (at.translation.y + f64::from(at.scale.y) * 0.5 <= feet + FOOT_SLACK).then_some(other)
-    })
-}
-
 /// Sets each mover's velocity toward the end it goes to, turning it round on arrival.
 fn move_platforms(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
+    let dt = Tick::SECONDS;
     for (mover, at, body) in world.query_mut::<(&mut Mover, &Transform, &mut RigidBody2D)>() {
         let target = if mover.to_b { mover.b } else { mover.a };
-        let here = Vec2::new(at.translation.x as f32, at.translation.y as f32);
-        let delta = target - here;
+        let delta = target - at.xy();
         if delta.length() <= mover.speed * dt {
             // The tick's step ends exactly on the end, so the next step starts back from it.
             body.velocity = delta / dt;
@@ -316,44 +253,23 @@ fn move_platforms(world: &mut World) {
 }
 
 /// Sets each player's velocity from its run and its wanted jump, before physics steps.
-/// A player on a body that moves goes with the body.
+///
+/// A mover a player stands on carries it, as its controller goes with kinematic bodies.
 fn drive(world: &mut World) {
     move_platforms(world);
-    // Entities are listed first, because `grounded` reads the world the body writes.
-    let mut players = [None; 4];
-    let mut count = 0;
-    for (_, entity) in world.query::<(&Player, Entity)>() {
-        if count < players.len() {
-            players[count] = Some(entity);
-            count += 1;
-        }
-    }
-    // Whether each player stands, and how fast along the level its ground goes.
-    let mut ground = [(false, 0.0); 4];
-    for (ground, entity) in ground.iter_mut().zip(players) {
-        let on = entity.and_then(|entity| grounded(world, entity));
-        let carry = on
-            .and_then(|on| world.get::<RigidBody2D>(on))
-            .map(|b| b.velocity.x);
-        *ground = (on.is_some(), carry.unwrap_or(0.0));
-    }
-    for (player, body, entity) in world.query_mut::<(&mut Player, &mut RigidBody2D, Entity)>() {
-        let (stands, carry) = players
-            .iter()
-            .zip(ground)
-            .find_map(|(other, ground)| (*other == Some(entity)).then_some(ground))
-            .unwrap_or_default();
+    for (player, controller) in world.query_mut::<(&mut Player, &mut CharacterController2D)>() {
+        let stands = controller.grounded;
         // Only a press of this tick may jump in the air. An older press waits for the ground.
         let fresh = player.jump_buffer == JUMP_BUFFER;
         let wanted = player.jump_buffer > 0;
         player.jump_buffer = player.jump_buffer.saturating_sub(1);
-        body.velocity.x = player.run * player.speed + carry;
+        controller.velocity.x = player.run * player.speed;
         if stands {
             player.air_jumps_left = player.air_jumps;
         }
         // Near the top, a held jump gives back part of what gravity takes this tick.
-        if player.jump_down && !stands && body.velocity.y.abs() < player.float_band {
-            body.velocity.y -= GRAVITY * (1.0 - player.float_gravity) * Tick::DT.as_secs_f32();
+        if player.jump_down && !stands && controller.velocity.y.abs() < player.float_band {
+            controller.velocity.y -= GRAVITY * (1.0 - player.float_gravity) * Tick::SECONDS;
         }
         let in_the_air = wanted && fresh && !stands && player.air_jumps_left > 0;
         if wanted && stands || in_the_air {
@@ -362,7 +278,7 @@ fn drive(world: &mut World) {
             }
             // A tap let go of before the launch is a short hop from the start.
             let hop = if player.jump_down { 1.0 } else { player.cut };
-            body.velocity.y = player.jump_speed * hop;
+            controller.velocity.y = player.jump_speed * hop;
             player.jump_buffer = 0;
         }
     }
@@ -379,41 +295,37 @@ fn finish(world: &mut World) {
     let mut reached = false;
     let mut spiked = false;
     let mut checkpoint = None;
-    // The coins touched this tick, with the player that took each.
-    let mut taken = [None; 8];
-    let mut count = 0;
+    let mut coins = 0;
+    // The world's queue of edits, out of the world while its contacts are read, so each coin
+    // touched goes once they're read. It keeps its memory.
+    let mut later = std::mem::take(world.deferred());
     for contact in world.contacts() {
         let [a, b] = contact.entities;
         let goal = |e| world.get::<Goal>(e).is_some();
         let player = |e| world.get::<Player>(e).is_some();
         reached |= (goal(a) && player(b)) || (goal(b) && player(a));
-        for (hazard, by) in [(a, b), (b, a)] {
-            if player(by) && world.get::<Spikes>(hazard).is_some() {
-                spiked = true;
+        for (touched, by) in [(a, b), (b, a)] {
+            if !player(by) {
+                continue;
             }
-            if player(by) && world.get::<Checkpoint>(hazard).is_some() {
-                let at = world.get::<Transform>(hazard);
-                checkpoint =
-                    at.map(|at| Vec2::new(at.translation.x as f32, at.translation.y as f32));
+            spiked |= world.get::<Spikes>(touched).is_some();
+            if world.get::<Checkpoint>(touched).is_some() {
+                checkpoint = world.get::<Transform>(touched).map(Transform::xy);
             }
-        }
-        for (coin, by) in [(a, b), (b, a)] {
-            let is_coin = world.get::<Coin>(coin).is_some();
-            if is_coin && player(by) && count < taken.len() {
-                taken[count] = Some((coin, by));
-                count += 1;
+            if world.get::<Coin>(touched).is_some() {
+                later.despawn(touched);
+                coins += 1;
             }
         }
     }
-    for (coin, by) in taken.into_iter().flatten() {
-        if world.despawn(coin).is_ok()
-            && let Some(player) = world.get_mut::<Player>(by)
-        {
-            player.coins += 1;
+    *world.deferred() = later;
+    world.apply_deferred();
+    let players = world.query_mut::<(&mut Player, &mut Transform, &mut CharacterController2D)>();
+    for (player, at, controller) in players {
+        if coins > 0 {
+            player.coins += coins;
             info!(coins = player.coins, "Coin collected");
         }
-    }
-    for (player, at, body) in world.query_mut::<(&mut Player, &mut Transform, &mut RigidBody2D)>() {
         if reached {
             player.levels_done += 1;
             player.checkpoint = player.start;
@@ -431,39 +343,154 @@ fn finish(world: &mut World) {
         if reached || spiked || fell {
             at.translation.x = f64::from(player.checkpoint.x);
             at.translation.y = f64::from(player.checkpoint.y);
-            body.velocity = Vec2::ZERO;
+            controller.velocity = Vec2::ZERO;
         }
-    }
-}
-
-/// Keeps the camera on the first player along the level.
-fn follow(world: &mut World) {
-    let Some(x) = world
-        .query::<(&Player, &Transform)>()
-        .next()
-        .map(|(_, at)| at.translation.x)
-    else {
-        return;
-    };
-    for (_, at) in world.query_mut::<(&Camera, &mut Transform)>() {
-        at.translation.x = x;
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+
+    /// The game's directory.
+    fn dir() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, and
+    /// the layer.
+    fn loaded() -> (Context, Game) {
+        let mut cx = Context::seeded(1).root(dir());
+        let mut game = Game::new();
+        game.load(&mut cx).expect("loaded");
+        let mut physics = Physics2D::default();
+        physics.gravity = Vec2::new(0.0, GRAVITY);
+        cx.world_mut().insert_resource(physics);
+        cx.load_scene_file(dir().join("scenes/main.ron"))
+            .expect("the scene loads");
+        (cx, game)
+    }
+
+    /// Ticks the layer `ticks` times on the input queued, from tick `from`.
+    fn run(cx: &mut Context, game: &mut Game, from: u64, ticks: u64) {
+        for number in from..from + ticks {
+            cx.tick_layer(game, Tick { number });
+        }
+    }
+
+    /// Presses or lets go of `key`, as the window would.
+    fn key(cx: &mut Context, game: &mut Game, key: Key, pressed: bool) {
+        let event = Event::Key {
+            key,
+            pressed,
+            repeat: false,
+        };
+        let _ = game.event(cx, &event);
+    }
+
+    /// The player's place and controller.
+    fn player(world: &World) -> (Vec2, CharacterController2D) {
+        let (_, at, controller) = world
+            .query::<(&Player, &Transform, &CharacterController2D)>()
+            .next()
+            .expect("a player");
+        (at.xy(), *controller)
+    }
 
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
     #[test]
     fn the_scene_saves_as_it_is() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut cx = Context::seeded(1).root(dir);
+        let mut cx = Context::seeded(1).root(dir());
         Game::new().load(&mut cx).expect("loaded");
-        let path = dir.join("scenes/main.ron");
+        let path = dir().join("scenes/main.ron");
         let text = std::fs::read_to_string(&path).expect("the scene");
         let roots = cx.load_scene_file(path).expect("the scene loads");
         let saved = cx.world().save_scene(&roots).expect("saved");
         assert_eq!(saved, text);
+    }
+
+    /// The player lands, runs right by the keys, jumps from the ground and again in the air, and
+    /// the camera follows it.
+    #[test]
+    fn the_player_runs_jumps_twice_and_the_camera_follows() {
+        let (mut cx, mut game) = loaded();
+        run(&mut cx, &mut game, 0, 32);
+        let (start, landed) = player(cx.world());
+        assert!(landed.grounded, "it lands: {landed:?}");
+        key(&mut cx, &mut game, Key::KeyD, true);
+        run(&mut cx, &mut game, 32, 32);
+        let (ran, _) = player(cx.world());
+        // Half a second at 6 units a second.
+        assert!(ran.x > start.x + 2.5, "{start} to {ran}");
+        key(&mut cx, &mut game, Key::KeyD, false);
+        key(&mut cx, &mut game, Key::Space, true);
+        run(&mut cx, &mut game, 64, 1);
+        let (_, jumping) = player(cx.world());
+        assert!(!jumping.grounded && jumping.velocity.y > 5.0, "{jumping:?}");
+        key(&mut cx, &mut game, Key::Space, false);
+        run(&mut cx, &mut game, 65, 8);
+        key(&mut cx, &mut game, Key::Space, true);
+        run(&mut cx, &mut game, 73, 1);
+        let jumped = cx.world().query::<&Player>().next().expect("a player");
+        assert_eq!(jumped.air_jumps_left, 0, "jumped again in the air");
+        // The camera closes on the player, 10 units in front of the level.
+        run(&mut cx, &mut game, 74, 64);
+        let (at, _) = player(cx.world());
+        let (_, camera) = (cx.world().query::<(&Camera, &Transform)>())
+            .next()
+            .expect("a camera");
+        assert!(
+            (camera.xy().x - at.x).abs() < 0.5,
+            "{} to {at}",
+            camera.xy()
+        );
+        assert!((camera.translation.z - 10.0).abs() < 1e-6, "{camera:?}");
+    }
+
+    /// A moving platform carries the player standing on it.
+    #[test]
+    fn a_mover_carries_the_player_on_it() {
+        let (mut cx, mut game) = loaded();
+        let world = cx.world_mut();
+        let (mover, top) = (world.query::<(Entity, &Mover, &Transform)>())
+            .next()
+            .map(|(mover, _, at)| (mover, at.translation + DVec3::Y * 0.8))
+            .expect("a mover");
+        for (_, placed) in world.query_mut::<(&Player, &mut Transform)>() {
+            placed.translation.x = top.x;
+            placed.translation.y = top.y;
+        }
+        run(&mut cx, &mut game, 0, 16);
+        let (on, standing) = player(cx.world());
+        let was = cx.world().get::<Transform>(mover).expect("placed").xy();
+        assert!(standing.grounded, "{standing:?}");
+        run(&mut cx, &mut game, 16, 32);
+        let (carried, _) = player(cx.world());
+        let went = cx.world().get::<Transform>(mover).expect("placed").xy() - was;
+        assert!(went.length() > 0.5, "the mover moves: {went}");
+        assert!(
+            ((carried - on) - went).length() < 0.05,
+            "{on} to {carried}, by {went}"
+        );
+    }
+
+    /// A coin of the level that the player touches goes and counts.
+    #[test]
+    fn a_coin_touched_goes_and_counts() {
+        let (mut cx, mut game) = loaded();
+        let world = cx.world_mut();
+        let (coin, at) = (world.query::<(Entity, &Coin, &Transform)>())
+            .next()
+            .map(|(coin, _, at)| (coin, at.translation))
+            .expect("a coin");
+        for (_, placed) in world.query_mut::<(&Player, &mut Transform)>() {
+            placed.translation = at;
+        }
+        run(&mut cx, &mut game, 0, 2);
+        assert!(!cx.world().contains(coin), "taken");
+        let taker = cx.world().query::<&Player>().next().expect("a player");
+        assert_eq!(taker.coins, 1);
     }
 }

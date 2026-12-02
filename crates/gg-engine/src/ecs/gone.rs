@@ -91,7 +91,11 @@ impl Gone {
                 );
                 continue;
             }
-            self.slots.copy_within(from..from + width, slots);
+            // Swapped down, not copied, because a string slot holds memory. What it swaps with
+            // was taken or moved down already.
+            for k in 0..width {
+                self.slots.swap(slots + k, from + k);
+            }
             self.went[i].at = slots;
             self.went.swap(kept, i);
             kept += 1;
@@ -266,6 +270,7 @@ enum SlotText {
     Number(f64),
     Vector(Vec3),
     Entity(Option<Entity>),
+    Text(String),
 }
 
 impl Saved for Gone {
@@ -279,11 +284,12 @@ impl Saved for Gone {
                     let fields = declared.fields.iter().zip(slots);
                     let fields = fields.map(|((name, _), slot)| FieldText {
                         name: name.to_string(),
-                        value: match *slot {
-                            Slot::Bool(b) => SlotText::Bool(b),
-                            Slot::Number(x) => SlotText::Number(x),
-                            Slot::Vector(v) => SlotText::Vector(v),
-                            Slot::Entity(entity) => SlotText::Entity(entity),
+                        value: match slot {
+                            &Slot::Bool(b) => SlotText::Bool(b),
+                            &Slot::Number(x) => SlotText::Number(x),
+                            &Slot::Vector(v) => SlotText::Vector(v),
+                            &Slot::Entity(entity) => SlotText::Entity(entity),
+                            Slot::Text(text) => SlotText::Text(text.clone()),
                         },
                     });
                     WentText {
@@ -323,9 +329,10 @@ impl Saved for Gone {
                     (&SlotText::Number(x), Slot::Number(_)) => Some(Slot::Number(x)),
                     (&SlotText::Vector(v), Slot::Vector(_)) => Some(Slot::Vector(v)),
                     (&SlotText::Entity(e), Slot::Entity(_)) => Some(Slot::Entity(e)),
+                    (SlotText::Text(text), Slot::Text(_)) => Some(Slot::Text(text.clone())),
                     _ => None,
                 });
-                fitted.push(slot.unwrap_or(*default));
+                fitted.push(slot.unwrap_or_else(|| default.clone()));
             }
             gone.push(went.entity, id, declared, &fitted, went.position);
         }

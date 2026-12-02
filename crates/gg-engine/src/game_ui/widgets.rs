@@ -8,7 +8,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{Sprite, Texture};
 
-use super::draw::{corners, on_canvas, paint, write};
+use super::draw::{corners, filled, on_canvas, paint, paint_image, write};
 use super::layout::Rect;
 use super::{Canvas, FOCUSED, Kind, Look, Node, Open, State, UiValue, Widget};
 use crate::Align;
@@ -256,9 +256,13 @@ impl State {
         let boxed = |canvas: &mut Canvas<'_>| {
             paint(canvas, rect, origin, look, node.radius, node.slice, disc);
         };
+        let fill = self.set[i].fill;
         match node.kind {
-            Kind::Panel => boxed(canvas),
-            Kind::Image => paint(canvas, rect, origin, look, 0.0, None, disc),
+            Kind::Panel => {
+                let rect = fill.map_or(rect, |fill| filled(rect, fill));
+                paint(canvas, rect, origin, look, node.radius, node.slice, disc);
+            }
+            Kind::Image => paint_image(canvas, rect, origin, look, fill.unwrap_or(Vec2::ONE)),
             Kind::Button => {
                 boxed(canvas);
                 write(canvas, node, &node.text, rect, origin, look.text);

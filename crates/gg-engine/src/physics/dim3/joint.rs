@@ -1,17 +1,15 @@
 //! Joints: [`Joint3D`] components that hold two bodies together, as rapier's impulse joints do.
+//!
+//! What joints do is `common`'s, one source with 2D's (physics/joints.rs). This module names
+//! space's types and what differs.
 
 use gg_core::math::Vec3;
-use rapier3d::prelude::{
-    ColliderSet, GenericJoint, GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis,
-    MotorModel, RigidBodyHandle, RigidBodySet,
-};
-use serde::{Deserialize, Serialize};
+use rapier3d::prelude as rapier;
+use rapier3d::prelude::{JointAxesMask, RigidBodyHandle};
 
 use super::{Physics3D, Rapier, vector};
-use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
-use crate::physics::{Link, joined, lines_between, warn_unjoined};
-use crate::{Component, Entity, Reflect, World};
+use crate::{Component, Entity, Reflect};
 
 /// What a [`Joint3D`] lets its bodies do. Anchors and axis are in each body's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -135,190 +133,37 @@ impl Default for Joint3D {
     }
 }
 
-impl Joint3D {
-    /// rapier's joint for bodies whose entities have `scales`. The scales scale the anchors.
-    fn generic(&self, scales: [Vec3; 2]) -> GenericJoint {
-        let locked = match self.kind {
-            JointKind3D::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
-            JointKind3D::Revolute => JointAxesMask::LOCKED_REVOLUTE_AXES,
-            JointKind3D::Prismatic => JointAxesMask::LOCKED_PRISMATIC_AXES,
-            JointKind3D::Spherical => JointAxesMask::LOCKED_SPHERICAL_AXES,
-            JointKind3D::Rope | JointKind3D::Spring => JointAxesMask::empty(),
-        };
-        let mut built = GenericJointBuilder::new(locked)
-            .local_anchor1(vector(self.anchor_a * scales[0]))
-            .local_anchor2(vector(self.anchor_b * scales[1]))
-            .contacts_enabled(self.bodies_collide);
-        // Compared, so NaN drives with none.
-        let max_force = if self.max_force > 0.0 {
-            f64::from(self.max_force)
-        } else {
-            0.0
-        };
-        let free = match self.kind {
-            JointKind3D::Revolute => Some(JointAxis::AngX),
-            JointKind3D::Prismatic => Some(JointAxis::LinX),
-            _ => None,
-        };
-        if let Some(free) = free {
-            // The axis is unscaled. Scaled, a mirrored or stretched body would frame a turn unlike
-            // its fellow's, and the joint would turn it there.
-            let axis = vector(self.axis.try_normalize().unwrap_or(Vec3::X));
-            built = built.local_axis1(axis).local_axis2(axis);
-            if self.limited {
-                built = built.limits(free, [self.lower.into(), self.upper.into()]);
-            }
-            // rapier's motor with neither stiffness nor damping drives as hard as it can toward
-            // nothing.
-            if self.stiffness > 0.0 || self.damping > 0.0 {
-                built = built
-                    .set_motor(
-                        free,
-                        self.target_position.into(),
-                        self.target_velocity.into(),
-                        self.stiffness.into(),
-                        self.damping.into(),
-                    )
-                    .motor_max_force(free, max_force);
-            }
-        }
-        // The distance between the anchors, limited to the length (rope) or driven toward it by a
-        // force motor (spring). With neither stiffness nor damping that motor would hold them
-        // rigidly apart.
-        match self.kind {
-            JointKind3D::Rope => {
-                built = built
-                    .coupled_axes(JointAxesMask::LIN_AXES)
-                    .limits(JointAxis::LinX, [0.0, self.length.into()]);
-            }
-            JointKind3D::Spring => {
-                built = built.coupled_axes(JointAxesMask::LIN_AXES);
-                if self.stiffness > 0.0 || self.damping > 0.0 {
-                    let (length, stiffness) = (self.length.into(), self.stiffness.into());
-                    built = built
-                        .motor_position(JointAxis::LinX, length, stiffness, self.damping.into())
-                        .motor_model(JointAxis::LinX, MotorModel::ForceBased)
-                        .motor_max_force(JointAxis::LinX, max_force);
-                }
-            }
-            _ => {}
-        }
-        built.build()
+// Space's names for what `common` does alike in both dimensions.
+
+/// The joint component `common` handles.
+type Joint = Joint3D;
+/// Anchors, axes and scales.
+type Scale = Vec3;
+/// A scale as a snapshot file holds it.
+type ScaleArray = [f32; 3];
+type Physics = Physics3D;
+const NAME: &str = "Joint3D";
+const BODY: &str = "RigidBody3D";
+/// In space, a revolute joint turns about its axis.
+const TURNS_ABOUT_AXIS: bool = true;
+
+fn holds(kind: JointKind3D) -> Holds {
+    match kind {
+        JointKind3D::Fixed => Holds::Locked(JointAxesMask::LOCKED_FIXED_AXES),
+        JointKind3D::Spherical => Holds::Locked(JointAxesMask::LOCKED_SPHERICAL_AXES),
+        JointKind3D::Revolute => Holds::Turns,
+        JointKind3D::Prismatic => Holds::Slides,
+        JointKind3D::Rope => Holds::Rope,
+        JointKind3D::Spring => Holds::Spring,
     }
 }
 
-/// A joint as the last step left it: a change since is a game's or an edit's.
-#[derive(Clone)]
-pub(super) struct Jointed {
-    pub(super) entity: Entity,
-    /// rapier's joint, while it joins two bodies.
-    pub(super) handle: Option<ImpulseJointHandle>,
-    /// The bodies rapier's joint joins, and their entities' scales, which scale its anchors.
-    pub(super) bodies: [RigidBodyHandle; 2],
-    pub(super) scales: [Vec3; 2],
-    pub(super) joint: Joint3D,
-    /// Why it joins nothing, as last warned, while it joins nothing.
-    pub(super) warned: Option<String>,
-}
-
-impl Link for Jointed {
-    fn entity(&self) -> Entity {
-        self.entity
-    }
-}
-
-/// A joint in a snapshot file, like [`SavedLinked`](super::SavedLinked).
-#[derive(Serialize, Deserialize)]
-pub(super) struct SavedJoint {
-    pub(super) entity: Option<u64>,
-    pub(super) handle: Option<ImpulseJointHandle>,
-    pub(super) bodies: [RigidBodyHandle; 2],
-    pub(super) scales: [[f32; 3]; 2],
-    pub(super) joint: String,
-    pub(super) warned: Option<String>,
+/// A point in a body's space, as it is.
+fn in_space(at: Vec3) -> Vec3 {
+    at
 }
 
 impl Physics3D {
-    /// Takes out each joint whose entity has gone or lost its [`Joint3D`], then updates the rest.
-    ///
-    /// For each entity with a joint, in query order, it makes the joint, takes in what changed, or
-    /// takes the joint out where it joins nothing, warning once per reason. Runs after the bodies
-    /// and characters are found.
-    pub(super) fn join(&mut self, world: &World) {
-        let joints = &mut self.rapier.impulse_joints;
-        self.joints.retain(|jointed| {
-            let kept = world.get::<Joint3D>(jointed.entity).is_some();
-            if let (false, Some(handle)) = (kept, jointed.handle) {
-                joints.remove(handle, true);
-            }
-            kept
-        });
-        for (entity, &joint) in world.query::<(Entity, &Joint3D)>() {
-            let bodies = [joint.body_a, joint.body_b];
-            let joined = joined(world, bodies, "RigidBody3D", |body| {
-                self.body_and_scale(body)
-            });
-            if self.joints.get(entity).is_none() {
-                self.joints.push(Jointed {
-                    entity,
-                    handle: None,
-                    bodies: [RigidBodyHandle::invalid(); 2],
-                    scales: [Vec3::ONE; 2],
-                    joint,
-                    warned: None,
-                });
-            }
-            let jointed = self.joints.get_mut(entity).expect("linked");
-            let Rapier {
-                bodies: rigid,
-                colliders,
-                impulse_joints: joints,
-                ..
-            } = &mut self.rapier;
-            let [(a, scale_a), (b, scale_b)] = match joined {
-                Ok(joined) => joined,
-                Err(unjoined) => {
-                    if let Some(handle) = jointed.handle.take() {
-                        joints.remove(handle, true);
-                    }
-                    warn_unjoined(world, entity, "Joint3D", unjoined, &mut jointed.warned);
-                    jointed.joint = joint;
-                    continue;
-                }
-            };
-            let (bodies, scales) = ([a, b], [scale_a, scale_b]);
-            // rapier's joint, if it still joins these bodies. A body taken out takes its joints,
-            // and a body made again is another body.
-            let held = jointed.handle.filter(|&handle| {
-                let held = joints.get(handle);
-                held.is_some_and(|held| [held.body1(), held.body2()] == bodies)
-            });
-            let collide_anew = match held {
-                Some(_) if (jointed.joint, jointed.scales) == (joint, scales) => false,
-                Some(handle) => {
-                    let held = joints.get_mut(handle, true).expect("held");
-                    held.data = joint.generic(scales);
-                    joint.bodies_collide != jointed.joint.bodies_collide
-                }
-                None => {
-                    if let Some(handle) = jointed.handle {
-                        joints.remove(handle, true);
-                    }
-                    let made = joints.insert(a, b, joint.generic(scales), true);
-                    jointed.handle = Some(made);
-                    true
-                }
-            };
-            if collide_anew {
-                recollide(rigid, colliders, bodies);
-            }
-            jointed.bodies = bodies;
-            jointed.scales = scales;
-            jointed.joint = joint;
-            jointed.warned = None;
-        }
-    }
-
     /// The body of `entity`, a body's or a character's, and its scale as this step took it in.
     fn body_and_scale(&self, entity: Entity) -> Option<(RigidBodyHandle, Vec3)> {
         let body = (self.links.get(entity)).map(|linked| (linked.body, linked.transform.scale));
@@ -329,38 +174,15 @@ impl Physics3D {
     }
 }
 
-/// Has rapier find the contacts of `bodies`' colliders afresh at the next step.
-///
-/// It runs when a joint between them is made or starts letting them collide. rapier recycles a
-/// touching pair's contacts while the pair barely moves, skipping its joint check. rapier doesn't
-/// recycle them when a collider changed other than by moving. A collider put back where it is has
-/// changed that way.
-fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBodyHandle; 2]) {
-    for body in bodies {
-        for &collider in rigid[body].colliders() {
-            if let Some(collider) = colliders.get_mut(collider)
-                && let Some(&at) = collider.position_wrt_parent()
-            {
-                collider.set_position_wrt_parent(at);
-            }
-        }
-    }
-}
+#[path = "../joints.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "one source, compiled for each dimension like rapier's"
+)]
+mod common;
 
-/// Gives `each` the [`lines_between`] of each [`Joint3D`] in `world`, with its entity's ID, in
-/// query order.
-pub(in crate::physics) fn joint_lines(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    each: &mut impl FnMut(Vec3, Vec3, u64),
-) {
-    for (entity, joint) in world.query::<(Entity, &Joint3D)>() {
-        let id = world.id(entity).expect("found alive").get();
-        let bodies = [joint.body_a, joint.body_b];
-        let anchors = [joint.anchor_a, joint.anchor_b];
-        lines_between(world, drawn_transforms, bodies, anchors, id, each);
-    }
-}
+use common::Holds;
+pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
 
 #[cfg(test)]
 mod tests {
@@ -368,9 +190,10 @@ mod tests {
 
     use super::super::tests::{crate_at, step, transform};
     use super::*;
+    use crate::draw::DrawnTransforms;
     use crate::interpolation::Past;
     use crate::placed::Placed;
-    use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform};
+    use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, World};
 
     fn post(world: &mut World, at: Vec3) -> Entity {
         let at = Transform {

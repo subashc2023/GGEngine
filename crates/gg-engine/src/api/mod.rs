@@ -178,11 +178,15 @@ pub(crate) fn start(
     Ok(None)
 }
 
-/// Has the API's debugger debug `cx`'s scripts (`luau::Hosts::debug`), before the layers load them.
+/// Has the API's debugger debug `cx`'s scripts (`luau::Hosts::debug`), before the layers load them,
+/// and hands `cx` the viewport the API's clients set ([`Api::hand_viewport`]).
+///
+/// A run calls it for each context it makes: as it starts, and as it restarts in place.
 pub(crate) fn debug(api: &Option<Api>, cx: &mut Context) {
     #[cfg(feature = "dev")]
     if let Some(api) = api {
         cx.hosts.debug(api.debugger());
+        api.hand_viewport(cx);
     }
     let _ = (api, cx);
 }
@@ -216,8 +220,8 @@ pub(crate) fn serve(
     #[cfg(feature = "dev")]
     {
         crate::scene_files::look(cx, stack);
-        // Before the scripts, so a script saved with a UI or sound it names finds it.
-        cx.look_folders();
+        // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
+        cx.look_folders(stack.records());
         crate::luau::look(cx, stack);
         cx.hosts.place();
     }
@@ -293,8 +297,8 @@ pub(crate) fn serve_paused(
     #[cfg(feature = "dev")]
     {
         crate::scene_files::look(cx, stack);
-        // Before the scripts, so a script saved with a UI or sound it names finds it.
-        cx.look_folders();
+        // Before the scripts, so a script saved with a UI, sound or prefab it names finds it.
+        cx.look_folders(stack.records());
         crate::luau::look(cx, stack);
         cx.hosts.place();
     }
@@ -341,7 +345,7 @@ pub(crate) fn frame_back<R: Render>(
 /// memory. An embedded run renders at it. Call with the renderer back from a frame.
 pub(crate) fn asked<R: Render>(render: &RenderThread<R>) -> Option<[u32; 2]> {
     #[cfg(feature = "dev")]
-    if let Some(publish) = &render.frame().publish {
+    if let Some(publish) = &render.frame().dev.publish {
         return publish.writer.asked();
     }
     let _ = render;
@@ -353,7 +357,7 @@ pub(crate) fn asked<R: Render>(render: &RenderThread<R>) -> Option<[u32; 2]> {
 /// frame.
 pub(crate) fn scale<R: Render>(render: &RenderThread<R>) -> Option<f32> {
     #[cfg(feature = "dev")]
-    if let Some(publish) = &render.frame().publish {
+    if let Some(publish) = &render.frame().dev.publish {
         return publish.writer.scale();
     }
     let _ = render;

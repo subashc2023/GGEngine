@@ -527,7 +527,7 @@ mod tests {
         // so may a function added to `gg`, as its table grows; a platform never.
         assert_eq!(
             held(&mods).1,
-            525_648,
+            527_184,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {
@@ -744,7 +744,6 @@ mod tests {
         fs::write(&long, vec![b' '; MOST_SCRIPT as usize + 1]).expect("written");
         install(&dir.0, "c-binary", "Modded", both, "");
         fs::write(dir.0.join("c-binary/c-binary.luau"), [0xff, 0xfe]).expect("written");
-        let mut refused = vec!["mod.unreadable"; 2];
         #[cfg(unix)]
         {
             install(&dir.0, "d-fifo", "Modded", both, "");
@@ -757,8 +756,18 @@ mod tests {
             let link = dir.0.join("e-linked/e-linked.luau");
             fs::remove_file(&link).expect("removed");
             std::os::unix::fs::symlink(dir.0.join("outside.luau"), &link).expect("linked");
-            refused.extend(["mod.unreadable", "mod.bad"]);
         }
+        // The FIFO and the link are made only on Unix.
+        let refused: &[&str] = if cfg!(unix) {
+            &[
+                "mod.unreadable",
+                "mod.unreadable",
+                "mod.unreadable",
+                "mod.bad",
+            ]
+        } else {
+            &["mod.unreadable", "mod.unreadable"]
+        };
         let (mut cx, _) = modded(&dir.0, 1);
         let limits = Grant::parse(["read", "write:Counter"]).expect("a grant");
         let _mods = Mods::load(&mut cx, limits);

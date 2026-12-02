@@ -179,6 +179,9 @@ pub(crate) struct Patches {
     ///
     /// The sources are looked at again once no process is [`MINIMIZED`].
     held: bool,
+    /// Whether `gg hold` holds the edits ([`runs::hold`]). The sources are looked at again once
+    /// it lets go.
+    holding: bool,
 }
 
 /// What builds the game: dx, which patches build against, or cargo, for a game patches can't
@@ -227,6 +230,9 @@ impl Process<'_> {
 /// What `ping` answers while frames pause for a minimized window. A game restarts in place only
 /// between frames, so it refuses a restart meanwhile with `api.restart`.
 const MINIMIZED: &str = "minimized";
+
+/// Why the edits wait while `gg hold` holds them.
+const HOLDING: &str = "`gg hold` holds the edits until `gg release`";
 
 /// Why a restart in place waits.
 const HELD: &str = "the game's window is minimized, and it restarts in place only between frames, \
@@ -358,6 +364,7 @@ impl Patches {
             taken: Vec::new(),
             saved: None,
             held: false,
+            holding: false,
         }))
     }
 
@@ -380,6 +387,10 @@ impl Patches {
             None if self.rebuilt.is_some() => "restarting",
             None if games.is_empty() => "waiting",
             None if games.iter().any(|game| game.session.is_none()) => "starting",
+            None if self.holding => {
+                state.why = Some(HOLDING.to_owned());
+                "held"
+            }
             None if self.held => {
                 state.why = Some(HELD.to_owned());
                 "changed"
@@ -388,6 +399,7 @@ impl Patches {
             None => "running",
         };
         state.current = Some(state.phase == "running" && self.failed.is_none());
+        state.held = self.holding;
         state
     }
 
@@ -480,6 +492,18 @@ impl Patches {
         }
     }
 
+    /// Holds the edits while `holding`, as `gg hold` asks, or lets go of them ([`runs::hold`]).
+    ///
+    /// While held, [`tend`](Self::tend) doesn't look at the sources, so it neither patches,
+    /// restarts nor rebuilds for them. A `gg rebuild` still rebuilds. Prints `held` or `released`
+    /// as the hold changes.
+    pub(crate) fn hold_edits(&mut self, holding: bool) {
+        if mem::replace(&mut self.holding, holding) != holding {
+            let name = if holding { "held" } else { "released" };
+            event(&json!({"event": name}));
+        }
+    }
+
     /// Notes that `gg rebuild` asked for a rebuild.
     ///
     /// [`tend`](Self::tend) starts the rebuild once no job is under way.
@@ -505,7 +529,8 @@ impl Patches {
     /// - Notes a finished job.
     /// - Scans the sources.
     /// - Once the sources have been quiet for [`QUIET`]: starts a rebuild `gg rebuild` asked for,
-    ///   or looks at the sources if they changed or the processes all serve.
+    ///   or looks at the sources if they changed or the processes all serve, unless `gg hold`
+    ///   holds them.
     ///
     /// `games` is empty while it waits for a rebuild. Returns whether a rebuild succeeded. The run
     /// restarts from a rebuild that succeeded.
@@ -548,7 +573,7 @@ impl Patches {
         if quiet && self.job.is_none() && self.rebuilt.is_none() {
             if let Some(asked) = self.asked.take() {
                 self.rebuild_asked(asked);
-            } else if due {
+            } else if due && !self.holding {
                 self.look(games);
             }
         }
@@ -567,6 +592,7 @@ impl Patches {
             && self.failed.is_none()
             && !self.fresh
             && !self.held
+            && !self.holding
             && self.seen == self.looked;
         let sources = idle.then(|| {
             let mut hasher = DefaultHasher::new();
@@ -3173,6 +3199,7 @@ mod tests {
             taken: Vec::new(),
             saved: None,
             held: false,
+            holding: false,
         }
     }
 
@@ -3401,6 +3428,68 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         assert!(!patches.held && !patches.fresh, "looked again");
         assert_eq!(patches.state(&[game(None)]).phase, "running");
+    }
+
+    /// While `gg hold` holds the edits, a save is seen but not looked at: no patch, restart or
+    /// rebuild starts, and the phase says why. Once released, the run looks at every save at once.
+    #[test]
+    fn a_hold_keeps_saves_from_the_game_until_released() {
+        let root = std::env::temp_dir().join(format!("gg-holding-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        let main = root.join("game/src/main.rs");
+        fs::write(&main, "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        let session = Session {
+            app: "Game".to_owned(),
+            pid: 7,
+            address: "127.0.0.1:4000".parse().expect("an address"),
+            token: "t".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 26064,
+            player: None,
+            project: None,
+            protocol: Some(gg_api::PROTOCOL),
+            hot: true,
+            cold: None,
+        };
+        let serving = [Process {
+            pid: 7,
+            session: Some(&session),
+            waiting: None,
+        }];
+        let later = || Instant::now() + QUIET;
+        patches.hold_edits(true);
+        patches.tend(&serving, later());
+        fs::write(&main, "fn main() { let _held = 1; }\n").expect("written");
+        fs::write(root.join("game/src/more.rs"), "pub fn more() {}\n").expect("written");
+        patches.tend(&serving, later());
+        patches.tend(&serving, Instant::now() + QUIET * 2);
+        assert!(patches.job.is_none(), "nothing builds while held");
+        assert!(patches.seen != patches.looked, "the saves are seen");
+        let state = patches.state(&serving);
+        assert_eq!(
+            (state.phase, state.why.as_deref(), state.held),
+            ("held", Some(HOLDING), true)
+        );
+        patches.hold_edits(false);
+        // Quiet since the last save.
+        patches.tend(&serving, Instant::now() + QUIET * 3);
+        assert_eq!(patches.seen, patches.looked, "looked at both saves at once");
+        assert!(!patches.state(&serving).held);
+        patches.finish();
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A rebuild for a save notes when the newest file was saved.

@@ -59,7 +59,8 @@ impl Context {
                 Reloaded::Shader(compiled) => {
                     let source = compiled.source();
                     let (shader, path) = (source.name(), source.path().display());
-                    info!(code = "shader.reloaded", shader, path = %path, "Shader reloaded");
+                    let code = gg_api::events::SHADER_RELOADED;
+                    info!(code, shader, path = %path, "Shader reloaded");
                     self.shaders.replace(compiled);
                 }
                 Reloaded::Texture {
@@ -82,7 +83,7 @@ impl Context {
                     let frames = data.num_frames();
                     self.audio.replace(sound, *data);
                     info!(
-                        code = "sound.reloaded",
+                        code = gg_api::events::SOUND_RELOADED,
                         sound = &*named,
                         frames,
                         "Sound reloaded"
@@ -97,7 +98,7 @@ impl Context {
                     let frames = encoded.frames;
                     self.audio.replace_music(music, encoded);
                     info!(
-                        code = "music.reloaded",
+                        code = gg_api::events::MUSIC_RELOADED,
                         music = &*named,
                         frames,
                         "Music reloaded"
@@ -152,7 +153,7 @@ impl Context {
             self.loaded.fonts.entry(file).or_insert(font);
         }
         info!(
-            code = "font.reloaded",
+            code = gg_api::events::FONT_RELOADED,
             font = &*named,
             path = %path.display(),
             ?size,
@@ -229,7 +230,7 @@ impl Context {
             self.loaded.textures.entry(file).or_insert((texture, size));
         }
         info!(
-            code = "texture.reloaded",
+            code = gg_api::events::TEXTURE_RELOADED,
             texture = &*named,
             path = %path.display(),
             ?size,
@@ -314,7 +315,7 @@ impl Context {
             }
         }
         info!(
-            code = "model.reloaded",
+            code = gg_api::events::MODEL_RELOADED,
             model = &*named,
             path = %path.display(),
             "Model reloaded"
@@ -381,7 +382,7 @@ impl Context {
         }
         self.add_assets(|assets| assets.set_prefab_text(prefab, text));
         info!(
-            code = "prefab.reloaded",
+            code = gg_api::events::PREFAB_RELOADED,
             prefab = &*named,
             "Prefab reloaded"
         );
@@ -410,7 +411,7 @@ impl Context {
         }
         self.uis.reload(file, document);
         info!(
-            code = "ui.reloaded",
+            code = gg_api::events::UI_RELOADED,
             ui = self.uis.path(file),
             "UI reloaded"
         );

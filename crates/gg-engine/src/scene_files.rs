@@ -35,14 +35,21 @@ pub(crate) struct SceneFile {
     pub(crate) author: String,
     /// Its text as loaded, or as last applied since.
     pub(crate) text: String,
-    /// Modified time and size at the last look; `None` before the first.
+    /// What a development build's watch keeps of the file.
     #[cfg(feature = "dev")]
+    dev: FileDev,
+}
+
+/// What a development build's watch keeps of a scene file.
+#[cfg(feature = "dev")]
+#[derive(Clone, Debug, PartialEq)]
+struct FileDev {
+    /// Modified time and size at the last look; `None` before the first.
     stamp: Option<(SystemTime, u64)>,
     /// Its text as last read, which the next save is compared with.
     ///
     /// In a lockstep session a save applies at a tick to come. After that tick, `text` is what was
     /// read.
-    #[cfg(feature = "dev")]
     read: String,
 }
 
@@ -52,10 +59,11 @@ impl SceneFile {
             path,
             author,
             #[cfg(feature = "dev")]
-            read: text.clone(),
+            dev: FileDev {
+                stamp: None,
+                read: text.clone(),
+            },
             text,
-            #[cfg(feature = "dev")]
-            stamp: None,
         }
     }
 }
@@ -72,32 +80,36 @@ pub(crate) struct SceneFiles {
     pub(crate) cached: Vec<SceneFile>,
     /// The open scene of the world in the context's place: the copy's, while one plays.
     pub(crate) open: Open,
+    /// What a development build keeps to watch the files and to tell whether the open scene is
+    /// saved.
     #[cfg(feature = "dev")]
+    pub(crate) dev: ScenesDev,
+}
+
+/// What a development build keeps to watch the scene files and to tell whether the open scene is
+/// saved.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(crate) struct ScenesDev {
     looked: Option<Instant>,
     /// When the last full look started, by the wall clock.
     ///
     /// A full look reads every file saved before it started.
-    #[cfg(feature = "dev")]
     pub(crate) looked_at: Option<SystemTime>,
     /// Whether the edited world's open scene differs from its file, as last found, and that
     /// world's ticks then.
     ///
     /// `None` once either may have changed.
-    #[cfg(feature = "dev")]
     unsaved: Option<(u64, bool)>,
     /// The cells whose files a save would write, as last found with `unsaved`.
-    #[cfg(feature = "dev")]
     unsaved_cells: Vec<crate::cells::Cell>,
     /// The open scene's file text as last applied, and its canonical form.
     ///
     /// The scene as it would be saved is compared with the canonical form. The form is `None` if
     /// the text no longer loads.
-    #[cfg(feature = "dev")]
     canonical: Option<(String, Option<String>)>,
-    /// How many times the edited world or its open scene may have changed, as [`changed`] counts.
-    ///
-    /// [`changed`]: Self::changed
-    #[cfg(feature = "dev")]
+    /// How many times the edited world or its open scene may have changed, as
+    /// [`SceneFiles::changed`] counts.
     pub(crate) changes: u64,
 }
 
@@ -118,8 +130,8 @@ impl SceneFiles {
     /// Called when an edit or a scene file's save applied, or the world was restored.
     #[cfg(feature = "dev")]
     pub(crate) fn changed(&mut self) {
-        self.unsaved = None;
-        self.changes += 1;
+        self.dev.unsaved = None;
+        self.dev.changes += 1;
     }
 }
 
@@ -127,7 +139,7 @@ fn cache(cached: &mut Vec<SceneFile>, file: SceneFile) {
     match cached.iter_mut().find(|kept| kept.author == file.author) {
         #[cfg(feature = "dev")]
         Some(kept) => {
-            kept.read.clone_from(&file.text);
+            kept.dev.read.clone_from(&file.text);
             kept.text = file.text;
         }
         #[cfg(not(feature = "dev"))]
@@ -330,12 +342,13 @@ mod watch {
             || (cx.scenes.files.is_empty() && cx.scenes.cached.is_empty())
             || cx
                 .scenes
+                .dev
                 .looked
                 .is_some_and(|looked| now.duration_since(looked) < LOOK)
         {
             return;
         }
-        cx.scenes.looked = Some(now);
+        cx.scenes.dev.looked = Some(now);
         let started = SystemTime::now();
         let mut read_all = true;
         let mut saves: Vec<(String, String)> = Vec::new();
@@ -345,7 +358,7 @@ mod watch {
             let stamp = fs::metadata(&file.path)
                 .and_then(|meta| Ok((meta.modified()?, meta.len())))
                 .ok();
-            if stamp.is_none() || stamp == file.stamp {
+            if stamp.is_none() || stamp == file.dev.stamp {
                 continue;
             }
             // The file is being written, or held by its writer. A later look reads it, because its
@@ -354,9 +367,9 @@ mod watch {
                 read_all = false;
                 continue;
             };
-            file.stamp = stamp;
-            if text != file.read {
-                file.read.clone_from(&text);
+            file.dev.stamp = stamp;
+            if text != file.dev.read {
+                file.dev.read.clone_from(&text);
                 if !saves.iter().any(|(author, _)| *author == file.author) {
                     saves.push((file.author.clone(), text));
                 }
@@ -367,7 +380,7 @@ mod watch {
             stack.offer_save(cx, author, text);
         }
         if read_all {
-            cx.scenes.looked_at = Some(started);
+            cx.scenes.dev.looked_at = Some(started);
         }
         // A cell's file may have been made or taken away since. Its cell then comes in from it,
         // or no longer does. This doesn't happen in a run that can't stop, because its recording
@@ -440,14 +453,14 @@ mod watch {
         let scenes = &cx.scenes;
         let mut files = scenes.files.iter().chain(&scenes.cached);
         let read = files.find(|file| file.author == author);
-        let read = read.map(|file| (file.stamp, file.read.clone()));
+        let read = read.map(|file| (file.dev.stamp, file.dev.read.clone()));
         let refused = cx.in_edited(|cx| {
             let scenes = &mut cx.scenes;
             let files = scenes.files.iter_mut().chain(&mut scenes.cached);
             if let Some((stamp, read)) = &read {
                 for file in files.filter(|file| file.author == author) {
-                    file.stamp = *stamp;
-                    file.read.clone_from(read);
+                    file.dev.stamp = *stamp;
+                    file.dev.read.clone_from(read);
                 }
             }
             let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
@@ -1383,13 +1396,13 @@ mod open_scene {
             return false;
         }
         let ticks = cx.dev.edited.as_ref().map_or(ticks, |edited| edited.ticks);
-        if let Some((at, unsaved)) = cx.scenes.unsaved
+        if let Some((at, unsaved)) = cx.scenes.dev.unsaved
             && at == ticks
         {
             return unsaved;
         }
         let _zone = gg_core::zone!();
-        let mut canonical = mem::take(&mut cx.scenes.canonical);
+        let mut canonical = mem::take(&mut cx.scenes.dev.canonical);
         let cached = cached_as_edited(cx);
         let (world, files, open) = as_edited(cx);
         let cached = (cached, made_for(cx, world));
@@ -1415,9 +1428,9 @@ mod open_scene {
                     loaded.is_none() || saved.as_ref() != loaded
                 }
             };
-        cx.scenes.canonical = canonical;
-        cx.scenes.unsaved = Some((ticks, unsaved));
-        cx.scenes.unsaved_cells = cells;
+        cx.scenes.dev.canonical = canonical;
+        cx.scenes.dev.unsaved = Some((ticks, unsaved));
+        cx.scenes.dev.unsaved_cells = cells;
         unsaved
     }
 
@@ -1427,7 +1440,7 @@ mod open_scene {
     /// None where the save fails for all cells (a root it can't save). Then `unsaved` is true.
     pub(crate) fn unsaved_cells(cx: &mut Context, ticks: u64) -> &[Cell] {
         unsaved(cx, ticks);
-        &cx.scenes.unsaved_cells
+        &cx.scenes.dev.unsaved_cells
     }
 }
 

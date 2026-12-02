@@ -80,6 +80,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Audit, first wave**: crashes and hangs reach `gg wait`; shipped games show fatal errors, pace
   themselves and refuse peers' edits; scripts change scenes and name their mistakes; tool answers
   sized for agents; one engine build per edit, with Luau optimized (2026-12-01)
+- **Audit, second wave**: scripts carry a game alone, with strings, enums, timers, music and saves;
+  ticks read actions and UI presses; deferred edits, a time scale, camera rigs, 2D characters; the
+  editor's game restarts in place and offers lost edits back (2026-12-01)
 
 ## Open
 
@@ -137,7 +140,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| macOS notarizing; a bundle's identifier and name other than its package's | A game ships to players on macOS, or under another name |
+| macOS notarizing; Windows signing in ship.yml, with an EV certificate or an Azure Trusted Signing account (`gg ship` signs with `GG_SIGN_CERT`); a bundle's identifier from `App::identifier`, and a name other than its package's | A game ships to players on macOS or Windows, or under another name |
 | A Linux desktop entry, without which Wayland shows no window icon; minidumps of native crashes, which log nothing | A game ships with an installer, or crashes outside Rust's panics |
 | `gg ship` of a game without code, as the reference player under its name | A game has no code of its own |
 | Faster development builds: the engine as a dylib, every dependency optimized (.cargo/config.toml names those that are) | Rebuilds or debug physics get slow |
@@ -173,7 +176,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Hot reload of the engine's own shaders | Work on them wants it |
 | `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned | ash gains it, crash restarts slow, or it grows |
 | Requiring Slang 2026.11 (SDK 1.4.363), dropping `decorate_non_uniform`; dev builds run away from their build's slangc | When required, or builds move |
-| Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; an engine tile map | A game's 2D art needs it |
+| Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; an engine tile map; sprites snapped to the texel grid | A game's 2D art needs it |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
 | SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; graphics options beyond antialiasing, vsync, a frame cap and borderless fullscreen: exclusive fullscreen and resolutions | A game needs them |
@@ -182,12 +185,14 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
 | Shadows from point and spot lights and several suns, blended cascades, size and count settings, soft and contact shadows | A game needs them |
+| Shadow cascades cached or staggered: four 2048x2048 maps take 2.2 ms of an M3 Pro's Retina frame, redrawn every frame. Caster culling ties each map to the view, so caching helps mainly still cameras | A still or slow 3D camera's frame needs the time |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Volumetric fog, lit and shadowed in froxels; local fog volumes; fog that drifts | A game needs shafts or mist |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | What blends sorted back to front by view depth (particles too, now by age), and taken by depth of field, AO, reflections, shadows | A game blends in 3D |
+| The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |
 | Particles: soft, lit, colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped | A game's effect needs it |
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
 | Upscalers behind the render scale: DLSS, FSR, XeSS, or TAA resolving into the view's size | A game's frame needs one |
@@ -204,7 +209,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | UI authoring: tweens on nodes, bindings to values, shared styles, canonical writing, UI files in the editor | Menus move or show many values |
 | UI focus: repeats while a pad holds, kept in a panel, wrapping; sounds named in the file | Long menus, dialogs, or menus alike |
 | Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play; over 128 at once; pausing minimized | A game needs it |
-| Music: loop points, layers, resuming; buses with effects; volumes kept per user; a real-time audio thread; decoding whole to check it | A game mixes audio |
+| Music: loop points, layers, resuming, following the time scale; buses with effects; volumes kept per user; a real-time audio thread; decoding whole to check it | A game mixes audio |
+| A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 
 ### Input
 
@@ -212,8 +218,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Bindings: per user, rebound in a UI, chords, modifiers, dead zones, sticks as buttons, labels for prompts | A game ships settings or shows bindings |
 | Gamepads polled in `Input`, connect events and names, one per player, rumble, in an embedded game | Local multiplayer, rumble, or a pad in the editor |
-| An engine type for an action's state, holds shorter than a tick, fewer stick commands, a raw-mouse fly camera, zoom by keys | A game needs one |
-| The cursor as a binding; a first-person look and walk of the engine's | Two games write their own |
+| Holds shorter than a tick, fewer stick commands, a raw-mouse fly camera, zoom by keys | A game needs one |
+| The mouse's motion and buttons as action bindings, read while the cursor is grabbed; a first-person walk of the engine's | A script or `gg input` must look or fire by name |
+| Action names interned, so a shared change allocates nothing (`PlayerInput::Action`'s name as `Arc<str>`) | A profile shows input events allocating |
 
 ### Assets and cooking
 
@@ -235,7 +242,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Changes queued during queries (Bevy's `Commands`, `Deferred` here), `par_for_each`'s too, applied in row order | A system spawns as it iterates |
+| Deferred edits queued from `par_for_each`, applied in row order | A system spawns from a parallel loop |
+| The time scale in `gg status` | An agent debugs slow motion |
 | Query filters (`With`, `Without`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |
 | ECS speed: systems in parallel, scripts on jobs, cached query matches, sparse storage, resolved paths, children spawned in place | A profile shows it |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
@@ -259,7 +267,10 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 | Deferred | Add when |
 |---|---|
-| Scripts: reading strings, a machine's state; a mod's grant to set or read its game's UIs, or read its actions | A script needs it |
+| Scripts: a machine's state; a mod's grant to set or read its game's UIs, or read its actions | A script needs it |
+| Script state: declared rotations and colors, lists of numbers, vectors or entities, enums with fields, asset references | A game asks for one |
+| Script saves: slots listed and deleted, versions and migration, written off the main thread | A game ships save slots, or a save hitches |
+| sRGB colors in scene files' color fields, as `"#rrggbb"` | A scene copies colors from a design |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |
 | Debugging over DAP (`gg dap`) | Someone debugs scripts in a code editor |
@@ -272,7 +283,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Deferred | Add when |
 |---|---|
 | Physics: polygons, hulls, damping, a set mass, bodies under parents, children's colliders, rotation locked per axis, contacts' normals and points, collision layers by name | Each with its first game use |
-| Characters of other shapes, turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
+| Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
+| Camera rigs: axis locks, look-ahead, dead zones, orbits steered by input | A game's camera needs one |
 | Joints: ragdolls, breaking, multibody, turned frames, spherical limits and motors, to world points, gizmos in the editor | A game breaks, hinges or ragdolls |
 | A restitution threshold, gravity from a scene, unsimulated colliders told apart, mesh colliders' outlines | rapier gains one, or someone is confused |
 | Animation: root motion, layers and masks, events, IK, 2D blend spaces, shared machine assets, sub-machines, shared bind poses | Movement needs it |
@@ -308,6 +320,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The hub making a project from another template than `gg new`'s | A second kind of game to start from |
 | A pause a game alone can ask for, as its menu opens; asking the other player before a session's New match | Players lose points to a menu, or start matches over each other's |
 | Shards' menu as a UI file | Shards' menu changes |
+| Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
+| Assets: texture thumbnails, loaded on a thread and kept by path and mtime; New Folder, Rename, and New Script and Scene | A project has many textures, or someone files assets from the editor |
+| The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
 
 ## Open questions
 

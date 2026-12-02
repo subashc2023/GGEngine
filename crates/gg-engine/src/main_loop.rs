@@ -57,8 +57,9 @@ pub(crate) fn run_headless(
     // are owed meanwhile.
     let real_time = embedded || args.real_time || matches!(args.net, Some(Net::Connect(_)));
     let [mut width, mut height] = args.size.unwrap_or([1280, 720]);
-    // An embedded run keeps the pipeline cache, because a tool restarts it at each change it can't
-    // patch in. Other runs keep none (`pipeline_cache`).
+    // An embedded run keeps the pipeline cache's file, because a tool rebuilds and restarts the
+    // run at each change it can neither patch in nor restart in place. A restart in place hands
+    // the cache on in memory. Other runs keep none (`pipeline_cache`).
     let pipelines = embedded
         .then(|| {
             pipeline_cache::path(app.name, std::env::consts::OS, |name| {
@@ -137,10 +138,15 @@ pub(crate) fn run_headless(
                 let restored = restart.build(app, ticks, teardown_ms).and_then(|restored| {
                     let started = Instant::now();
                     render.renew(|old| {
-                        let cache = old.pipeline_cache().ok().flatten();
+                        // The old renderer's cache holds the file's pipelines and this run's.
+                        // Without it, the file starts the new cache. Either way the new
+                        // renderer's pipelines save to the file at exit.
+                        let cache = (old.pipeline_cache().ok().flatten())
+                            .or_else(|| pipelines.as_deref().map(pipeline_cache::load));
                         drop(old);
                         let settings = Settings {
                             pipeline_cache: cache.as_deref(),
+                            pipeline_cache_file: pipelines.as_deref(),
                             ..self::settings(app, args)
                         };
                         Renderer::headless(&settings, width, height)
@@ -360,9 +366,10 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
         if let Some(ticks) = app.stack.net_turn(&mut cx, stepper.ticks) {
             stepper.jump_to(ticks);
         }
+        let scale = f64::from(cx.world().time_scale());
         let stack = &mut app.stack;
         let tick = |tick: Tick| stack.tick(&mut cx, tick);
-        stepper.step(dt, tick, || start.elapsed());
+        stepper.step(dt.mul_f64(scale), tick, || start.elapsed().mul_f64(scale));
         let ticked = start.elapsed();
         cx.perf.ran(ticked, Duration::ZERO, Duration::ZERO);
         frames += 1;
@@ -479,8 +486,9 @@ pub(crate) type Passed = std::convert::Infallible;
 /// 1. Starts the frame, for Tracy and the frame's measure.
 /// 2. Takes what the session sent ([`Stack::net_turn`]).
 /// 3. Runs the ticks the time owes, as `stepper` steps them. A peer runs a little fewer, and a
-///    client a little more or fewer ([`Stack::paced`]). It runs only the ticks a lockstep peer's
-///    inputs have come for. Each tick copies where the world's entities are as it starts.
+///    client a little more or fewer ([`Stack::paced`]). The world's time scale stretches the time
+///    owed ([`World::set_time_scale`](crate::World::set_time_scale)). It runs only the ticks a lockstep peer's inputs have come
+///    for. Each tick copies where the world's entities are as it starts.
 /// 4. Updates the layers.
 /// 5. Draws the world after them, between where the last tick found it and where it left it, as
 ///    far on as the frame is past the tick. A client's other players are drawn by
@@ -515,7 +523,9 @@ pub(crate) fn run_frame(
     {
         cx.dev.net = stack.net_stats();
     }
-    let owed = stack.paced(dt);
+    // The world's time scale turns the frame's real time into the simulation's.
+    let scale = f64::from(cx.world().time_scale());
+    let owed = stack.paced(dt).mul_f64(scale);
     // As the requests served before the frame left it, before its ticks queue sounds.
     cx.follow_playback(stepper.stopped(), stepper.paused());
     // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
@@ -527,7 +537,7 @@ pub(crate) fn run_frame(
         cx.capture(between);
         stack.tick(cx, tick)
     };
-    stepper.step(owed, tick, || start.elapsed());
+    stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
     #[cfg(feature = "dev")]
     {
         cx.dev.sim = stepper.sim();
@@ -1368,6 +1378,52 @@ pub(crate) mod tests {
         }
     }
 
+    /// Sets the world's time scale to a quarter at its first tick, and back to 1 at its fifth.
+    struct Slower(Rc<RefCell<Vec<Tick>>>);
+
+    impl Layer for Slower {
+        fn tick(&mut self, world: &mut World, tick: Tick) {
+            match tick.number {
+                0 => world.set_time_scale(0.25),
+                4 => world.set_time_scale(1.0),
+                _ => {}
+            }
+            self.0.borrow_mut().push(tick);
+        }
+    }
+
+    /// A time scale a tick sets runs the next frames' ticks that much slower.
+    ///
+    /// Each tick still steps [`Tick::DT`]: only the real time between them changes. A lockstep
+    /// stepper, as a replay steps, runs a tick a frame whatever the scale.
+    #[test]
+    fn a_time_scale_stretches_the_ticks_real_time() {
+        let ran = |stepper: Stepper| {
+            let ticks = Rc::new(RefCell::new(Vec::new()));
+            let mut stack = Stack::default();
+            stack.push_layer(Slower(ticks.clone()));
+            let mut cx = Context::new(None);
+            stack.attach(&mut cx).expect("loaded");
+            let mut stepper = stepper;
+            let mut per_frame = Vec::new();
+            for _ in 0..20 {
+                let before = stepper.ticks;
+                assert!(run_frame(&mut stack, &mut cx, Tick::DT, &mut stepper, None).is_none());
+                per_frame.push(stepper.ticks - before);
+            }
+            let numbers: Vec<_> = ticks.borrow().iter().map(|tick| tick.number).collect();
+            assert_eq!(numbers, (0..numbers.len() as u64).collect::<Vec<_>>());
+            per_frame
+        };
+        // Tick 0 runs at real time and sets a quarter. Ticks 1 to 4 take four frames each, and
+        // tick 4 sets it back.
+        let mut want = vec![1];
+        want.extend([0, 0, 0, 1].repeat(4));
+        want.extend([1; 3]);
+        assert_eq!(ran(Stepper::default()), want);
+        assert_eq!(ran(Stepper::lockstep()), [1; 20]);
+    }
+
     #[test]
     fn a_frame_runs_at_most_8_ticks_keeping_the_fraction() {
         let mut stepper = Stepper::default();
@@ -1774,6 +1830,57 @@ pub(crate) mod tests {
             assert!(run_frame(&mut stack, &mut cx, dt, &mut stepper, None).is_none());
             cx.extract(&mut frame, viewport);
             assert_eq!(frame.viewpoint, seen, "a viewpoint set: {set}");
+        }
+    }
+
+    /// Spawns [`ITS_CAMERA`] shaken at full trauma as it attaches.
+    struct Shaken;
+
+    impl Layer for Shaken {
+        fn attach(&mut self, cx: &mut Context) {
+            let at = Transform {
+                translation: ITS_CAMERA.position,
+                ..Transform::IDENTITY
+            };
+            let camera = Camera {
+                projection: ITS_CAMERA.projection,
+                primary: true,
+            };
+            cx.world_mut().spawn((at, camera, SHAKE));
+        }
+    }
+
+    const SHAKE: crate::CameraShake = crate::CameraShake {
+        trauma: 1.0,
+        decay: 0.0,
+        amplitude: 0.5,
+        roll: 0.1,
+        frequency: 10.0,
+    };
+
+    /// A shaken camera's view moves by its shake at the world's time. Its entity doesn't.
+    #[test]
+    fn a_shaken_cameras_view_moves_and_its_entity_stays() {
+        let viewport = Viewport {
+            origin: [0, 0],
+            size: [640, 360],
+        };
+        let mut frame = render_thread::Extracted::default();
+        let mut stack = Stack::default();
+        stack.push_layer(Shaken);
+        let mut cx = Context::new(None);
+        stack.attach(&mut cx).expect("loaded");
+        let mut stepper = Stepper::lockstep();
+        for _ in 0..3 {
+            assert!(run_frame(&mut stack, &mut cx, Duration::ZERO, &mut stepper, None).is_none());
+            cx.extract(&mut frame, viewport);
+            let (camera, _) = cx.world().query::<(Entity, &Camera)>().next().expect("one");
+            let id = cx.world().id(camera).expect("alive").get();
+            let seconds = f64::from(stepper.time(1.0));
+            assert_eq!(frame.viewpoint, SHAKE.shake(ITS_CAMERA, id, seconds));
+            assert_ne!(frame.viewpoint, ITS_CAMERA);
+            let at = cx.world().get::<Transform>(camera).expect("alive");
+            assert_eq!(at.translation, ITS_CAMERA.position);
         }
     }
 

@@ -76,7 +76,8 @@ impl Format {
     /// This format with motion's ([`RenderPass::motion`](crate::RenderPass::motion)), a third
     /// color target.
     ///
-    /// A pipeline that writes depth writes motion at location 2, as 16-bit floats in RGBA.
+    /// A pipeline that writes depth writes motion at location 2, as 16-bit floats in RGBA. One
+    /// that doesn't raises only its W, as [`GraphicsDesc::format`] says.
     pub const fn with_motion(self) -> Self {
         Self {
             motion: ImageKind::Motion.format(),
@@ -213,7 +214,9 @@ pub struct GraphicsDesc<'a> {
     ///   it draws, at any color blend.
     /// - Where they have motion, a pipeline that writes depth writes motion at location 2, a
     ///   float4 replacing what's there, because the motion belongs to what owns the depth. A
-    ///   pipeline that doesn't write depth leaves motion as it was.
+    ///   pipeline that doesn't write depth leaves the motion's XYZ as it was, and raises its W to
+    ///   the most its fragments return there. So W marks what blended over a pixel: TAA trusts
+    ///   that pixel's history less. A fragment returning 0 there changes nothing.
     ///
     /// lavapipe has a quirk once a command buffer has bound a pipeline without color targets.
     /// Every pipeline it binds after writes every target as it writes the color target, by its
@@ -357,14 +360,22 @@ impl Pipeline {
             } else {
                 vk::ColorComponentFlags::empty()
             });
-        // Motion is written where depth is, unblended. A pipeline that writes no depth leaves it.
-        let motion = vk::PipelineColorBlendAttachmentState::default().color_write_mask(
-            if desc.depth_write {
-                vk::ColorComponentFlags::RGBA
-            } else {
-                vk::ColorComponentFlags::empty()
-            },
-        );
+        // Motion is written where depth is, unblended. A pipeline that writes no depth leaves its
+        // XYZ, and raises its W to the most returned there: what blended over the pixel.
+        let motion = if desc.depth_write {
+            vk::PipelineColorBlendAttachmentState::default()
+                .color_write_mask(vk::ColorComponentFlags::RGBA)
+        } else {
+            vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ZERO)
+                .dst_color_blend_factor(vk::BlendFactor::ONE)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ONE)
+                .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+                .alpha_blend_op(vk::BlendOp::MAX)
+                .color_write_mask(vk::ColorComponentFlags::A)
+        };
         let attachments = [attachment, ids, motion];
         // The color target's state, then the IDs', then the motion's, of the targets it has.
         let first = usize::from(!desc.format.has_color());

@@ -1,7 +1,8 @@
 //! Physics through rapier: bodies moved at the world's ticks, and joints that hold them together.
 //!
-//! - Bodies and joints work in the XY plane ([`dim2`]) or in space ([`dim3`]). Bodies move as
-//!   their components describe them. Characters and casts are only in space.
+//! - Bodies, characters and joints work in the XY plane ([`dim2`]) or in space ([`dim3`]). Bodies
+//!   move as their components describe them. Casts are only in space. Joints are one source for
+//!   both (joints.rs).
 //! - [`contacts`].
 //! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it.
 //! - Colliders' outlines and joints' lines, drawn where their entities draw.
@@ -26,7 +27,10 @@ mod dim2;
 mod dim3;
 
 pub use contacts::{Contact, ContactEvent};
-pub use dim2::{BoxCollider2D, CircleCollider2D, Joint2D, JointKind2D, Physics2D, RigidBody2D};
+pub use dim2::{
+    BoxCollider2D, CharacterController2D, CircleCollider2D, Joint2D, JointKind2D, Physics2D,
+    RigidBody2D,
+};
 pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
     JointKind3D, MeshCollider3D, Physics3D, Ray, RigidBody3D, SphereCollider3D,
@@ -40,6 +44,11 @@ pub enum BodyType {
     Dynamic,
     /// Only by its velocity, which nothing it hits changes. It pushes what's dynamic aside, like a
     /// moving platform.
+    ///
+    /// A game or edit that sets its transform, such as a tween, moves it there in the next step as
+    /// a velocity would. So what it carries and pushes, characters included, goes with it. A move
+    /// faster than the speed cap, or a turn of more than an eighth of a turn in a step, puts it
+    /// there instead.
     Kinematic,
     /// Not at all: it stays where its transform puts it, like a floor or wall.
     Static,
@@ -54,10 +63,13 @@ pub enum BodyType {
 /// - Bodies. A body is made, in query order, for each entity that has come to have a
 ///   [`RigidBody2D`] or [`RigidBody3D`] and a [`Transform`]. It's taken out where either is gone.
 /// - A game's or an edit's change to a body's components (place, velocity, how it moves, its
-///   colliders) that the last step didn't make.
+///   colliders) that the last step didn't make. A kinematic body goes to its new place
+///   ([`BodyType::Kinematic`]).
+/// - Characters, from each [`CharacterController2D`] and [`CharacterController3D`].
 /// - Joints, from each [`Joint2D`] and [`Joint3D`].
 ///
-/// Then it moves the bodies and writes where each went and how fast into its components. A 2D
+/// Then it moves the characters and bodies, and writes where each went and how fast into its
+/// components. A 2D
 /// body's translation is x and y, its z as it was. Its rotation is turned about Z as far as the
 /// body turned, so what turns it otherwise stays. A 3D body's translation and rotation are
 /// whole. A world gets a [`Physics2D`] or [`Physics3D`] the first time it steps with a body of
@@ -88,6 +100,8 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
     }
     if world.query::<&RigidBody2D>().next().is_some() {
         Some("RigidBody2D")
+    } else if world.query::<&CharacterController2D>().next().is_some() {
+        Some("CharacterController2D")
     } else if world.query::<&RigidBody3D>().next().is_some() {
         Some("RigidBody3D")
     } else if world.query::<&CharacterController3D>().next().is_some() {

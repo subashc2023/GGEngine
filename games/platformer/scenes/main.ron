@@ -1194,6 +1194,15 @@
                 ),
                 primary: true,
             ),
+            CameraFollow: (
+                target: Some("7b1e94c2a05d63f8"),
+                offset: (0.0, 2.9, 9.9),
+                turn_with_target: false,
+                aim: (0.0, 1.0, 0.0),
+                look_at: false,
+                lag: 0.1,
+                pull_in: 0.0,
+            ),
             Name: ("Camera"),
             Transform: (
                 translation: (0.0, 0.0, 10.0),
@@ -1212,6 +1221,15 @@
                 membership: 4294967295,
                 filter: 4294967295,
             ),
+            CharacterController2D: (
+                velocity: (0.0, 0.0),
+                gravity: 1.0,
+                max_slope: 0.7853982,
+                step_height: 0.0,
+                snap: 0.2,
+                grounded: false,
+                crushed: false,
+            ),
             Name: ("Player"),
             Player: (
                 speed: 6.0,
@@ -1229,13 +1247,6 @@
                 levels_done: 0,
                 coins: 0,
                 checkpoint: (0.0, -2.9),
-            ),
-            RigidBody2D: (
-                body_type: Dynamic,
-                fixed_rotation: true,
-                continuous_collision: true,
-                velocity: (0.0, 0.0),
-                angular_velocity: 0.0,
             ),
             Sprite: (
                 color: (0.2, 0.6, 1.0, 1.0),

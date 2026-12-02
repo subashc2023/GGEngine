@@ -23,8 +23,8 @@ use crate::ecs::node_id;
 use crate::font::{Align, Fonts, TextStyle};
 use crate::light::{Light, LightKind};
 use crate::{
-    CharacterController3D, Entity, EntityId, ModelRoot, Parent, RigidBody2D, RigidBody3D,
-    Transform, World, bounds,
+    CharacterController2D, CharacterController3D, Entity, EntityId, ModelRoot, Parent, RigidBody2D,
+    RigidBody3D, Transform, World, bounds,
 };
 
 /// Contacts' color, linear: magenta, apart from colliders' green.
@@ -487,6 +487,10 @@ fn velocity(world: &World, drawn: &DrawnEntity, out: &mut Out<'_>) {
     if let Some(character) = world.get::<CharacterController3D>(drawn.entity) {
         let to = at + character.velocity * LOOK_AHEAD;
         out.arrow(at, to, None, VELOCITIES, id);
+    }
+    if let Some(character) = world.get::<CharacterController2D>(drawn.entity) {
+        let to = at + character.velocity.extend(0.0) * LOOK_AHEAD;
+        out.arrow(at, to, Some(Vec3::Z), VELOCITIES, id);
     }
 }
 

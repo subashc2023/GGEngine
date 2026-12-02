@@ -1,13 +1,15 @@
 //! Events sent to entities, which scripts' `received` hook gets the tick after ([`Events`]).
 //!
-//! Events are a saved resource, so rollback, snapshots and lockstep joiners keep them. The hash
-//! reads them only through what scripts make of them.
+//! Events are a saved resource, so rollback, snapshots and lockstep joiners keep them, those sent
+//! with a delay too. The hash reads them only through what scripts make of them.
 
 use std::mem;
+use std::time::Duration;
 
 use gg_core::{Error, Result};
 
 use super::{Entity, Saved, World};
+use crate::Tick;
 use crate::recording::text::{self, Text};
 use crate::reflect::{Ident, Reflect, Value};
 
@@ -16,10 +18,15 @@ use crate::reflect::{Ident, Reflect, Value};
 /// A tick's start ([`World::take_player_input`]) turns this tick's into the tick before's, so each
 /// is received in one tick: the one after its send. Events sent between ticks are received in the
 /// next tick.
+///
+/// An event sent with a delay waits in `waiting`, with the turns left until it's received. The
+/// turn it's due puts it after that tick's other events, in the order the waiting ones were sent.
 #[derive(Clone, Default)]
 pub(crate) struct Events {
     sending: Vec<Sent>,
     received: Vec<Sent>,
+    /// In the order sent. Each count is at least 1.
+    waiting: Vec<(u32, Sent)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +55,45 @@ impl World {
         self.send_value(entity, name, event)
     }
 
+    /// Sends `entity` the event `name` like [`send`](Self::send), received in the tick `after`
+    /// from now.
+    ///
+    /// `after` is rounded to the nearest tick ([`Tick::DT`]), at least the next one. The tick that
+    /// receives it gives it after the events sent to it without a delay. The world keeps it while
+    /// it waits, so snapshots, rollback and lockstep joiners keep it. It's received only if the
+    /// entity is then alive and has the script's component.
+    ///
+    /// # Errors
+    ///
+    /// - `ecs.no_entity` if `entity` isn't alive.
+    pub fn send_after(
+        &mut self,
+        entity: Entity,
+        name: &str,
+        event: &impl Reflect,
+        after: Duration,
+    ) -> Result<()> {
+        let event = match event.to_value() {
+            Value::Struct(fields) => Value::Struct(fields),
+            other => Value::Struct(vec![(Ident::Borrowed("value"), other)]),
+        };
+        self.send_value_after(entity, name, event, after.as_secs_f64())
+    }
+
     /// Sends `entity` the event `name` with `event`, a struct's value. Fails like [`Self::send`].
     pub(crate) fn send_value(&mut self, entity: Entity, name: &str, event: Value) -> Result<()> {
+        self.send_value_after(entity, name, event, 0.0)
+    }
+
+    /// Like [`send_value`](Self::send_value), received `after` seconds from now, rounded like
+    /// [`send_after`](Self::send_after) rounds it.
+    pub(crate) fn send_value_after(
+        &mut self,
+        entity: Entity,
+        name: &str,
+        event: Value,
+        after: f64,
+    ) -> Result<()> {
         if !self.contains(entity) {
             let message = format!("can't send `{name}` to an entity that isn't in the world");
             return Err(Error::new("ecs.no_entity", message));
@@ -58,11 +102,15 @@ impl World {
             self.insert_resource(Events::default());
         }
         let events = self.resource_mut::<Events>().expect("inserted");
-        events.sending.push(Sent {
+        let sent = Sent {
             to: entity,
             name: name.to_owned(),
             event,
-        });
+        };
+        match ticks_in(after) {
+            0 | 1 => events.sending.push(sent),
+            ticks => events.waiting.push((ticks, sent)),
+        }
         Ok(())
     }
 
@@ -81,6 +129,24 @@ impl World {
         if let Some(events) = self.resource_mut::<Events>() {
             events.received.clear();
             mem::swap(&mut events.received, &mut events.sending);
+            // Kept in the order sent, by moving down those still waiting.
+            let mut kept = 0;
+            for at in 0..events.waiting.len() {
+                if events.waiting[at].0 == 1 {
+                    let (_, sent) = &mut events.waiting[at];
+                    let sent = Sent {
+                        to: sent.to,
+                        name: mem::take(&mut sent.name),
+                        event: mem::replace(&mut sent.event, Value::Bool(false)),
+                    };
+                    events.received.push(sent);
+                } else {
+                    events.waiting[at].0 -= 1;
+                    events.waiting.swap(kept, at);
+                    kept += 1;
+                }
+            }
+            events.waiting.truncate(kept);
         }
     }
 
@@ -89,30 +155,53 @@ impl World {
         if let Some(events) = self.resource_mut::<Events>() {
             events.sending.clear();
             events.received.clear();
+            events.waiting.clear();
         }
+    }
+}
+
+/// The turns of [`World::turn_events`] until a delay of `seconds` passes: rounded to the nearest
+/// tick, at least 1, at most `u32::MAX`. Not a number is 1.
+fn ticks_in(seconds: f64) -> u32 {
+    let ticks = (seconds / Tick::DT.as_secs_f64()).round();
+    if ticks >= f64::from(u32::MAX) {
+        u32::MAX
+    } else if ticks >= 1.0 {
+        ticks as u32
+    } else {
+        1
     }
 }
 
 impl Saved for Events {
     const NAME: &'static str = "events";
 
-    /// Writes `(sending: [..], received: [..])`, each event as `(to, name, event)`. An entity is its
-    /// ID, or `Dead`, like a recording writes it.
+    /// Writes `(sending: [..], received: [..], waiting: [..])`, each event as `(to, name, event)`,
+    /// and a waiting one with its `ticks` left. An entity is its ID, or `Dead`, like a recording
+    /// writes it. `waiting` is left out when empty, as files from before delays hold it.
     fn save(&self, world: &World) -> Result<String> {
-        let list = |sent: &[Sent]| {
-            let sent = sent.iter().map(|sent| {
-                Value::Struct(vec![
-                    (Ident::Borrowed("to"), Value::Entity(sent.to)),
-                    (Ident::Borrowed("name"), Value::String(sent.name.clone())),
-                    (Ident::Borrowed("event"), sent.event.clone()),
-                ])
-            });
-            Value::List(sent.collect())
+        let one = |sent: &Sent| {
+            vec![
+                (Ident::Borrowed("to"), Value::Entity(sent.to)),
+                (Ident::Borrowed("name"), Value::String(sent.name.clone())),
+                (Ident::Borrowed("event"), sent.event.clone()),
+            ]
         };
-        let value = Value::Struct(vec![
+        let list =
+            |sent: &[Sent]| Value::List(sent.iter().map(|sent| Value::Struct(one(sent))).collect());
+        let mut fields = vec![
             (Ident::Borrowed("sending"), list(&self.sending)),
             (Ident::Borrowed("received"), list(&self.received)),
-        ]);
+        ];
+        if !self.waiting.is_empty() {
+            let waiting = self.waiting.iter().map(|(ticks, sent)| {
+                let mut fields = one(sent);
+                fields.push((Ident::Borrowed("ticks"), Value::UInt(u64::from(*ticks))));
+                Value::Struct(fields)
+            });
+            fields.push((Ident::Borrowed("waiting"), Value::List(waiting.collect())));
+        }
+        let value = Value::Struct(fields);
         let mut out = String::new();
         text::write(&mut out, &value, world);
         Ok(out)
@@ -126,24 +215,42 @@ impl Saved for Events {
         let value = Text::parse(line, 1)
             .map_err(|error| bad(&format!("{error:#}")))?
             .value(world);
+        let one = |sent: &Value| {
+            let (Some(&Value::Entity(to)), Some(Value::String(name)), Some(event)) =
+                (field(sent, "to"), field(sent, "name"), field(sent, "event"))
+            else {
+                return Err(bad("an event without its entity, name and values"));
+            };
+            let (to, name, event) = (to, name.clone(), event.clone());
+            Ok(Sent { to, name, event })
+        };
         let list = |name: &str| -> Result<Vec<Sent>> {
             let Some(Value::List(sent)) = field(&value, name) else {
                 return Err(bad(&format!("no list `{name}`")));
             };
-            let sent = sent.iter().map(|sent| {
-                let (Some(&Value::Entity(to)), Some(Value::String(name)), Some(event)) =
-                    (field(sent, "to"), field(sent, "name"), field(sent, "event"))
-                else {
-                    return Err(bad("an event without its entity, name and values"));
-                };
-                let (to, name, event) = (to, name.clone(), event.clone());
-                Ok(Sent { to, name, event })
-            });
-            sent.collect()
+            sent.iter().map(one).collect()
+        };
+        let waiting = match field(&value, "waiting") {
+            None => Vec::new(),
+            Some(Value::List(waiting)) => {
+                let waiting = waiting.iter().map(|sent| {
+                    let ticks = match field(sent, "ticks") {
+                        Some(&Value::UInt(ticks)) => u32::try_from(ticks).ok(),
+                        Some(&Value::Int(ticks)) => u32::try_from(ticks).ok(),
+                        _ => None,
+                    };
+                    let ticks = ticks.filter(|&ticks| ticks >= 1);
+                    let ticks = ticks.ok_or_else(|| bad("a waiting event without its ticks"))?;
+                    Ok((ticks, one(sent)?))
+                });
+                waiting.collect::<Result<_>>()?
+            }
+            Some(_) => return Err(bad("`waiting` isn't a list")),
         };
         Ok(Self {
             sending: list("sending")?,
             received: list("received")?,
+            waiting,
         })
     }
 }

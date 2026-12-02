@@ -99,7 +99,7 @@ impl Layer for Game {
             }
         }
         // A press of the menu's `play` is worth 1,000 to its presser.
-        if let Some(player) = world.pressed("menu", "play") {
+        if let Some(player) = world.ui_pressed("menu", "play") {
             for score in world.query_mut::<&mut Score>() {
                 score.points[usize::from(player)] += 1_000;
             }

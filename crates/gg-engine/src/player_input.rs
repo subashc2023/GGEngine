@@ -1,5 +1,6 @@
 //! What players did, as input of the engine's own: presses and changes of a game's UIs, and changes
-//! of its actions. Scripts read it through `gg.ui.pressed`, `gg.ui.changed` and `gg.action`.
+//! of its actions. Scripts read it through `gg.ui.pressed`, `gg.ui.changed` and `gg.action`. Rust
+//! ticks read it through [`World::ui_pressed`], [`World::ui_changed`] and [`World::action_state`].
 //!
 //! - [`GameUi::event`] queues each press and change it gives a layer in the context.
 //!   [`Actions::event_shared`] queues each change of an action there too.
@@ -14,6 +15,8 @@
 //! players' input, and know whose each is. A peer refuses input that names another player
 //! (`net.bad_command`), like any command.
 
+use std::fmt::{self, Debug, Write as _};
+
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 
@@ -21,8 +24,8 @@ use crate::ecs::Saved;
 use crate::recording::text::{self, Text};
 use crate::reflect::Reflect;
 #[cfg(doc)]
-use crate::{Actions, GameUi};
-use crate::{Context, World};
+use crate::{ActionFile, ActionName, Actions, GameUi};
+use crate::{Context, Layer, Tick, World};
 
 /// What the layer stack names the queue of [`PlayerInput`] in diagnostics, in a layer's place.
 pub(crate) const PLAYER_INPUT: &str = "the engine's input";
@@ -76,13 +79,41 @@ pub(crate) enum PlayerInput {
     },
 }
 
-/// A change [`World::changed`] gives: what the node holds now.
+/// What a widget holds after a tick's changes, from [`World::ui_changed`].
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Change<'a> {
+pub enum UiChange<'a> {
+    /// A slider's value.
     Number(f32),
+    /// A toggle's value.
     On(bool),
+    /// A drop-down's choice, from 0.
     Choice(u32),
+    /// A text field's text.
     Text(&'a str),
+}
+
+/// A player's action as the input so far left it, from [`World::action_state`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActionState {
+    /// A button's 1 or 0, or an axis's value, in `x`; or a pair of axes' value. Zero at rest.
+    pub value: Vec2,
+    /// Whether this tick's input moved it from rest.
+    pub pressed: bool,
+    /// Whether this tick's input brought it back to rest. A tap between two ticks is both pressed
+    /// and released, and at rest.
+    pub released: bool,
+}
+
+impl ActionState {
+    /// Whether it's away from rest: a button held, an axis not 0.
+    pub fn held(self) -> bool {
+        self.value != Vec2::ZERO
+    }
+
+    /// An axis's value, from -1 to 1, or a button's 1 or 0.
+    pub fn axis(self) -> f32 {
+        self.value.x
+    }
 }
 
 impl PlayerInput {
@@ -107,13 +138,13 @@ impl PlayerInput {
     }
 
     /// The change of a UI it holds, unless it's a press or moved an action.
-    fn change(&self) -> Option<Change<'_>> {
+    fn change(&self) -> Option<UiChange<'_>> {
         match self {
             Self::Pressed { .. } | Self::Action { .. } => None,
-            Self::Number { value, .. } => Some(Change::Number(*value)),
-            Self::On { value, .. } => Some(Change::On(*value)),
-            Self::Choice { value, .. } => Some(Change::Choice(*value)),
-            Self::Text { value, .. } => Some(Change::Text(value)),
+            Self::Number { value, .. } => Some(UiChange::Number(*value)),
+            Self::On { value, .. } => Some(UiChange::On(*value)),
+            Self::Choice { value, .. } => Some(UiChange::Choice(*value)),
+            Self::Text { value, .. } => Some(UiChange::Text(value)),
         }
     }
 }
@@ -166,6 +197,24 @@ impl Context {
     /// Queues `input` for the next tick.
     pub(crate) fn queue_input(&mut self, input: PlayerInput) {
         self.player_input.push(input);
+    }
+
+    /// Runs `layer`'s tick on the world with the input queued since the last, as a run's tick
+    /// does, for a layer's tests.
+    ///
+    /// The tick reads the input, such as an action [`Actions::event_shared`] fed from a key
+    /// ([`World::action_state`]) or a press [`GameUi::event`] gave ([`World::ui_pressed`]). Its
+    /// scripts receive the events sent since the last tick. The input leaves as the tick ends, and
+    /// actions keep their values. The edits the tick queued
+    /// apply as it returns ([`World::apply_deferred`]). Only this layer ticks: no scene change,
+    /// cell or sound the tick asked for happens.
+    pub fn tick_layer(&mut self, layer: &mut dyn Layer, tick: Tick) {
+        let mut input = std::mem::take(&mut self.player_input);
+        self.world_mut().take_player_input(&mut input);
+        self.player_input = input;
+        layer.tick(self.world_mut(), tick);
+        self.world_mut().apply_deferred();
+        self.world_mut().clear_player_input();
     }
 
     /// Lets go of every action the run's player holds in the world, by input for the next tick.
@@ -242,9 +291,13 @@ impl World {
         }
     }
 
-    /// The player who pressed node `node` of a UI added as `ui` this tick: the first, if several
-    /// did.
-    pub(crate) fn pressed(&self, ui: &str, node: &str) -> Option<u8> {
+    /// The player who pressed button `node` of a UI a layer added as `ui` since the last tick: the
+    /// first, if several did. Enter on a text field presses it too.
+    ///
+    /// [`GameUi::event`] queues each press as input for the next tick, so a tick reads it here
+    /// with no command of its own. Recordings and peers carry it. Scripts read it through
+    /// `gg.ui.pressed`.
+    pub fn ui_pressed(&self, ui: &str, node: &str) -> Option<u8> {
         let tick_input = self.resource::<TickInput>()?;
         tick_input.0.iter().find_map(|input| {
             let (player, of, named) = input.names()?;
@@ -253,14 +306,36 @@ impl World {
         })
     }
 
-    /// What node `node` of a UI added as `ui` holds after this tick's changes, and the player who
-    /// made the last.
-    pub(crate) fn changed(&self, ui: &str, node: &str) -> Option<(Change<'_>, u8)> {
+    /// What widget `node` of a UI a layer added as `ui` holds after the players' changes since the
+    /// last tick, and the player who made the last. `None` if none changed it.
+    ///
+    /// It comes like [`ui_pressed`](Self::ui_pressed). Scripts read it through `gg.ui.changed`.
+    pub fn ui_changed(&self, ui: &str, node: &str) -> Option<(UiChange<'_>, u8)> {
         let tick_input = self.resource::<TickInput>()?;
         tick_input.0.iter().rev().find_map(|input| {
             let (player, of, named) = input.names()?;
             let change = input.change().filter(|_| of == ui && named == node)?;
             Some((change, player))
+        })
+    }
+
+    /// Player `player`'s action `action` as the input so far left it, for a tick to read.
+    ///
+    /// The action is named as `Debug` writes it, as [`Actions::event_shared`] shares it: `Act::Jump`
+    /// reads `Jump`, and an [`ActionName`] reads its name. An action that never moved is at rest.
+    /// Player 0 is the run's outside a session. Nothing is allocated.
+    ///
+    /// Only what a layer feeds through `event_shared`, or an [`ActionFile`]'s look, reaches the
+    /// world. The world keeps it, so recordings, peers, rollback and snapshots carry it. A run
+    /// restored, as after a restart in place, lets go of what its player held at its next tick.
+    /// So a tick reads its actions here, with no commands of its own and no release in
+    /// [`Layer::restored`].
+    pub fn action_state(&self, player: u8, action: impl Debug) -> ActionState {
+        let acted = self.acted(|acted| acted.player == player && writes(&action, &acted.action));
+        acted.map_or_else(ActionState::default, |acted| ActionState {
+            value: acted.value,
+            pressed: acted.pressed,
+            released: acted.released,
         })
     }
 
@@ -288,6 +363,22 @@ impl World {
         let picked = acting.acted.iter().filter(|acted| which(acted));
         picked.min_by_key(|acted| acted.player)
     }
+}
+
+/// Whether `action`'s `Debug` writes `name`, compared as it writes, so nothing is allocated.
+fn writes(action: &impl Debug, name: &str) -> bool {
+    /// What's left of the name to compare, or `None` once a part differs.
+    struct Rest<'a>(Option<&'a str>);
+
+    impl fmt::Write for Rest<'_> {
+        fn write_str(&mut self, part: &str) -> fmt::Result {
+            self.0 = self.0.and_then(|rest| rest.strip_prefix(part));
+            self.0.map(|_| ()).ok_or(fmt::Error)
+        }
+    }
+
+    let mut rest = Rest(Some(name));
+    write!(rest, "{action:?}").is_ok() && rest.0 == Some("")
 }
 
 impl Acting {
@@ -323,6 +414,7 @@ impl Acting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ActionName;
 
     fn pressed(player: u8, node: &str) -> PlayerInput {
         PlayerInput::Pressed {
@@ -353,7 +445,7 @@ mod tests {
     #[test]
     fn a_tick_reads_the_first_press_and_the_last_change_until_it_ends() {
         let mut world = World::default();
-        assert_eq!(world.pressed("menu", "play"), None, "no input yet");
+        assert_eq!(world.ui_pressed("menu", "play"), None, "no input yet");
         let mut inputs = vec![
             pressed(1, "play"),
             number(0, 0.25),
@@ -362,22 +454,23 @@ mod tests {
         ];
         world.take_player_input(&mut inputs);
         assert!(inputs.is_empty(), "taken");
-        assert_eq!(world.pressed("menu", "play"), Some(1));
-        assert_eq!(world.pressed("menu", "quit"), None);
-        assert_eq!(world.pressed("hud", "play"), None, "another UI");
+        assert_eq!(world.ui_pressed("menu", "play"), Some(1));
+        assert_eq!(world.ui_pressed("menu", "quit"), None);
+        assert_eq!(world.ui_pressed("hud", "play"), None, "another UI");
         assert_eq!(
-            world.pressed("menu", "volume"),
+            world.ui_pressed("menu", "volume"),
             None,
             "changed, not pressed"
         );
         assert_eq!(
-            world.changed("menu", "volume"),
-            Some((Change::Number(0.5), 1))
+            world.ui_changed("menu", "volume"),
+            Some((UiChange::Number(0.5), 1))
         );
-        assert_eq!(world.changed("menu", "play"), None, "pressed, not changed");
+        let pressed = world.ui_changed("menu", "play");
+        assert_eq!(pressed, None, "pressed, not changed");
         world.clear_player_input();
-        assert_eq!(world.pressed("menu", "play"), None);
-        assert_eq!(world.changed("menu", "volume"), None);
+        assert_eq!(world.ui_pressed("menu", "play"), None);
+        assert_eq!(world.ui_changed("menu", "volume"), None);
     }
 
     /// An action keeps each player's value past its tick. Its press and release are the tick's:
@@ -415,6 +508,98 @@ mod tests {
             (world.action_pressed("Walk"), world.action_released("Walk")),
             (None, None)
         );
+    }
+
+    /// A tick reads an action's state by the action's `Debug`, typed or by name, with no prefix or
+    /// longer name matching.
+    #[test]
+    fn a_tick_reads_an_action_s_state_by_its_debug_name() {
+        #[derive(Debug)]
+        #[expect(dead_code, reason = "a tick reads only its `Debug`")]
+        enum Act {
+            Jump,
+            JumpHigh,
+            Fire(u8),
+        }
+        let mut world = World::default();
+        let rest = ActionState::default();
+        assert_eq!(world.action_state(0, Act::Jump), rest, "never moved");
+        world.take_player_input(&mut vec![
+            action(0, "Jump", 1.0),
+            action(0, "Fire(2)", 1.0),
+            action(0, "Fire(2)", 0.0),
+            action(1, "Walk", -0.5),
+        ]);
+        let jump = world.action_state(0, Act::Jump);
+        let held = ActionState {
+            value: Vec2::X,
+            pressed: true,
+            released: false,
+        };
+        assert_eq!(jump, held);
+        assert!(jump.held() && jump.axis() == 1.0);
+        assert_eq!(world.action_state(0, ActionName::new("Jump")), held);
+        assert_eq!(world.action_state(0, Act::JumpHigh), rest, "a longer name");
+        assert_eq!(world.action_state(0, Act::Fire(2)), {
+            let mut tapped = rest;
+            (tapped.pressed, tapped.released) = (true, true);
+            tapped
+        });
+        assert_eq!(world.action_state(0, Act::Fire(1)), rest);
+        let walk = world.action_state(1, ActionName::new("Walk"));
+        assert_eq!((walk.axis(), walk.pressed), (-0.5, true));
+        assert_eq!(world.action_state(0, ActionName::new("Walk")), rest);
+        assert_eq!(
+            world.action_state(0, ActionName::new("Jum")),
+            rest,
+            "a prefix"
+        );
+        world.clear_player_input();
+        let jump = world.action_state(0, Act::Jump);
+        assert!(jump.held() && !jump.pressed, "held past its tick");
+    }
+
+    /// A layer's test ticks it on the input its events queued: the tick reads a key's action as
+    /// pressed, and the next as held.
+    #[test]
+    fn a_layer_s_test_ticks_it_on_the_input_its_events_queued() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Act {
+            Jump,
+        }
+        #[derive(Default)]
+        struct Jumper {
+            read: Vec<ActionState>,
+        }
+        impl Layer for Jumper {
+            fn tick(&mut self, world: &mut World, _: Tick) {
+                self.read.push(world.action_state(0, Act::Jump));
+            }
+        }
+        let mut cx = Context::seeded(0);
+        let mut actions = crate::Actions::default();
+        let space = crate::Binding::Button(crate::Source::Key(crate::Key::Space));
+        actions.bind(Act::Jump, space).expect("bound");
+        let press = crate::Event::Key {
+            key: crate::Key::Space,
+            pressed: true,
+            repeat: false,
+        };
+        actions.event_shared(&mut cx, &press, |_| {});
+        let mut jumper = Jumper::default();
+        cx.tick_layer(&mut jumper, Tick { number: 0 });
+        cx.tick_layer(&mut jumper, Tick { number: 1 });
+        let held = ActionState {
+            value: Vec2::X,
+            pressed: true,
+            released: false,
+        };
+        let still = ActionState {
+            pressed: false,
+            ..held
+        };
+        assert_eq!(jumper.read, [held, still]);
+        assert!(cx.player_input().is_empty(), "taken");
     }
 
     /// Letting go queues the run's player's held actions at rest, and leaves other players' and

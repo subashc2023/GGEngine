@@ -35,7 +35,6 @@ mod systems;
 mod ui;
 
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -287,18 +286,15 @@ impl Layer for Shards {
     /// Fails with the first of the game's own that doesn't load, such as a shader that doesn't
     /// compile.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let shader = cx.add_shader("floor", root.join("shaders/floor.slang"), Blend::Opaque)?;
+        let shader = cx.add_shader("floor", "shaders/floor.slang", Blend::Opaque)?;
         let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[u, v]| Corner {
             position: Vec3::new(u - 0.5, v - 0.5, 0.0),
             uv: Vec2::new(u, v),
         });
         let square = cx.add_mesh("floor", &corners, &[0, 1, 2, 0, 2, 3]);
         self.floor = Some((square.expect("the floor is two whole triangles"), shader));
-        self.font = Some(cx.add_font("Inter Bold", root.join("fonts/Inter-Bold.ttf"))?);
-        let sound = |cx: &mut Context, name: &str| {
-            cx.add_sound(name, root.join(format!("sounds/{name}.wav")))
-        };
+        self.font = Some(cx.add_font("Inter Bold", "fonts/Inter-Bold.ttf")?);
+        let sound = |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.wav"));
         self.sounds = Some(Sounds {
             dash: sound(cx, "dash")?,
             collect: sound(cx, "collect")?,
@@ -306,24 +302,22 @@ impl Layer for Shards {
             focus: sound(cx, "focus")?,
             choose: sound(cx, "choose")?,
         });
-        let music = cx.add_music("match", root.join("music/match.ogg"))?;
+        let music = cx.add_music("match", "music/match.ogg")?;
         cx.play_music(Some(music), MUSIC_FADE_IN);
         register(cx.world_mut())?;
-        self.scripts.load_folder(cx, root.join("scripts"))?;
+        self.scripts.load_folder(cx, "scripts")?;
         // Mods read the world and write only sprites, like the rainbow writing the shards' colors.
         let grant = Grant::parse(["read", "write:Sprite"]).expect("capabilities");
         self.mods = Some(Mods::load(cx, grant));
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         self.player = cx.player().unwrap_or(0);
         // Development builds watch the arena and apply its saves.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-            return;
-        }
+        cx.load_start_scene()?;
         build(cx.world_mut());
+        Ok(())
     }
 
     /// Takes back which player this run steers.

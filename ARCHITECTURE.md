@@ -242,7 +242,7 @@ the details.
 | Inside function bodies of the game's crate; a constant only bodies use; a function added, removed or re-signed; a `use` whose names only bodies use | `subsecond` patch, applied between ticks | rustc copies a constant's value into bodies; `HotFn` calls only methods a trait fixes |
 | A type, field or component changed or added; a module declared or removed; a constant a type uses; code only `load`, `restored` or the `App::hot` function reach | Restart in place, if the app names its building function (`App::hot`) | No value old code laid out may reach new code |
 | Code only the game's own trait objects or function pointers reach | Waits for a rebuild, which `gg rebuild` asks for | A patch reaches only calls made through `HotFn` |
-| Code only `attach` reaches | Patched, but shows only after `gg rebuild --fresh` | Restarts start from snapshots |
+| Code only `attach` or `try_attach` reaches | Patched, but shows only after `gg rebuild --fresh` | Restarts start from snapshots |
 | Code only `main` reaches; a file outside the game's crate; any change to a game with no app function, or whose flags refuse a restart in place | Rebuild, then restart from a snapshot taken just before | `main` runs once a process |
 | Any change, without `dx` | Rebuild and restart | - |
 
@@ -274,6 +274,8 @@ the details.
     3. The patch applies.
     4. The game builds itself again with the patch's code.
     5. The snapshot restores.
+  - An embedded run restarts in place too, so the editor's game takes a type edit in a patch's
+    time. Its tool's connections, the view's memory and the viewport the tool set stay.
   - A patch holds its own copies of the crate's statics, which start over.
   - A restart in place takes a patch's build plus a tenth of a second. A rebuild takes seconds, and
     macOS scans each new executable.
@@ -296,7 +298,7 @@ the details.
   - The session stays, with its link, except its world copies, which the old code laid out.
   - A desync on a tick whose copy went can't name its field (`net.desync_unnamed`).
   - Rollback peers rebuild instead, because either peer may have run past that tick on predictions.
-  - Servers, clients, and recorded, sync-tested and embedded runs rebuild too.
+  - Servers, clients, and recorded and sync-tested runs rebuild too.
 - **The rest rebuilds** and restarts the game from a snapshot taken just before. These edits
   rebuild:
   - an edit to code only `main` reaches, because `main` runs once a process;
@@ -330,7 +332,14 @@ the details.
     joiners run them alike.
   - Rust code and scripts send events to entities (`World::send`, `gg.send`). Scripts'
     `received` hook gets each in the tick after, so the order scripts run in doesn't change what
-    they receive.
+    they receive. An event sent with a delay waits in the world (`World::send_after`), so a timer
+    is an event a script sends itself.
+  - Scripts keep what outlives a scene or a run as saves (`gg.save`). The world holds them as a
+    saved resource, and the run writes them to the player's data folder once the tick has run. A
+    recording holds the saves its run started with, so a replay reads no disk.
+  - Script state is numbers, bools, vectors, entities and strings, and scripts reach Rust's
+    strings and fieldless enums by name. Declared rotations, colors and lists wait until a game
+    needs them.
   - A game loads a folder of scripts, so a script added there loads as it's saved, without Rust.
   - Scripts reach Rust components through reflection, without hand-written bindings.
   - What scripts can use is in [docs/LUAU.md](docs/LUAU.md). Their rules are on
@@ -696,6 +705,9 @@ The world is a `World` of entities and their components, in safe Rust:
   - Each column is its type's own `Vec` behind a trait object, not raw pointers.
   - Queries borrow the world: shared to read it, exclusively to change it. So the borrow checker
     keeps them apart.
+  - A loop over a query queues spawns, despawns, inserts and removes in the world's `Deferred`.
+    They apply in the order queued as each layer's tick returns, so every peer and rerun applies
+    them alike. The queue is plain data that keeps its memory, so steady ticks don't allocate.
 - Systems are plain functions run at ticks in a fixed order.
   - `par_for_each` splits a query's rows across [threads](#threads).
   - Query order follows only from the changes made, and no hash map is iterated. So the order is the
@@ -754,6 +766,11 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
 
 - A simulation slower than real time slows down, rather than spending every frame catching up.
 - A headless frame runs exactly one tick.
+- `World::set_time_scale` runs ticks faster or slower than real time, for slow motion and hit-stop
+  ([time_scale.rs](crates/gg-engine/src/time_scale.rs)).
+  - Each tick still steps `Tick::DT`, so the scale changes only when ticks run, never what they do.
+  - It is a saved world resource that ticks set. So lockstep peers, rollback and restarts agree.
+  - Replays and headless frames run a tick a frame whatever the scale.
 - Once the layers have attached, the world changes only at their ticks.
   - `Context::world_mut` panics elsewhere.
   - A tick gets the world but no `Context`. So a tick goes only by the world, its commands and its
@@ -1012,7 +1029,12 @@ A game's own UI is separate from egui. It draws on the view's canvas (`Context::
   (`Context::add_uis`, whose `UiFolder` `gg new`'s game draws, adding files saved to the folder
   later), and drives it by name through `GameUi`
   ([game_ui](crates/gg-engine/src/game_ui/mod.rs)).
-- Scripts also set its nodes by name, from their ticks. Their sets apply as each tick ends.
+- Code sets a node's text, visibility, widget value, offset, color, texture and fill, the last for
+  bars. Scripts set the same by name, from their ticks, and their sets apply as each tick ends.
+- A set a node refuses, such as one of a name the file no longer has, warns once per node and
+  code. Later refusals allocate nothing, so a HUD set each frame stays cheap.
+- A layer sets its UI through the UIs the context lends beside the world
+  (`Context::uis_and_world`), so it reads the world without copying it out first.
 - A UI's state belongs to the run, not the world. Each lockstep peer has its own, and none of it is
   hashed, snapshot or recorded.
   - So a script sets UI state but never reads it.
@@ -1023,7 +1045,8 @@ A game's own UI is separate from egui. It draws on the view's canvas (`Context::
   - The queue travels like a layer's, at the index past the layers. Recordings, peers, rollback
     and SyncTest carry it.
   - The next tick reads it, and only that tick: scripts through `gg.ui.pressed` and
-    `gg.ui.changed` ([docs/LUAU.md](docs/LUAU.md#a-games-ui)).
+    `gg.ui.changed` ([docs/LUAU.md](docs/LUAU.md#a-games-ui)), Rust through `World::ui_pressed`
+    and `World::ui_changed`.
   - The layer still gets each press, for Rust to act on.
 
 Input enters the simulation only as commands.
@@ -1035,8 +1058,9 @@ Input enters the simulation only as commands.
   - Each change is input of the engine's own, in the queue a UI's presses take, naming the action
     and the run's player.
   - The world keeps each player's values from change to change, in a saved resource. So rollback,
-    snapshots and joiners have them, and scripts read them through `gg.action`
-    ([docs/LUAU.md](docs/LUAU.md#actions)).
+    snapshots and joiners have them. Scripts read them through `gg.action`
+    ([docs/LUAU.md](docs/LUAU.md#actions)), and Rust ticks through `World::action_state`, with no
+    commands of their own.
   - A world brought back between ticks lets go of the run's player's actions, by input, because
     its layers no longer see them held.
 - A layer may bind its actions from a data file (`Context::load_actions`), so a game binds a new
@@ -1114,9 +1138,18 @@ Physics is rapier's, in gg-engine's `physics` module.
   - A joint's frames, limits and motor are its fields. So the component alone says where the joint
     holds.
   - Scenes save the component. The Inspector, the tool API and scripts edit it. The hash reads it.
-- **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`.
-  - Rapier's kinematic character controller moves it at the `velocity` its game sets.
+- **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
+  `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
+  - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,
+    and in the plane one of the engine's that works as rapier's does. rapier2d's measures slopes'
+    angles signed, so it would climb any slope facing +X.
+  - Kinematic bodies carry, push and crush characters alike in both dimensions.
   - Its state is its components' and the world's. So replays, snapshots and peers move it alike.
+- **A kinematic body goes where its game sets it** by a velocity for that step, unless the speed
+  cap or rapier's turn limit couldn't take it there. So a tween or script moving a lift carries what
+  rides it. A body set further is put there.
+- **Joints are one source for both dimensions**, compiled into each, as rapier's are. Bodies and
+  colliders stay apart until a fix has to land twice.
 - **Contacts and casts read rapier's state as the last step left it.** They are ordered by
   entities' IDs, so every platform, peer and replay has them alike. The tool API's `touching` is
   the exception: it tests a body whose transform or colliders were set since as its components
@@ -1242,17 +1275,23 @@ Every run starts at a render scale of 1, on high-density screens too.
   - A shader's float can be infinite. So passes that read colors treat NaN as 0 and infinity as
     65,504.
 - Every draw writes its 64-bit ID beside its color. Every draw that writes depth also writes its
-  motion.
+  motion. A draw that blends marks the motion's W by how much it covers, which TAA reads.
 - Depth is a reversed 32-bit float: 1 at the near plane, 0 far away.
   - Reversed depth keeps precision where it's needed and lets perspective see infinitely far.
   - The test is greater-or-equal. So at one depth the later draw goes over, the way 2D games stack
     draws at one z.
-- The tonemap pass maps the colors into the 8-bit sRGB `view` image. The frame shows that image,
-  captures read it and the outline draws over it.
+- Tonemapping maps the colors into 8-bit sRGB and lays the canvas over them.
+  - It writes the `view` image only when something reads it after: the outline, a capture, or a
+    UI that paints the view. Otherwise the frame's pass tonemaps the view as it shows it, which
+    saves about 0.05 ms at 3024×1890 on an M5 Max.
 - Lit shading takes light in physical units, scaled by the exposure (EV100).
   - The scaling keeps a sunny day's light within half floats.
   - Emission, sprites, text and unlit materials draw their colors unchanged. So they show as
-    authored at any exposure.
+    authored at any exposure, then tonemapped like the rest of the world.
+  - The canvas isn't tonemapped, so a game's UI shows its colors as authored under any
+    environment. Its lit draws show their light clamped to 1.
+- Colors are linear. `math::srgb` and `math::hex`, and `.ui` files' `"#rrggbb"`, take a design's
+  sRGB colors.
 
 A world's [`Environment`](crates/gg-engine/src/environment.rs) sets how the view shows light.
 
@@ -1290,7 +1329,7 @@ nothing.
 | Back faces | For reflections, the depth of the far sides of what the view's passes kept | `opaque back faces` (`opaque back depth`) | `frame.rs`, `mesh/draw.rs` |
 | Ambient occlusion | XeGTAO from the depth, denoised, accumulated over frames; at half size past 1920×1080 pixels, upsampled by depth | `ambient occlusion prefilter`, `ambient occlusion`, `ambient occlusion denoise`, `ambient occlusion upsample` | `ao.rs` |
 | Reflections | Mirror rays traced through a pyramid of the nearest front and farthest back depths; levels of the reflections and their surfaces, by which shading blurs them | `reflections depth`, `reflections`, `reflections blur` | `reflections.rs` |
-| Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends, canvas. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
+| Shading | Shades the visibility buffer, then draws the rest: sky, other opaque runs, what blends. Without a buffer, the forward `view` pass | `view shading`, `view rest`, `view` | `mesh/visibility.rs`, `mesh.rs` |
 | Fog | Fogs what's opaque from depth; then what blends draws and fogs itself | `fog`, `view blended` | `fog.rs` |
 | Antialiasing | TAA's resolve, or SMAA | `taa resolve` (`view resolved`); `smaa edges`, `smaa weights`, `smaa blend` (`view antialiased`) | `taa.rs`, `smaa.rs` |
 | Keep | Copies the antialiased colors for the next frame's reflections | `reflections keep` | `reflections.rs` |
@@ -1299,14 +1338,14 @@ nothing.
 | Motion blur | McGuire et al.'s reconstruction filter | `motion blur velocity`, `… tiles`, `… neighbors`, `motion blur` (`view blurred`) | `motion_blur.rs` |
 | Bloom and color grading | Downsample chain, upsample, blend; color grading in the same last pass | `bloom down 1`–`8`, `bloom up 1`–`7`, `bloom`, `bloom and color grading` or `color grading` (`bloom 1`–`8`) | `bloom.rs`, `color_grading.rs` |
 | Lens | Chromatic aberration, vignette, grain | `lens` (`view lensed`) | `lens.rs` |
-| Upscale | Below a render scale of 1, the colors and IDs to the view's size; the canvas draws in the same pass | `upscale` (`view upscaled`, `view ids upscaled`, `view motion upscaled`, `view depth upscaled`) | `upscale.rs` |
-| Canvas | The game's UI, in the view's pixels, where a pass above follows the view's last | `canvas` | `lib.rs` |
+| Upscale | Below a render scale of 1, the colors and IDs to the view's size | `upscale` (`view upscaled`, `view ids upscaled`, `view motion upscaled`, `view depth upscaled`) | `upscale.rs` |
+| Canvas | The game's UI, in the view's pixels, into colors of its own; its IDs into the view's | `canvas` (`canvas colors`) | `frame/record.rs` |
 | View mode | An image, by its debug name, in place of the view's light | `view mode` (`view shown`) | `view_mode.rs` |
 | Path trace | Paths through the opaque and masked models, in place of the view's light | `path trace` (`path traced`) | `trace.rs` |
 | Picks | Reads the IDs at picked pixels | `read ids` | `pick.rs` |
-| Tonemap | Into 8-bit sRGB, dithered | `tonemap` (`view`) | `tonemap.rs` |
+| Tonemap | Into 8-bit sRGB, dithered, with the canvas over; only for the outline, a capture or a UI painting the view | `tonemap` (`view`) | `tonemap.rs` |
 | Outline | Row distances, then band and glow | `outline distances`, `outline` | `view.rs` |
-| Frame | Shows the view under the UI; the other windows' UI | `frame`, `window` | `lib.rs`, `ui.rs` |
+| Frame | Shows the view under the UI, tonemapping it there unless the tonemap pass ran; the other windows' UI | `frame`, `window` | `frame.rs`, `ui.rs` |
 
 ### The graph and the GPU
 
@@ -1476,15 +1515,19 @@ it by numbers. It's not a mode games ship with.
 ### Antialiasing and post-processing
 
 - Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom and
-  color grading, lens, upscaling, canvas, tonemap.
+  color grading, lens, upscaling, tonemap with the canvas over it.
   - Depth of field and motion blur come before bloom, like Unreal orders them.
   - All the effects come before the canvas. So a game's UI is not antialiased, blurred, bloomed,
-    graded or seen through the lens.
+    graded, seen through the lens or tonemapped.
 - TAA resolves before tonemapping, and the canvas draws after the resolve. So UI stays sharp and out
   of the history.
   - Particles draw before the resolve, so they sort by z among what blends.
-  - Particles write no motion, and the resolve's clip keeps them from trailing.
+  - What blends, particles, sprites, text and circles among it, marks the pixels it covers. The
+    resolve takes up to half of each frame there, because the history follows what's opaque
+    behind. So a moving or animating sprite leaves no trail, and shimmers a little.
   - The IDs are jittered too, so a pick at an edge can move a pixel.
+- [`PixelArt`](crates/gg-engine/src/camera.rs) on a 2D camera shows each texel a whole number of
+  pixels, from a camera on the pixel grid, without antialiasing.
 - The exposure adapts on the CPU, from a meter read back two frames later, by the simulation's time.
   - So the same frames show the same exposure, and a paused game's exposure holds.
   - A tool's viewport adapts separately. So looking around a dark room changes neither the game's
@@ -1538,6 +1581,11 @@ lockstep peers and replays agree no matter what each draws or chooses.
   - Headless frames, a tick each, draw each tick as it ends.
 - **Viewpoints.** The viewpoint moves every frame, while the world changes only at ticks.
   - The viewpoint is the primary camera between ticks, or a layer's `Context::set_viewpoint`.
+  - Camera rigs are components ([camera_rig.rs](crates/gg-engine/src/camera_rig.rs)).
+    `CameraFollow` moves its camera at ticks, so it interpolates with its target. `CameraShake`
+    steps its trauma at ticks and moves only the drawn view, by noise of the world's time.
+    `step_cameras` steps both in a layer's tick. A world holding rigs that no layer steps warns
+    `camera.unstepped`, once.
   - A frame cuts when the viewpoint's source or projection kind changes, or a game calls
     `Context::cut_camera`. A cut frame keeps nothing of the view before: TAA, ambient occlusion
     and motion blur start over.
@@ -1548,6 +1596,8 @@ lockstep peers and replays agree no matter what each draws or chooses.
   - Its randomness is a hash of its emitter's ID and its number.
   - So particles draw alike at any frame rate and stop while paused.
   - A rollback that runs a tick again bursts once.
+  - An emitter's particles outlive it. Frames draw them, with no births, until the last dies.
+  - `DespawnWhenDone` ends a one-shot effect's entity at a tick, so peers agree.
 - **A player's choices.** `Context::set_antialiasing` overrides the environment for only the run.
   - The environment is the world's, so a choice written into it would part lockstep peers.
 
@@ -1556,23 +1606,27 @@ lockstep peers and replays agree no matter what each draws or chooses.
 Sounds and music are kira's, mixed on cpal's audio thread. The simulation's state never reaches that
 thread: what plays follows from the world, and never feeds it.
 
-- **Ticks queue sounds in the world** (`World::play_sound`). The engine plays and empties the queue
-  once each tick has run.
+- **Ticks queue sounds, music and volumes in the world** (`World::play_sound`, `play_music`,
+  `set_volume`). The engine plays and empties the queue once each tick has run.
   - So no snapshot, hash, recording or scene holds a sound.
-  - Each lockstep peer plays what its own ticks queue.
-  - Scripts queue sounds by the name a layer added them as. The engine finds the sound by name as it
-    plays, so a name with no sound never fails a tick.
+  - Each lockstep peer plays what its own ticks queue. A tick run again by rollback plays no sound
+    twice; its music and volumes apply again, which changes nothing.
+  - Scripts queue sounds and music by the name a layer added them as. The engine finds them by name
+    as it plays, so a name with nothing never fails a tick.
+  - Each play may have its own volume and pitch (`SoundOptions`), so a sound heard often varies.
+  - Sounds play at the world's time scale, pitch included, so slow motion slows them. Music plays
+    at its own rate, because a score that slowed at each hit-stop would drag.
   - Layers play their UI's sounds as they update (`Context::play_sound`).
 - **Sounds decode whole as they load; music streams.**
   - Music is held in memory as compressed as its file is. So a long piece takes little memory, and
     a play never reads the disk.
-  - Layers play one music at a time.
-  - Ticks play no music. A layer that reads the world as it updates plays what the world calls for.
+  - One music plays at a time. A tick's last ask, or a layer's, replaces it.
 - **The decoder is the engine's, over symphonia.**
   - kira's decoder would hold everything a crafted file decodes to.
   - kira's decoder also leaves the codec as it was across a loop's seek.
 - **What plays mixes through three buses**: the music's, the sounds' and a main bus over both.
-  - Layers set their volumes, like a game's settings would, or a menu that ducks the music.
+  - Layers and ticks set their volumes, like a game's settings would, or a menu that ducks the
+    music.
 - **A sound at a point or on an entity is panned and faded as the game's view hears it.**
   - In a view without perspective, by where the sound shows.
   - From a camera with perspective, by the sound's direction and distance.

@@ -234,8 +234,8 @@ fn sounds_queued_by_name_play_as_the_sound_added_so() {
     let chime = audio.add("chime", silence(480));
     let mut world = World::default();
     for _ in 0..2 {
-        world.play_named("chime".into(), Place::Nowhere);
-        world.play_named("nope".into(), Place::At(DVec3::X));
+        world.play_named("chime".into(), Place::Nowhere, SoundOptions::default());
+        world.play_named("nope".into(), Place::At(DVec3::X), SoundOptions::default());
         audio.play_queued(&mut world);
         let queue = world.resource::<Queue>().expect("the queue");
         assert_eq!(
@@ -246,7 +246,7 @@ fn sounds_queued_by_name_play_as_the_sound_added_so() {
     assert_eq!(audio.unknown, [Arc::<str>::from("nope")]);
     let mut played = Vec::new();
     for _ in 0..2 {
-        world.play_named("chime".into(), Place::Nowhere);
+        world.play_named("chime".into(), Place::Nowhere, SoundOptions::default());
         audio.play_queued_again(&mut world, &mut played);
         assert_eq!(played, [chime]);
     }
@@ -265,13 +265,13 @@ fn a_run_without_output_logs_what_it_starts() {
     let music = audio.add_music("theme", encoded);
     let world = World::default();
     let logged = crate::testing::logged();
-    audio.play(sound, Place::Nowhere, &world);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
     audio.play_music(Some(music), Duration::ZERO);
     // Events without a code: `Sound started` and `Music started`.
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["", ""]);
     audio.follow(Playback::Stopped);
-    audio.play(sound, Place::Nowhere, &world);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
     assert_eq!(
         logged.codes.try_iter().count(),
         0,
@@ -485,7 +485,7 @@ fn mocked() -> Audio<MockBackend> {
     };
     let manager = AudioManager::new(settings).expect("a mock output");
     Audio {
-        output: Output::Open(Box::new(Mixer::new(manager, volumes))),
+        output: Output::Open(Box::new(Mixer::new(manager, volumes, 1.0))),
         ..Audio::default()
     }
 }
@@ -567,8 +567,8 @@ fn what_plays_follows_the_run_as_it_plays_pauses_and_stops() {
     );
     let world = World::default();
     let sounds = |audio: &mut Audio<MockBackend>| {
-        audio.play(sound, Place::Nowhere, &world);
-        audio.play(sound, Place::At(DVec3::X), &world);
+        audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+        audio.play(sound, Place::At(DVec3::X), SoundOptions::default(), &world);
     };
     audio.follow(Playback::Stopped);
     audio.play_music(Some(music), Duration::from_secs(1));
@@ -671,9 +671,9 @@ fn places_give_where_positional_sounds_play() {
     let sound = audio.add("chime", silence(48_000));
     let mut world = World::default();
     let entity = world.spawn(Transform::IDENTITY);
-    audio.play(sound, Place::Nowhere, &world);
-    audio.play(sound, Place::At(DVec3::X), &world);
-    audio.play(sound, Place::On(entity), &world);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    audio.play(sound, Place::At(DVec3::X), SoundOptions::default(), &world);
+    audio.play(sound, Place::On(entity), SoundOptions::default(), &world);
     render(&mut audio);
     let places = |audio: &Audio<MockBackend>, world: &World| {
         let mut found = Vec::new();
@@ -689,4 +689,122 @@ fn places_give_where_positional_sounds_play() {
         .expect("alive")
         .translation = DVec3::Y;
     assert_eq!(places(&audio, &world)[1], (Some(entity), DVec3::Y));
+}
+
+/// Music and volumes a tick queues apply once it has run, by handle or by name, and again alike
+/// as rollback runs the tick again. A name no music has plays nothing, warning once.
+#[test]
+fn a_tick_queues_music_and_volumes_that_apply_once_it_has_run() {
+    let mut audio: Audio = Audio::default();
+    let encoded = Encoded {
+        bytes: Arc::from(wav(&[0; 480])),
+        frames: 480,
+    };
+    let theme = audio.add_music("theme", encoded);
+    let mut world = World::default();
+    world.play_music(Some(theme), Duration::ZERO);
+    world.set_volume(Bus::Music, 0.5, Duration::from_secs(1));
+    audio.play_queued(&mut world);
+    assert_eq!(audio.music_playing(), Some(theme));
+    assert_eq!(audio.volume(Bus::Music), 0.5);
+    assert_eq!(audio.volume(Bus::Sounds), 1.0, "a bus no tick set");
+
+    let logged = crate::testing::logged();
+    for _ in 0..2 {
+        world.play_music_named(Some("nope".into()), Duration::ZERO);
+        audio.play_queued(&mut world);
+    }
+    assert_eq!(
+        audio.music_playing(),
+        Some(theme),
+        "an unknown name plays nothing"
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["audio.no_music"], "warned once");
+
+    world.play_music_named(None, Duration::ZERO);
+    audio.play_queued(&mut world);
+    assert_eq!(audio.music_playing(), None, "nil is silence");
+    world.play_music_named(Some("theme".into()), Duration::ZERO);
+    world.set_volume(Bus::Main, 0.25, Duration::ZERO);
+    audio.play_queued_again(&mut world, &mut Vec::new());
+    assert_eq!(
+        audio.music_playing(),
+        Some(theme),
+        "by name, as a tick runs again"
+    );
+    assert_eq!(audio.volume(Bus::Main), 0.25);
+}
+
+/// Sounds play at the world's time scale, times their own pitch, a sound playing as the scale
+/// changes too.
+///
+/// Music isn't measured: kira decodes it on a thread of its own, so its position in a test
+/// depends on that thread's pace.
+#[test]
+fn sounds_play_at_the_world_s_time_scale() {
+    let mut audio = mocked();
+    // A second long.
+    let sound = audio.add("chime", silence(48_000));
+    let mut world = World::default();
+    world.set_time_scale(0.25);
+    world.play_sound(sound, Place::Nowhere);
+    let octave = SoundOptions {
+        volume: 1.0,
+        pitch: 2.0,
+    };
+    world.play_sound_with(sound, Place::Nowhere, octave);
+    audio.play_queued(&mut world);
+    // How far each sound moves in a render of 30 ms, after one render to start and settle.
+    let moved = |audio: &mut Audio<MockBackend>| {
+        let at = |audio: &Audio<MockBackend>| -> Vec<f64> {
+            (audio.playing.iter())
+                .map(|(handle, ..)| handle.position())
+                .collect()
+        };
+        render(audio);
+        let before = at(audio);
+        render(audio);
+        let after = at(audio);
+        let moved = after
+            .iter()
+            .zip(before)
+            .map(|(after, before)| after - before);
+        moved.collect::<Vec<f64>>()
+    };
+    let near = |moved: Vec<f64>, expected: [f64; 2]| {
+        let close =
+            (moved.iter().zip(expected)).all(|(moved, expected)| (moved - expected).abs() < 1e-3);
+        assert!(close && moved.len() == 2, "{moved:?} s, not {expected:?} s");
+    };
+    near(moved(&mut audio), [0.0075, 0.015]);
+    world.set_time_scale(1.0);
+    audio.play_queued(&mut world);
+    near(moved(&mut audio), [0.03, 0.06]);
+}
+
+/// A play's own volume lowers what its place gives it, and silence stays silence.
+#[test]
+fn a_sound_s_own_volume_lowers_its_place_s() {
+    let quieter = |heard: f32, own: f32| quieter(Decibels(heard), Decibels(own)).0;
+    assert_eq!(quieter(-6.0, -6.0), -12.0);
+    assert_eq!(quieter(0.0, 6.0), 6.0, "louder than the file");
+    assert_eq!(
+        quieter(-50.0, -20.0),
+        Decibels::SILENCE.0,
+        "floored at silence"
+    );
+    assert_eq!(quieter(Decibels::SILENCE.0, 20.0), Decibels::SILENCE.0);
+    assert_eq!(decibels(SoundOptions::default().volume), Decibels::IDENTITY);
+}
+
+/// A sound queued with a pitch that isn't above 0 is refused as it's queued.
+#[test]
+#[should_panic(expected = "pitch")]
+fn a_sound_queued_at_a_pitch_of_zero_is_refused() {
+    let options = SoundOptions {
+        volume: 1.0,
+        pitch: 0.0,
+    };
+    World::default().play_sound_with(Sound(0), Place::Nowhere, options);
 }

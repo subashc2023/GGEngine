@@ -14,7 +14,7 @@
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
 //! Separate ticks despawn entities and spawn others in their place, like a game's bullets and
-//! particles do.
+//! particles do: some directly, and some through edits deferred from a query's loop.
 //!
 //! The test runs in one process with a main of its own, so no other test's threads run beside it.
 //! It counts every allocation the process makes while the ticks run, on any thread. It keeps where
@@ -97,6 +97,28 @@ impl Script for Ephemeral {
         world.despawn(entity).expect("alive");
         world.spawn((Transform::default(), Self { left: LIFETIME }));
     }
+}
+
+/// Counts down its ticks. Once they're up, a loop over the sparks queues its despawn and another
+/// spark's spawn in the world's deferred edits.
+#[derive(Clone, Component)]
+struct Spark {
+    left: u32,
+}
+
+/// Turns each spark's tick, queuing the edits that replace each spent one, and applies them.
+fn sparks(world: &mut World) {
+    let (sparks, later) = world.query_deferred::<(Entity, &mut Spark)>();
+    for (entity, spark) in sparks {
+        match spark.left {
+            0 => {
+                later.despawn(entity);
+                later.spawn((Transform::default(), Spark { left: LIFETIME }));
+            }
+            _ => spark.left -= 1,
+        }
+    }
+    world.apply_deferred();
 }
 
 /// Entities a Luau script moves.
@@ -332,6 +354,7 @@ impl Layer for Movers {
         for i in 0..EPHEMERA {
             let left = i % LIFETIME + 1;
             world.spawn((Transform::default(), Ephemeral { left }));
+            world.spawn((Transform::default(), Spark { left }));
         }
         for _ in 0..DRIFTERS {
             let drifter = world.spawn(Transform::default());
@@ -435,6 +458,7 @@ impl Layer for Movers {
             velocity.0 = -velocity.0;
         }
         run_scripts::<Ephemeral>(world, tick);
+        sparks(world);
         let between = (tick.number % 128) as f32 / 128.0;
         for &fox in &self.blending {
             let set = world.set_param(fox, "speed", 2.0 + 2.5 * between);

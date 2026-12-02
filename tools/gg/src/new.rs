@@ -85,8 +85,9 @@ const MAIN: &str = r#"//! {name}, a game made with GGEngine.
 //! WASD or a pad's left stick move, as `actions.ron` binds them. A development build applies the
 //! scene's saves as it runs, and binds the actions again as their file is saved.
 //! The Luau scripts in `scripts/` load as the game starts, and a development build loads one added
-//! there as it's saved. So do the UI files in `ui/` and the sounds in `sounds/`, which scripts name
-//! by their file names.
+//! there as it's saved. So do the UI files in `ui/`, the sounds in `sounds/` and the prefabs in
+//! `prefabs/`. Scripts name the UIs, the sounds and the music in `music/` by their file names, and
+//! the prefabs by their paths.
 
 // A build without `dev`, which is how the game ships, opens no console window on Windows. Its JSON
 // log still records the run. What it prints still reaches a process it's piped to, such as a tool
@@ -105,8 +106,11 @@ fn main() -> ExitCode {
 
 /// The game, with the engine's debug overlays: what `main` runs, what its recordings replay, and
 /// what a restart in place builds again (`App::hot`).
+///
+/// The identifier keys the player's saves and mods. Make it the studio's own before the game ships.
 fn app() -> App {
     let app = App::new("{name}")
+        .identifier("com.example.{name}")
         .project(env!("CARGO_MANIFEST_DIR"))
         .source(env!("GG_SOURCE"))
         .hot(app);
@@ -122,22 +126,21 @@ fn app() -> App {
 struct Player {
     #[reflect(min = 0.0, default = 4.0)]
     speed: f32,
-    /// The heading the last steer set, of length at most 1.
+    /// The steer as the last tick read it, of length at most 1.
     heading: Vec2,
 }
 
-/// What the keys and pads do, applied at the next tick. Recordings keep them.
-#[derive(Clone, Debug, PartialEq, Reflect)]
-enum Command {
-    /// Turns every player toward `heading` until the next steer.
-    Steer { heading: Vec2 },
+/// The actions Rust reads, by the names `actions.ron` gives them. Scripts read the rest by name.
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    /// Moves the player.
+    Steer,
 }
 
 /// The game's layer.
 struct Game {
-    /// What `actions.ron` binds. Scripts read each action by its name.
+    /// What `actions.ron` binds.
     actions: ActionFile,
-    commands: Vec<Command>,
     /// They run after the player moves, at each tick.
     scripts: Scripts,
     /// The UIs of `ui/`, drawn in the order of their names, so the last is on top.
@@ -148,7 +151,6 @@ impl Game {
     fn new() -> Self {
         Self {
             actions: ActionFile::default(),
-            commands: Vec::new(),
             scripts: Scripts::new().expect("Luau starts"),
             uis: UiFolder::default(),
         }
@@ -156,66 +158,50 @@ impl Game {
 }
 
 impl Layer for Game {
-    /// Registers the player, which the start scene names. Then binds the actions, adds the UIs
-    /// and sounds, which scripts name, and loads the scripts, which may name the player too.
+    /// Registers the player, which the start scene names. Then binds the actions, adds the UIs,
+    /// sounds, music and prefabs, which scripts name, and loads the scripts, which may name the
+    /// player too. Paths are from the game's directory, wherever the game runs.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut().register::<Player>()?;
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        self.actions = cx.load_actions(root.join("actions.ron"))?;
-        self.uis = cx.add_uis(root.join("ui"))?;
-        cx.add_sounds(root.join("sounds"))?;
-        self.scripts.load_folder(cx, root.join("scripts"))?;
+        self.actions = cx.load_actions("actions.ron")?;
+        self.uis = cx.add_uis("ui")?;
+        cx.add_sounds("sounds")?;
+        cx.add_music_folder("music")?;
+        cx.add_prefabs("prefabs")?;
+        self.scripts.load_folder(cx, "scripts")?;
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
-        // Development builds watch the scene as the game runs and apply its saves. A scene that
-        // doesn't load ends the run with its error.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
-    fn restored(&mut self, _: &mut Context) {
-        let heading = Vec2::ZERO;
-        self.commands.push(Command::Steer { heading });
+    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
+    /// scene that doesn't load ends the run with its error.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
-        for command in self.commands.drain(..) {
-            match command {
-                Command::Steer { heading } => {
-                    for player in world.query_mut::<&mut Player>() {
-                        player.heading = heading;
-                    }
-                }
-            }
-        }
-        let dt = Tick::DT.as_secs_f32();
-        for (player, at) in world.query_mut::<(&Player, &mut Transform)>() {
-            let by = player.heading * player.speed * dt;
+        // The steer as the input left it. The run's player is 0 outside a session.
+        let heading = world.action_state(0, Act::Steer).value;
+        for (player, at) in world.query_mut::<(&mut Player, &mut Transform)>() {
+            player.heading = heading;
+            let by = player.heading * player.speed * Tick::SECONDS;
             at.translation += by.extend(0.0).as_dvec3();
         }
         self.scripts.run(world);
         // After the scripts, so what they start moves in the tick it starts: tweens and clips,
-        // then agents' paths, then bodies, which take in where animation and agents put them.
-        // Each returns at once in a world without what it steps.
+        // then agents' paths, then bodies, which take in where animation and agents put them, then
+        // the cameras that follow them. Each returns at once in a world without what it steps.
         step_animation(world);
         step_navigation(world);
         step_physics(world);
+        step_cameras(world);
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
         // Binds the actions again once their file is saved. What was held lets go.
-        let commands = &mut self.commands;
-        self.actions.look(cx, |change| queue(commands, change));
+        self.actions.look(cx, |_| {});
         // Adds the UI files saved to `ui/` since, in a development build.
         self.uis.draw(cx);
-    }
-
-    fn commands(&mut self) -> Option<&mut dyn Commands> {
-        Some(&mut self.commands)
     }
 
     /// What `gg actions` lists, and `gg input` presses by name.
@@ -227,27 +213,15 @@ impl Layer for Game {
         // The top UI first. The engine queues what a UI does as input, which scripts read
         // (`gg.ui.pressed`, `gg.ui.changed`).
         self.uis.event(cx, event);
-        // Queued now, so the next tick applies them. Shared, so scripts read them too
-        // (`gg.action`).
-        let commands = &mut self.commands;
-        self.actions
-            .event_shared(cx, event, |change| queue(commands, change));
+        // Queued as input for the next tick, which reads it (`World::action_state`), as scripts do
+        // (`gg.action`). Recordings and peers carry it.
+        self.actions.event_shared(cx, event, |_| {});
         ControlFlow::Continue(())
-    }
-}
-
-/// Queues the command an action's change gives, for Rust's own actions: the steer moves the player.
-/// Scripts act on the rest.
-fn queue(commands: &mut Vec<Command>, change: Change<ActionName>) {
-    if let Change::Axis2(action, heading) = change
-        && action == "Steer"
-    {
-        commands.push(Command::Steer { heading });
     }
 }
 "#;
 
-/// The actions, as `Context::load_actions` reads them: the steer, which Rust queues as a command.
+/// The actions, as `Context::load_actions` reads them: the steer, which Rust's tick reads.
 const ACTIONS: &str = r#"// What the keys, mouse and pads do. A development build binds this file again as it's saved.
 //
 // - Scripts read each action by its name (`gg.action`). Rust acts on `Steer`.
@@ -343,20 +317,28 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
 - The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
   component.
 - `actions.ron` binds the arrow keys, WASD and a pad's left stick to the action `Steer`.
-- `src/main.rs` registers `Player`. At each tick it moves the square by the commands `Steer`
-  queues and runs the scripts. Then it steps animation, navigation and physics (`step_animation`,
-  `step_navigation`, `step_physics`), so scripts' tweens and clips, `NavAgent`s, bodies and
-  characters move, and casts and contacts find what's there. A world that holds bodies or agents
-  that no layer steps warns `physics.unstepped` or `navigation.unstepped`.
-- `scripts/` holds the game's Luau scripts, `ui/` its UI files and `sounds/` its sounds. `gg new`
-  makes none of the three folders. A missing folder holds nothing, so save the first file at its
-  path, folder and all, and it loads as it's saved.
-- The layer adds each UI file and sound by its name within its folder, without the extension
-  (`Context::add_uis`, `Context::add_sounds`). So scripts name `ui/hud.ui` as `"hud"`
-  (`gg.ui.set_text("hud", ...)`) and `sounds/coin.wav` as `"coin"` (`gg.play_sound("coin")`). The
+- `src/main.rs` registers `Player`. At each tick it moves the square by `Steer` as the input left
+  it (`World::action_state`), and runs the scripts. Then it steps animation, navigation, physics
+  and cameras (`step_animation`, `step_navigation`, `step_physics`, `step_cameras`). So scripts'
+  tweens and clips, `NavAgent`s, bodies and characters move, casts and contacts find what's there,
+  and a `CameraFollow` follows its target. A world that holds bodies or agents that no layer steps
+  warns `physics.unstepped` or `navigation.unstepped`, and a `CameraFollow` or `CameraShake` that no
+  layer steps warns `camera.unstepped`.
+- The app's identifier, `com.example.<NAME>`, keys the player's saves and mods. Make it the
+  studio's own before the game ships.
+- `scripts/` holds the game's Luau scripts, `ui/` its UI files, `sounds/` its sounds, `music/` its
+  music and `prefabs/` its prefabs. `gg new` makes none of these folders. A missing folder holds
+  nothing, so save the first file at its path, folder and all. It loads as it's saved, except
+  music, which loads as the game starts again.
+- The layer adds each UI file, sound and piece of music by its name within its folder, without the
+  extension (`Context::add_uis`, `Context::add_sounds`, `Context::add_music_folder`). So scripts
+  name `ui/hud.ui` as `"hud"` (`gg.ui.set_text("hud", ...)`), `sounds/coin.wav` as `"coin"`
+  (`gg.play_sound("coin")`) and `music/theme.ogg` as `"theme"` (`gg.play_music("theme")`). The
   layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`). A
   shown UI's buttons take keys the actions bind as well: the arrows move its focus, and Enter,
   Space and a pad's South press the focused button. A hidden button takes nothing.
+- The layer adds each prefab in `prefabs/` (`Context::add_prefabs`). Scripts spawn
+  `prefabs/<name>.prefab` by that path, which `gg.spawn`'s `prefab` option names.
 - `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s
   `does`. Keep those words true as controls change.
 - Scripts read the actions by name, such as `gg.action.axis2("Steer")`, because the layer feeds
@@ -400,8 +382,10 @@ by `Model::spawn`.
   reloads the scripts that require it.
 - A script's component can ride on a Rust one (`gg.declare`'s `on`).
 - A new action, key or button is an edit to `actions.ron`, which binds again as it's saved.
-  Scripts read actions by name (`gg.action`). Rust acts only on `Steer`, by its name.
+  Scripts read actions by name (`gg.action`). Rust reads only `Steer`, by its name.
 - A script reads a UI's presses and changes itself (`gg.ui.pressed`, `gg.ui.changed`).
+- A script plays music and sets a bus's volume (`gg.play_music`, `gg.set_volume`), keeps the
+  player's progress (`gg.save`, `gg.load`) and ends the game (`gg.quit`).
 - An editor with luau-lsp types the scripts by `gg.d.luau`, which `gg run` writes as the game
   starts. `.luaurc` makes them strict, so a misspelt field is an error, and
   `.vscode/settings.json` sets VS Code up. `docs/LUAU.md`'s Editors says more.
@@ -841,12 +825,13 @@ fn manifest(name: &str, license: &str) -> String {
         .replace("{license}", license)
 }
 
-/// The table of what each edit to a running game does, from `agents`, the engine's AGENTS.md: the
-/// first table under its "Working on a running game".
+/// What each edit to a running game does, from `agents`, the engine's AGENTS.md: the first table
+/// under its "Working on a running game", and the paragraph after it, on `gg hold`.
 ///
 /// # Panics
 ///
-/// - `agents` has no such table, which gg's tests check of the engine's.
+/// - `agents` has no such table, or no paragraph on `gg hold` after it, which gg's tests check of
+///   the engine's.
 fn edit_table(agents: &str) -> String {
     let section = agents
         .split_once("### Working on a running game\n")
@@ -858,7 +843,13 @@ fn edit_table(agents: &str) -> String {
         .take_while(|line| line.starts_with('|'))
         .collect();
     assert!(table.len() > 2, "the running-game section has a table");
-    table.join("\n")
+    let held: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
+    let held = held.join("\n");
+    assert!(
+        held.contains("`gg hold`"),
+        "the table's paragraph on holding edits"
+    );
+    format!("{}\n\n{held}", table.join("\n"))
 }
 
 /// The engine's config without its first paragraph, the `cargo gg` alias.
@@ -1004,17 +995,34 @@ mod tests {
         assert_eq!(scene, SCENE);
         assert!(main.contains("App::new(\"probe\")"), "{main}");
         assert!(main.contains(".source(env!(\"GG_SOURCE\"))"), "{main}");
-        // Bodies, characters and agents that scenes, scripts or `gg add` give it move.
+        // Its saves and mods are its own, by an identifier, whatever another game's name.
+        assert!(
+            main.contains(".identifier(\"com.example.probe\")"),
+            "{main}"
+        );
+        // Bodies, characters, agents and camera rigs that scenes, scripts or `gg add` give it move.
         for step in [
             "step_animation(world);",
             "step_navigation(world);",
             "step_physics(world);",
+            "step_cameras(world);",
         ] {
             assert!(main.contains(step), "{step}");
         }
+        // Scripts name what the folders hold, from the game's directory wherever it runs.
+        for added in [
+            "cx.add_uis(\"ui\")?",
+            "cx.add_sounds(\"sounds\")?",
+            "cx.add_prefabs(\"prefabs\")?",
+            "cx.add_music_folder(\"music\")?",
+            "self.scripts.load_folder(cx, \"scripts\")?",
+        ] {
+            assert!(main.contains(added), "{added}");
+        }
+        assert_eq!(main.matches("CARGO_MANIFEST_DIR").count(), 1, "{main}");
         // A start scene that fails to load ends the run with its error, not a panic.
         assert!(
-            main.contains("cx.fail(error)") && !main.contains("panic!"),
+            main.contains("cx.load_start_scene()?") && !main.contains("panic!"),
             "{main}"
         );
         assert_eq!(refused.as_deref(), Some("gg.new"));
@@ -1123,6 +1131,8 @@ mod tests {
         // The running-game workflow, with the engine's own table of what edits do.
         let table = edit_table(&engine("AGENTS.md"));
         assert!(table.contains("`gg rebuild --fresh`"), "{table}");
+        // An edit across several files builds once.
+        assert!(table.contains("run `gg hold` before"), "{table}");
         assert!(agents.contains(&format!("\n{table}\n")), "{agents}");
         for said in ["\ngg setup\n", "`gg wait`", "`--play`", "not `cargo`"] {
             assert!(agents.contains(said), "{said}");

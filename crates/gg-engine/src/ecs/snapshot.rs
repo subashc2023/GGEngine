@@ -4,7 +4,7 @@
 //! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
-use super::{World, next_serial};
+use super::{Deferred, World, next_serial};
 
 impl Clone for World {
     /// Takes a snapshot of the whole world ([`World`]).
@@ -31,6 +31,7 @@ impl Clone for World {
             components,
             scratch: _,
             lists: _,
+            deferred: _,
             resources,
             assets,
         } = self;
@@ -54,6 +55,8 @@ impl Clone for World {
             components: components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
+            // Queued edits aren't the world's yet: each tick applies its own.
+            deferred: Deferred::default(),
             resources: resources.clone(),
             assets: assets.clone(),
         }
@@ -83,9 +86,12 @@ impl Clone for World {
             components,
             scratch: _,
             lists: _,
+            deferred: _,
             resources,
             assets,
         } = source;
+        // Keeps the queue's memory, like the other copies into the world's own.
+        self.deferred.clear();
         if !self.components.same(components) {
             // Its tables' ids would name other types than `source`'s.
             self.components.clone_from(components);

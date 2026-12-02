@@ -3,8 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use gg_engine::CharacterController3D;
-use gg_engine::math::{DVec3, libm};
+use gg_engine::math::libm;
 
 use super::*;
 
@@ -24,11 +23,27 @@ fn loaded() -> (Context, Game, Vec<Entity>) {
     (cx, game, roots)
 }
 
-/// Runs `ticks` of the layer's ticks.
+/// Runs `ticks` of the layer's ticks, on the input queued.
 fn run(cx: &mut Context, game: &mut Game, ticks: u64) {
     for number in 0..ticks {
-        game.tick(cx.world_mut(), Tick { number });
+        cx.tick_layer(game, Tick { number });
     }
+}
+
+/// Presses or lets go of `key`, as the window would.
+fn key(cx: &mut Context, game: &mut Game, key: Key, pressed: bool) {
+    let event = Event::Key {
+        key,
+        pressed,
+        repeat: false,
+    };
+    let _ = game.event(cx, &event);
+}
+
+/// Presses `key` and lets go of it before the next tick.
+fn tap(cx: &mut Context, game: &mut Game, tapped: Key) {
+    key(cx, game, tapped, true);
+    key(cx, game, tapped, false);
 }
 
 /// The player's place.
@@ -56,9 +71,8 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
     let (mut cx, mut game, _) = loaded();
     // Lands on the floor first, then walks right.
     run(&mut cx, &mut game, 64);
-    let heading = Vec2::new(1.0, 0.0);
-    apply(cx.world_mut(), &Command::Steer { heading });
-    apply(cx.world_mut(), &Command::Dodge);
+    key(&mut cx, &mut game, Key::KeyD, true);
+    tap(&mut cx, &mut game, Key::ControlLeft);
     run(&mut cx, &mut game, 1);
     let (entity, _) = player(cx.world());
     let rolled = |cx: &Context| *cx.world().get::<Player>(entity).expect("a player");
@@ -75,13 +89,13 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
         .velocity;
     assert!((velocity.x - rolling.roll_speed).abs() < 1e-4, "{velocity}");
     // Past the roll but inside the cooldown, a dodge is dropped, not kept for later.
-    let ticks = |seconds: f32| (seconds / Tick::DT.as_secs_f32()).ceil() as u64;
+    let ticks = |seconds: f32| (seconds / Tick::SECONDS).ceil() as u64;
     run(&mut cx, &mut game, ticks(rolling.roll_time));
-    apply(cx.world_mut(), &Command::Dodge);
+    tap(&mut cx, &mut game, Key::ControlLeft);
     run(&mut cx, &mut game, 1);
     assert_eq!(rolled(&cx).rolling, 0.0);
     run(&mut cx, &mut game, ticks(rolling.roll_cooldown));
-    apply(cx.world_mut(), &Command::Dodge);
+    tap(&mut cx, &mut game, Key::ControlLeft);
     run(&mut cx, &mut game, 1);
     assert!(rolled(&cx).rolling > 0.0);
 }
@@ -93,21 +107,15 @@ fn the_player_walks_forward_jumps_and_the_camera_follows() {
     // Lands on the floor first, then walks forward for a second.
     run(&mut cx, &mut game, 64);
     let (entity, start) = player(cx.world());
-    let heading = Vec2::new(0.0, 1.0);
-    apply(cx.world_mut(), &Command::Steer { heading });
+    key(&mut cx, &mut game, Key::KeyW, true);
     run(&mut cx, &mut game, 64);
     let walked = player(cx.world()).1;
     assert!(
         walked.z < start.z - 5.0 && walked.x.abs() < 0.01,
         "{walked}"
     );
-    apply(
-        cx.world_mut(),
-        &Command::Steer {
-            heading: Vec2::ZERO,
-        },
-    );
-    apply(cx.world_mut(), &Command::Jump);
+    key(&mut cx, &mut game, Key::KeyW, false);
+    tap(&mut cx, &mut game, Key::Space);
     run(&mut cx, &mut game, 8);
     let jumping = player(cx.world()).1;
     assert!(jumping.y > walked.y + 0.5, "{jumping}");
@@ -154,9 +162,9 @@ fn a_shot_removes_the_target_it_hits() {
     for _ in 0..4 {
         let (_, from, _) = view(cx.world()).expect("a camera");
         let way = (at - from).as_vec3().normalize();
-        for rig in cx.world_mut().query_mut::<&mut Rig>() {
-            rig.yaw = libm::atan2f(-way.x, -way.z);
-            rig.pitch = libm::asinf(way.y);
+        for look in cx.world_mut().query_mut::<&mut Look>() {
+            look.yaw = libm::atan2f(-way.x, -way.z).rem_euclid(TAU);
+            look.pitch = libm::asinf(way.y);
         }
         run(&mut cx, &mut game, 1);
     }
@@ -176,7 +184,7 @@ fn a_shot_removes_the_target_it_hits() {
     run(
         &mut cx,
         &mut game,
-        (TOPPLE / Tick::DT.as_secs_f32()).ceil() as u64 + 2,
+        (TOPPLE / Tick::SECONDS).ceil() as u64 + 2,
     );
     assert!(!cx.world().contains(aimed));
     assert_eq!(targets(cx.world()), 4);
@@ -207,4 +215,34 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
     let _ = game.event(&mut cx, &escape);
     game.update(&mut cx, Duration::from_millis(16));
     assert!(!cx.cursor_grabbed());
+}
+
+/// The camera sits behind the player's shoulder, turned by its look, and a wall between them pulls
+/// it in.
+#[test]
+fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
+    let (mut cx, mut game, _) = loaded();
+    run(&mut cx, &mut game, 64);
+    let (_, at) = player(cx.world());
+    let camera = |cx: &Context| view(cx.world()).expect("a camera");
+    let (_, eye, forward) = camera(&cx);
+    let look = *cx.world().query::<&Look>().next().expect("a look");
+    assert!(
+        (forward - look.rotation() * Vec3::NEG_Z).length() < 1e-5,
+        "{forward}"
+    );
+    let behind = eye - at;
+    assert!((behind.length() - 7.8).abs() < 0.5, "{behind}");
+    // A wall a unit behind the player, across the camera's way.
+    let wall = Transform::from_translation(at + DVec3::new(0.0, 0.7, 1.5))
+        .with_scale(Vec3::new(8.0, 4.0, 0.2));
+    let fixed = RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    cx.world_mut()
+        .spawn((wall, fixed, BoxCollider3D::default()));
+    run(&mut cx, &mut game, 2);
+    let (_, pulled, _) = camera(&cx);
+    assert!((pulled - at).length() < 2.0, "pulled in: {pulled}");
 }

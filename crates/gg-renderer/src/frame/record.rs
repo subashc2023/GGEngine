@@ -1,0 +1,715 @@
+//! Records the game's view's passes into a frame, a stage at a time, as they were planned.
+
+use gg_core::math::{Mat4, Vec3, Vec4};
+use gg_core::{Error, Result};
+use gg_gpu::{Frame, ImageId, Pass};
+
+use super::{EarlyPasses, Recorder, ViewPasses, Viewing, canvas_projection};
+use crate::atmosphere::AerialData;
+use crate::cluster::ClusterData;
+use crate::fog::FogData;
+use crate::mesh::{
+    CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Runs, Shaded, Uploaded, Way,
+};
+use crate::particles::{Emitted, ParticleDraws};
+use crate::reflections::ReflectionData;
+use crate::shadow::{CASCADES, MAP_SIZE, OUTLINE, ShadowData};
+use crate::sky::{SkyData, Source};
+use crate::{
+    Channel, DrawCounts, RenderData, ViewMode, ao, atmosphere, exposure, reflections, taa,
+    view_mode,
+};
+
+/// What the passes before the view's draws leave its draws.
+struct Prepared {
+    emitted: Option<Emitted>,
+    /// Where the draws' and the canvas's instances were copied.
+    uploaded: Uploaded,
+    on_canvas: Uploaded,
+    /// Whether the frame culled any runs.
+    culled: bool,
+    /// The frame's data, except what only the view samples.
+    shared: FrameData,
+    /// `shared`'s address: the casters and the visibility buffer's draws read it.
+    partial: u64,
+    /// The lights as the binning pass copies them, and how they're binned.
+    view_lights: u64,
+    clusters: ClusterData,
+}
+
+/// What the view's draws leave the passes after them.
+struct Lit {
+    counts: DrawCounts,
+    /// The address of the frame's data the canvas reads.
+    canvas_data: u64,
+    /// How the view's draws drew what they shaded.
+    way: Way,
+}
+
+/// The sky's light the view's pass shades by: as the frame prefilters it, through `sampled`'s
+/// indices, or as an earlier frame left it.
+fn sky_data(viewing: &Viewing<'_>, sampled: &dyn Fn(ImageId) -> u32) -> Option<SkyData> {
+    match (viewing.plan, viewing.sky) {
+        (Some(plan), Some((_, luminance))) => Some(plan.data(sampled, luminance)),
+        _ => viewing.held,
+    }
+}
+
+/// Draws the canvas into `pass`, in the view's own space and pixels.
+fn draw_canvas(
+    meshes: &MeshPass,
+    pass: &mut Pass<'_, '_>,
+    data: &RenderData<'_>,
+    view_size: [u32; 2],
+    canvas_data: u64,
+    on_canvas: Uploaded,
+    way: Way,
+) -> Result<DrawCounts> {
+    pass.begin_label(c"canvas");
+    let canvas = canvas_projection(view_size);
+    let on = data.canvas;
+    let drawn = meshes.draw(
+        pass,
+        canvas,
+        canvas_data,
+        view_size,
+        on,
+        on_canvas,
+        Runs::All,
+        way,
+        None,
+    );
+    pass.end_label();
+    drawn
+}
+
+impl Recorder<'_> {
+    /// Records `view`'s passes into `frame`, as `viewing` says the frame renders the view. Returns
+    /// what its unculled draws drew, and whether the frame culled any.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what recording the view takes, each apart"
+    )]
+    pub(super) fn record_view(
+        mut self,
+        frame: &mut Frame<'_>,
+        view: ViewPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        exposure: f32,
+        air: Option<u64>,
+        occlusion_noise: u32,
+    ) -> Result<(DrawCounts, bool)> {
+        let prepared = self.record_before(frame, &view, data, viewing, exposure)?;
+        // Facing the view, along its right and its up.
+        let facing = data.viewpoint.rotation;
+        let (right, up) = (facing * Vec3::X, facing * Vec3::Y);
+        let born = (prepared
+            .emitted
+            .filter(|_| !view_mode::shading(data.view_mode)))
+        .map(|emitted| self.particles.draws(emitted, right, up));
+        let lit = self.record_draws(
+            frame,
+            &view,
+            data,
+            viewing,
+            &prepared,
+            born.as_ref(),
+            exposure,
+            air,
+            occlusion_noise,
+        )?;
+        let mut counts = lit.counts;
+        counts += self.record_post(frame, &view, data, viewing, &prepared, &lit, exposure)?;
+        self.record_finish(frame, &view, data, viewing, &prepared)?;
+        Ok((counts, prepared.culled))
+    }
+
+    /// Moves the skinned meshes and bears the particles, copies every pass's instances, culls them
+    /// for the view and the cascades, draws the casters and bins the lights.
+    fn record_before(
+        &mut self,
+        frame: &mut Frame<'_>,
+        view: &ViewPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        exposure: f32,
+    ) -> Result<Prepared> {
+        let before = &view.before;
+        let (skinning, meshes) = (&self.skinning, &mut *self.meshes);
+        skinning.record(frame, before.skin.as_ref(), data.draws, meshes)?;
+        let emitted = (before.particles.as_ref())
+            .map(|plan| self.particles.record(frame, plan, data.draws))
+            .transpose()?;
+        // Every pass's instances, copied once, culled for the view and the cascades.
+        let uploaded = MeshPass::upload_draws(frame, data.draws)?;
+        let on_canvas = MeshPass::upload_draws(frame, data.canvas)?;
+        let culled = match &before.cull {
+            Some(plan) => {
+                let seen = CullView {
+                    clip_from_world: viewing.view_projection,
+                    size: viewing.size,
+                    clamped: false,
+                    casters: [Vec4::W; OUTLINE],
+                };
+                let mut cascades = [seen; CASCADES];
+                let count = match &before.shadows {
+                    Some(shadows) => {
+                        for (i, cascade) in cascades.iter_mut().enumerate() {
+                            *cascade = CullView {
+                                clip_from_world: shadows.cascades.clip_from_world(i),
+                                size: [MAP_SIZE; 2],
+                                clamped: true,
+                                casters: shadows.cascades.casters(i),
+                            };
+                        }
+                        CASCADES
+                    }
+                    None => 0,
+                };
+                let cascades = &cascades[..count];
+                (self.meshes).cull(frame, plan, data.draws, uploaded, seen, cascades)?
+            }
+            None => false,
+        };
+        let gpu_lights = self.lighting.lights();
+        let lights = if gpu_lights.is_empty() {
+            0
+        } else {
+            frame.upload(bytemuck::cast_slice(gpu_lights))?.address()
+        };
+        let shared = FrameData {
+            camera: data.viewpoint.position.as_vec3(),
+            time: data.time,
+            exposure,
+            light_count: gpu_lights.len() as u32,
+            lights,
+            materials: self.meshes.materials_address(),
+            eye: data.viewpoint.eye(),
+            sky: SkyData::default(),
+            shadows: ShadowData::default(),
+            clusters: ClusterData::default(),
+            ambient_occlusion: 0,
+            view_mode: match data.view_mode {
+                Some(ViewMode::Shading(channel)) => channel.index(),
+                _ => 0,
+            },
+            fog: FogData::default(),
+            aerial: AerialData::default(),
+            reflections: ReflectionData::default(),
+        };
+        // The part of the frame's data that the casters and the visibility buffer's draws read:
+        // all except what only the view samples.
+        let partial = frame.upload(bytemuck::bytes_of(&shared))?.address();
+        // The casters, each cascade's from the light.
+        if let Some(shadows) = &before.shadows {
+            for (i, &cascade) in shadows.passes.iter().enumerate() {
+                let mut pass =
+                    (frame.render(cascade)).expect("the graph's own images are always there");
+                let clip = shadows.cascades.clip_from_world(i);
+                let map = [MAP_SIZE; 2];
+                let draws = data.draws;
+                // Each cascade's slot is 1 past its index.
+                let cascade = runs(before.cull.as_ref(), 1 + i);
+                let way = Way::Shadows;
+                (self.meshes).draw(
+                    &mut pass, clip, partial, map, draws, uploaded, cascade, way, None,
+                )?;
+            }
+        }
+        let aspect = data.viewport.aspect();
+        let (binning, viewpoint) = (before.clusters.as_ref(), &data.viewpoint);
+        let (view_lights, clusters) =
+            (self.lighting).bin(frame, binning, lights, viewpoint, aspect);
+        Ok(Prepared {
+            emitted,
+            uploaded,
+            on_canvas,
+            culled,
+            shared,
+            partial,
+            view_lights,
+            clusters,
+        })
+    }
+
+    /// Records the view's draws: what's opaque, the ambient occlusion and reflections, the sky, the
+    /// fog and what blends.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what recording the draws takes, each apart"
+    )]
+    fn record_draws(
+        &self,
+        frame: &mut Frame<'_>,
+        view: &ViewPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        prepared: &Prepared,
+        born: Option<&ParticleDraws<'_>>,
+        exposure: f32,
+        air: Option<u64>,
+        occlusion_noise: u32,
+    ) -> Result<Lit> {
+        let Viewing {
+            size,
+            unjittered,
+            view_projection,
+            jitter,
+            atmosphere,
+            shining,
+            sky,
+            tables,
+            occluded,
+            traced,
+            ..
+        } = *viewing;
+        let Prepared {
+            uploaded,
+            shared,
+            partial,
+            view_lights,
+            clusters,
+            ..
+        } = *prepared;
+        let (before, drawn) = (&view.before, &view.drawn);
+        let cull = before.cull.as_ref();
+        let meshes = &*self.meshes;
+        // The view's data. Its shading pass samples the sky's light, the shadows' maps, the
+        // ambient occlusion and the reflections through `sampled`'s indices.
+        let early = drawn.early.as_ref();
+        let occlusion = early
+            .and_then(|early| early.ao.as_ref())
+            .map(ao::Plan::image);
+        let reflections = early.and_then(|early| early.reflections.as_ref());
+        let view_data = |sampled: &dyn Fn(ImageId) -> u32| {
+            let lit = sky_data(viewing, sampled);
+            let shadows = (before.shadows.as_ref())
+                .map(|shadows| shadows.cascades.data(shadows.maps.map(sampled)));
+            let sky = lit.map(|sky| sky.luminance);
+            let aerial = atmosphere
+                .as_ref()
+                .zip(tables.as_ref())
+                .map(|(seen, tables)| {
+                    let froxels = sampled(tables.aerial());
+                    AerialData::new(unjittered, froxels, seen.illuminance())
+                });
+            let shared = FrameData {
+                lights: view_lights,
+                sky: lit.unwrap_or_default(),
+                shadows: shadows.unwrap_or_default(),
+                clusters,
+                ambient_occlusion: occlusion.map_or(0, sampled),
+                fog: FogData::new(data.fog, sky, shining, exposure),
+                aerial: aerial.unwrap_or_default(),
+                reflections: (reflections.zip(traced))
+                    .map(|(plan, (settings, _))| plan.data(sampled, &settings))
+                    .unwrap_or_default(),
+                ..shared
+            };
+            (shared, lit)
+        };
+        // The ambient occlusion's and reflections' view-to-clip matrix, off by the frame's offset
+        // as it's drawn, and the reflections' view-to-world.
+        let aspect = data.viewport.aspect();
+        let clip_from_view = taa::jitter(jitter) * data.viewpoint.projection_matrix(aspect);
+        let world_from_view = Mat4::from_rotation_translation(
+            data.viewpoint.rotation,
+            data.viewpoint.position.as_vec3(),
+        );
+        let occlusion_seen = occluded.map(|settings| ao::Seen {
+            clip_from_view,
+            world_from_view,
+            settings,
+            noise: occlusion_noise,
+        });
+        let reflections_seen =
+            traced.map(
+                |(settings, (kept_clip_from_world, kept))| reflections::Seen {
+                    clip_from_view,
+                    world_from_view,
+                    kept_clip_from_world,
+                    kept_scale: exposure::rescale(exposure, kept),
+                    settings,
+                    rays: matches!(
+                        data.view_mode,
+                        Some(ViewMode::Shading(Channel::ReflectionRays))
+                    ),
+                },
+            );
+        // Records the occlusion and reflections `early` has, as the frame's next passes.
+        let (ao_pass, reflection_pass) = (self.ao, self.reflections);
+        let record_early = |frame: &mut Frame<'_>, early: &EarlyPasses| {
+            if let (Some(plan), Some(seen)) = (&early.ao, &occlusion_seen) {
+                ao_pass.record(frame, plan, seen)?;
+            }
+            if let (Some(plan), Some(seen)) = (&early.reflections, &reflections_seen) {
+                reflection_pass.record(frame, plan, seen)?;
+            }
+            Ok::<_, Error>(())
+        };
+        // Draws only the depth of the culled runs `runs` keeps, for the ambient occlusion and
+        // reflections, or the runs' normals, as `way` says.
+        let draw_alone = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, way| {
+            let (draws, at) = (data.draws, view_projection);
+            meshes.draw(pass, at, partial, size, draws, uploaded, runs, way, None)
+        };
+        let draw_depth = |pass: &mut Pass<'_, '_>, runs: Runs<'_>, beside_visibility| {
+            draw_alone(pass, runs, Way::Depth { beside_visibility })
+        };
+        // When reflecting, draws in `pass` the culled runs `plan` kept in both view passes. `way`
+        // says what's drawn: their normals or their far sides' depth.
+        let draw_kept = |frame: &mut Frame<'_>, pass, plan: &CullPlan, way| {
+            let mut pass = (frame.render(pass)).expect("the graph's own images are always there");
+            for slot in [FIRST, plan.second()] {
+                draw_alone(&mut pass, Runs::Culled(plan, slot), way)?;
+            }
+            Ok::<_, Error>(())
+        };
+        // Draws the normals of the culled runs whose depth only was drawn, where they're nearest,
+        // then the far sides. It draws all those runs, or, with `beside_visibility`, those drawn
+        // other than into the visibility buffer.
+        let draw_reflected =
+            |frame: &mut Frame<'_>, early: &EarlyPasses, plan: &CullPlan, beside_visibility| {
+                if let Some((drawn, _)) = early.drawn_normals {
+                    draw_kept(frame, drawn, plan, Way::Normals { beside_visibility })?;
+                }
+                if let Some((back, _)) = early.back {
+                    draw_kept(frame, back, plan, Way::BackFaces)?;
+                }
+                Ok::<_, Error>(())
+            };
+        let shades = drawn.shaded.as_ref().zip(cull);
+        // With a visibility buffer, the passes run as ShadedPasses says. Otherwise, with ambient
+        // occlusion or reflections, they run as EarlyPasses says. Otherwise only the view's first
+        // pass runs, taking the culled runs it kept.
+        let (mut pass, shared, frame_data, lit) = if let Some((shaded, plan)) = shades {
+            let mut pass =
+                (frame.render(drawn.first)).expect("the graph's own images are always there");
+            let (draws, visible) = (data.draws, Way::Visibility);
+            let first = Runs::Culled(plan, FIRST);
+            let at = view_projection;
+            meshes.draw(
+                &mut pass, at, partial, size, draws, uploaded, first, visible, None,
+            )?;
+            drop(pass);
+            meshes.cull_second(frame, plan)?;
+            let second = drawn.second.expect("a view that culls has a second pass");
+            let mut pass = (frame.render(second)).expect("the graph's own images are always there");
+            let second = Runs::Culled(plan, plan.second());
+            meshes.draw(
+                &mut pass, at, partial, size, draws, uploaded, second, visible, None,
+            )?;
+            drop(pass);
+            if let Some(early) = &drawn.early {
+                if let Some(rest) = early.depth {
+                    let mut pass =
+                        (frame.render(rest)).expect("the graph's own images are always there");
+                    for slot in [FIRST, plan.second()] {
+                        draw_depth(&mut pass, Runs::Culled(plan, slot), true)?;
+                    }
+                }
+                if let Some((find, normals)) = early.normals {
+                    let mut pass = frame.compute(find);
+                    let view = Normals {
+                        clip_from_world: view_projection,
+                        size,
+                        visibility: shaded.visibility,
+                        normals,
+                        frame: partial,
+                    };
+                    meshes.find_normals(&mut pass, plan, &view)?;
+                }
+                draw_reflected(frame, early, plan, true)?;
+                record_early(frame, early)?;
+            }
+            let mut shade = frame.compute(shaded.shade);
+            let (frame_data, lit) = view_data(&|image| shade.sampled(image));
+            let shared = shade.upload(bytemuck::bytes_of(&frame_data))?.address();
+            let seen = Shaded {
+                clip_from_world: view_projection,
+                clear: data.clear_color,
+                size,
+                visibility: shaded.visibility,
+                colors: drawn.hdr,
+                motion: drawn.motion,
+                frame: shared,
+            };
+            meshes.shade(&mut shade, plan, &seen)?;
+            drop(shade);
+            let pass =
+                (frame.render(shaded.rest)).expect("the graph's own images are always there");
+            (pass, shared, frame_data, lit)
+        } else if let (Some(early), Some(plan)) = (&drawn.early, cull) {
+            let mut pass =
+                (frame.render(drawn.first)).expect("the graph's own images are always there");
+            draw_depth(&mut pass, Runs::Culled(plan, FIRST), false)?;
+            drop(pass);
+            meshes.cull_second(frame, plan)?;
+            let second = drawn.second.expect("a view that culls has a second pass");
+            let mut pass = (frame.render(second)).expect("the graph's own images are always there");
+            draw_depth(&mut pass, Runs::Culled(plan, plan.second()), false)?;
+            drop(pass);
+            draw_reflected(frame, early, plan, false)?;
+            record_early(frame, early)?;
+            let shading = early.view.expect(
+                "the view draws after the occlusion and the reflections without a \
+                 visibility buffer",
+            );
+            let mut pass =
+                (frame.render(shading)).expect("the graph's own images are always there");
+            let (frame_data, lit) = view_data(&|image| pass.sampled(image));
+            let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
+            (pass, shared, frame_data, lit)
+        } else {
+            let mut pass =
+                (frame.render(drawn.first)).expect("the graph's own images are always there");
+            let (frame_data, lit) = view_data(&|image| pass.sampled(image));
+            let shared = pass.upload(bytemuck::bytes_of(&frame_data))?.address();
+            (pass, shared, frame_data, lit)
+        };
+        // Draws the atmosphere's sky or the image sky behind everything, in place of the clear
+        // color, unless the view shows a part of shading.
+        let draws_sky = !view_mode::shading(data.view_mode);
+        if draws_sky && let (Some(seen), Some(tables), Some(air)) = (&atmosphere, tables, air) {
+            let made = self
+                .atmosphere
+                .as_ref()
+                .expect("made for an atmosphere to show");
+            let drawn = atmosphere::Drawn {
+                atmosphere: air,
+                transmittance: pass.sampled(tables.transmittance()),
+                sky_view: pass.sampled(tables.sky_view()),
+                scale: seen.illuminance() * exposure,
+                disk: seen.disk(),
+            };
+            made.draw(&mut pass, &data.viewpoint, aspect, jitter, &drawn);
+        } else if draws_sky
+            && lit.is_some()
+            && let Some((Source::Image { sky, .. }, _)) = sky
+        {
+            let drawn = self.sky.as_ref().expect("made for a sky to show");
+            drawn.draw(&mut pass, &data.viewpoint, aspect, jitter, &sky, exposure);
+        }
+        let way = Way::Shaded {
+            beside_visibility: shades.is_some(),
+        };
+        let runs = |slot| runs(cull, slot);
+        // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
+        // sky, because all it draws blends.
+        let mut counts = if drawn.fog.is_some() && cull.is_none() {
+            DrawCounts::default()
+        } else {
+            let (at, draws) = (view_projection, data.draws);
+            let first = runs(FIRST);
+            meshes.draw(
+                &mut pass, at, shared, size, draws, uploaded, first, way, born,
+            )?
+        };
+        // Draws what the first pass didn't draw, over the first pass. It draws in its own pass,
+        // after the depth pyramid from the first pass's depth and the culling's second pass against
+        // the pyramid. With a visibility buffer or after the ambient occlusion, it draws in the
+        // same pass, because its culling has run.
+        if let (Some(plan), Some(second)) = (cull, drawn.second) {
+            if shades.is_none() && drawn.early.is_none() {
+                drop(pass);
+                meshes.cull_second(frame, plan)?;
+                pass = (frame.render(second)).expect("the graph's own images are always there");
+            }
+            // In fog, what blends draws after the fog's pass.
+            let rest = if drawn.fog.is_some() {
+                Runs::Culled(plan, plan.second())
+            } else {
+                Runs::CulledThenRest(plan, plan.second())
+            };
+            let (at, draws) = (view_projection, data.draws);
+            counts += meshes.draw(
+                &mut pass, at, shared, size, draws, uploaded, rest, way, born,
+            )?;
+        }
+        // In fog, what's opaque is fogged, the sky included. Then what blends draws over it in its
+        // own pass, and fogs itself.
+        if let Some(fog) = &drawn.fog {
+            drop(pass);
+            self.fog.record(frame, &fog.plan, view_projection, shared);
+            pass = (frame.render(fog.blended)).expect("the graph's own images are always there");
+            let rest = match cull {
+                Some(plan) => Runs::Rest(plan),
+                None => Runs::All,
+            };
+            let (at, draws) = (view_projection, data.draws);
+            counts += meshes.draw(
+                &mut pass, at, shared, size, draws, uploaded, rest, way, born,
+            )?;
+        }
+        // The canvas's data. It has no ambient occlusion or reflections, because those are of the
+        // view's own depth. It has no fog or haze, because it's in the view's own space. It shows
+        // its light whatever the view shows, like the tools' overlays, because it's the game's UI.
+        let canvas_data = if frame_data.ambient_occlusion == 0
+            && drawn.fog.is_none()
+            && frame_data.aerial == AerialData::default()
+            && frame_data.reflections == ReflectionData::default()
+            && frame_data.view_mode == 0
+        {
+            shared
+        } else {
+            let unoccluded = FrameData {
+                ambient_occlusion: 0,
+                fog: FogData::default(),
+                aerial: AerialData::default(),
+                reflections: ReflectionData::default(),
+                view_mode: 0,
+                ..frame_data
+            };
+            pass.upload(bytemuck::bytes_of(&unoccluded))?.address()
+        };
+        Ok(Lit {
+            counts,
+            canvas_data,
+            way,
+        })
+    }
+
+    /// Records the passes after the draws, in [`RenderData`]'s order, then the canvas. Returns
+    /// what the canvas drew.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what recording the passes after the draws takes, each apart"
+    )]
+    fn record_post(
+        &mut self,
+        frame: &mut Frame<'_>,
+        view: &ViewPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        prepared: &Prepared,
+        lit: &Lit,
+        exposure: f32,
+    ) -> Result<DrawCounts> {
+        let post = &view.post;
+        let mut counts = DrawCounts::default();
+        let drawn = taa::Drawn {
+            unjittered: viewing.unjittered,
+            clip_from_world: viewing.view_projection,
+            jitter: viewing.jitter,
+            exposure,
+        };
+        if let Some(plan) = &post.taa {
+            self.taa.resolve(frame, plan, drawn)?;
+        }
+        if let Some(plan) = &post.smaa {
+            let smaa = self
+                .smaa
+                .as_ref()
+                .expect("made by the frame that planned it");
+            smaa.record(frame, plan, data.tonemapper, &data.color_grading);
+        }
+        if let Some(keep) = &post.keep {
+            self.reflections.keep(frame, keep);
+        }
+        if let (Some(plan), Some(auto_exposure)) = (&post.exposure, &data.auto_exposure) {
+            self.exposure.record(frame, plan, exposure, auto_exposure)?;
+        }
+        if let Some(plan) = &post.focus {
+            self.depth_of_field.record(frame, plan);
+        }
+        if let Some(plan) = &post.blur {
+            self.motion_blur.record(frame, plan, drawn, data.cut)?;
+        }
+        if let Some(plan) = &post.bloom {
+            self.bloom
+                .record(frame, plan, data.bloom, &data.color_grading);
+        }
+        if let Some(plan) = &post.lens {
+            self.lens.record(frame, plan);
+        }
+        let (size, view_size) = (viewing.size, viewing.view_size);
+        if let Some(plan) = &post.upscale {
+            let mut pass =
+                (frame.render(plan.pass)).expect("the graph's own images are always there");
+            let upscale = self
+                .upscale
+                .as_ref()
+                .expect("made by the frame that planned it");
+            let sampled = plan.sampled.map(|image| pass.sampled(image));
+            upscale.draw(&mut pass, sampled, size, view_size);
+        }
+        if let Some(canvas) = &post.canvas {
+            let mut pass =
+                (frame.render(canvas.pass)).expect("the graph's own images are always there");
+            let (canvas_data, on_canvas) = (lit.canvas_data, prepared.on_canvas);
+            let meshes = &*self.meshes;
+            counts += draw_canvas(
+                meshes,
+                &mut pass,
+                data,
+                view_size,
+                canvas_data,
+                on_canvas,
+                lit.way,
+            )?;
+        }
+        Ok(counts)
+    }
+
+    /// Records what the view shows in its place, if anything, reads its IDs back, then tonemaps,
+    /// outlines and reads back what it shows.
+    fn record_finish(
+        &mut self,
+        frame: &mut Frame<'_>,
+        view: &ViewPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        prepared: &Prepared,
+    ) -> Result<()> {
+        let finish = &view.finish;
+        if let Some(plan) = &finish.view_mode {
+            let pass = self
+                .view_mode
+                .as_ref()
+                .expect("made by the frame that planned it");
+            pass.record(frame, plan);
+        }
+        if let Some(plan) = &finish.trace {
+            // The path tracer's data. Of what the view samples, it holds only the sky's light,
+            // which the tracer's pass samples. Paths find shadows, occlusion and reflections by
+            // their rays, and leave the haze out. The data holds the lights as uploaded, not as
+            // the binning pass copies them, because the tracer doesn't wait for the binning pass.
+            let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
+                sky: sky_data(viewing, sampled).unwrap_or_default(),
+                ..prepared.shared
+            };
+            let trace = (self.trace.as_mut()).expect("made by the frame that planned it");
+            trace.record(frame, plan, traced_data)?;
+        }
+        if let Some(read) = finish.read_ids {
+            let picked = self.picks.take(frame.number(), Some(viewing.view_size));
+            frame.read_ids(read, picked)?;
+        }
+        if let Some((_, tonemap)) = finish.kept {
+            let mut pass =
+                (frame.render(tonemap)).expect("the graph's own images are always there");
+            let shown = pass.sampled(finish.shown);
+            let canvas = finish.canvas.map(|canvas| pass.sampled(canvas));
+            self.tonemap
+                .draw(&mut pass, shown, canvas, finish.tonemapper);
+        }
+        if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
+            self.outline.record(frame, plan, outline)?;
+        }
+        if let Some(read) = finish.read_view {
+            *self.view_read = frame.number();
+            frame.read_image(read)?;
+        }
+        Ok(())
+    }
+}
+
+/// What a pass draws: what the culling's view in `slot` kept, or every run if the frame culls
+/// nothing.
+fn runs(cull: Option<&CullPlan>, slot: usize) -> Runs<'_> {
+    match cull {
+        Some(plan) => Runs::Culled(plan, slot),
+        None => Runs::All,
+    }
+}

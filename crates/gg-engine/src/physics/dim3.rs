@@ -6,10 +6,12 @@
 //! - The resource: snapshots copy it, and snapshot files hold it.
 
 use std::collections::HashSet;
+use std::f64::consts::FRAC_PI_4;
 use std::sync::Arc;
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
 use rapier3d::control::CharacterCollision;
+use rapier3d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier3d::prelude::{
     ActiveCollisionTypes, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle,
     ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
@@ -55,6 +57,8 @@ pub struct RigidBody3D {
     ///
     /// - Dynamic: by its velocity, which gravity and collisions change.
     /// - Kinematic: only by its velocity, pushing dynamic bodies aside, like a moving platform.
+    ///   A set transform, such as a tween's, moves it there as a velocity would
+    ///   ([`BodyType::Kinematic`]).
     /// - Static: not at all, like a floor.
     pub body_type: BodyType,
     /// Whether it never turns, like an upright character. Setting its rotation still turns it.
@@ -497,6 +501,8 @@ pub struct Physics3D {
     /// The kinematic bodies that go by their velocities, with those velocities.
     /// The characters' moves hold the bodies from those velocities meanwhile. A workspace too.
     moving: Vec<character::Moving>,
+    /// The kinematic bodies a transform's change drives this step ([`drive`]). A workspace too.
+    driven: Vec<Driven>,
     pub(super) contacts: Contacts,
 }
 
@@ -569,6 +575,7 @@ impl Default for Physics3D {
             hits: Vec::new(),
             touched: Vec::new(),
             moving: Vec::new(),
+            driven: Vec::new(),
             contacts: Contacts::default(),
         }
     }
@@ -588,6 +595,7 @@ impl Clone for Physics3D {
             hits: Vec::new(),
             touched: Vec::new(),
             moving: Vec::new(),
+            driven: Vec::new(),
             contacts: self.contacts.clone(),
         }
     }
@@ -708,14 +716,7 @@ impl Saved for Physics3D {
                 transform: value(&character.transform),
                 capsule: value(&character.capsule),
             });
-        let joints = self.joints.linked.iter().map(|jointed| SavedJoint {
-            entity: id(jointed.entity),
-            handle: jointed.handle,
-            bodies: jointed.bodies,
-            scales: jointed.scales.map(|scale| scale.to_array()),
-            joint: value(&jointed.joint),
-            warned: jointed.warned.clone(),
-        });
+        let joints = joint::save(&self.joints, id, value);
         let ids = |entities: &[Entity]| entities.iter().map(|&entity| id(entity)).collect();
         let saved = SavedPhysics {
             gravity: self.gravity.to_array(),
@@ -726,7 +727,7 @@ impl Saved for Physics3D {
             characters: characters.collect(),
             character_children: ids(&self.characters.children),
             unmoved: ids(&self.unmoved),
-            joints: joints.collect(),
+            joints,
             contacts: self.contacts.save(),
         };
         ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
@@ -848,38 +849,12 @@ impl Saved for Physics3D {
                 return Err(refused(entity, what));
             }
         }
-        // A joint's handle must be in rapier's set, and linked once.
-        let refused_joint = |entity: Entity, what: &str| {
-            let who = world.id(entity);
-            let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
-            Error::new("physics.load", format!("{who}'s joint {what}"))
-        };
-        let mut joints = Vec::with_capacity(saved.joints.len());
-        let mut handles = HashSet::with_capacity(saved.joints.len());
-        for joint in saved.joints {
-            let entity = entity(joint.entity);
-            if let Some(handle) = joint.handle
-                && (!rapier.impulse_joints.contains(handle) || !handles.insert(handle))
-            {
-                let what = "names no joint of rapier's, or another joint's";
-                return Err(refused_joint(entity, what));
-            }
-            joints.push(Jointed {
-                entity,
-                handle: joint.handle,
-                bodies: joint.bodies,
-                scales: joint.scales.map(Vec3::from_array),
-                joint: world.component_from_text(&joint.joint)?,
-                warned: joint.warned,
-            });
-        }
+        let joints = joint::load(saved.joints, &rapier.impulse_joints, world, entity)?;
         let entities = |ids: Vec<Option<u64>>| ids.into_iter().map(entity).collect();
         let links = Links::new(linked, entities(saved.children));
         let links = links.map_err(|twice| refused(twice, "is its second"))?;
         let characters = Links::new(characters, entities(saved.character_children));
         let characters = characters.map_err(|twice| refused(twice, "is its second"))?;
-        let joints = Links::new(joints, Vec::new());
-        let joints = joints.map_err(|twice| refused_joint(twice, "is its second"))?;
         Ok(Self {
             gravity: Vec3::from_array(saved.gravity),
             max_speed: saved.max_speed,
@@ -892,6 +867,7 @@ impl Saved for Physics3D {
             hits: Vec::new(),
             touched: Vec::new(),
             moving: Vec::new(),
+            driven: Vec::new(),
             contacts: Contacts::load(saved.contacts, world),
         })
     }
@@ -920,6 +896,10 @@ impl Physics3D {
         self.unlink_gone(world);
         self.unlink_gone_characters(world);
         let rapier = &mut self.rapier;
+        let driven = &mut self.driven;
+        driven.clear();
+        let cap = normalized_speed(self.max_speed, rapier.parameters.length_unit)
+            * rapier.parameters.length_unit;
         let refused = |entity| {
             (unfinite::<Transform>(world, entity, "Transform"))
                 .or_else(|| unfinite::<RigidBody3D>(world, entity, "RigidBody3D"))
@@ -931,7 +911,7 @@ impl Physics3D {
         self.links
             .find::<RigidBody3D>(world, "RigidBody3D", refused, |links, entity| {
                 match links.get_mut(entity) {
-                    Some(linked) => take_changes(rapier, linked, world),
+                    Some(linked) => take_changes(rapier, linked, world, (cap, driven)),
                     None => links.push(make_body(rapier, world, entity)),
                 }
             });
@@ -939,6 +919,7 @@ impl Physics3D {
         self.join(world);
         self.move_characters(world);
         self.step_rapier();
+        self.release_driven();
         self.contacts.take(world, touching(&self.rapier));
         self.write_back(world);
         self.write_back_characters(world);
@@ -974,6 +955,17 @@ impl Physics3D {
             &(),
             &(),
         );
+    }
+
+    /// Puts each body a transform's change drove this step exactly where the change put it, going
+    /// at its own velocities again ([`drive`]).
+    fn release_driven(&mut self) {
+        for &(by, to, linvel, angvel) in &self.driven {
+            let body = &mut self.rapier.bodies[by];
+            body.set_linvel(linvel, false);
+            body.set_angvel(angvel, false);
+            body.set_position(to, false);
+        }
     }
 
     /// Takes out each body whose entity is gone, lost its `RigidBody3D` or `Transform`, or came
@@ -1411,7 +1403,16 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
 /// Its mesh collider is remade when its model is read again. The exception is a mesh collider
 /// restored from a snapshot before its model's surfaces were there. That collider keeps the
 /// snapshot's shape and contacts if the surfaces, once they come, make the same shape.
-fn take_changes(rapier: &mut Rapier, linked: &mut Linked, world: &World) {
+///
+/// A kinematic body's new place or turn is reached by a velocity, if a step can reach it
+/// ([`drive`]): `cap` is the speed cap, in rapier's units, and `driven` takes the body. Else the
+/// body is put there.
+fn take_changes(
+    rapier: &mut Rapier,
+    linked: &mut Linked,
+    world: &World,
+    (cap, driven): (f64, &mut Vec<Driven>),
+) {
     let entity = linked.entity;
     let rigid_body = *world.get::<RigidBody3D>(entity).expect("found with one");
     let rigid_body = kept(rigid_body, linked.rigid_body);
@@ -1434,11 +1435,37 @@ fn take_changes(rapier: &mut Rapier, linked: &mut Linked, world: &World) {
     if rigid_body.angular_velocity != was.angular_velocity {
         body.set_angvel(vector(rigid_body.angular_velocity), true);
     }
-    if transform.translation != linked.transform.translation {
-        body.set_translation(at(transform.translation), true);
-    }
-    if transform.rotation != linked.transform.rotation {
-        body.set_rotation(rotation(transform.rotation), true);
+    let moved = transform.translation != linked.transform.translation;
+    let turned = transform.rotation != linked.transform.rotation;
+    let was_at = *body.position();
+    let to = Pose::from_parts(
+        if moved {
+            at(transform.translation)
+        } else {
+            was_at.translation
+        },
+        if turned {
+            rotation(transform.rotation)
+        } else {
+            was_at.rotation
+        },
+    );
+    let kinematic = rigid_body.body_type == BodyType::Kinematic;
+    let drove = ((moved || turned) && kinematic).then(|| drive(body, to, cap));
+    match drove.flatten() {
+        Some((linvel, angvel)) => {
+            driven.push((linked.body, to, body.linvel(), body.angvel()));
+            body.set_linvel(linvel, true);
+            body.set_angvel(angvel, true);
+        }
+        None => {
+            if moved {
+                body.set_translation(at(transform.translation), true);
+            }
+            if turned {
+                body.set_rotation(rotation(transform.rotation), true);
+            }
+        }
     }
     let box_collider = world.get::<BoxCollider3D>(entity).copied();
     let box_collider = kept_collider(box_collider, linked.box_collider);
@@ -1530,6 +1557,28 @@ impl Finite for MeshCollider3D {
     fn finite(&self) -> bool {
         self.friction.is_finite() && self.restitution.is_finite()
     }
+}
+
+/// A kinematic body a transform's change drives this step: its handle, where the change put it,
+/// and its velocities to go at again after the step.
+type Driven = (RigidBodyHandle, Pose, Vector, Vector);
+
+/// The velocities that take a kinematic `body` to `to` in a step, if a step can.
+///
+/// A game or edit that sets a kinematic body's transform, such as a tween, moves it this way. What
+/// it carries and pushes, characters included, sees it move rather than appear there. It can't
+/// once it would go faster than `cap`, the speed cap, or turn more than an eighth of a turn,
+/// rapier's limit in a step. The step after, it goes at its own velocities again.
+fn drive(body: &RigidBody, to: Pose, cap: f64) -> Option<(Vector, Vector)> {
+    let step = Tick::DT.as_secs_f64();
+    let poses = RigidBodyPosition {
+        position: *body.position(),
+        next_position: to,
+    };
+    let velocities = poses.interpolate_velocity(1.0 / step, body.local_center_of_mass());
+    let (linvel, angvel) = (velocities.linvel, velocities.angvel);
+    let reached = linvel.length() <= cap && angvel.length() * step <= FRAC_PI_4;
+    (reached && linvel.is_finite() && angvel.is_finite()).then_some((linvel, angvel))
 }
 
 /// rapier's kind of body. A kinematic body moves by velocity, like Box2D's.

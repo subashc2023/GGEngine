@@ -365,10 +365,24 @@ impl Shapes {
             }
             None => {
                 self.entries.push(shape);
+                self.make_room();
                 u32::try_from(self.entries.len() - 1).expect("fewer than 2^32 texts")
             }
         };
         self.by_key.insert(key, at);
+    }
+
+    /// Gives `by_key` twice the room of the most entries, plus one, so it never grows again
+    /// until `entries` does.
+    ///
+    /// Each removal can leave a tombstone that takes a free bucket until the next rehash. Once
+    /// the free buckets run out, std's hashbrown rehashes in place, without allocating, only while
+    /// the table is at most half full. Past half, it grows instead. A text drawn new each frame,
+    /// such as a counter, inserts and removes a key a frame, so a table between half and full grew
+    /// once in some steady frame, by where its keys hashed.
+    fn make_room(&mut self) {
+        let room = 2 * (self.entries.len() + 1);
+        self.by_key.reserve(room.saturating_sub(self.by_key.len()));
     }
 
     /// Ends a frame: texts unused for [`KEPT_FRAMES`] leave, and the arenas are compacted once

@@ -56,7 +56,7 @@ float median(float3 v) {
 }
 
 [shader("fragment")]
-Targets fragment_main(Varyings input) {
+MarkedTargets fragment_main(Varyings input) {
     Glyph glyph = push.params[input.instance];
     // A draw's glyphs can be of their own fonts, so the index can differ across it. Read as
     // stored: the field is data.
@@ -76,8 +76,6 @@ Targets fragment_main(Varyings input) {
     if (color.a == 0.0) {
         discard;
     }
-    Targets out;
-    out.color = unlit_in_mode(push.frame.view_mode, fogged(input.fog, color));
-    out.id = input.id;
-    return out;
+    // Marked by its alpha, so TAA follows what it shows as it moves or animates.
+    return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
 }

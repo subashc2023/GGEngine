@@ -384,7 +384,7 @@ impl Renderer {
             let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget));
             let view = parallel::make(scope, || ViewPass::new(device, format));
             let bloom = parallel::make(scope, || BloomPass::new(device));
-            let tonemap = parallel::make(scope, || TonemapPass::new(device));
+            let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
             let outline = parallel::make(scope, || OutlinePass::new(device));
             let fog = parallel::make(scope, || FogPass::new(device));
             let taa = parallel::make(scope, || TaaPass::new(device));

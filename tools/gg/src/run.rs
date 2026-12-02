@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use gg_api::{Client, Failure, Pulse, Session, Snapshot, Snapshotted};
+use gg_api::{Client, Failure, Pulse, Session, Snapshot, Snapshotted, Status};
 use serde_json::{Value, json};
 
 use crate::patch::{self, Patches, Process, Watcher};
@@ -114,6 +114,14 @@ const SNAPSHOT: Duration = Duration::from_secs(60);
 /// The `closed` event's reason.
 const CLOSED: &str = "gg's stdin closed, as the tool that started it ended";
 
+/// Why the run keeps a snapshot for recovery as its tool ends ([`Recovery`]).
+const KEPT: &str = "the tool ended with edits to the open scene unsaved; `gg run -- --restore` \
+                    with this snapshot starts the game from them";
+
+/// Whether the tool wrote `discard` to gg's stdin before closing it, as [`closes`] read it: its
+/// user saved the edits or chose to drop them. A tool that crashed or was killed says nothing.
+static DISCARDED: AtomicBool = AtomicBool::new(false);
+
 /// The `quit` event's reason.
 const QUIT_ASKED: &str = "`gg quit` asked, while no game ran";
 
@@ -173,7 +181,9 @@ pub(crate) fn with_queued(mut event: Value, queued: Duration) -> Value {
 ///   on from the host's world as it joins. The peers are patched, stopped and restarted together,
 ///   so they always run the same code.
 /// - Embedded, each game gets `--embedded`. The run ends cleanly, stopping its games, once gg's
-///   stdin closes. A build under way finishes first.
+///   stdin closes. A build under way finishes first. If the tool ended with edits unsaved, the run
+///   keeps a snapshot of them for recovery ([`Recovery`]), and the next run says so
+///   (`recoverable`).
 ///
 /// Each game gets `--supervised` and a stdin gg holds. That stdin closes as gg ends, however gg
 /// ends, and its closing ends the game. A game still running as the run fails is killed.
@@ -239,6 +249,17 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
     }
     remove_leftovers(&exe, pid);
     remove_snapshots_left(&snapshots, &run.package, pid);
+    let recovery = snapshots.join(recovery_name(&run.package));
+    if !run.given("--restore")
+        && let Ok(meta) = fs::metadata(&recovery)
+    {
+        let kept = meta.modified().ok().and_then(|at| at.elapsed().ok());
+        let restore = format!("-- --restore {}", recovery.display());
+        event(
+            &json!({"event": "recoverable", "snapshot": recovery, "restore": restore,
+                      "kept_s": kept.map(|kept| kept.as_secs()), "why": KEPT}),
+        );
+    }
     let peers = peers_args(run.peers)?.into_iter().enumerate();
     let peers = peers.map(|(peer, (mut args, code))| {
         args.insert(0, "--supervised".to_owned());
@@ -418,12 +439,22 @@ fn lock_at(path: &Path, package: &str) -> Result<fs::File, Failure> {
 }
 
 /// Watches gg's stdin on a thread. The thread sets the result once stdin closes (the embedding
-/// tool ended), regardless of what was written.
+/// tool ended).
+///
+/// A line `discard` before the close says the tool's user saved or dropped the unsaved edits
+/// ([`DISCARDED`]). Other lines are ignored.
 fn closes() -> Arc<AtomicBool> {
     let closed = Arc::new(AtomicBool::new(false));
     let setting = closed.clone();
     thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+        for line in io::stdin().lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if line.trim() == "discard" {
+                DISCARDED.store(true, Ordering::Relaxed);
+            }
+        }
         setting.store(true, Ordering::Relaxed);
     });
     closed
@@ -479,6 +510,46 @@ fn session_code() -> Result<String, Failure> {
         code.push(char::from(SYMBOLS[(bits >> (75 - 5 * at)) as usize & 31]));
     }
     Ok(code)
+}
+
+/// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
+///
+/// One per package: each run's end replaces or removes it. [`remove_snapshots_left`] leaves it.
+fn recovery_name(package: &str) -> String {
+    format!("{package}.recovery")
+}
+
+/// What an embedded run keeps for recovery as its tool ends.
+///
+/// The world as edited lives only in the game's process, and the tool's end ends it. A tool that
+/// crashes or is killed says nothing first, so its unsaved edits would go with the game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Recovery {
+    /// Snapshot the game as it ends and keep that: it serves and says its scene is unsaved.
+    Snapshot,
+    /// Keep the latest snapshot taken, if any: no game serves to say whether edits are unsaved.
+    Latest,
+    /// Keep nothing, and drop what an earlier run kept: the tool `discarded` ([`DISCARDED`]), or
+    /// the game says nothing is unsaved.
+    Drop,
+}
+
+impl Recovery {
+    /// What to keep of the lone game in `games`, given whether the tool `discarded`.
+    fn of(games: &mut [Game], discarded: bool) -> Self {
+        if discarded {
+            return Self::Drop;
+        }
+        let unsaved = (games.first_mut())
+            .and_then(|game| game.client.as_mut())
+            .and_then(|client| client.call_as::<Status>("status", Value::Null).ok())
+            .map(|status| status.unsaved);
+        match unsaved {
+            Some(true) => Self::Snapshot,
+            Some(false) => Self::Drop,
+            None => Self::Latest,
+        }
+    }
 }
 
 /// A snapshot's file name, like `sandbox-42.snapshot`, or `shards-42-1.snapshot` for a joiner.
@@ -574,6 +645,7 @@ impl Supervisor<'_> {
                 if let Some(asked) = told.and_then(Told::asked_to_rebuild) {
                     patches.ask(asked);
                 }
+                patches.hold_edits(told.is_some_and(Told::held));
                 let processes: Vec<Process> = games.iter().map(Game::process).collect();
                 rebuilt |= patches.tend(&processes, now);
                 if let (Some(told), Some((asked, failure))) = (told, patches.answered()) {
@@ -627,10 +699,21 @@ impl Supervisor<'_> {
                 }
             }
             // The rest stop, snapshotted first so they restart with the one that ended. On
-            // `Closed`, all stop unsnapshotted, like they do to start afresh.
+            // `Closed`, all stop unsnapshotted, like they do to start afresh, unless the tool
+            // left unsaved edits to recover.
             let all = matches!(happened, Happened::Rebuilt { .. } | Happened::Closed);
             let afresh = matches!(happened, Happened::Rebuilt { fresh: true });
-            let snapshot = !afresh && !matches!(happened, Happened::Closed);
+            let recovery = match happened {
+                Happened::Closed => {
+                    let discarded = DISCARDED.load(Ordering::Relaxed);
+                    Some(Recovery::of(&mut games, discarded))
+                }
+                _ => None,
+            };
+            let snapshot = match recovery {
+                Some(recovery) => recovery == Recovery::Snapshot,
+                None => !afresh,
+            };
             let stopping = if matches!(happened, Happened::Rebuilt { .. }) {
                 "restarting"
             } else {
@@ -649,6 +732,9 @@ impl Supervisor<'_> {
                 }
             }
             games.clear();
+            if let Some(recovery) = recovery {
+                self.recover(recovery);
+            }
             let failed = matches!(happened, Happened::Failed { .. });
             let mut next = next(happened, self.peers[ended].latest.as_ref(), self.restarts);
             // Its build would restore a snapshot of layouts it lacks.
@@ -1030,6 +1116,45 @@ impl Supervisor<'_> {
             if session.pid == pid {
                 let _ = fs::remove_file(path);
             }
+        }
+    }
+
+    /// Keeps the lone game's latest snapshot for recovery as the tool ends, or drops the one kept
+    /// before, as `recovery` says.
+    ///
+    /// The snapshot kept is [`recovery_name`]'s, beside the peers' snapshots, which the run's end
+    /// removes. A run started without `--restore` says it's there (`recoverable`).
+    fn recover(&self, recovery: Recovery) {
+        let Some(peer) = self.peers.first() else {
+            return;
+        };
+        let dir = peer.snapshot.parent().unwrap_or(Path::new("."));
+        let kept = dir.join(recovery_name(&self.run.package));
+        let latest = peer.latest.as_ref();
+        match (recovery, latest) {
+            (Recovery::Drop, _) => {
+                let _ = fs::remove_file(&kept);
+            }
+            // An earlier run's stays.
+            (_, None) => {}
+            (_, Some(latest)) => match fs::copy(&latest.path, &kept) {
+                Ok(_) => {
+                    let restore = format!("-- --restore {}", kept.display());
+                    event(
+                        &json!({"event": "kept", "snapshot": kept, "ticks": latest.ticks,
+                                  "restore": restore, "why": KEPT}),
+                    );
+                }
+                Err(error) => {
+                    let message = format!(
+                        "can't keep the snapshot {} for recovery at {}: {error}",
+                        latest.path.display(),
+                        kept.display()
+                    );
+                    let error = json!({"code": "gg.recovery", "message": message});
+                    event(&json!({"event": "snapshot_failed", "error": error}));
+                }
+            },
         }
     }
 
@@ -2045,6 +2170,63 @@ mod tests {
         let left: Vec<bool> = names.iter().map(|name| dir.join(name).exists()).collect();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(left, [false, false, true, true, true, true, true]);
+    }
+
+    /// A tool that ends without a game to ask keeps the latest snapshot for recovery, and one
+    /// kept before stays when there is none. A tool that discarded drops what was kept. The kept
+    /// snapshot outlives the peers' snapshots, which the run's end removes.
+    #[test]
+    fn a_tool_that_ends_unsaved_keeps_a_snapshot_for_recovery() {
+        let dir = std::env::temp_dir().join(format!("gg-recovery-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        assert_eq!(Recovery::of(&mut [], false), Recovery::Latest);
+        assert_eq!(Recovery::of(&mut [], true), Recovery::Drop);
+        let run = run(&[], 5);
+        let snapshot = dir.join("sandbox-1.snapshot");
+        let mut supervisor = Supervisor {
+            run: &run,
+            exe: dir.join("gg-sandbox"),
+            peers: vec![Peer {
+                args: Vec::new(),
+                code: None,
+                copy: dir.join("gg-sandbox-running"),
+                snapshot: snapshot.clone(),
+                latest: None,
+            }],
+            dir: dir.clone(),
+            serves: true,
+            restarts: true,
+            served: true,
+            scan_told: false,
+            failed: None,
+            patches: None,
+            closed: None,
+            told: None,
+            crash: None,
+            ended: Vec::new(),
+        };
+        let kept = dir.join(recovery_name(&run.package));
+        fs::write(&kept, "an earlier run's").expect("written");
+        supervisor.recover(Recovery::Latest);
+        let earlier = fs::read_to_string(&kept).ok();
+        fs::write(&snapshot, "the world as edited").expect("written");
+        supervisor.peers[0].latest = Some(Snapshotted {
+            path: snapshot.clone(),
+            ticks: 300,
+            entities: 7,
+            bytes: 19,
+        });
+        supervisor.recover(Recovery::Snapshot);
+        let latest = fs::read_to_string(&kept).ok();
+        let _ = fs::remove_file(&snapshot);
+        remove_snapshots_left(&dir, &run.package, 2);
+        let outlived = kept.exists();
+        supervisor.recover(Recovery::Drop);
+        let dropped = !kept.exists();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(earlier.as_deref(), Some("an earlier run's"));
+        assert_eq!(latest.as_deref(), Some("the world as edited"));
+        assert!(outlived && dropped);
     }
 
     #[test]

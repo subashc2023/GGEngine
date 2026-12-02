@@ -373,7 +373,7 @@ impl Toolbar {
                         Icon::Move,
                         format!(
                             "Move (W): the handles move what's picked along its axes, across its \
-                             planes, or in the view's plane; {snaps} snaps to half units"
+                             planes, or in the view's plane; {snaps} snaps to the grid's half units"
                         ),
                     ),
                     (

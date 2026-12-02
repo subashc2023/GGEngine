@@ -133,7 +133,10 @@ ends when gg does, however gg ends. A second `run` of PACKAGE is refused (`gg.ru
                         together as either ends or the game is rebuilt
   --embedded            For the tool that started gg, such as the editor: the game gets
                         `--embedded`, offscreen, the tool showing its view. When gg's stdin closes
-                        (`closed`), after any build under way, gg stops the game and ends cleanly
+                        (`closed`), after any build under way, gg stops the game and ends cleanly.
+                        Unless the tool wrote a line `discard` first, edits the game says are
+                        unsaved are kept in a snapshot (`kept`), which the next run names
+                        (`recoverable`) and `-- --restore` restores
   -- <ARGS>             A headless game given `--real-time` ticks in real time, to be watched
 
 Events, a JSON line each (the game's and cargo's output go to stderr): `started`, `serving` (the
@@ -222,10 +225,10 @@ line declares it. Then:
   PACKAGE's modules; any change a restart in place carries, for a game that can't take one (it
   names no app function, or its flags refuse one, as rollback peers', its `why` saying so) or
   that refused one; and any change after a failed rebuild;
-- an edit to a layer's `attach`, or to a function only it reaches, or to a `const` or `use` they
-  use, patches. The game warns `gg.attach_changed` once for each, against the build that built the
-  world, after a rebuild too; `patched` names their modules in `attach`. Restarts keep the world, so
-  it shows once `gg rebuild --fresh` starts the game afresh.
+- an edit to a layer's `attach` or `try_attach`, or to a function only they reach, or to a `const`
+  or `use` they use, patches. The game warns `gg.attach_changed` once for each, against the build
+  that built the world, after a rebuild too; `patched` names their modules in `attach`. Restarts
+  keep the world, so it shows once `gg rebuild --fresh` starts the game afresh.
   `gg scene open <SCENE> --discard` reloads the open scene's entities from its file, a fresh world
   without a new run; entities the game's code made stay.
 `run` follows calls by name across PACKAGE's modules, as a function taken as a value counts:
@@ -252,7 +255,7 @@ change rebuilds and restarts from a snapshot, rustc's errors in `rebuild_failed`
 build waits for a change (`build_failed`).
 
 Scene and script files aren't Rust: `run` doesn't watch them. The game itself applies each save of a
-scene or script file it loaded, within a second, logging `scene.applied` or `Script reloaded`, and
+scene or script file it loaded, within a second, logging `scene.applied` or `script.reloaded`, and
 keeps its state; `gg wait` waits for it too.
 
 While no game answers, the commands that talk to it fail with what `run` is doing: `gg.rebuilding`,
@@ -284,6 +287,9 @@ PACKAGE capitalized (`Shards.exe`, `Shards.ggpk`), with NOTICES.txt: the project
 the licenses of the crates it's built from, which cargo-about 0.9.2 writes from about.toml
 (`gg.notices`).
 - Windows: side by side, with the Visual C++ runtime from Visual Studio's redist (`gg.no_redist`).
+  Signed with signtool (`gg.sign`) by the certificate whose thumbprint `GG_SIGN_CERT` gives,
+  timestamped by `GG_SIGN_TIMESTAMP`'s server (DigiCert's by default). Unsigned, it warns
+  `gg.unsigned`: SmartScreen warns each player who downloads it.
 - Linux: side by side; GPUs' drivers install the Vulkan loader.
 - macOS: an app bundle (`Shards.app`) with the project's icon, signed ad hoc (`gg.sign`), with the
   loader and KosmicKrisp of the Vulkan SDK 1.4.363.0 or later, whose `macOS` folder `VULKAN_SDK`
@@ -412,11 +418,39 @@ Fails with:
 - `gg.crashed` or `gg.hung`, if a process of the game crashed or hung since the last answer: the
   latest's first error, the snapshot it restarted from, its log and, for a hang, its stacks;
 - `gg.waiting`, if the game ended and waits for a change;
+- `gg.held`, while `gg hold` holds the edits;
 - `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
   with several, which `--pid` tells apart;
 - `gg.timeout`.
 A wait that fails with `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed
 for, so the next `wait` lists only those after.
+",
+            },
+            Help {
+                name: "hold",
+                usage: "hold [--timeout <SECONDS>]",
+                summary: "Hold the edits saved from now on, for an edit across several files",
+                details: "\
+For an edit across several files. `run` builds each save once the sources are quiet for 50 ms, so
+each file saved alone would be patched, restarted or rebuilt as it lands; a half-done edit that
+builds could restart the game in place and drop field values the finished edit keeps. While held,
+`run` watches the sources but acts on none of them (`held`); `gg rebuild` still rebuilds, and the
+game runs its code as it was. `hold` returns once `run` holds, at most `--timeout` (30 s) after,
+with `run`'s state. `gg release` lets go. The hold lasts until then or the run's end; `gg wait`
+fails with `gg.held` meanwhile. Fails with:
+- `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;
+- `gg.no_run`, without a `gg run`; `gg.which_run`, with several, which `--pid` tells apart;
+- `gg.timeout`.
+",
+            },
+            Help {
+                name: "release",
+                usage: "release [--timeout <SECONDS>]",
+                summary: "Let go of the edits `gg hold` held, and wait for the game to run them",
+                details: "\
+`run` acts on every edit saved since `gg hold` at once (`released`), as on one save. Then `release`
+waits at most `--timeout` (300 s) as `gg wait` does, and prints what it does. A release without a
+hold only waits. Fails as `gg wait` does, and with `gg.no_rebuild` as `gg hold` does.
 ",
             },
             Help {
@@ -1177,6 +1211,13 @@ enum Command {
         fresh: bool,
         discard: bool,
     },
+    /// Has the picked `gg run` hold the edits saved from now on, or with `release`, act on them
+    /// and wait at most the time given for the game to run them.
+    Hold {
+        pick: Pick,
+        timeout: Duration,
+        release: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -1267,6 +1308,14 @@ fn main() -> ExitCode {
             fresh,
             discard,
         } => runs::rebuild(&pick, timeout, fresh, discard).map(|told| {
+            print(&told.to_string());
+            true
+        }),
+        Command::Hold {
+            pick,
+            timeout,
+            release,
+        } => runs::hold(&pick, release, timeout).map(|told| {
             print(&told.to_string());
             true
         }),
@@ -1583,7 +1632,9 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "help" | "-h" | "--help" => help_args(&mut parsed)?,
         "run" | "check" | "ship" => build_args(name, &mut parsed)?,
         "fetch" | "new" => project_args(name, &mut parsed)?,
-        "wait" | "rebuild" | "step" | "scene" | "snapshot" => control_args(name, &mut parsed)?,
+        "wait" | "rebuild" | "hold" | "release" | "step" | "scene" | "snapshot" => {
+            control_args(name, &mut parsed)?
+        }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
         "sessions" | "logs" | "entities" | "assets" | "entity" | "get" => {
@@ -1848,6 +1899,17 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 timeout,
                 fresh,
                 discard,
+            }
+        }
+        "hold" | "release" => {
+            let usage = format!("{name} [--timeout <SECONDS>]");
+            parsed.positional(0, 0, &usage)?;
+            let release = name == "release";
+            let timeout = parsed.seconds("--timeout", if release { 300 } else { 30 })?;
+            Command::Hold {
+                pick: parsed.pick()?,
+                timeout,
+                release,
             }
         }
         "step" => {
@@ -2453,6 +2515,21 @@ mod tests {
             (pick.pid, timeout, fresh, discard),
             (Some(7), Duration::from_secs(9), true, true)
         );
+        // A hold returns once taken; a release waits as `wait` does.
+        for (args, held) in [
+            (&["hold"][..], (false, 30)),
+            (&["release"][..], (true, 300)),
+            (&["release", "--timeout=4"][..], (true, 4)),
+        ] {
+            let Ok(Command::Hold {
+                timeout, release, ..
+            }) = parsed(args)
+            else {
+                panic!("a hold: {args:?}");
+            };
+            assert_eq!((release, timeout), (held.0, Duration::from_secs(held.1)));
+        }
+        assert!(parsed(&["hold", "now"]).is_err());
     }
 
     #[test]

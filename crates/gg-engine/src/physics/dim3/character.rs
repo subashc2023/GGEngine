@@ -1414,6 +1414,82 @@ pub(super) mod tests {
         assert!(!controller(&world, pushed).crushed, "the pusher stopped");
     }
 
+    /// A platform that a game moves and turns by its transform each tick, as a tween does, carries
+    /// a character on it like one moved by its velocities: grounded, where it stood, and turned
+    /// with it. A crate on it rides along as on a platform its velocities move. The platform's
+    /// transform stays exactly as set, and its velocities at 0.
+    #[test]
+    fn a_character_rides_a_platform_its_transform_moves() {
+        // The first world's platform goes by its velocity, the second's by its transform.
+        let mut worlds = [World::default(), World::default()];
+        let made = worlds.each_mut().map(|world| {
+            let size = Vec3::new(8.0, 0.5, 8.0);
+            let carrier = platform(world, Vec3::ZERO, size, Vec3::ZERO);
+            let rider = character(world, Vec3::new(0.0, ON_FLOOR - 0.25, 0.0));
+            let held = crate_at(world, Vec3::new(2.0, 0.75, 2.0), Quat::IDENTITY);
+            step(world, 16);
+            (carrier, rider, held)
+        });
+        assert_eq!(made[0], made[1], "the same entities");
+        let (carrier, rider, held) = made[0];
+        let [by_velocity, world] = &mut worlds;
+        let on = |world: &World| {
+            transform(world, rider).translation - transform(world, carrier).translation
+        };
+        let stood = on(world);
+        let dt = Tick::DT.as_secs_f64();
+        for velocity in [Vec3::new(1.5, 0.0, -1.0), Vec3::new(0.0, 2.0, 0.0)] {
+            set_platform_velocity(by_velocity, carrier, velocity);
+            for _ in 0..64 {
+                let set = world.get_mut::<Transform>(carrier).expect("alive");
+                set.translation += velocity.as_dvec3() * dt;
+                let want = *set;
+                step(by_velocity, 1);
+                step(world, 1);
+                assert_eq!(transform(world, carrier), want);
+                let body = *world.get::<RigidBody3D>(carrier).expect("alive");
+                assert_eq!(
+                    (body.velocity, body.angular_velocity),
+                    (Vec3::ZERO, Vec3::ZERO)
+                );
+                assert!(controller(world, rider).grounded, "going {velocity}");
+            }
+            let went = on(world);
+            assert!(went.abs_diff_eq(stood, 0.02), "{went}, not {stood}");
+            let [a, b] = [&*by_velocity, &*world].map(|world| transform(world, held).translation);
+            assert!(a.abs_diff_eq(b, 0.01), "{b}, not {a}, going {velocity}");
+        }
+        let world = &mut worlds[1];
+        // 0.6 of a radian about up, over a second.
+        let turn = |tick: u32| Quat::from_rotation_y(0.6 * tick as f32 / 64.0);
+        for tick in 1..=64 {
+            world.get_mut::<Transform>(carrier).expect("alive").rotation = turn(tick);
+            step(world, 1);
+        }
+        let facing = transform(world, rider).rotation;
+        assert!(facing.angle_between(turn(64)) < 0.01, "{facing}");
+        assert!(controller(world, rider).grounded);
+    }
+
+    /// A kinematic body set further than the speed cap reaches in a step is put there, leaving a
+    /// character on it behind.
+    #[test]
+    fn a_kinematic_body_set_far_is_put_there() {
+        let mut world = World::default();
+        floor(&mut world);
+        let size = Vec3::new(4.0, 0.5, 4.0);
+        let carrier = platform(&mut world, Vec3::new(0.0, 3.0, 0.0), size, Vec3::ZERO);
+        let rider = character(&mut world, Vec3::new(0.0, ON_FLOOR + 2.75, 0.0));
+        step(&mut world, 16);
+        let was = transform(&world, rider).translation;
+        let set = world.get_mut::<Transform>(carrier).expect("alive");
+        set.translation.x = 100.0;
+        step(&mut world, 1);
+        assert_eq!(transform(&world, carrier).translation.x, 100.0);
+        let now = transform(&world, rider).translation;
+        assert!((now.x - was.x).abs() < 0.01, "left behind: {now}");
+    }
+
     /// An entity with a controller and a `RigidBody3D`, or without a `CapsuleCollider3D`, isn't a
     /// character, and is warned of once. The first moves as a body, the second not at all. An
     /// entity given a capsule is a character from the next step.

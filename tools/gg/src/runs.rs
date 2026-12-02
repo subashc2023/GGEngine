@@ -5,11 +5,13 @@
 //! tell a rebuild under way from one that failed. `wait` waits on it.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use gg_api::events::{self, BY_PATH, RELOADED};
 use gg_api::{Failure, LogEvents, Status};
 use serde_json::{Value, json};
 
@@ -64,25 +66,6 @@ const FILE_FIELDS: [&str; 15] = [
     "operations",
 ];
 
-/// The codes of assets reloaded, or added from a folder, that `wait` lists, each with its asset's
-/// field. A shader's is `path`.
-const RELOADED: [(&str, &str); 10] = [
-    ("ui.reloaded", "ui"),
-    ("ui.added", "ui"),
-    ("prefab.reloaded", "prefab"),
-    ("shader.reloaded", "path"),
-    ("texture.reloaded", "texture"),
-    ("model.reloaded", "model"),
-    ("font.reloaded", "font"),
-    ("sound.reloaded", "sound"),
-    ("sound.added", "sound"),
-    ("music.reloaded", "music"),
-];
-
-/// The codes of events that name their file by `path`, besides a scene's (`scene.`): the actions'
-/// file bound again, or not.
-const BY_PATH: [&str; 2] = ["actions.bound", "engine.bad_actions"];
-
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct State {
     /// The run's phase, one of:
@@ -96,6 +79,7 @@ pub(crate) struct State {
     /// - `restarting`: rebuilt, the game stopping to start anew.
     /// - `stopping`.
     /// - `waiting`: the game ended, and the run waits for a change to rebuild it.
+    /// - `held`: `gg hold` holds the edits, which the run acts on after `gg release` ([`hold`]).
     pub(crate) phase: &'static str,
     /// Why, as the run's events say.
     pub(crate) why: Option<String>,
@@ -128,6 +112,9 @@ pub(crate) struct State {
     ///
     /// A rebuild's outcome has `warnings` once its processes ended, restarting for the next.
     pub(crate) reloads: Vec<Value>,
+    /// Whether `gg hold` holds the edits ([`hold`]). The phase is `held` only once nothing else
+    /// is under way.
+    pub(crate) held: bool,
 }
 
 impl State {
@@ -140,6 +127,7 @@ impl State {
             error: None,
             reload: None,
             reloads: Vec::new(),
+            held: false,
         }
     }
 }
@@ -161,6 +149,15 @@ fn quit_path(told: &Path) -> PathBuf {
 /// start the game afresh. There are two files, so neither request overwrites the other.
 fn rebuild_path(told: &Path, fresh: bool) -> PathBuf {
     told.with_extension(if fresh { "fresh" } else { "rebuild" })
+}
+
+/// The file through which `gg hold` asks the run whose file is `told` to hold the edits
+/// ([`hold`]).
+///
+/// Like [`quit_path`]'s file, it holds the run's process ID. The hold lasts while the file does:
+/// `gg release` removes it, and so does the run as it ends.
+fn hold_path(told: &Path) -> PathBuf {
+    told.with_extension("hold")
 }
 
 /// A `gg rebuild` the run took: when (ms since the epoch), and whether it asked to start the game
@@ -330,6 +327,12 @@ impl Told {
         asked
     }
 
+    /// Whether `gg hold` holds this run's edits ([`hold`]).
+    pub(crate) fn held(&self) -> bool {
+        let at = hold_path(&self.path);
+        fs::read_to_string(&at).is_ok_and(|gg| gg.trim() == self.gg.to_string())
+    }
+
     /// When `gg rebuild` asked this run to rebuild the game ([`rebuild`]), if it did.
     ///
     /// The time is now, as the requests are taken (ms since the epoch). The result is afresh if one
@@ -374,6 +377,7 @@ impl Drop for Told {
         let _ = fs::remove_file(quit_path(&self.path));
         let _ = fs::remove_file(rebuild_path(&self.path, false));
         let _ = fs::remove_file(rebuild_path(&self.path, true));
+        let _ = fs::remove_file(hold_path(&self.path));
         let _ = fs::remove_file(answered_path(&self.path));
     }
 }
@@ -393,6 +397,7 @@ fn fill(told: &mut Value, state: &State, looked: u64) -> bool {
         ("error", error.unwrap_or(Value::Null)),
         ("reload", state.reload.clone().unwrap_or(Value::Null)),
         ("reloads", json!(state.reloads)),
+        ("held", json!(state.held)),
     ];
     let mut changed = false;
     for (key, value) in fields {
@@ -579,6 +584,7 @@ fn down_as(told: &Value) -> Failure {
 /// - `gg.crashed` or `gg.hung`: a process of the game crashed or hung since the last answer, with
 ///   its first error and the play its restart lost ([`crashed_since`]).
 /// - `gg.waiting`: the game ended and waits for a change to rebuild it.
+/// - `gg.held`: `gg hold` holds the edits ([`hold`]).
 ///
 /// A wait that fails with `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it
 /// failed for ([`answer_failed`]), so the next wait doesn't list them again.
@@ -738,6 +744,75 @@ pub(crate) fn rebuild(
             let message = format!(
                 "the `gg run` in process {gg} didn't rebuild the game within {} s of being asked, \
                  as a patch or build under way goes first; the run's state is `{phase}`",
+                timeout.as_secs()
+            );
+            return Err(Failure::new("gg.timeout", message));
+        }
+        thread::sleep(READ);
+    }
+}
+
+/// Has the `gg run` `pick` picks hold the edits saved from now on, or with `release`, act on them.
+///
+/// For an edit across several files: each save would otherwise be built as it lands, and a
+/// half-done edit that builds could restart the game and drop field values the finished edit
+/// keeps. While held, the run watches the sources but neither patches, restarts nor rebuilds for
+/// them; `gg rebuild` still rebuilds. The request is a file beside the run's file
+/// ([`hold_path`]), which the run reads each turn of its loop.
+///
+/// A hold returns once the run holds, so the next save waits. A release returns once the run
+/// has let go, then waits as [`wait`] does, all within `timeout`. A hold already in place, or a
+/// release of none, does the same as the first.
+///
+/// # Errors
+///
+/// - `gg.no_rebuild`: the run doesn't build the game itself, with `--no-patch` or restarts off.
+/// - `gg.run`: the request can't be written or removed.
+/// - `gg.timeout`: the run didn't take the request within `timeout`.
+/// - After a release, like [`wait`]. Before, like it: `gg.no_run`, `gg.which_run`, `gg.cargo`.
+pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Value, Failure> {
+    let targets = game::targets(pick.project.as_deref())?;
+    let start = Instant::now();
+    let (target, told) = found(&targets, pick, start, timeout)?;
+    let (gg, package) = (&told["gg"], told["package"].as_str().unwrap_or_default());
+    if told["rebuilds"] != true {
+        let message = format!(
+            "the `gg run` in process {gg} doesn't build the game itself, so it has no edits to \
+             hold: with `--no-patch`, it restarts the game as you rebuild it; with restarts off \
+             (`--snapshot 0`, `--record`, `--replay` or `--no-api`), it never restarts it"
+        );
+        return Err(Failure::new("gg.no_rebuild", message));
+    }
+    let request = hold_path(&path(&target, package));
+    let done = match release {
+        true => fs::remove_file(&request).or_else(|error| match error.kind() {
+            io::ErrorKind::NotFound => Ok(()),
+            _ => Err(error),
+        }),
+        false => fs::write(&request, gg.to_string()),
+    };
+    done.map_err(|error| {
+        let asked = if release { "let go of" } else { "hold" };
+        let message = format!(
+            "can't ask the `gg run` in process {gg} to {asked} the edits, through {}: {error}",
+            request.display()
+        );
+        Failure::new("gg.run", message)
+    })?;
+    loop {
+        let (_, told) = found(&targets, pick, start, timeout)?;
+        if told["held"] == json!(!release) {
+            return match release {
+                true => wait(pick, timeout.saturating_sub(start.elapsed())),
+                false => Ok(told),
+            };
+        }
+        if start.elapsed() >= timeout {
+            if !release {
+                let _ = fs::remove_file(&request);
+            }
+            let message = format!(
+                "the `gg run` in process {gg} didn't take the request within {} s",
                 timeout.as_secs()
             );
             return Err(Failure::new("gg.timeout", message));
@@ -1044,9 +1119,9 @@ fn told_warnings(mut listed: Tally, most: usize) -> (Vec<Value>, usize) {
 
 /// The last of `events` about each scene, script and asset file, in the order of those events.
 ///
-/// An event names its file by its `script`, a scene or actions event's `path` ([`BY_PATH`]), an
-/// asset reload's or add's field ([`RELOADED`]), a warning's `ui`, `prefab`, `texture`, `model`,
-/// `font`, `sound` or `music`, or a shader's `path`.
+/// An event names its file as gg-api's [`events`] says: by its `script`, a scene or actions event's
+/// `path` ([`BY_PATH`]), an asset reload's or add's field ([`RELOADED`]), a warning's asset field
+/// ([`events::ASSET_FIELDS`]), or a shader's `path`.
 /// Returns at most [`MOST_FILE_EVENTS`] files' events, the latest, each with [`FILE_FIELDS`].
 fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let events = events.iter();
@@ -1054,23 +1129,30 @@ fn about_files(events: &[Box<serde_json::value::RawValue>]) -> Vec<Value> {
     let mut listed: Vec<(String, Value)> = Vec::new();
     for event in events {
         let code = event["code"].as_str().unwrap_or_default();
-        let by_path = code.starts_with("scene.") || BY_PATH.contains(&code);
+        let by_path = code.starts_with(events::SCENE_PREFIX) || BY_PATH.contains(&code);
         let reloaded = RELOADED.iter().find(|(reload, _)| *reload == code);
         let severe = event["level"].as_str().is_some_and(|level| {
             level.eq_ignore_ascii_case("warn") || level.eq_ignore_ascii_case("error")
         });
         let warned = || {
-            let fields = ["ui", "prefab", "texture", "model", "font", "sound", "music"];
-            let fields = fields.into_iter();
+            let fields = events::ASSET_FIELDS.into_iter();
             let asset = fields.filter_map(|field| event[field].as_str()).next();
-            asset.or_else(|| event["shader"].as_str().and(event["path"].as_str()))
+            asset.or_else(|| {
+                event[events::SHADER]
+                    .as_str()
+                    .and(event[events::PATH].as_str())
+            })
         };
         let asset = match reloaded {
             Some((_, field)) => event[*field].as_str(),
             None if severe => warned(),
             None => None,
         };
-        let file = match (event["script"].as_str(), event["path"].as_str(), asset) {
+        let file = match (
+            event[events::SCRIPT].as_str(),
+            event[events::PATH].as_str(),
+            asset,
+        ) {
             (Some(script), ..) => script,
             (None, Some(path), _) if by_path => path,
             (None, _, Some(asset)) => asset,
@@ -1107,6 +1189,12 @@ fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
             Some(Err(Failure::new("gg.build_failed", message)))
         }
         ("waiting", _, None) => Some(Err(down_as(told))),
+        ("held", ..) => {
+            let message = "`gg hold` holds the edits saved since, so the game runs its code as it \
+                           was: `gg release` lets the run act on them all at once, and waits as \
+                           `gg wait` does";
+            Some(Err(Failure::new("gg.held", message)))
+        }
         _ => None,
     }
 }
@@ -1373,10 +1461,11 @@ mod tests {
                 json!({"level": "INFO", "script": "scripts/report.luau", "component": "Report",
                         "message": "Each `Report` holds its fields"}),
             ),
-            line(json!({"level": "INFO", "script": "scripts/report.luau",
-                        "message": "Script reloaded", "threadName": "main"})),
+            line(json!({"level": "INFO", "code": events::SCRIPT_RELOADED,
+                        "script": "scripts/report.luau", "message": "Script reloaded",
+                        "threadName": "main"})),
             line(
-                json!({"level": "WARN", "code": "script.syntax", "script": "scripts/a.luau",
+                json!({"level": "WARN", "code": "script.bad", "script": "scripts/a.luau",
                         "message": "a.luau:3: expected"}),
             ),
             line(
@@ -1389,15 +1478,15 @@ mod tests {
             [
                 json!({"timestamp": "t", "level": "INFO", "code": "scene.applied",
                        "message": "Applied", "path": "scenes/main.ron", "operations": 2}),
-                json!({"level": "INFO", "message": "Script reloaded",
-                       "script": "scripts/report.luau"}),
-                json!({"level": "WARN", "code": "script.syntax", "message": "a.luau:3: expected",
+                json!({"level": "INFO", "code": events::SCRIPT_RELOADED,
+                       "message": "Script reloaded", "script": "scripts/report.luau"}),
+                json!({"level": "WARN", "code": "script.bad", "message": "a.luau:3: expected",
                        "script": "scripts/a.luau"}),
             ]
         );
         let reload = |i| {
-            json!({"level": "INFO", "script": format!("{i}.luau"),
-                                "message": "Script reloaded"})
+            json!({"level": "INFO", "code": events::SCRIPT_RELOADED,
+                   "script": format!("{i}.luau"), "message": "Script reloaded"})
         };
         events.extend((0..MOST_FILE_EVENTS).map(|i| line(reload(i))));
         let listed = about_files(&events);
@@ -1527,7 +1616,7 @@ mod tests {
         let events = [
             line("WARN", "snapshot.changed", added),
             line("WARN", "script.error", refused),
-            line("INFO", "", "Script reloaded"),
+            line("INFO", events::SCRIPT_RELOADED, "Script reloaded"),
             line("WARN", "script.error", refused),
         ];
         tally_since(&mut tally, &events, None);
@@ -1556,7 +1645,7 @@ mod tests {
                         "message": "Prefab reloaded"}),
             ),
             line(
-                json!({"level": "WARN", "code": "ui.parse", "ui": "ui/hud.ui",
+                json!({"level": "WARN", "code": "ui.syntax", "ui": "ui/hud.ui",
                         "message": "expected a node"}),
             ),
             line(json!({"level": "INFO", "prefab": "prefabs/other.prefab", "message": "Loaded"})),
@@ -1566,7 +1655,7 @@ mod tests {
             [
                 json!({"level": "INFO", "code": "prefab.reloaded", "message": "Prefab reloaded",
                        "prefab": "prefabs/ship.prefab"}),
-                json!({"level": "WARN", "code": "ui.parse", "message": "expected a node",
+                json!({"level": "WARN", "code": "ui.syntax", "message": "expected a node",
                        "ui": "ui/hud.ui"}),
             ]
         );
@@ -1596,7 +1685,7 @@ mod tests {
                         "message": "Music reloaded"}),
             ),
             line(
-                json!({"level": "WARN", "code": "audio.decode", "sound": "sounds/bad.wav",
+                json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
                         "message": "doesn't decode"}),
             ),
             line(
@@ -1617,7 +1706,7 @@ mod tests {
                        "message": "Sound reloaded"}),
                 json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
                        "message": "Music reloaded"}),
-                json!({"level": "WARN", "code": "audio.decode", "sound": "sounds/bad.wav",
+                json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
                        "message": "doesn't decode"}),
                 json!({"level": "INFO", "code": "actions.bound", "path": actions,
                        "message": "Bound the actions again"}),
@@ -1638,7 +1727,7 @@ mod tests {
                           "message": "outside"});
         let events = vec![
             line(
-                json!({"level": "WARN", "code": "shader.compile", "shader": "floor",
+                json!({"level": "WARN", "code": "renderer.bad_shader", "shader": "floor",
                         "path": "shaders/floor.slang", "message": "expected ;"}),
             ),
             line(shader.clone()),
@@ -1795,6 +1884,65 @@ mod tests {
             );
         }
         assert_eq!(left, [false; 3], "the run's file and requests are gone");
+    }
+
+    /// `hold` asks a run that builds the game to hold its edits, through a request the run takes
+    /// only if it's the run's own, and returns once the run holds. `wait` fails with `gg.held`
+    /// meanwhile. `release` lets go, then waits like [`wait`].
+    #[test]
+    fn hold_holds_the_runs_edits_until_release() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let target = build::target_dir(Some(here)).expect("the target directory");
+        let project = here.join(format!("hold-{}.ron", std::process::id()));
+        let package = format!("hold-{}", std::process::id());
+        let at = path(&target, &package);
+        let running = State {
+            pids: vec![4244],
+            current: Some(true),
+            ..State::new("running")
+        };
+        let ask = |release| {
+            let asked = hold(&pick(Some(project.clone())), release, PATIENCE);
+            asked.map_err(|failure| failure.code)
+        };
+        // A run that doesn't build the game itself.
+        let told = Told::start(at.clone(), 4242, &package, Some(&project), false, &running);
+        let refused = ask(false);
+        drop(told);
+        let told = Told::start(at.clone(), 4242, &package, Some(&project), true, &running);
+        // Another run's request is left alone.
+        fs::write(hold_path(&at), "4243").expect("written");
+        let others = told.held();
+        let _ = fs::remove_file(hold_path(&at));
+        // The run's side: it holds while asked, as `Patches::state` says, then waits without a
+        // game once let go.
+        let asking = Arc::new(AtomicBool::new(true));
+        let going = asking.clone();
+        let run = thread::spawn(move || {
+            while going.load(Ordering::Relaxed) {
+                let state = match told.held() {
+                    true => State {
+                        held: true,
+                        ..State::new("held")
+                    },
+                    false => State::new("waiting"),
+                };
+                told.tell(&state, now_ms());
+                thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let held = ask(false).map(|told| (told["state"].clone(), told["held"].clone()));
+        let waited = wait(&pick(Some(project.clone())), PATIENCE).map_err(|failure| failure.code);
+        let released = ask(true);
+        asking.store(false, Ordering::Relaxed);
+        run.join().expect("no panic");
+        assert_eq!(refused, Err("gg.no_rebuild".to_owned()));
+        assert!(!others, "a request for another run");
+        assert_eq!(held, Ok((json!("held"), json!(true))));
+        assert_eq!(waited, Err("gg.held".to_owned()));
+        assert_eq!(released, Err("gg.waiting".to_owned()), "waited like `wait`");
+        let left = [at.clone(), hold_path(&at)].map(|at| at.exists());
+        assert_eq!(left, [false; 2], "the run's file and request are gone");
     }
 
     /// A `rebuild` asks after every take before it, even one in the same millisecond. It asks once

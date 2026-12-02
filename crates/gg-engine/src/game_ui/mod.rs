@@ -29,6 +29,11 @@
 //! ([`GameUi::draw`]), clipped where a list or clipping container says. The engine lays the UI out
 //! again when its tree, texts or the view's size change.
 //!
+//! The layer sets nodes by name: text, visibility, values, offsets, colors, textures, and fills for
+//! bars. A setter takes the context, or the UIs it lends beside the world
+//! ([`Context::uis_and_world`]), so the layer reads the world as it sets. A set a node refuses
+//! warns once per node and code, and later refusals allocate nothing.
+//!
 //! # Paint order and covering
 //!
 //! Nodes draw in file order, each over the ones before it. A node's children draw over it, and a
@@ -78,6 +83,7 @@ use std::sync::Arc;
 use gg_core::math::{Vec2, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{Shaders, Texture, Viewport};
+use tracing::warn;
 
 use crate::canvas::{self, CANVAS_HEIGHT, Canvas};
 use crate::font::Fonts;
@@ -99,6 +105,65 @@ pub(crate) use uis::Uis;
 /// Each method panics if the UI is another context's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GameUi(u32);
+
+/// What [`GameUi`]'s methods set and read through: a [`Context`], or the [`GameUis`] it lends
+/// beside its world ([`Context::uis_and_world`]).
+///
+/// [`event`](GameUi::event), [`draw`](GameUi::draw) and [`set_image`](GameUi::set_image) take the
+/// context itself. Only the engine's types are hosts.
+pub trait UiHost: sealed::Lends {}
+
+mod sealed {
+    use super::Parts;
+
+    /// Lends the UIs' parts. It's out of reach, so the engine's types are the only hosts.
+    pub trait Lends {
+        fn parts(&mut self) -> Parts<'_>;
+    }
+}
+
+impl sealed::Lends for Context {
+    fn parts(&mut self) -> Parts<'_> {
+        self.ui_parts()
+    }
+}
+
+impl UiHost for Context {}
+
+/// The game's UIs, which [`Context::uis_and_world`] lends beside the world.
+///
+/// [`GameUi`]'s setters and queries take it in place of the context. So a layer sets its UI from
+/// what it reads of the world, without copying that out first:
+///
+/// ```ignore
+/// let (mut uis, world) = cx.uis_and_world();
+/// let run = world.resource::<Run>().expect("a run");
+/// hud.set_text_fmt(&mut uis, "score", run.score)?;
+/// ```
+pub struct GameUis<'a>(pub(crate) Parts<'a>);
+
+impl sealed::Lends for GameUis<'_> {
+    fn parts(&mut self) -> Parts<'_> {
+        let Parts {
+            uis,
+            fonts,
+            drawn,
+            shaders,
+            view,
+            input,
+        } = &mut self.0;
+        Parts {
+            uis,
+            fonts,
+            drawn,
+            shaders,
+            view: *view,
+            input,
+        }
+    }
+}
+
+impl UiHost for GameUis<'_> {}
 
 /// What input did to a UI, from [`GameUi::event`]. A choice that changes the game queues a command,
 /// like other input does.
@@ -288,6 +353,18 @@ impl Kind {
         matches!(self, Self::Text | Self::Button | Self::Toggle | Self::Field)
     }
 
+    /// Whether code sets its color ([`GameUi::set_color`]), like its file's `color`: a panel,
+    /// text, image or list.
+    fn colored(self) -> bool {
+        matches!(self, Self::Panel | Self::Text | Self::Image | Self::List)
+    }
+
+    /// Whether code sets its texture ([`GameUi::set_image`]) and fill ([`GameUi::set_fill`]): a
+    /// panel or an image.
+    fn pictured(self) -> bool {
+        matches!(self, Self::Panel | Self::Image)
+    }
+
     /// Whether it takes the focus: a button or a widget.
     fn focuses(self) -> bool {
         matches!(
@@ -346,7 +423,9 @@ pub(crate) fn disc() -> ([u32; 2], Vec<u8>) {
 }
 
 /// What [`Context::ui_parts`] lends to lay out, draw and take input with.
-pub(crate) struct Parts<'a> {
+///
+/// It's `pub` only so [`UiHost`]'s sealed trait can name it. Nothing outside the crate reaches it.
+pub struct Parts<'a> {
     pub(crate) uis: &'a mut Uis,
     pub(crate) fonts: &'a mut Fonts,
     pub(crate) drawn: &'a mut canvas::Drawn,
@@ -367,6 +446,10 @@ enum Press {
     Pad,
 }
 
+/// The message of a refusal warned of before ([`State::refuse`]).
+const REFUSED_AGAIN: &str =
+    "refused again, as warned the first time with the UI's and the node's names";
+
 /// Indices into a node's looks.
 const FOCUSED: usize = 1;
 const PRESSED: usize = 2;
@@ -381,6 +464,25 @@ struct Set {
     disabled: bool,
     value: bool,
     offset: bool,
+    color: bool,
+    image: bool,
+    /// The fill code set ([`GameUi::set_fill`]): `None` draws the node whole.
+    fill: Option<Vec2>,
+}
+
+impl Set {
+    /// Whether code set anything of the node, or input its value.
+    #[cfg(any(feature = "dev", test))]
+    fn any(self) -> bool {
+        self.text
+            || self.visible
+            || self.disabled
+            || self.value
+            || self.offset
+            || self.color
+            || self.image
+            || self.fill.is_some()
+    }
 }
 
 /// The focused text field's caret and selection.
@@ -420,6 +522,12 @@ struct State {
     nodes: Vec<Node>,
     /// What code set of each node.
     set: Vec<Set>,
+    /// The names and codes of the refusals warned of, so each warns once
+    /// ([`refuse`](Self::refuse)). Emptied as the file is read again.
+    warned: Vec<(Box<str>, &'static str)>,
+    /// The textures [`GameUi::set_image`] named that didn't load, so it doesn't try them again
+    /// each frame. Emptied as the file is read again.
+    unloaded: Vec<Box<str>>,
     laid: Laid,
     /// The view's size in canvas units at the last layout. `None` once its tree, texts, a list's
     /// scroll, or a font or texture it names, changed or reloaded since.
@@ -454,6 +562,8 @@ impl State {
             name: name.to_owned(),
             nodes: document.nodes.clone(),
             set: vec![Set::default(); document.nodes.len()],
+            warned: Vec::new(),
+            unloaded: Vec::new(),
             laid: Laid::default(),
             laid_for: None,
             unsettled: true,
@@ -487,13 +597,35 @@ impl State {
     ///
     /// - What code set of its text, visibility or disabling.
     /// - A widget's value set by code or input.
-    /// - The offset code set.
+    /// - The offset, color, texture and fill code set.
     /// - A list's scroll.
     ///
     /// The focus stays on the node of its name, else goes to the one the file names. The layout
     /// waits for the next frame.
+    ///
+    /// A node that code set and the file no longer names warns `ui.no_node` once, and the sets
+    /// after it warn no more. Other refusals warn again.
     #[cfg(any(feature = "dev", test))]
     fn refit(&mut self, document: &Document) {
+        self.warned.clear();
+        self.unloaded.clear();
+        for (node, had) in self.nodes.iter().zip(&self.set) {
+            let Some(name) = node.name.as_deref().filter(|_| had.any()) else {
+                continue;
+            };
+            if (document.nodes.iter()).any(|node| node.name.as_deref() == Some(name)) {
+                continue;
+            }
+            let ui = &*self.name;
+            warn!(
+                code = "ui.no_node",
+                ui,
+                node = name,
+                "UI `{ui}`'s file, read again, has no node named `{name}`, which code set: what \
+                 code sets of it does nothing"
+            );
+            self.warned.push((name.into(), "ui.no_node"));
+        }
         let mut nodes = document.nodes.clone();
         let mut set = vec![Set::default(); nodes.len()];
         for (node, kept) in nodes.iter_mut().zip(&mut set) {
@@ -519,6 +651,24 @@ impl State {
             if had.offset {
                 node.offset = old.offset;
                 kept.offset = true;
+            }
+            if had.color && node.kind.colored() && old.kind.colored() {
+                for (look, was) in node.looks.iter_mut().zip(&old.looks) {
+                    (look.color, look.text) = (was.color, was.text);
+                }
+                kept.color = true;
+            }
+            if had.image && node.kind.pictured() && old.kind.pictured() {
+                for (look, was) in node.looks.iter_mut().zip(&old.looks) {
+                    look.texture.clone_from(&was.texture);
+                }
+                if node.kind == Kind::Image && old.kind == Kind::Image {
+                    node.natural = old.natural;
+                }
+                kept.image = true;
+            }
+            if node.kind.pictured() {
+                kept.fill = had.fill;
             }
             if node.kind == Kind::List && old.kind == Kind::List {
                 node.scroll = old.scroll;
@@ -550,22 +700,68 @@ impl State {
 
     /// The node named `name`, if `takes` accepts its kind. `what` is the thing set, for messages.
     ///
-    /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for another kind.
-    fn settable(&self, name: &str, what: &str, takes: impl Fn(Kind) -> bool) -> Result<usize> {
-        let ui = &self.name;
+    /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for another kind. Each
+    /// refusal warns once ([`refuse`](Self::refuse)).
+    fn settable(&mut self, name: &str, what: &str, takes: impl Fn(Kind) -> bool) -> Result<usize> {
         let Some(found) = self.named(name) else {
-            let message = format!("UI `{ui}` has no node named `{name}`");
-            return Err(Error::new("ui.no_node", message));
+            return Err(self.refuse(name, "ui.no_node", |ui| {
+                format!("UI `{ui}` has no node named `{name}`")
+            }));
         };
         let kind = self.nodes[found].kind;
         if !takes(kind) {
-            let message = format!(
-                "node `{name}` of UI `{ui}` is {}, which takes no {what}",
-                kind.called()
-            );
-            return Err(Error::new("ui.wrong_kind", message));
+            return Err(self.refuse(name, "ui.wrong_kind", |ui| {
+                let called = kind.called();
+                format!("node `{name}` of UI `{ui}` is {called}, which takes no {what}")
+            }));
         }
         Ok(found)
+    }
+
+    /// The error of `code` refusing what code set or read of node `name`, warning of it the first
+    /// time for that node and code.
+    ///
+    /// The first time, `message` writes the message for the UI's name. Later, the message is
+    /// [`REFUSED_AGAIN`] and nothing is allocated. So a layer that sets a renamed node each frame
+    /// costs a scan of the names warned of.
+    fn refuse(
+        &mut self,
+        name: &str,
+        code: &'static str,
+        message: impl FnOnce(&str) -> String,
+    ) -> Error {
+        if self.warned_of(name, code) {
+            return Error::fixed(code, REFUSED_AGAIN);
+        }
+        let error = Error::new(code, message(&self.name));
+        self.warn_refused(name, &error);
+        error
+    }
+
+    /// `error`, which refused what code set of node `name`, after warning of it the first time
+    /// for that node and code, like [`refuse`](Self::refuse).
+    fn refused(&mut self, name: &str, error: Error) -> Error {
+        if !self.warned_of(name, error.code()) {
+            self.warn_refused(name, &error);
+        }
+        error
+    }
+
+    /// Whether a refusal of `code` for node `name` warned already.
+    fn warned_of(&self, name: &str, code: &str) -> bool {
+        (self.warned.iter()).any(|(warned, of)| *of == code && **warned == *name)
+    }
+
+    fn warn_refused(&mut self, name: &str, error: &Error) {
+        let (ui, code) = (&*self.name, error.code());
+        warn!(
+            code,
+            ui,
+            node = name,
+            "{error:#}: what code sets or reads of it does nothing. This warns once per node and \
+             code"
+        );
+        self.warned.push((name.into(), code));
     }
 
     /// Lays the UI out for a view `view` units across and down ([`layout::lay_out`]).
@@ -775,14 +971,14 @@ impl GameUi {
     /// a HUD of them doesn't take the game's clicks. But a panel over a button, widget or list
     /// still has the pointer there. So a click on the node it covers isn't a click on the world
     /// behind. The UI is laid out for the view as the last frame handed it off.
-    pub fn pointer_over(self, cx: &mut Context) -> bool {
+    pub fn pointer_over(self, cx: &mut impl UiHost) -> bool {
         let Parts {
             uis,
             fonts,
             view,
             input,
             ..
-        } = cx.ui_parts();
+        } = cx.parts();
         let frames = uis.frames;
         let state = uis.state(self);
         if !state.takes_input(frames) {
@@ -866,8 +1062,8 @@ impl GameUi {
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that says
     /// nothing.
-    pub fn set_text(self, cx: &mut Context, name: &str, text: &str) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_text(self, cx: &mut impl UiHost, name: &str, text: &str) -> Result<()> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "text", Kind::says)?;
         if widgets::put_text(&mut state.nodes[found], text) {
             state.laid_for = None;
@@ -885,12 +1081,17 @@ impl GameUi {
     /// It formats into a string the UIs keep, so setting a number each frame allocates nothing.
     ///
     /// Fails as `set_text` does.
-    pub fn set_text_fmt(self, cx: &mut Context, name: &str, text: impl fmt::Display) -> Result<()> {
-        let mut written = mem::take(&mut cx.ui_parts().uis.written);
+    pub fn set_text_fmt(
+        self,
+        cx: &mut impl UiHost,
+        name: &str,
+        text: impl fmt::Display,
+    ) -> Result<()> {
+        let mut written = mem::take(&mut cx.parts().uis.written);
         written.clear();
         write!(written, "{text}").expect("a string takes any text");
         let set = self.set_text(cx, name, &written);
-        cx.ui_parts().uis.written = written;
+        cx.parts().uis.written = written;
         set
     }
 
@@ -901,8 +1102,8 @@ impl GameUi {
     /// no focus or press.
     ///
     /// Fails with `ui.no_node` for a name no node has.
-    pub fn set_visible(self, cx: &mut Context, name: &str, visible: bool) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_visible(self, cx: &mut impl UiHost, name: &str, visible: bool) -> Result<()> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "visibility", |_| true)?;
         if state.nodes[found].visible != visible {
             state.nodes[found].visible = visible;
@@ -919,8 +1120,8 @@ impl GameUi {
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that takes no
     /// focus.
-    pub fn set_disabled(self, cx: &mut Context, name: &str, disabled: bool) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_disabled(self, cx: &mut impl UiHost, name: &str, disabled: bool) -> Result<()> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "disabling", Kind::focuses)?;
         state.nodes[found].disabled = disabled;
         state.set[found].disabled = true;
@@ -937,14 +1138,14 @@ impl GameUi {
     /// where its [offset](Self::set_offset) puts it, so lifting a node by its hover moves the
     /// ground it's hovered on. A UI that takes no input ([`set_input`](Self::set_input)) still
     /// answers. The UI is laid out for the view as the last frame handed it off.
-    pub fn hovered(self, cx: &mut Context) -> Option<Arc<str>> {
+    pub fn hovered(self, cx: &mut impl UiHost) -> Option<Arc<str>> {
         let Parts {
             uis,
             fonts,
             view,
             input,
             ..
-        } = cx.ui_parts();
+        } = cx.parts();
         let state = uis.state(self);
         let at = cursor_on(view, input.cursor())?;
         state.lay_out(fonts, units(view));
@@ -964,13 +1165,13 @@ impl GameUi {
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.bad_value` for an offset that isn't
     /// finite.
-    pub fn set_offset(self, cx: &mut Context, name: &str, offset: Vec2) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_offset(self, cx: &mut impl UiHost, name: &str, offset: Vec2) -> Result<()> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "offset", |_| true)?;
         if !offset.is_finite() {
-            let ui = &state.name;
-            let message = format!("node `{name}` of UI `{ui}` can't take the offset {offset}");
-            return Err(Error::new("ui.bad_value", message));
+            return Err(state.refuse(name, "ui.bad_value", |ui| {
+                format!("node `{name}` of UI `{ui}` can't take the offset {offset}")
+            }));
         }
         if state.nodes[found].offset != offset {
             state.nodes[found].offset = offset;
@@ -980,13 +1181,115 @@ impl GameUi {
         Ok(())
     }
 
+    /// Draws the panel or image named `name` cut to `fill` of its laid-out size from now on.
+    ///
+    /// It keeps `fill.x` of its width from its left and `fill.y` of its height from its bottom,
+    /// each clamped to 0 to 1. So a health bar's panel fills across, and a gauge's fills up. 1 by
+    /// 1 draws it whole. A panel draws its look over what's kept. An image is cut, not squashed.
+    ///
+    /// Nothing else changes: its children, the layout and where the pointer finds it. So a layer
+    /// may set it each frame. The fill is kept when the file is read again.
+    ///
+    /// Fails with `ui.no_node` for a name no node has, `ui.wrong_kind` for a node that's neither a
+    /// panel nor an image, and `ui.bad_value` for a fill that isn't finite.
+    pub fn set_fill(self, cx: &mut impl UiHost, name: &str, fill: Vec2) -> Result<()> {
+        let state = cx.parts().uis.state(self);
+        let found = state.settable(name, "fill", Kind::pictured)?;
+        if !fill.is_finite() {
+            return Err(state.refuse(name, "ui.bad_value", |ui| {
+                format!("node `{name}` of UI `{ui}` can't take the fill {fill}: it's 0 to 1")
+            }));
+        }
+        let fill = fill.clamp(Vec2::ZERO, Vec2::ONE);
+        state.set[found].fill = (fill != Vec2::ONE).then_some(fill);
+        Ok(())
+    }
+
+    /// Has the panel, text, image or list named `name` draw in `color` from now on, like its
+    /// file's `color`.
+    ///
+    /// The color is linear RGBA, alpha not multiplied in. It tints a texture, and is a text's
+    /// color. Nothing is laid out again, so a layer may set it each frame, like a damage flash.
+    /// The color is kept when the file is read again.
+    ///
+    /// Fails with `ui.no_node` for a name no node has, `ui.wrong_kind` for another kind, and
+    /// `ui.bad_value` for a color that isn't finite.
+    pub fn set_color(self, cx: &mut impl UiHost, name: &str, color: Vec4) -> Result<()> {
+        let state = cx.parts().uis.state(self);
+        let found = state.settable(name, "color", Kind::colored)?;
+        if !color.is_finite() {
+            return Err(state.refuse(name, "ui.bad_value", |ui| {
+                format!("node `{name}` of UI `{ui}` can't take the color {color}: it's finite")
+            }));
+        }
+        for look in &mut state.nodes[found].looks {
+            (look.color, look.text) = (color, color);
+        }
+        state.set[found].color = true;
+        Ok(())
+    }
+
+    /// Has the panel or image named `name` show the texture `texture` names from now on, like its
+    /// file's `texture`.
+    ///
+    /// The texture is named by asset ID or by path from the asset root. It loads the first time
+    /// it's named, like a UI file's textures do, and stays loaded. An image is laid out again for
+    /// the texture's size. Naming the texture the node shows changes nothing, so a layer may set
+    /// it each frame. The texture is kept when the file is read again.
+    ///
+    /// Fails with:
+    ///
+    /// - `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that's neither a panel
+    ///   nor an image.
+    /// - `asset.no_texture` for a texture that doesn't load, saying why. A texture that failed
+    ///   isn't tried again until the UI's file is read again, so a set each frame reads no file.
+    pub fn set_image(self, cx: &mut Context, name: &str, texture: &str) -> Result<()> {
+        let state = cx.ui_parts().uis.state(self);
+        let found = state.settable(name, "texture", Kind::pictured)?;
+        let shown = state.nodes[found].looks[0].texture.as_ref();
+        if shown.is_some_and(|shown| *shown.name == *texture && shown.handle.is_some()) {
+            state.set[found].image = true;
+            return Ok(());
+        }
+        let load = !state.unloaded.iter().any(|unloaded| **unloaded == *texture);
+        let (handle, size) = match cx.ui_texture(texture, load) {
+            Ok(found) => found,
+            Err(_) if !load => {
+                let state = cx.ui_parts().uis.state(self);
+                return Err(state.refuse(name, "asset.no_texture", |_| {
+                    format!("texture `{texture}` didn't load, and loads again once read again")
+                }));
+            }
+            Err(error) => {
+                let state = cx.ui_parts().uis.state(self);
+                state.unloaded.push(texture.into());
+                return Err(state.refused(name, error));
+            }
+        };
+        let state = cx.ui_parts().uis.state(self);
+        let node = &mut state.nodes[found];
+        let named = Named {
+            name: Arc::from(texture),
+            handle: Some(handle),
+        };
+        for look in &mut node.looks {
+            look.texture = Some(named.clone());
+        }
+        if node.kind == Kind::Image && node.natural != size {
+            node.natural = size;
+            state.laid_for = None;
+        }
+        state.set[found].image = true;
+        Ok(())
+    }
+
     /// Has the UI take input or not ([`event`](Self::event)).
     ///
     /// A menu, for example, takes none while the game plays under it. The UI takes input when
     /// added. Turned off, it lets go of what it held pressed, closes a drop-down's options, and
     /// keeps its focus.
-    pub fn set_input(self, cx: &mut Context, input: bool) {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_input(self, cx: &mut impl UiHost, input: bool) {
+        let state = cx.parts().uis.state(self);
         state.input = input;
         if !input {
             (state.pressed, state.hovered, state.pushed) = (None, None, false);
@@ -996,8 +1299,8 @@ impl GameUi {
 
     /// The name of the focused button or widget. `None` with no focus, or if the node was hidden or
     /// disabled since.
-    pub fn focused(self, cx: &mut Context) -> Option<Arc<str>> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn focused(self, cx: &mut impl UiHost) -> Option<Arc<str>> {
+        let state = cx.parts().uis.state(self);
         state.focused().map(|focused| state.name_of(focused))
     }
 
@@ -1010,10 +1313,10 @@ impl GameUi {
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that takes no
     /// focus.
-    pub fn set_focus(self, cx: &mut Context, name: &str) -> Result<()> {
+    pub fn set_focus(self, cx: &mut impl UiHost, name: &str) -> Result<()> {
         let Parts {
             uis, fonts, view, ..
-        } = cx.ui_parts();
+        } = cx.parts();
         let state = uis.state(self);
         let found = state.settable(name, "focus", Kind::focuses)?;
         state.lay_out(fonts, units(view));
@@ -1026,8 +1329,8 @@ impl GameUi {
     ///
     /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that's no
     /// widget.
-    pub fn value(self, cx: &mut Context, name: &str) -> Result<UiValue> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn value(self, cx: &mut impl UiHost, name: &str) -> Result<UiValue> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "value", widgets::holds)?;
         Ok(widgets::value_of(&state.nodes[found]).expect("a widget holds a value"))
     }
@@ -1041,15 +1344,16 @@ impl GameUi {
     /// Fails with `ui.no_node` for a name no node has, `ui.wrong_kind` for a node that's no widget,
     /// and `ui.bad_value` for another widget's kind of value, a number that isn't finite or a
     /// choice past its options.
-    pub fn set_value(self, cx: &mut Context, name: &str, value: UiValue) -> Result<()> {
-        let state = cx.ui_parts().uis.state(self);
+    pub fn set_value(self, cx: &mut impl UiHost, name: &str, value: UiValue) -> Result<()> {
+        let state = cx.parts().uis.state(self);
         let found = state.settable(name, "value", widgets::holds)?;
         let text = match value {
             UiValue::Text(text) if matches!(state.nodes[found].widget, Widget::Field { .. }) => {
                 text
             }
             value => {
-                widgets::put_value(&mut state.nodes[found], &state.name, value)?;
+                let put = widgets::put_value(&mut state.nodes[found], &state.name, value);
+                put.map_err(|error| state.refused(name, error))?;
                 state.set[found].value = true;
                 return Ok(());
             }

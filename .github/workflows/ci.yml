@@ -111,7 +111,8 @@ jobs:
         if: matrix.lint == 'all'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: matrix.lint
-      # With Tracy's C++ client compiled in, as the `tracy` feature builds it.
+      # With Tracy's C++ client compiled in, as the `tracy` feature builds it: the whole workspace,
+      # where AGENTS.md's gate checks only gg-core and gg-gpu.
       - run: cargo clippy --workspace --all-targets --locked --features sandbox/tracy -- -D warnings
         if: matrix.lint == 'all'
       # The shipping configuration, the player and the games without `dev`, whose gg-engine leaves it
@@ -354,7 +355,8 @@ jobs:
           cargo gg ship probe
       # Hot reload end to end, as an agent uses it: `gg run` serves a game `gg new` made, headless
       # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts
-      # it in place, and the world keeps an edit made before both. dx builds the patches on Linux.
+      # it in place, and the world keeps an edit made before both. Then the same restart embedded,
+      # as the editor runs its game, gg's stdin open until the end. dx builds the patches on Linux.
       - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
         if: matrix.part == 'hot-reload'
         with:
@@ -387,6 +389,22 @@ jobs:
           "$gg" wait | tee "$RUNNER_TEMP/restarted.json"
           grep -q '"event":"restarted"' "$RUNNER_TEMP/restarted.json"
           test "$("$gg" get Player Player.speed)" = 7.0
+          "$gg" quit
+          wait "$run"
+          embedded="$RUNNER_TEMP/embedded.jsonl"
+          "$gg" run probe --embedded < <(sleep 3600) > >(tee "$embedded") &
+          run=$!
+          for _ in $(seq 600); do
+            grep -q '"event":"serving"' "$embedded" && break
+            kill -0 "$run"
+            sleep 1
+          done
+          grep -q '"event":"serving"' "$embedded"
+          "$gg" set Player Player.speed 9
+          perl -0pi -e 's/    _probe: u32,/    _probe: u32,\n    _embedded: u32,/; s/(            _probe: 0,)/$1\n            _embedded: 0,/' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/embedded.json"
+          grep -q '"event":"restarted"' "$RUNNER_TEMP/embedded.json"
+          test "$("$gg" get Player Player.speed)" = 9.0
           "$gg" quit
           wait "$run"
       # `gg new`'s games build against the engine as it is and run headless: nothing else compiles

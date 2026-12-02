@@ -1,12 +1,17 @@
 //! Sounds and music that layers load from audio files.
 //!
-//! Sounds decode whole on load. Ticks queue them and layers play them. Music decodes as it plays,
-//! one piece at a time, looping. What plays follows the run: the tool API pauses and stops it. Both
-//! mix through volume buses in kira, whose mixer runs on cpal's audio thread (ARCHITECTURE.md's
-//! Audio).
+//! Sounds decode whole on load. Ticks queue them and layers play them, each at its own volume and
+//! pitch if asked. Music decodes as it plays, one piece at a time, looping. Ticks queue music and
+//! the buses' volumes too, and layers set them. What plays follows the run: the tool API pauses and
+//! stops it. Both mix through volume buses in kira, whose mixer runs on cpal's audio thread
+//! (ARCHITECTURE.md's Audio).
 //!
 //! The engine pans and fades each play itself, each frame ([`Place`]). It doesn't give each place a
 //! kira spatial track, so a sound starts and follows its entity without a track made or dropped.
+//!
+//! Sounds follow the world's time scale ([`World::set_time_scale`]): at 0.25 each plays a quarter
+//! as fast, and two octaves down. Music plays at its own rate, because a score that slowed at each
+//! hit-stop would drag.
 
 mod decode;
 
@@ -21,14 +26,18 @@ use gg_core::math::{DVec3, Mat4};
 use gg_renderer::{Projection, Viewpoint};
 use kira::backend::Backend;
 use kira::backend::cpal::CpalBackend;
+use kira::modulator::tweener::{TweenerBuilder, TweenerHandle};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
 use kira::sound::{FromFileError, PlaybackState};
 use kira::track::{MainTrackBuilder, TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, Tween};
+use kira::{
+    AudioManager, AudioManagerSettings, Decibels, Easing, Mapping, Panning, PlaybackRate, Tween,
+    Value,
+};
 use tracing::{debug, info, warn};
 
-use crate::{Entity, World};
+use crate::{Entity, MAX_TIME_SCALE, World};
 
 use decode::Stream;
 
@@ -82,7 +91,8 @@ pub struct Sound(u32);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Music(u32);
 
-/// A bus that what plays mixes through, with a volume layers set ([`Context::set_volume`]).
+/// A bus that what plays mixes through, with a volume layers set ([`Context::set_volume`]) and
+/// ticks queue ([`World::set_volume`]).
 ///
 /// [`Context::set_volume`]: crate::Context::set_volume
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -93,6 +103,58 @@ pub enum Bus {
     Music,
     /// The sounds ticks queue and layers play.
     Sounds,
+}
+
+impl Bus {
+    /// Each, in the order of [`Audio`]'s volumes.
+    const ALL: [Self; 3] = [Self::Main, Self::Music, Self::Sounds];
+
+    /// The bus scripts name `name`: `main`, `music` or `sounds`.
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        match name {
+            "main" => Some(Self::Main),
+            "music" => Some(Self::Music),
+            "sounds" => Some(Self::Sounds),
+            _ => None,
+        }
+    }
+}
+
+/// How loud and how high one play of a sound is ([`World::play_sound_with`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundOptions {
+    /// An amplitude, like a bus's volume: 1 as the file holds it, 0.5 about -6 dB, 0 or less
+    /// silent. It scales the volume its place gives it.
+    pub volume: f32,
+    /// Pitch and speed together, as a rate: 1 as the file holds it, 2 an octave up at twice the
+    /// speed. More than 0.
+    pub pitch: f32,
+}
+
+impl Default for SoundOptions {
+    fn default() -> Self {
+        Self {
+            volume: 1.0,
+            pitch: 1.0,
+        }
+    }
+}
+
+impl SoundOptions {
+    /// Why the options can't play, if they can't: a volume that isn't finite, or a pitch that
+    /// isn't a finite number above 0.
+    pub(crate) fn refused(self) -> Option<String> {
+        if !self.volume.is_finite() {
+            return Some(format!("a sound's volume is {}, not a number", self.volume));
+        }
+        if !(self.pitch.is_finite() && self.pitch > 0.0) {
+            return Some(format!(
+                "a sound's pitch is {}, not a rate above 0",
+                self.pitch
+            ));
+        }
+        None
+    }
 }
 
 /// Where a sound plays from. The game's view, the listener, pans and fades it.
@@ -178,16 +240,27 @@ fn position(world: &World, entity: Entity) -> Option<DVec3> {
     Some(global.matrix.translation)
 }
 
-/// The sounds a world's ticks queued.
+/// The sounds, music and volumes a world's ticks queued.
 ///
-/// They're queued by handle ([`World::play_sound`]), or by the name a layer added the sound as,
-/// like scripts do. It's a resource, empty between ticks, so no snapshot holds one. No hash,
-/// recording or scene reads it.
+/// Sounds and music are queued by handle ([`World::play_sound`]), or by the name a layer added
+/// them as, like scripts do. It's a resource, empty between ticks, so no snapshot holds one. No
+/// hash, recording or scene reads it.
 #[derive(Clone, Default)]
 pub(crate) struct Queue {
-    sounds: Vec<(Sound, Spot)>,
+    sounds: Vec<(Sound, Spot, SoundOptions)>,
     /// Each name shared with the VM that queued it, so a queue allocates nothing for it.
-    named: Vec<(Arc<str>, Spot)>,
+    named: Vec<(Arc<str>, Spot, SoundOptions)>,
+    /// The music the tick asked for last, with its fade.
+    music: Option<(Asked, Duration)>,
+    /// The volumes the tick set last, with their fades, in [`Bus`]'s order.
+    volumes: [Option<(f32, Duration)>; 3],
+}
+
+/// Music a tick asked for: by handle or by name, or none for silence.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Asked {
+    Handle(Option<Music>),
+    Named(Option<Arc<str>>),
 }
 
 impl Queue {
@@ -196,7 +269,27 @@ impl Queue {
     pub(crate) fn named(&self) -> impl Iterator<Item = (&str, Place)> {
         self.named
             .iter()
-            .map(|(name, spot)| (&**name, spot.place()))
+            .map(|(name, spot, _)| (&**name, spot.place()))
+    }
+
+    /// The sounds queued by name, with their options.
+    #[cfg(test)]
+    pub(crate) fn named_options(&self) -> impl Iterator<Item = (&str, SoundOptions)> {
+        self.named
+            .iter()
+            .map(|(name, _, options)| (&**name, *options))
+    }
+
+    /// The music queued last, with its fade.
+    #[cfg(test)]
+    pub(crate) fn music(&self) -> Option<&(Asked, Duration)> {
+        self.music.as_ref()
+    }
+
+    /// The volume queued last for `bus`, with its fade.
+    #[cfg(test)]
+    pub(crate) fn volume(&self, bus: Bus) -> Option<(f32, Duration)> {
+        self.volumes[bus as usize]
     }
 }
 
@@ -209,8 +302,53 @@ impl World {
     /// [`Context::play_sound`](crate::Context::play_sound). Once the queue has held as many sounds,
     /// it allocates nothing.
     pub fn play_sound(&mut self, sound: Sound, place: Place) {
+        self.play_sound_with(sound, place, SoundOptions::default());
+    }
+
+    /// Like [`play_sound`](Self::play_sound), at the volume and pitch `options` give.
+    ///
+    /// Varying the pitch a little each play keeps a sound heard often from sounding mechanical.
+    ///
+    /// # Panics
+    ///
+    /// - If `options`' volume isn't finite, or its pitch isn't a finite number above 0.
+    pub fn play_sound_with(&mut self, sound: Sound, place: Place, options: SoundOptions) {
+        if let Some(refused) = options.refused() {
+            panic!("{refused}");
+        }
         let spot = Spot::new(place, self);
-        self.queue().sounds.push((sound, spot));
+        self.queue().sounds.push((sound, spot, options));
+    }
+
+    /// Queues `music` to play once the tick has run, like a layer's
+    /// [`Context::play_music`](crate::Context::play_music): looping in place of what plays, or
+    /// silence for `None`, fading over `fade`.
+    ///
+    /// Like sounds, what plays never feeds the world. The tick's last call wins. Asking for what
+    /// already plays changes nothing, so a tick can ask each time it runs.
+    pub fn play_music(&mut self, music: Option<Music>, fade: Duration) {
+        self.queue().music = Some((Asked::Handle(music), fade));
+    }
+
+    /// Queues the music a layer added as `name`, or silence for `None`, like
+    /// [`play_music`](Self::play_music), for scripts. A name no music has plays nothing, warning
+    /// `audio.no_music` once per name as the queue plays.
+    pub(crate) fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration) {
+        self.queue().music = Some((Asked::Named(name), fade));
+    }
+
+    /// Queues `bus`'s volume to fade to `volume` over `fade` once the tick has run, like a layer's
+    /// [`Context::set_volume`](crate::Context::set_volume). The tick's last call for a bus wins.
+    ///
+    /// # Panics
+    ///
+    /// - If `volume` isn't a finite number.
+    pub fn set_volume(&mut self, bus: Bus, volume: f32, fade: Duration) {
+        assert!(
+            volume.is_finite(),
+            "a bus's volume is {volume}, not a number"
+        );
+        self.queue().volumes[bus as usize] = Some((volume, fade));
     }
 
     /// Queues the sound a layer added as `name` ([`Context::add_sound`](crate::Context::add_sound))
@@ -219,9 +357,9 @@ impl World {
     /// A name no sound has plays nothing. It warns `audio.no_sound` once per name as the queue
     /// plays. So the tick, which never reads what plays, runs alike in runs with and without the
     /// sound.
-    pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place) {
+    pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions) {
         let spot = Spot::new(place, self);
-        self.queue().named.push((name, spot));
+        self.queue().named.push((name, spot, options));
     }
 
     /// Gives the world a queue if it has none.
@@ -239,7 +377,7 @@ impl World {
         let queued = self
             .resource::<Queue>()
             .map_or(&[][..], |queue| &queue.sounds);
-        queued.iter().map(|&(sound, spot)| (sound, spot.place()))
+        queued.iter().map(|&(sound, spot, _)| (sound, spot.place()))
     }
 }
 
@@ -272,21 +410,25 @@ pub(crate) struct Audio<B: Backend = CpalBackend> {
     sounds: Vec<(Box<str>, StaticSoundData)>,
     /// By index: name and file as read. Each play decodes the file.
     music: Vec<(Box<str>, Encoded)>,
-    /// Each with where it plays from, so a stop stops them all.
-    playing: Vec<(StaticSoundHandle, Spot)>,
+    /// Each with where it plays from and its own volume, so a stop stops them all.
+    playing: Vec<(StaticSoundHandle, Spot, Decibels)>,
     /// The music layers last had play, with its fade and its play. The play is `None` while the
     /// output isn't open or the run is stopped.
     now_playing: Option<(Music, Duration, Option<MusicHandle>)>,
     /// The volumes as layers last set them, in [`Bus`]'s order. The output takes them as it opens.
     volumes: [f32; 3],
+    /// The world's time scale as the sounds last followed it. The output takes it as it opens.
+    scale: f32,
     /// The latest handed-off view that projects. `None` before any.
     listener: Option<Listener>,
     /// Swapped with a world's queue as the queue is played, so both keep their memory.
-    queued: Vec<(Sound, Spot)>,
+    queued: Vec<(Sound, Spot, SoundOptions)>,
     /// Whether the mixer was full as the last sound started, so it warns once as it fills.
     full: bool,
     /// The names queued that no sound has, each warned of once.
     unknown: Vec<Arc<str>>,
+    /// The names queued that no music has, each warned of once.
+    unknown_music: Vec<Arc<str>>,
     playback: Playback,
 }
 
@@ -299,10 +441,12 @@ impl<B: Backend> Default for Audio<B> {
             playing: Vec::new(),
             now_playing: None,
             volumes: [1.0; 3],
+            scale: 1.0,
             listener: None,
             queued: Vec::new(),
             full: false,
             unknown: Vec::new(),
+            unknown_music: Vec::new(),
             playback: Playback::default(),
         }
     }
@@ -355,10 +499,14 @@ enum Output<B: Backend> {
 
 /// An open output: its manager and the music and sounds tracks. Those tracks and the main track
 /// are the buses.
+///
+/// kira's tracks have no rate, so `scale` is the sounds bus's: each sound's playback rate is its
+/// pitch times this modulator's value, the world's time scale ([`Audio::follow_scale`]).
 struct Mixer<B: Backend> {
     manager: AudioManager<B>,
     music: TrackHandle,
     sounds: TrackHandle,
+    scale: TweenerHandle,
 }
 
 impl<B: Backend> Mixer<B> {
@@ -372,20 +520,41 @@ impl<B: Backend> Mixer<B> {
         }
     }
 
-    /// `manager` (made with [`settings`](Self::settings)) with the music and sounds tracks added.
-    /// `volumes` are in [`Bus`]'s order.
-    fn new(mut manager: AudioManager<B>, volumes: [f32; 3]) -> Self {
+    /// `manager` (made with [`settings`](Self::settings)) with the music and sounds tracks added,
+    /// and the sounds at time scale `scale`. `volumes` are in [`Bus`]'s order.
+    fn new(mut manager: AudioManager<B>, volumes: [f32; 3], scale: f32) -> Self {
         let [_, music, sounds] = volumes.map(decibels);
         let mut track = |volume: Decibels| {
             let track = manager.add_sub_track(TrackBuilder::new().volume(volume));
             track.expect("two of the 128 tracks kira's mixer takes")
         };
         let (music, sounds) = (track(music), track(sounds));
+        let scale = manager.add_modulator(TweenerBuilder {
+            initial_value: f64::from(scale),
+        });
+        let scale = scale.expect("one of the 16 modulators kira's mixer takes");
         Self {
             manager,
             music,
             sounds,
+            scale,
         }
+    }
+
+    /// A sound's playback rate at `pitch`, times the time scale: `pitch` itself at a scale of 1.
+    ///
+    /// kira maps a modulator's value linearly within an input range, clamped to it. The time
+    /// scale's own bounds are within this one.
+    fn rate(&self, pitch: f32) -> Value<PlaybackRate> {
+        let most = f64::from(MAX_TIME_SCALE);
+        Value::from_modulator(
+            &self.scale,
+            Mapping {
+                input_range: (0.0, most),
+                output_range: (PlaybackRate(0.0), PlaybackRate(f64::from(pitch) * most)),
+                easing: Easing::Linear,
+            },
+        )
     }
 }
 
@@ -401,7 +570,7 @@ impl Audio {
     /// Opens the output ([`open`]) if it isn't yet, as the first sound or music is added.
     pub(crate) fn open(&mut self) {
         if matches!(self.output, Output::Unopened) {
-            let made = open(self.volumes);
+            let made = open(self.volumes, self.scale);
             self.opened(made, Instant::now());
         }
     }
@@ -418,10 +587,11 @@ impl Audio {
     /// Tries again to open an output that failed to, once [`RETRY`] has passed. A try that fails
     /// returns at once, because the system has no device to give.
     pub(crate) fn hear_from(&mut self, viewpoint: &Viewpoint, size: [u32; 2], world: &World) {
+        self.follow_scale(world);
         if let Output::Failed(due) = self.output {
             let now = Instant::now();
             if now >= due {
-                let made = open(self.volumes);
+                let made = open(self.volumes, self.scale);
                 self.opened(made, now);
             }
         }
@@ -448,12 +618,13 @@ impl Audio {
             self.listener = Some(listener);
         }
         let listener = self.listener.as_ref();
-        self.playing.retain_mut(|(handle, spot)| {
+        self.playing.retain_mut(|(handle, spot, own)| {
             if handle.state() == PlaybackState::Stopped {
                 return false;
             }
             if !matches!(spot, Spot::Nowhere) {
                 let (panning, volume) = heard(listener, spot.follow(world));
+                let volume = quieter(volume, *own);
                 // Over kira's default 10 ms, because a change at once would click.
                 handle.set_panning(panning, Tween::default());
                 handle.set_volume(volume, Tween::default());
@@ -471,7 +642,7 @@ impl<B: Backend> Audio<B> {
     /// last. Sounds from nowhere are left out.
     #[cfg(feature = "dev")]
     pub(crate) fn places(&self, world: &World, each: &mut impl FnMut(Option<Entity>, DVec3)) {
-        for (_, spot) in &self.playing {
+        for (_, spot, _) in &self.playing {
             match *spot {
                 Spot::Nowhere => {}
                 Spot::At(at) => each(None, at),
@@ -540,7 +711,7 @@ impl<B: Backend> Audio<B> {
         };
         let quickest = tween(Duration::ZERO);
         if playback == Playback::Stopped {
-            for (mut handle, _) in self.playing.drain(..) {
+            for (mut handle, ..) in self.playing.drain(..) {
                 handle.stop(quickest);
             }
             if let Some((_, _, handle)) = &mut self.now_playing
@@ -582,27 +753,81 @@ impl<B: Backend> Audio<B> {
     /// If `sound` is another context's, past those loaded here.
     ///
     /// [`Context::play_sound`]: crate::Context::play_sound
-    pub(crate) fn play(&mut self, sound: Sound, place: Place, world: &World) {
-        self.start(sound, Spot::new(place, world), world);
+    pub(crate) fn play(
+        &mut self,
+        sound: Sound,
+        place: Place,
+        options: SoundOptions,
+        world: &World,
+    ) {
+        self.start(sound, Spot::new(place, world), options, world);
     }
 
-    /// Plays what `world`'s ticks queued, emptying its queue. In a run that plays no sound, it
-    /// only empties the queue.
+    /// Plays what `world`'s ticks queued, emptying its queue: sounds, then the music, then the
+    /// volumes. In a run that plays no sound, it only empties the queue and keeps the music and
+    /// volumes asked for.
     ///
     /// # Panics
     ///
-    /// If a sound queued is another context's.
+    /// If a sound or music queued is another context's.
     pub(crate) fn play_queued(&mut self, world: &mut World) {
+        self.follow_scale(world);
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
         };
         self.resolve(queue);
+        let (music, volumes) = (queue.music.take(), mem::take(&mut queue.volumes));
         mem::swap(&mut queue.sounds, &mut self.queued);
         let mut queued = mem::take(&mut self.queued);
-        for (sound, spot) in queued.drain(..) {
-            self.start(sound, spot, world);
+        for (sound, spot, options) in queued.drain(..) {
+            self.start(sound, spot, options, world);
         }
         self.queued = queued;
+        self.follow_queued(music, volumes);
+    }
+
+    /// Plays the music and sets the volumes a queue held.
+    ///
+    /// Music by a name no music has plays nothing, warning `audio.no_music` once per name.
+    fn follow_queued(
+        &mut self,
+        music: Option<(Asked, Duration)>,
+        volumes: [Option<(f32, Duration)>; 3],
+    ) {
+        if let Some((asked, fade)) = music {
+            let music = match asked {
+                Asked::Handle(music) => Some(music),
+                Asked::Named(None) => Some(None),
+                Asked::Named(Some(name)) => self.music_named(name).map(Some),
+            };
+            if let Some(music) = music {
+                self.play_music(music, fade);
+            }
+        }
+        for (bus, volume) in Bus::ALL.into_iter().zip(volumes) {
+            if let Some((volume, fade)) = volume {
+                self.set_volume(bus, volume, fade);
+            }
+        }
+    }
+
+    /// The music added as `name`. `None` if there's none, warning `audio.no_music` the first time.
+    fn music_named(&mut self, name: Arc<str>) -> Option<Music> {
+        if let Some(at) = self.music.iter().position(|(held, _)| **held == *name) {
+            return Some(Music(
+                u32::try_from(at).expect("fewer than 2³² pieces of music"),
+            ));
+        }
+        if !self.unknown_music.contains(&name) {
+            let names: Vec<&str> = self.music.iter().map(|(held, _)| &**held).collect();
+            warn!(
+                code = "audio.no_music",
+                music = &*name,
+                "No music was added as {name:?}, so it plays nothing: the music is {names:?}"
+            );
+            self.unknown_music.push(name);
+        }
+        None
     }
 
     /// Like [`play_queued`](Self::play_queued), for a tick that rollback reruns.
@@ -610,20 +835,25 @@ impl<B: Backend> Audio<B> {
     /// Skips one play per sound in `played`, which the tick's earlier runs played, and adds what it
     /// plays to `played`. Sounds an earlier run played that this run doesn't queue have played all
     /// the same.
+    ///
+    /// The music and volumes it queued apply again. Asking for what plays, or for a volume a bus
+    /// has, changes nothing.
     pub(crate) fn play_queued_again(&mut self, world: &mut World, played: &mut Vec<Sound>) {
+        self.follow_scale(world);
         let Some(queue) = world.resource_mut::<Queue>() else {
             return;
         };
         self.resolve(queue);
+        let (music, volumes) = (queue.music.take(), mem::take(&mut queue.volumes));
         let mut queued = mem::take(&mut queue.sounds);
         let mut before = played.clone();
-        for &(sound, spot) in &queued {
+        for &(sound, spot, options) in &queued {
             match before.iter().position(|&was| was == sound) {
                 Some(at) => {
                     before.swap_remove(at);
                 }
                 None => {
-                    self.start(sound, spot, world);
+                    self.start(sound, spot, options, world);
                     played.push(sound);
                 }
             }
@@ -633,17 +863,18 @@ impl<B: Backend> Audio<B> {
         if let Some(queue) = world.resource_mut::<Queue>() {
             queue.sounds = queued;
         }
+        self.follow_queued(music, volumes);
     }
 
     /// Moves the sounds `queue` holds by name among those it holds by handle.
     ///
     /// Leaves out names no sound has. Each such name warns `audio.no_sound` the first time.
     fn resolve(&mut self, queue: &mut Queue) {
-        for (name, spot) in queue.named.drain(..) {
+        for (name, spot, options) in queue.named.drain(..) {
             match self.sounds.iter().position(|(held, _)| **held == *name) {
                 Some(at) => {
                     let index = u32::try_from(at).expect("fewer than 2³² sounds");
-                    queue.sounds.push((Sound(index), spot));
+                    queue.sounds.push((Sound(index), spot, options));
                 }
                 None if self.unknown.contains(&name) => {}
                 None => {
@@ -660,12 +891,13 @@ impl<B: Backend> Audio<B> {
         }
     }
 
-    /// Starts `sound` from `spot` if the output's open and the run is playing.
+    /// Starts `sound` from `spot` at `options`' volume and pitch, if the output's open and the run
+    /// is playing.
     ///
     /// Past the 128 sounds kira's mixer plays at once, the sound is left out, and `audio.full`
     /// warns as the mixer fills. Without an output, such as headless, it's logged as started all
     /// the same, with `silent`, so an agent sees what a game plays.
-    fn start(&mut self, sound: Sound, mut spot: Spot, world: &World) {
+    fn start(&mut self, sound: Sound, mut spot: Spot, options: SoundOptions, world: &World) {
         let loaded = self.sounds.len();
         let Some((name, data)) = self.sounds.get(sound.0 as usize) else {
             panic!(
@@ -681,11 +913,14 @@ impl<B: Backend> Audio<B> {
             return;
         };
         let (panning, volume) = heard(self.listener.as_ref(), spot.follow(world));
-        match mixer.sounds.play(data.panning(panning).volume(volume)) {
+        let own = decibels(options.volume);
+        let data = data.panning(panning).volume(quieter(volume, own));
+        let data = data.playback_rate(mixer.rate(options.pitch));
+        match mixer.sounds.play(data) {
             Ok(handle) => {
                 self.full = false;
                 debug!(sound = &**name, "Sound started");
-                self.playing.push((handle, spot));
+                self.playing.push((handle, spot, own));
             }
             // A static sound always makes one: the mixer is full.
             Err(_) => {
@@ -807,6 +1042,21 @@ impl<B: Backend> Audio<B> {
         self.volumes[bus as usize]
     }
 
+    /// Has the sounds, those playing included, play at `world`'s time scale, within kira's
+    /// 10 ms. Music plays at its own rate.
+    ///
+    /// It runs once each tick has run, before the tick's sounds start, and as each frame hears, so
+    /// a restore's scale reaches the sounds too.
+    fn follow_scale(&mut self, world: &World) {
+        let scale = world.time_scale();
+        if mem::replace(&mut self.scale, scale) == scale {
+            return;
+        }
+        if let Output::Open(mixer) = &mut self.output {
+            mixer.scale.set(f64::from(scale), tween(Duration::ZERO));
+        }
+    }
+
     /// Takes the output `made` at `now`, or why it couldn't open.
     ///
     /// An output that opens plays what the layers' music is, paused if the run is. One that can't
@@ -853,13 +1103,14 @@ const RETRY: Duration = Duration::from_secs(5);
 
 /// Opens kira's output on the default device, with its mixer on cpal's audio thread.
 ///
-/// Each bus is at its volume in `volumes` ([`Bus`]'s order). Logs `audio.opened` (with its
-/// duration) at debug level. Fails with kira's reason if it can't open.
-fn open(volumes: [f32; 3]) -> Result<Mixer<CpalBackend>, String> {
+/// Each bus is at its volume in `volumes` ([`Bus`]'s order), and the sounds at time scale
+/// `scale`. Logs `audio.opened` (with its duration) at debug level. Fails with kira's reason if it
+/// can't open.
+fn open(volumes: [f32; 3], scale: f32) -> Result<Mixer<CpalBackend>, String> {
     let _zone = gg_core::zone!("open the sound's output");
     let started = Instant::now();
     let manager = AudioManager::<CpalBackend>::new(Mixer::settings(volumes));
-    let mixer = Mixer::new(manager.map_err(|error| error.to_string())?, volumes);
+    let mixer = Mixer::new(manager.map_err(|error| error.to_string())?, volumes, scale);
     debug!(
         code = "audio.opened",
         ms = crate::perf::millis(started.elapsed()),
@@ -885,6 +1136,14 @@ fn decibels(amplitude: f32) -> Decibels {
     } else {
         Decibels::SILENCE
     }
+}
+
+/// `heard`, a place's volume, lowered by `own`, a play's: their sum, floored at kira's silence.
+fn quieter(heard: Decibels, own: Decibels) -> Decibels {
+    if heard.0 <= Decibels::SILENCE.0 || own.0 <= Decibels::SILENCE.0 {
+        return Decibels::SILENCE;
+    }
+    Decibels((heard.0 + own.0).max(Decibels::SILENCE.0))
 }
 
 /// How `listener` hears a sound at `at`, by [`Place`]'s rules with [`PAN`], [`FADE`], [`SIDE_PAN`]

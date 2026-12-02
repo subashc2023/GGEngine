@@ -1,10 +1,12 @@
 //! The reference player: it runs a game's package without the game's code.
 //!
-//! `tools/cook` writes the package. The start scene, Luau scripts, animation, navigation and
-//! physics run, like the showcase's do. The player is also the reference for a game's own player.
+//! `tools/cook` writes the package. The start scene, Luau scripts, sounds, music, prefabs,
+//! animation, navigation, physics and camera rigs run, like the showcase's do. The player is also
+//! the reference for a game's own player.
 //!
 //! The package is the one `--package` names, else `<executable>.ggpk` beside the executable
-//! (`gg-player.ggpk` as built).
+//! (`gg-player.ggpk` as built). The player's saves and mods are kept by the package's name, so each
+//! game it runs keeps its own (`App::from_package`).
 
 // Release and shipping builds show no console on Windows. The JSON log still records the run, and
 // output piped to another process still arrives.
@@ -20,8 +22,11 @@ fn main() -> ExitCode {
 
 /// The player's layer.
 ///
-/// Scripts load in path order. The layer has no panels and no components of a game's own, so a
-/// scene that names a component no script declares doesn't load. A failure ends the run.
+/// It adds the package's `sounds` and `music` folders under the asset root, as `gg new`'s games
+/// name them, so scripts play them by name. It adds every prefab the package holds before the
+/// scripts load, so scripts spawn prefabs no scene names, by path or ID. Scripts load in path
+/// order. The layer has no panels and no components of a game's own, so a scene that names a
+/// component no script declares doesn't load. A failure ends the run.
 #[derive(Default)]
 struct Player {
     /// Set once the scripts load.
@@ -30,6 +35,11 @@ struct Player {
 
 impl Layer for Player {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
+        if let Some(root) = cx.asset_root().map(std::path::Path::to_owned) {
+            cx.add_sounds(root.join("sounds"))?;
+            cx.add_music_folder(root.join("music"))?;
+            cx.add_prefabs(&root)?;
+        }
         let mut scripts = Scripts::new()?;
         let files = cx.package_files().into_iter();
         let luau = files.filter(|path| {
@@ -55,5 +65,50 @@ impl Layer for Player {
         step_animation(world);
         step_navigation(world);
         step_physics(world);
+        step_cameras(world);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use gg_engine::reflect::Value;
+
+    use super::*;
+
+    /// A script spawns a prefab that the player's load added and no scene names.
+    ///
+    /// The context reads the asset root from the disk, as a run reads it from the package.
+    #[test]
+    fn a_script_spawns_a_prefab_no_scene_names() {
+        let root = std::env::temp_dir().join(format!("gg-player-prefabs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("prefabs/enemies")).expect("a directory");
+        let foe = "(entities: {\"0000000000000c01\": (Name: (\"Foe\"))})\n";
+        fs::write(root.join("prefabs/enemies/foe.prefab"), foe).expect("written");
+        let spawner = "local Spawner = gg.declare(\"Spawner\", { made = 0 })\n\
+            function Spawner.tick(entity)\n\
+                local foe = gg.spawn({}, { prefab = \"prefabs/enemies/foe.prefab\" })\n\
+                entity[Spawner.made] = if gg.alive(foe) then 1 else 0\n\
+            end\n\
+            return Spawner\n";
+        fs::write(root.join("spawner.luau"), spawner).expect("written");
+        let mut cx = Context::seeded(1).root(&root);
+        let mut player = Player::default();
+        player.load(&mut cx).expect("loaded");
+        let scripts = player.scripts.as_mut().expect("scripts");
+        scripts
+            .load(&mut cx, "spawner.luau")
+            .expect("the script loads");
+        let world = cx.world_mut();
+        let spawning = world.spawn(());
+        world.add_default(spawning, "Spawner").expect("added");
+        player.tick(world, Tick { number: 0 });
+        let made = world
+            .get_field(spawning, "Spawner", "made")
+            .expect("a field");
+        assert_eq!(made, Value::F64(1.0), "the script spawned the prefab");
+        let _ = fs::remove_dir_all(&root);
     }
 }

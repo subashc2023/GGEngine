@@ -114,9 +114,8 @@ Varyings vertex_main(uint vertex: SV_VulkanVertexID, uint instance: SV_VulkanIns
     return out;
 }
 
-// The color and the emitter's ID, as mesh.slang's `Targets` has them, and zero motion. The pipeline
-// doesn't write motion, but lavapipe may, as `GraphicsDesc::format` in gg-gpu says, blending it by
-// the color's blending, which leaves it as it was.
+// The color and the emitter's ID, and how much the particle covers the pixel, as mesh.slang's
+// `MarkedTargets` has them. So TAA trusts the history less where particles move.
 struct Drawn {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
@@ -151,7 +150,7 @@ Drawn fragment_main(Varyings input) {
     float4 color_out = float4(premultiplied, input.additive != 0 ? 0.0 : alpha);
     out.color = fogged_premultiplied(input.fog, color_out);
     out.id = input.id;
-    out.motion = float4(0.0);
+    out.motion = float4(0.0, 0.0, 0.0, saturate(shown));
     return out;
 }
 

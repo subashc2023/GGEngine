@@ -8,6 +8,8 @@
 //! On macOS, gg builds patches itself ([`hotpatch`]).
 
 use std::collections::HashSet;
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::ops::Range;
@@ -39,6 +41,8 @@ pub(crate) struct Dx {
     /// The lock every package's build in the target directory holds across the build
     /// ([`Dx::hold`]).
     lock: PathBuf,
+    /// The toolchain's `gcc-ld` directory, found once, on Linux ([`gcc_ld`]).
+    gcc_ld: Arc<OnceLock<Option<PathBuf>>>,
 }
 
 /// A build that patches are built against.
@@ -97,6 +101,7 @@ impl Dx {
             root: package.root.clone(),
             cache: package.target.join("gg").join("dx").join(name),
             lock: package.target.join("gg").join("dx.lock"),
+            gcc_ld: Arc::default(),
         }
     }
 
@@ -374,6 +379,17 @@ impl Dx {
         if cfg!(windows) {
             command.args(["--windows-subsystem", "CONSOLE"]);
         }
+        // rustc links x86_64-unknown-linux-gnu with its own rust-lld: it gives cc `-fuse-ld=lld`
+        // and `-B<sysroot>/lib/rustlib/<host>/bin/gcc-ld`, where its `ld.lld` is. dx 0.7.2's patch
+        // link (packages/cli/src/build/request.rs: `LinkerFlavor::Gnu`, `select_linker` choosing
+        // the system cc) keeps `-fuse-ld=lld` and drops the `-B`, so cc finds no `ld.lld` and
+        // fails with "cannot find 'ld'". The directory first on dx's PATH puts it back.
+        if cfg!(target_os = "linux")
+            && let Some(gcc_ld) = self.gcc_ld.get_or_init(|| gcc_ld(&self.root))
+            && let Some(path) = path_with(gcc_ld, env::var_os("PATH").as_deref())
+        {
+            command.env("PATH", path);
+        }
         // stderr isn't shown, because a panic could print the build's environment.
         command
             .current_dir(&self.root)
@@ -405,6 +421,44 @@ fn archived(name: &str) -> Option<(&str, bool)> {
     };
     let hex = hash.len() == 8 && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
     hex.then_some((hash, list))
+}
+
+/// The directory of the toolchain's `ld.lld` wrapper that rustc in `dir` uses, if it exists.
+///
+/// rustc runs in `dir`, like the cargo gg runs there, so `dir`'s `rust-toolchain.toml` applies.
+fn gcc_ld(dir: &Path) -> Option<PathBuf> {
+    let output = Command::new("rustc")
+        .args(["--print", "sysroot", "--print", "host-tuple"])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    gcc_ld_of(&String::from_utf8(output.stdout).ok()?)
+}
+
+/// The `gcc-ld` directory that `printed`, rustc's sysroot and host on a line each, names, if it
+/// exists.
+fn gcc_ld_of(printed: &str) -> Option<PathBuf> {
+    let mut lines = printed.lines();
+    let (sysroot, host) = (lines.next()?.trim(), lines.next()?.trim());
+    if sysroot.is_empty() || host.is_empty() {
+        return None;
+    }
+    let dir = Path::new(sysroot).join("lib").join("rustlib").join(host);
+    let dir = dir.join("bin").join("gcc-ld");
+    dir.is_dir().then_some(dir)
+}
+
+/// The search path `path` with `first` before its directories.
+///
+/// `None` if a directory can't be in a search path, such as one holding the separator.
+fn path_with(first: &Path, path: Option<&OsStr>) -> Option<OsString> {
+    let rest = path.into_iter().flat_map(env::split_paths);
+    env::join_paths(std::iter::once(first.to_owned()).chain(rest)).ok()
 }
 
 fn cant(error: std::io::Error) -> Failure {
@@ -712,6 +766,32 @@ mod tests {
         json!({"timestamp": "   7.138s", "level": "INFO", "json": record}).to_string()
     }
 
+    /// The toolchain's `gcc-ld` comes first on dx's PATH, before the directories already there,
+    /// and only where it exists.
+    #[test]
+    fn the_toolchains_gcc_ld_goes_first_on_dxs_path() {
+        let gcc_ld = Path::new("/rust/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld");
+        let path = env::join_paths(["/usr/local/bin", "/usr/bin"]).expect("joins");
+        let joined = path_with(gcc_ld, Some(&path)).expect("joins");
+        let dirs: Vec<_> = env::split_paths(&joined).collect();
+        let usr = [Path::new("/usr/local/bin"), Path::new("/usr/bin")];
+        assert_eq!(dirs, [gcc_ld, usr[0], usr[1]]);
+        let alone = path_with(gcc_ld, None).expect("joins");
+        assert_eq!(env::split_paths(&alone).collect::<Vec<_>>(), [gcc_ld]);
+
+        let sysroot = env::temp_dir().join(format!("gg-gcc-ld-{}", std::process::id()));
+        let host = "x86_64-unknown-linux-gnu";
+        let printed = format!("{}\n{host}\n", sysroot.display());
+        assert_eq!(gcc_ld_of(&printed), None, "no such directory");
+        let dir = sysroot.join("lib").join("rustlib").join(host);
+        let dir = dir.join("bin").join("gcc-ld");
+        fs::create_dir_all(&dir).expect("made");
+        assert_eq!(gcc_ld_of(&printed), Some(dir));
+        assert_eq!(gcc_ld_of(&format!("{}\n", sysroot.display())), None);
+        assert_eq!(gcc_ld_of(""), None);
+        fs::remove_dir_all(&sysroot).expect("removed");
+    }
+
     #[test]
     fn dx_names_its_release_in_its_version() {
         assert_eq!(version("dioxus 0.7.2 (35351eb)\n"), Some("0.7.2"));
@@ -918,6 +998,7 @@ mod tests {
             root,
             cache: cache.clone(),
             lock: cache.join("dx.lock"),
+            gcc_ld: Arc::default(),
         }
         .forget();
         let left: Vec<String> = (fs::read_dir(&windows).expect("a directory").flatten())
@@ -939,6 +1020,7 @@ mod tests {
             root: target.clone(),
             cache: target.join("gg").join("dx").join(name),
             lock: target.join("gg").join("dx.lock"),
+            gcc_ld: Arc::default(),
         };
         let (rts, fps) = (dx("rts"), dx("fps"));
         let (held, free) = rts.hold().expect("the lock");
@@ -982,6 +1064,7 @@ mod tests {
             root: target.clone(),
             cache: target.join("gg").join("dx").join("rts"),
             lock: target.join("gg").join("dx.lock"),
+            gcc_ld: Arc::default(),
         };
         let started = SystemTime::now();
         let archive = |hash: &str, linked: SystemTime| {

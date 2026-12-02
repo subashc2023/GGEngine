@@ -9,7 +9,7 @@ use gg_engine::reflect::Value;
 use gg_engine::{ParticleEmitter, UiValue};
 
 use super::*;
-use crate::components::{Burster, Chime, MAX_PITCH, Plasma, StateLabel};
+use crate::components::{Burster, Chime, Plasma, StateLabel};
 use crate::systems::RING;
 
 /// The game's project's directory.
@@ -419,16 +419,18 @@ fn a_pulse_pops_and_a_tween_eases_it_back() {
     assert_eq!(settling.last(), Some(&Vec3::ONE));
 }
 
-/// Walk walks and jumps its character, and Follow keeps its camera behind the character.
+/// Walk walks and jumps its character by the actions, and a `CameraFollow` keeps its camera
+/// behind the character.
 ///
 /// - Walk moves the character the way the keys say: forward along its -Z, turning about Y.
 /// - Walk jumps once when the jump key is pressed, if the character stands.
-/// - Follow keeps its camera behind and above the character, looking the way it faces. The camera
+/// - The follow keeps its camera behind and above the character, turning with it. The camera
 ///   comes nearer where a wall comes between them.
 #[test]
 fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     use gg_engine::{
-        BodyType, BoxCollider3D, CapsuleCollider3D, CharacterController3D, RigidBody3D,
+        BodyType, BoxCollider3D, CameraFollow, CapsuleCollider3D, CharacterController3D,
+        RigidBody3D,
     };
 
     let (mut cx, mut showcase) = loaded();
@@ -437,18 +439,10 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
         body_type: BodyType::Static,
         ..RigidBody3D::default()
     };
-    let floor = Transform {
-        translation: DVec3::new(0.0, -0.5, 0.0),
-        scale: Vec3::new(40.0, 1.0, 40.0),
-        ..Transform::IDENTITY
-    };
+    let floor = Transform::from_xyz(0.0, -0.5, 0.0).with_scale(Vec3::new(40.0, 1.0, 40.0));
     world.spawn((floor, fixed, BoxCollider3D::default()));
-    let at = Transform {
-        translation: DVec3::new(0.0, 1.02, 0.0),
-        ..Transform::IDENTITY
-    };
     let moved = (
-        at,
+        Transform::from_xyz(0.0, 1.02, 0.0),
         CharacterController3D::default(),
         CapsuleCollider3D::default(),
     );
@@ -456,19 +450,28 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
     world
         .add_default(walker, "Walk")
         .expect("its script loaded");
-    let camera = world.spawn(Transform::IDENTITY);
-    world
-        .add_default(camera, "Follow")
-        .expect("its script loaded");
-    let target = Value::Option(Some(Box::new(Value::Entity(walker))));
-    world
-        .set_field(camera, "Follow", "target", &target)
-        .expect("an entity");
+    let follow = CameraFollow {
+        offset: Vec3::new(0.0, 2.0, 5.0),
+        turn_with_target: true,
+        aim: Vec3::new(0.0, 0.75, 0.0),
+        lag: 0.0,
+        pull_in: 0.25,
+        ..CameraFollow::of(walker)
+    };
+    let camera = world.spawn((Transform::IDENTITY, follow));
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, world: &mut World, count: usize| {
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
         for tick in ticks.by_ref().take(count) {
-            showcase.tick(world, tick);
+            cx.tick_layer(showcase, tick);
         }
+    };
+    let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+        let event = Event::Key {
+            key,
+            pressed,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
     };
     let transform = |world: &World, entity| *world.get::<Transform>(entity).expect("placed");
     let controller = |world: &World| {
@@ -476,34 +479,36 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
             .get::<CharacterController3D>(walker)
             .expect("a character")
     };
-    run(&mut showcase, cx.world_mut(), 16);
+    run(&mut showcase, &mut cx, 16);
     let start = transform(cx.world(), walker).translation;
     // A second forward, at 4 units a second.
-    let heading = Vec2::new(0.0, 1.0);
-    showcase.commands.push(Command::Walk { heading });
-    run(&mut showcase, cx.world_mut(), 64);
+    key(&mut showcase, &mut cx, Key::KeyW, true);
+    run(&mut showcase, &mut cx, 64);
     let walked = transform(cx.world(), walker).translation;
     assert!(
         walked.z < start.z - 3.7 && (walked.x - start.x).abs() < 0.01,
         "{walked}"
     );
-    // The camera is 5 behind, along +Z, and 2 above, where the last tick found the walker.
+    // The camera is 5 behind, along +Z, and 2 above, where the tick left the walker.
     let followed = transform(cx.world(), camera);
     let want = DVec3::new(walked.x, walked.y + 2.0, walked.z + 5.0);
     assert!(followed.translation.distance(want) < 0.1, "{followed:?}");
+    // It looks down at the walker, ahead.
+    let looks = followed.forward();
+    assert!(looks.z < -0.9 && looks.y < -0.2, "{looks}");
     // Half a second turning right, still, then a jump.
-    let heading = Vec2::new(1.0, 0.0);
-    showcase.commands.push(Command::Walk { heading });
-    run(&mut showcase, cx.world_mut(), 32);
+    key(&mut showcase, &mut cx, Key::KeyW, false);
+    key(&mut showcase, &mut cx, Key::KeyD, true);
+    run(&mut showcase, &mut cx, 32);
     let turned = transform(cx.world(), walker).rotation;
     assert!(
         turned.angle_between(Quat::from_rotation_y(-1.25)) < 1e-3,
         "{turned}"
     );
-    let heading = Vec2::ZERO;
-    showcase.commands.push(Command::Walk { heading });
-    showcase.commands.push(Command::Jump);
-    run(&mut showcase, cx.world_mut(), 8);
+    key(&mut showcase, &mut cx, Key::KeyD, false);
+    key(&mut showcase, &mut cx, Key::Space, true);
+    key(&mut showcase, &mut cx, Key::Space, false);
+    run(&mut showcase, &mut cx, 8);
     let jumped = controller(cx.world());
     assert!(!jumped.grounded && jumped.velocity.y > 2.0, "{jumped:?}");
     let jump = cx
@@ -511,22 +516,22 @@ fn the_walker_walks_turns_and_jumps_and_its_camera_follows() {
         .get_field(walker, "Walk", "jump")
         .expect("a field");
     assert_eq!(jump, Value::Bool(false), "taken");
-    run(&mut showcase, cx.world_mut(), 96);
+    run(&mut showcase, &mut cx, 96);
     assert!(controller(cx.world()).grounded, "landed");
     // A wall goes 2 behind the walker, on the camera's side. The camera comes in front of the wall.
-    let behind = transform(cx.world(), walker).rotation * Vec3::Z;
+    let at = transform(cx.world(), walker);
+    let behind = at.rotation * Vec3::Z;
     let wall = Transform {
-        translation: transform(cx.world(), walker).translation + (behind * 2.0).as_dvec3(),
-        rotation: transform(cx.world(), walker).rotation,
+        translation: at.translation + (behind * 2.0).as_dvec3(),
+        rotation: at.rotation,
         scale: Vec3::new(6.0, 8.0, 0.5),
     };
     cx.world_mut()
         .spawn((wall, fixed, BoxCollider3D::default()));
-    run(&mut showcase, cx.world_mut(), 2);
+    run(&mut showcase, &mut cx, 2);
     let near = transform(cx.world(), camera).translation;
-    let walker_at = transform(cx.world(), walker).translation;
-    let off = near - walker_at - DVec3::Y * 2.0;
-    assert!(off.length() < 1.75, "in front of the wall: {off}");
+    let off = (near - transform(cx.world(), walker).translation).as_vec3();
+    assert!(off.dot(behind) < 1.75, "in front of the wall: {off}");
 }
 
 /// The joints scene, played, holds its bodies, and its thin plate stops only what's swept.
@@ -865,9 +870,8 @@ fn the_widgets_changes_reach_the_world_as_commands() {
 fn a_look_turns_its_camera_by_the_mouse_while_the_cursor_is_grabbed() {
     let (mut cx, mut showcase) = loaded();
     let look = Look {
-        yaw: 0.0,
-        pitch: 0.0,
         sensitivity: 0.0025,
+        ..Look::default()
     };
     let camera = cx.world_mut().spawn((Transform::IDENTITY, look));
     let frame = Duration::from_millis(16);
@@ -903,7 +907,7 @@ fn a_look_turns_its_camera_by_the_mouse_while_the_cursor_is_grabbed() {
     let _ = showcase.event(&mut cx, &motion(0.0, -10_000.0));
     showcase.tick(cx.world_mut(), Tick { number: 1 });
     let looked = *cx.world().get::<Look>(camera).expect("the look");
-    assert_eq!(looked.pitch, MAX_PITCH);
+    assert_eq!(looked.pitch, Look::MAX_PITCH);
     let escape = Event::Key {
         key: Key::Escape,
         pressed: true,
@@ -1023,11 +1027,11 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("skeletal.ron");
     cx.load_scene_file(&scene).expect("the scene loads");
-    let world = cx.world_mut();
-    let moody = world.entities(Some("Moods")).expect("declared").next();
+    let moody = cx.world().entities(Some("Moods")).expect("declared").next();
     let fox = moody.expect("a fox with moods");
-    let plays = |world: &World| -> Vec<(String, f32)> {
-        let gg_engine::AnimationPlayer(plays) = world
+    let plays = |cx: &Context| -> Vec<(String, f32)> {
+        let gg_engine::AnimationPlayer(plays) = cx
+            .world()
             .get::<gg_engine::AnimationPlayer>(fox)
             .expect("playing");
         plays
@@ -1035,27 +1039,28 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
             .map(|play| (play.clip.clone(), play.weight))
             .collect()
     };
+    // Through the context, so the events sent reach the scripts at their ticks.
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut run = |showcase: &mut Showcase, world: &mut World, count: usize| {
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
         for _ in 0..count {
-            showcase.tick(world, ticks.next().expect("ticks without end"));
+            cx.tick_layer(showcase, ticks.next().expect("ticks without end"));
         }
     };
-    let joints = |world: &World| -> Vec<Transform> {
-        let nodes = world.query::<(&gg_engine::ModelNode, &Transform)>();
+    let joints = |cx: &Context| -> Vec<Transform> {
+        let nodes = cx.world().query::<(&gg_engine::ModelNode, &Transform)>();
         nodes.map(|(_, transform)| *transform).collect()
     };
-    let before = joints(world);
-    run(&mut showcase, world, 191);
-    assert_eq!(plays(world), [("Survey".to_owned(), 1.0)]);
-    assert_ne!(joints(world), before, "the joints move");
-    run(&mut showcase, world, 1);
-    run(&mut showcase, world, 1);
-    let fading = plays(world);
+    let before = joints(&cx);
+    run(&mut showcase, &mut cx, 192);
+    assert_eq!(plays(&cx), [("Survey".to_owned(), 1.0)]);
+    assert_ne!(joints(&cx), before, "the joints move");
+    run(&mut showcase, &mut cx, 1);
+    run(&mut showcase, &mut cx, 1);
+    let fading = plays(&cx);
     assert_eq!(fading[0].0, "Survey");
     assert_eq!(fading[1], ("Walk".to_owned(), 2.0 / 32.0), "{fading:?}");
-    run(&mut showcase, world, 31);
-    assert_eq!(plays(world), [("Walk".to_owned(), 1.0)]);
+    run(&mut showcase, &mut cx, 31);
+    assert_eq!(plays(&cx), [("Walk".to_owned(), 1.0)]);
 }
 
 /// The navigation scene bakes its navmesh, and its agents walk their tours round each other.

@@ -64,7 +64,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Lights' light scattered more than once glows on surfaces of roughness 0.5 and under, lit from beside or behind. On F0 (0.9, 0.8, 0.6) of roughness 0.5, Kulla and Conty's lobe is 13% over paths traced for a light across a view 45 degrees up. It is 37% over for a light behind a view 17 degrees up. There little is reflected once, and the lobe's shape doesn't follow the walk's | A lobe fitted to the walk by both cosines and roughness | Backlit mid-rough metals matter, like armor against the sun |
 | The frame's time steps ~8 ms after a day of simulation. It is an `f32` of seconds | `f64` time | A game animates by time through runs that long |
 | The editor's outline can shimmer a pixel, and picks at edges miss. The view's IDs carry TAA's jitter | Draw IDs, or the outlined entity's, without the offset | The shimmer bothers someone, or edge picks miss |
-| Under TAA and motion blur, fast layers' own draws, particles and skinned limbs smear or dim, and don't blur. They move only with their instance or the camera | Motion from a lasting identity for layers' draws, particles' own, last frame's skinned vertices | Fast movers visibly smear, or should blur |
+| Under motion blur, layers' own draws, particles and skinned limbs don't blur; under TAA, fast layers' opaque draws and skinned limbs smear. They move only with their instance or the camera | Motion from a lasting identity for layers' draws, particles' own, last frame's skinned vertices | Fast movers visibly smear, or should blur |
 | A cut into a tool's viewport is soft for its first frames under TAA. TAA keeps its history at cuts of viewport frames, because the engine marks every viewport move as a cut | Cut only at viewport jumps, and have motion blur treat viewport frames as still | A capture right after setting the viewport shows blur |
 | Under TAA, sub-pixel and near-cutoff detail (railings, ivy) still wanders in pans. It wanders at about a quarter of its range without the flicker test. Still views settle. Behind something crossing it, the detail flickers for tens of frames. Hue flickers too | Blend share by the pixel's own swings; evidence from neighbors; chroma kept as luma is | Thin detail flickers in pans, or wakes show |
 | Under TAA, some changes show only their mean. These are changes faster than every 20 frames while moving, or in step with the offsets' 1 to 8 frame cycle while still. A 4-pixel square blinking 5 frames in 10 leaves 127 of 231 levels | A material or shader mark that its pixels change, ending their evidence | A fast blink should be seen |
@@ -88,6 +88,9 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | BLASes are kept uncompacted. Tracing Bistro (2.7 M triangles) at 1280×688 takes 347 MiB more, and Sponza 86 MiB more, each with the tracer's 21 MiB of images | Compact each BLAS once built | Traced scenes press the GPU's memory |
 | A line shows through what stands just in front of it. Lines are drawn nearer by what a face sloping 4:1 changes across their width: ~0.6% of the distance for a 2 px line in a 1080 px, 60° view. In 2D, lines show over sprites a few pixels' worth nearer | Bias by the slope of the depth under the line, read from the depth buffer | Lines show through what should hide them |
 | An entity despawned in a tick vanishes up to a tick before it reaches where it stopped | Keep drawing it on its way there until the next tick | Despawns show, like bullets vanishing short of their target |
+| A gone emitter's lingering particles draw last of the world's draws, whatever their z. In 2D they can show over sprites at a higher z for up to their lifetime | Keep each lingering emitter's last z and draw it among that z's group | A 2D effect outlives its emitter under sprites |
+| Under TAA, what blends shimmers a little where it covers. The resolve takes half of each frame there, so a sprite shows about a quarter of its offsets' jitter. On lavapipe, pipelines can blend motion as they blend color, so motion under what covers fades toward 0 | Per-instance motion for blended draws from last frame's transform by ID | Sprites under TAA visibly shimmer, or lavapipe's TAA images differ |
+| A game's lit draws on the canvas aren't tonemapped, so their light clamps at 1 | Tonemap the canvas's lit draws by the environment's tonemapper as they draw | A game lights models in its UI |
 
 ## Windows and the dock
 
@@ -169,6 +172,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Some Luau conversions can differ by platform. `ipairs` and `utf8.codes` iterators cast a script's own number like C does, and platforms differ past `int`. `string.format` and string-to-number use each C library's conversions, untested | Check those arguments (costing `ipairs` its fast path); test or replace the conversions | A script calls them so, or a libc differs |
 | `gg.find` scans every named entity for the rest of a tick in which a name was written or a named entity spawned, despawned or moved after its index was made. A change tick can't tell a write before the index from one after | Count name writes, or have the ECS keep the index | A game spawns or renames named entities every tick while many scripts call `gg.find` |
 | `action.unknown` knows only actions a layer has bound and shared through `Actions::event_shared`. A Rust action that is never bound is unknown to it, and a name read before any action is shared waits unchecked | Register an action enum's variants with the run | A game reads actions it binds late, or binds none |
+| A rollback peer applies a predicted tick's `gg.quit` and its save's write, even if rollback takes the tick back. They're output queued like sounds | Apply them once the tick is final, like a scene change's logs | A networked game quits or saves on another player's input |
 
 ## Physics
 
@@ -182,12 +186,16 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Every step redoes rapier's changed-body pass, joint selection and solver layout for all bodies. Taking bodies' components in marks every rapier body changed each step | Reach a body mutably only when its components changed | Steps cost with many bodies (reference hashes change) |
 | Pairs without a dynamic body have no contacts, so no events: kinematic against kinematic or static, characters against walls or each other. A sensor works, at a collider's cost | Report the controller's hits as contacts; let colliders opt into such pairs | A game needs those touches |
 | A large pickup sensor makes a dynamic body heavy unless its density is 0. A sensor's density weighs its body | Make sensors massless (existing bodies would then move differently) | Sensors on dynamic bodies feel heavy |
+| A character standing still on a slope steeper than its `max_slope` stays there, in 2D and 3D. A still, grounded character takes no gravity, and touching any ground that faces up at all is grounded | Count it grounded, or skip its gravity, only on ground it could climb | A level has steep slopes a character can stop on |
+| 2D characters move by the engine's mover, not rapier2d's controller, whose slope angles are signed (`angle_to`, rapier2d 0.36). The mover copies rapier's cast, slide, step and snap, so a rapier fix to those reaches 3D only | Return to rapier2d's controller once it measures slopes unsigned (report it upstream) | rapier2d fixes it, or 2D and 3D characters drift apart |
+| 2D and 3D bodies are near-copies: `touching`, `body_entity`, `remove_body`, `replace`, saved bodies' validation and `take_changes`' skeleton. Joints are one source (physics/joints.rs). A body fix must land twice | Share them like joints: one source compiled into each dimension | A body fix has to land in both |
 
 ## Files
 
 | Defect | Fix | Worth it when |
 |---|---|---|
 | On Windows, saving a hard-linked file (scene, dock layout, pipeline cache) leaves the other links with the old content. A save renames a new file over the old one, because stable std can't read a file's link count there | Read it with `GetFileInformationByHandle` and write such files in place, as on Unix | Someone keeps scenes behind hard links on Windows |
+| On Linux, saves and mods kept before 2026-12-01 stay in `~/.local/state/ggengine/<app>`, which runs no longer read. Saves and mods moved to `XDG_DATA_HOME` | Read the old folder when the new one lacks a file, or move it once | A shipped Linux game has players |
 
 ## Shipping
 
@@ -195,10 +203,10 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 |---|---|---|
 | The Visual C++ runtime held in a Windows game's folder gets no Windows Update fixes. A system-wide install gets them | An installer that runs the Redistributable's own | The game ships through an installer, or the runtime gets a security fix |
 | `gg ship` builds `--locked`, but the `cargo metadata` it runs first still updates a stale `Cargo.lock` | Run that `cargo metadata` with `--locked` when shipping | A ship must fail rather than resolve crates anew |
-| Luau's C++ asserts in development and release builds. cc defines no `NDEBUG`, so `LUAU_ASSERT` stays on whatever `LUAU_ENABLE_ASSERT` says; release's libluauvm.a holds 18 assert sites and the build machine's paths. Only `gg ship` turns them off | Add `-DNDEBUG` to `[env] LUAU_CXXFLAGS` in .cargo/config.toml, which rebuilds Luau in every profile | Script-heavy release benchmarks, or once asserts in dev stop catching anything |
 | Shipped Windows builds keep absolute paths in Luau's C++. MSVC's cl has no `-ffile-prefix-map`, so `gg ship` adds only `-DNDEBUG` there | Pass cl's `/d1trimfile:` (undocumented), or build Luau with clang-cl | Before shipping Windows builds to players |
 | `gg ship` can't tell Luau's flags when a cargo config uses `include` or doesn't read. It warns `gg.luau_flags` and ships Luau with asserts and machine paths | Read included configs too, or ask cargo once `cargo config get` is stable | A game whose config uses `include` ships |
 | A shipped game whose app names `.project(env!("CARGO_MANIFEST_DIR"))`, as `gg new`'s does, holds its directory's path | Name the project's directory only in `dev` builds | Players' copies must not name the developer |
+| Luau builds at `/O1`, not `/O2`, on Windows ARM64, in every profile (`.cargo/config.toml`). MSVC's ARM64 build of Luau at `/O2` crashes at the first script a test runs (`STATUS_ACCESS_VIOLATION`). The cause, a miscompile or undefined behaviour in Luau, isn't known | Find it on a Windows ARM64 machine, or try a newer MSVC or clang-cl, then lift the cap | A game ships to Windows ARM64, or scripts there need the speed |
 
 ## Animation
 
@@ -225,6 +233,10 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 |---|---|---|
 | A field that a UI node's kind doesn't take is refused (`ui.bad_field`) at the node's end, not at the field. serde reads the whole node first | Check each field as read, through a seed that knows the kind | People search large UI files for refused fields |
 | On the frame a resize comes in, a UI's fills still span the old size. Anchored elements already keep to their edges | Lay out at hand-off | That frame is noticed, as in a capture |
+| A UI forgets a refusal it warned of only when its file is read again. A node renamed in code, not in the file, warns once for the run | Forget a node's warnings once a set of it succeeds | A long dev session renames nodes back and forth |
+| `GameUi::set_image` takes a texture by name only, and a texture that failed loads again only after the UI's file is read again | Take a `Texture` handle too; retry on the texture's own reload | A game sets textures it makes at run time, or fixes a missing texture without touching the UI |
+| A layer's UI sounds (`Context::play_sound`) slow with the time scale like the ticks' sounds, because every sound plays at the sounds bus's rate | Play a layer's sounds at a rate of their own | A game slows time while its menus play sounds |
+| `GameUi`'s setters return `Result`, which is `must_use`, so a layer writes `let _ =` before each set although refusals warn once by themselves. cards writes it 19 times | Setters that warn and return nothing, beside the fallible ones | A game sets many nodes each frame |
 
 ## Editor
 
@@ -240,6 +252,8 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A remote Inspector's edit to an option or enum is refused (`ecs.no_entity`) when the field holds an entity despawned since its read. The Inspector sets an option or enum whole. A texture without a path can't be read | Set what's inside one, and say why a component can't be read | Layers make their own textures, or such fields are edited |
 | With the group pivot, Scale moves the other picks' origins along the active pick's axes but scales each along its own axes. A turned other doesn't stretch along the active one's axis | Scale each along the active one's axes where no shear is needed | Someone scales turned groups |
 | A game's own Inspector has no play-only edits: its edits always pass through to the world as edited, and it says so | Carry `play` on the Inspector's edits through `Authored` to the run | Someone edits play-only from a game's own Inspector |
+| While no game serves, as when a build fails, the close prompt disables Save, so Don't Save and Cancel are the only choices. Don't Save tells `gg run` to discard, so the edits in its latest snapshot go | Offer Keep for recovery in place of Save: a `Choice::Keep` that closes without writing `discard`, so `gg run` keeps the snapshot and the next run offers it | Someone closes the editor with unsaved edits while the game is broken |
+| Recover restarts the run from the kept snapshot, moved to `<package>.restoring`. That file stays until the next recovery replaces it, one snapshot's size per package | Remove it once the restored game has written its first snapshot | Snapshots are large, or disk space matters |
 
 ## Edits
 
@@ -268,3 +282,4 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A restart in place held while minimized goes ahead only once the window shows. Until then `gg wait` times out with the run `changed` and its why | Take the held restart outside a frame in the window loop | Someone edits types while the game stays minimized |
 | A crash's outcome says what its restart lost in time (`lost_ms`), not which `gg set` or `gg apply` edits went with it | Snapshot right after each API edit, or list the edits since the snapshot | Agents tune values just before a crash |
 | `gg entities` and `gg entity` cut child IDs to 16 only as gg prints them. The game still writes every child ID, and a remote Inspector reads them all | Take a cap in `entities` and `entity`, which needs `Listed` to count the rest | A parent holds tens of thousands of children |
+| Cold builds compile duplicate dependency stacks: fdsm's nalgebra 0.34 with simba 0.9, wide 0.7 and safe_arch 0.7, unoptimized, beside rapier's 0.35 stack; winit 0.30's objc2 0.5 families beside 0.6 on macOS; syn 2 beside syn 3. Each agent worktree pays them | Move fdsm to nalgebra 0.35, upstream or in a `[patch]` fork; the rest wait on winit 0.31 and upstream crates | Cold builds in agent worktrees cost too much |

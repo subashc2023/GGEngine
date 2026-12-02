@@ -394,7 +394,7 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
 ///   ([`World::unlinked_type`]);
 /// - `reflect.no_field` for a field the type hasn't;
 /// - `reflect.wrong_kind` for a field scripts don't reach, or a value of another kind
-///   ([`value_of`]). A string is reached: a script gives one but can't read it;
+///   ([`value_of`]);
 /// - `reflect.no_default` for a field not given that has no default;
 /// - what `default_of` fails with, otherwise.
 fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Value> {
@@ -418,7 +418,8 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                 error.with_message(message)
             })?
         } else {
-            let Some(ty) = Field::of(&field.ty) else {
+            // An enum whose variants have no fields takes a variant's name, as a field write does.
+            let Some(ty) = Field::of_in(&field.ty, world.types()) else {
                 return Err(Error::new(
                     "reflect.wrong_kind",
                     format!(
@@ -522,6 +523,21 @@ mod tests {
         gap: f32,
     }
 
+    /// An enum whose variants have no fields, which scripts give by name.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
+    enum Gait {
+        #[default]
+        Walk,
+        Run,
+    }
+
+    /// A component holding an enum.
+    #[derive(Clone, Component)]
+    struct Stride {
+        gait: Gait,
+        length: f32,
+    }
+
     /// Spawns a `Kid` under its entity each tick, with a `Body`. It sets the `Body`'s fields, some
     /// at the spawn and one after.
     const HATCH: &str = r#"
@@ -567,6 +583,7 @@ return Kid
         let mut cx = Context::seeded(1).root(&dir.0);
         cx.world_mut().register::<Body>().expect("described");
         cx.world_mut().register::<Follow>().expect("described");
+        cx.world_mut().register::<Stride>().expect("described");
         let mut host = Scripts::new().expect("Luau starts");
         for (name, text) in scripts {
             let path = dir.0.join(name);
@@ -759,6 +776,63 @@ return Kid
         assert_eq!(code(read), "ecs.no_entity");
     }
 
+    /// A script spawns each prefab of a folder that `add_prefabs` loaded, by its path from the
+    /// asset root. The folder's relative path is from the root too, not the working directory.
+    #[test]
+    fn a_script_spawns_a_prefab_of_a_folder_added() {
+        let dir = Scratch::new("luau-entities-prefab-folder");
+        let (mut cx, scripts) = loaded(&dir, &[("scripts/kid.luau", KID)]);
+        let shot = "(entities: {\"0000000000000b01\": (Name: (\"Shot\"))})\n";
+        fs::create_dir_all(dir.0.join("prefabs/enemies")).expect("a directory");
+        fs::write(dir.0.join("prefabs/shot.prefab"), shot).expect("written");
+        let foe = "(entities: {\"0000000000000b02\": (Name: (\"Foe\"))})\n";
+        fs::write(dir.0.join("prefabs/enemies/foe.PREFAB"), foe).expect("written");
+        fs::write(dir.0.join("prefabs/notes.txt"), "not a prefab").expect("written");
+        let added = cx.add_prefabs("prefabs").expect("loaded");
+        assert_eq!(
+            added.len(),
+            2,
+            "each prefab file, in any case, and no other"
+        );
+        assert!(cx.add_prefabs("nowhere").expect("none").is_empty());
+        let host = &mut *scripts.host.borrow_mut();
+        let prefabs = [
+            ("prefabs/shot.prefab", "Shot"),
+            ("prefabs/enemies/foe.PREFAB", "Foe"),
+        ];
+        for (prefab, name) in prefabs {
+            let text = format!("return gg.spawn({{}}, {{ prefab = \"{prefab}\" }})");
+            let root: LightUserData = call(host, cx.world_mut(), &text, ()).expect("spawned");
+            let named = cx.world().get::<crate::Name>(entity(root));
+            assert_eq!(named.map(|named| named.0.as_str()), Some(name), "{prefab}");
+        }
+    }
+
+    /// A spawn or an add gives an enum field by its variant's name, as a field write does. A name
+    /// the enum hasn't is refused, naming it, and changes nothing.
+    #[test]
+    fn a_script_gives_an_enum_field_by_its_variant_s_name() {
+        let dir = Scratch::new("luau-entities-enum");
+        let (mut cx, scripts) = loaded(&dir, &[("scripts/kid.luau", KID)]);
+        let bare = cx.world_mut().spawn(());
+        let host = &mut *scripts.host.borrow_mut();
+        let text = "local bare = ...\n\
+            gg.add(bare, \"Stride\", { gait = \"Run\", length = 2 })\n\
+            return gg.spawn({ Stride = { gait = \"Run\" } })";
+        let spawned: LightUserData = call(host, cx.world_mut(), text, held(bare)).expect("made");
+        for (made, length) in [(bare, 2.0), (entity(spawned), 0.0)] {
+            let stride = cx.world().get::<Stride>(made).expect("a stride");
+            assert_eq!((stride.gait, stride.length), (Gait::Run, length));
+        }
+        let before = ids(cx.world());
+        let text = "gg.spawn({ Stride = { gait = \"Gallop\" } })";
+        let ran = call::<()>(host, cx.world_mut(), text, ());
+        let message = ran.as_ref().err().map(ToString::to_string);
+        assert!(message.is_some_and(|message| message.contains("Gallop")));
+        assert_eq!(code(ran), "reflect.no_variant");
+        assert_eq!(ids(cx.world()), before, "the refused spawn changes nothing");
+    }
+
     /// A `f64` translation reads as the nearest `f32` vector, and a vector sets it as is. 1,000 km
     /// out, that is to the nearest 6 cm (docs/LUAU.md).
     #[test]
@@ -927,12 +1001,10 @@ return Kid
         assert_eq!(tint(c), Vec4::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!(tint(d), Vec4::ONE, "its default");
         assert_eq!(made.4, 1.0, "read as the vector it holds");
-        // A string has no handle, because a script gives one but doesn't read it. Reading it says
-        // so.
-        let text = r#"return gg.component("Name")["0"]"#;
-        let unreached = call::<Lua_>(host, cx.world_mut(), text, ()).expect_err("no handle");
-        let code = unreached.downcast_ref::<Error>().map(Error::code);
-        assert_eq!(code, Some("reflect.no_field"), "{unreached}");
+        // A string field has a handle, which reads it.
+        let text = r#"local lift = ... return lift[gg.component("Name")["0"]]"#;
+        let read = call::<String>(host, cx.world_mut(), text, made.0).expect("read");
+        assert_eq!(read, "Lift");
         for _ in 0..64 {
             step_animation(cx.world_mut());
         }

@@ -66,7 +66,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
 }
 
 [shader("fragment")]
-Targets fragment_main(Varyings input) {
+MarkedTargets fragment_main(Varyings input) {
     Sprite sprite = push.params[input.instance];
     // A draw's sprites sample their own textures, so the index can differ across it. Sampling
     // decodes sRGB to linear.
@@ -79,8 +79,6 @@ Targets fragment_main(Varyings input) {
     if (color.a == 0.0) {
         discard;
     }
-    Targets out;
-    out.color = unlit_in_mode(push.frame.view_mode, fogged(input.fog, color));
-    out.id = input.id;
-    return out;
+    // Marked by its alpha, so TAA follows what it shows as it moves or animates.
+    return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
 }

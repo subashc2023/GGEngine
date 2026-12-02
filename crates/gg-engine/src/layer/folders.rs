@@ -1,4 +1,5 @@
-//! Folders of UI files and sounds, which a development build watches for files added to them.
+//! Folders of UI files, sounds, prefabs and music. A development build watches those of UI files,
+//! sounds and prefabs for files added to them.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -11,10 +12,10 @@ use gg_core::{Error, Result};
 use tracing::{info, warn};
 
 use super::Context;
-use crate::Event;
 use crate::assets;
-use crate::audio::Sound;
+use crate::audio::{Music, Sound};
 use crate::game_ui::{GameUi, UiEvent};
+use crate::{Event, Prefab};
 
 /// The least time between looks at a folder, the same as scripts'.
 #[cfg(feature = "dev")]
@@ -29,6 +30,10 @@ fn is_ui(path: &Path) -> bool {
 
 fn is_audio(path: &Path) -> bool {
     assets::has_extension(path, &AUDIO)
+}
+
+fn is_prefab(path: &Path) -> bool {
+    assets::has_extension(path, &["prefab"])
 }
 
 /// The UIs of a folder's UI files, from [`Context::add_uis`], in the order of their names.
@@ -129,7 +134,8 @@ impl Context {
     /// - `engine.bad_ui` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_ui`](Self::add_ui), at the first UI that fails.
     pub fn add_uis(&mut self, folder: impl AsRef<Path>) -> Result<UiFolder> {
-        let folder = folder.as_ref();
+        let folder = self.resolve_path(folder);
+        let folder = folder.as_path();
         let paths = self.files_in(folder, is_ui).map_err(|error| {
             let message = format!("can't read the UIs in {}: {error}", folder.display());
             Error::new("engine.bad_ui", message)
@@ -183,7 +189,8 @@ impl Context {
     /// - `engine.bad_sound` if the folder, or a folder inside it, can't be read.
     /// - Any error of [`add_sound`](Self::add_sound), at the first sound that fails.
     pub fn add_sounds(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Sound>> {
-        let folder = folder.as_ref();
+        let folder = self.resolve_path(folder);
+        let folder = folder.as_path();
         let paths = self.files_in(folder, is_audio).map_err(|error| {
             let message = format!("can't read the sounds in {}: {error}", folder.display());
             Error::new("engine.bad_sound", message)
@@ -201,13 +208,83 @@ impl Context {
         Ok(sounds)
     }
 
-    /// Adds the files saved since the last look to the folders of UIs and sounds the layers added,
-    /// if 200 ms have passed since.
+    /// Adds each audio file in `folder` and the folders inside it as music, and returns it in the
+    /// order of the names.
     ///
-    /// A run does this as a frame starts, before its scripts load, so a script saved with a UI or
-    /// sound it names finds it.
+    /// Each file is named like [`add_sounds`](Self::add_sounds) names a sound: `music/boss.ogg` is
+    /// `boss`. Scripts' `gg.play_music` plays it by that name. Each is added like
+    /// [`add_music`](Self::add_music) adds it. A folder not there holds none. A development build
+    /// doesn't add music saved to the folder later: the game's restart does.
+    ///
+    /// # Errors
+    ///
+    /// - `engine.bad_music` if the folder, or a folder inside it, can't be read.
+    /// - Any error of [`add_music`](Self::add_music), at the first piece that fails.
+    pub fn add_music_folder(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Music>> {
+        let folder = self.resolve_path(folder);
+        let folder = folder.as_path();
+        let paths = self.files_in(folder, is_audio).map_err(|error| {
+            let message = format!("can't read the music in {}: {error}", folder.display());
+            Error::new("engine.bad_music", message)
+        })?;
+        let mut music = Vec::with_capacity(paths.len());
+        for path in &paths {
+            music.push(self.add_music(&named_within(folder, path), path)?);
+        }
+        Ok(music)
+    }
+
+    /// The directory the layers' assets are named from ([`App::root`](crate::App::root)), or the
+    /// package's asset root for a run reading one. `None` without either.
+    pub fn asset_root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    /// Adds each prefab file in `folder` and the folders inside it, and returns their prefabs in
+    /// the order of their names.
+    ///
+    /// A prefab file is a file whose extension is `prefab`, in any case. Each is added like
+    /// [`add_prefab`](Self::add_prefab) adds it, so scenes and scripts name it by its path from the
+    /// asset root or its asset ID: a script's `gg.spawn({}, { prefab = "prefabs/bullet.prefab" })`
+    /// spawns `prefabs/bullet.prefab`. A folder not there holds none.
+    ///
+    /// A development build adds the files saved to the folder later, as a frame starts, like
+    /// [`add_sounds`](Self::add_sounds). A run that's recorded or in a lockstep session doesn't:
+    /// a replay or the other peer wouldn't have them. It warns `asset.prefab_not_added` instead,
+    /// and adds them when the run starts again.
+    ///
+    /// # Errors
+    ///
+    /// - `engine.bad_prefab` if the folder, or a folder inside it, can't be read.
+    /// - Any error of [`add_prefab`](Self::add_prefab), at the first prefab that fails.
+    pub fn add_prefabs(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Prefab>> {
+        let folder = self.resolve_path(folder);
+        let folder = folder.as_path();
+        let paths = self.files_in(folder, is_prefab).map_err(|error| {
+            let message = format!("can't read the prefabs in {}: {error}", folder.display());
+            Error::new("engine.bad_prefab", message)
+        })?;
+        let mut prefabs = Vec::with_capacity(paths.len());
+        for path in &paths {
+            prefabs.push(self.add_prefab(&named_within(folder, path), path)?);
+        }
+        #[cfg(feature = "dev")]
+        if self.files.packaged().is_none()
+            && !(self.dev.prefab_folders.iter()).any(|watch| watch.folder == folder)
+        {
+            self.dev.prefab_folders.push(Added::new(folder, &paths));
+        }
+        Ok(prefabs)
+    }
+
+    /// Adds the files saved since the last look to the folders of UIs, sounds and prefabs the
+    /// layers added, if 200 ms have passed since.
+    ///
+    /// A run does this as a frame starts, before its scripts load, so a script saved with a UI,
+    /// sound or prefab it names finds it. `recorded` says whether a recording follows the run,
+    /// which then adds no prefab ([`add_prefabs`](Self::add_prefabs)).
     #[cfg(feature = "dev")]
-    pub(crate) fn look_folders(&mut self) {
+    pub(crate) fn look_folders(&mut self, recorded: bool) {
         let mut watches = std::mem::take(&mut self.dev.ui_folders);
         for watch in &mut watches {
             for path in watch.added.added(is_ui) {
@@ -219,7 +296,7 @@ impl Context {
                         let key = assets::name_of(Some(&watch.added.folder), &path);
                         watch.uis.push((key, ui));
                         info!(
-                            code = "ui.added",
+                            code = gg_api::events::UI_ADDED,
                             ui = &*file,
                             name,
                             "Added a UI saved to its folder"
@@ -245,7 +322,7 @@ impl Context {
                 let file = assets::name_of(self.root.as_deref(), &path);
                 match self.add_sound(&name, &path) {
                     Ok(_) => info!(
-                        code = "sound.added",
+                        code = gg_api::events::SOUND_ADDED,
                         sound = &*file,
                         name,
                         "Added a sound saved to its folder"
@@ -263,6 +340,41 @@ impl Context {
             }
         }
         self.dev.sound_folders = watches;
+        let fixed = recorded || self.player.is_some() || self.follows;
+        let mut watches = std::mem::take(&mut self.dev.prefab_folders);
+        for watch in &mut watches {
+            for path in watch.added(is_prefab) {
+                let name = named_within(&watch.folder, &path);
+                let file = assets::name_of(self.root.as_deref(), &path);
+                if fixed {
+                    warn!(
+                        code = "asset.prefab_not_added",
+                        prefab = &*file,
+                        "Prefab `{file}` was saved to its folder, which adds it when the run starts \
+                         again, as the run is recorded or in a lockstep session"
+                    );
+                    continue;
+                }
+                match self.add_prefab(&name, &path) {
+                    Ok(_) => info!(
+                        code = "prefab.added",
+                        prefab = &*file,
+                        name,
+                        "Added a prefab saved to its folder"
+                    ),
+                    Err(error) => {
+                        warn!(
+                            code = error.code(),
+                            prefab = &*file,
+                            name,
+                            "{error:#}; the prefab is added once it's saved and reads"
+                        );
+                        watch.failed(path);
+                    }
+                }
+            }
+        }
+        self.dev.prefab_folders = watches;
     }
 
     /// The files in `folder` and the folders inside it that `keep` takes, in the order of their
@@ -385,13 +497,47 @@ mod tests {
 
     const UI: &str = r#"(nodes: [Text(name: "score", text: "0")])"#;
 
-    /// Looks at the folders now, however soon after the last look.
+    /// Looks at the folders now, however soon after the last look, in a run that isn't recorded.
     fn look(cx: &mut Context) {
+        look_as(cx, false);
+    }
+
+    /// [`look`] in a run that's `recorded` or not.
+    fn look_as(cx: &mut Context, recorded: bool) {
         let ui_folders = cx.dev.ui_folders.iter_mut().map(|watch| &mut watch.added);
-        for watch in ui_folders.chain(&mut cx.dev.sound_folders) {
+        let others = cx.dev.sound_folders.iter_mut();
+        for watch in ui_folders.chain(others.chain(&mut cx.dev.prefab_folders)) {
             watch.looked = None;
         }
-        cx.look_folders();
+        cx.look_folders(recorded);
+    }
+
+    /// A prefab saved to a prefabs folder is added as a frame starts, by its path from the asset
+    /// root. A recorded run warns `asset.prefab_not_added` instead.
+    #[test]
+    fn a_prefab_saved_to_its_folder_is_added() {
+        const SHOT: &str = "(entities: {\"0000000000000c01\": (Name: (\"Shot\"))})\n";
+        let scratch = crate::dirs::tests::Scratch::new("prefab-folder-added");
+        fs::create_dir_all(scratch.0.join("prefabs")).expect("a directory");
+        let mut cx = Context::seeded(1).root(&scratch.0);
+        assert!(cx.add_prefabs("prefabs").expect("added").is_empty());
+        cx.add_prefabs(scratch.0.join("prefabs"))
+            .expect("added again");
+        assert_eq!(cx.dev.prefab_folders.len(), 1, "a folder is watched once");
+
+        fs::write(scratch.0.join("prefabs/shot.prefab"), SHOT).expect("written");
+        look(&mut cx);
+        assert!(cx.world().assets().prefab("prefabs/shot.prefab").is_some());
+
+        let logged = crate::testing::logged();
+        fs::write(scratch.0.join("prefabs/foe.prefab"), SHOT).expect("written");
+        look_as(&mut cx, true);
+        assert!(cx.world().assets().prefab("prefabs/foe.prefab").is_none());
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(
+            codes.iter().any(|code| code == "asset.prefab_not_added"),
+            "{codes:?}"
+        );
     }
 
     fn keys(uis: &UiFolder) -> Vec<&str> {
@@ -473,7 +619,7 @@ mod tests {
 
         let world = cx.world_mut();
         for name in ["hit", "jump", "coin"] {
-            world.play_named(name.into(), Place::Nowhere);
+            world.play_named(name.into(), Place::Nowhere, crate::SoundOptions::default());
         }
         let mut played = Vec::new();
         cx.play_queued_again(&mut played);

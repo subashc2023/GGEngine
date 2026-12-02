@@ -26,10 +26,13 @@ use crate::{pixel, runs};
 /// agree on the three methods served. 2025-03-26 isn't served, because its servers take batches.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
-/// The seconds `wait` and `rebuild` wait without `timeout_s`.
+/// The seconds `wait`, `rebuild` and `release` wait without `timeout_s`.
 ///
 /// Many MCP clients give a call 60 s. An agent calls `wait` again on `gg.timeout`.
 const TIMEOUT_S: u64 = 50;
+
+/// The seconds `hold` waits for the run to hold without `timeout_s`, as `gg hold` does.
+const HOLD_TIMEOUT_S: u64 = 30;
 
 /// The most pixels the longer side of an inlined capture's PNG has, unless `most_side` says.
 ///
@@ -314,7 +317,7 @@ const TOOLS: &[Tool] = &[
                       and asset files, and `files` the last event it logged of each scene, script \
                       and asset file since the last `wait` answered, at most 20 files', with \
                       its `timestamp`: \
-                      `scene.applied`, `Script reloaded`, `ui.reloaded`, `prefab.reloaded`, \
+                      `scene.applied`, `script.reloaded`, `ui.reloaded`, `prefab.reloaded`, \
                       `shader.reloaded`, `texture.reloaded`, `model.reloaded`, `font.reloaded`, \
                       `sound.reloaded`, `music.reloaded`, a UI or sound added from its folder \
                       (`ui.added`, `sound.added`), the actions' file bound again \
@@ -329,7 +332,8 @@ const TOOLS: &[Tool] = &[
                       its old code); `gg.crashed` or `gg.hung` if a process of the game crashed \
                       or hung since the last answer, with the latest's first error, the snapshot \
                       it restarted from and its log; `gg.waiting` if the game ended and waits for \
-                      a change; `gg.no_run`, naming the target directories looked in; or \
+                      a change; `gg.held` while `hold` holds the edits; `gg.no_run`, naming \
+                      the target directories looked in; or \
                       `gg.timeout`, after which a `wait` again waits on. A `wait` that fails with \
                       `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed \
                       for, so the next lists only those after.",
@@ -381,6 +385,31 @@ const TOOLS: &[Tool] = &[
                    "discard": {"type": "boolean", "default": false,
                                "description": "With `fresh`: start afresh even though the open \
                                                scene has unsaved edits, losing them"}})
+        },
+        required: &[],
+    },
+    Tool {
+        name: "hold",
+        description: "Call before an edit across several files. Has `gg run` hold the edits \
+                      saved from now on: it watches the sources but neither patches, restarts \
+                      nor rebuilds for them, so a half-done edit never restarts the game and \
+                      drops field values. Answers with the run's state once it holds. `wait` \
+                      fails with `gg.held` meanwhile. `release` lets go. Fails with \
+                      `gg.no_rebuild` if the run doesn't build the game itself.",
+        properties: || {
+            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": HOLD_TIMEOUT_S,
+                                 "description": "How long to wait for the run to hold, in \
+                                                 seconds"}})
+        },
+        required: &[],
+    },
+    Tool {
+        name: "release",
+        description: "Call once an edit `hold` held is whole. Has `gg run` act on every edit \
+                      saved since `hold` at once, then waits and answers as `wait` does.",
+        properties: || {
+            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
+                                 "description": "How long to wait, in seconds"}})
         },
         required: &[],
     },
@@ -1639,8 +1668,9 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             };
             pixel::run(pick, at, own).map(|read| Ran::Json(read.to_string()))
         }
-        "wait" | "rebuild" => {
+        "wait" | "rebuild" | "hold" | "release" => {
             let timeout = match arguments.get("timeout_s") {
+                None | Some(Value::Null) if name == "hold" => HOLD_TIMEOUT_S,
                 None | Some(Value::Null) => TIMEOUT_S,
                 Some(given) => given
                     .as_u64()
@@ -1654,6 +1684,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             let timeout = Duration::from_secs(timeout);
             let told = match name {
                 "wait" => runs::wait(pick, timeout)?,
+                "hold" | "release" => runs::hold(pick, name == "release", timeout)?,
                 _ => {
                     let switch = |name: &str| match arguments.get(name) {
                         None | Some(Value::Null) => Ok(false),
@@ -2049,7 +2080,9 @@ mod tests {
             ("logs", "logs", fields!(gg_api::Logs), &["wait_ms"], &[]),
         ];
         // Answered by gg itself, not by one of the game's methods.
-        let gg_alone = ["sessions", "wait", "retry", "rebuild", "pixel"];
+        let gg_alone = [
+            "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel",
+        ];
         let listed = tools();
         let listed = listed.as_array().expect("tools");
         let names: Vec<&str> = (listed.iter())

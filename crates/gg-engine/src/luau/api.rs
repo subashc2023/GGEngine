@@ -1,8 +1,9 @@
 //! The rest of what scripts call: `print`, `tostring`, casts, paths, tweens, clips, params,
-//! sounds.
+//! sounds, music and volumes.
 
 use std::fmt::Write as _;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gg_core::Error;
 use gg_core::math::{Quat, Vec2, Vec3, Vec4};
@@ -15,6 +16,7 @@ use super::fields::{
     bits, entity_of, field_of, handle, missing, named, quat_of, reaching, vec3_of, vector3_of,
 };
 use super::{Shared, denied, entities, shared};
+use crate::audio::{Bus, SoundOptions};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
@@ -461,11 +463,12 @@ pub(super) fn set_param(
     })
 }
 
-/// `gg.play_sound(name, at)`: [`World::play_named`] from `at`.
+/// `gg.play_sound(name, at, options)`: [`World::play_named`] from `at`.
 ///
-/// `at` is an entity, a point, or nowhere (nil or `gg.entity`). What plays never feeds the world,
-/// so a mod needs nothing to play a sound.
-pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> {
+/// `at` is an entity, a point, or nowhere (nil or `gg.entity`). `options` may give a `volume` and
+/// a `pitch` ([`SoundOptions`]). What plays never feeds the world, so a mod needs nothing to play a
+/// sound.
+pub(super) fn play_sound(_: &Lua, (name, at, options): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "plays sounds")?;
         let Lua_::String(name) = name else {
@@ -489,8 +492,134 @@ pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> 
                 ));
             }
         };
+        let options = sound_options(options)?;
         let name = text_of(shared, &name)?;
-        shared.world.borrow_mut().play_named(name, place);
+        shared.world.borrow_mut().play_named(name, place, options);
+        Ok(())
+    })
+}
+
+/// The options `gg.play_sound` was given: `volume` and `pitch`, each 1 if not given.
+///
+/// Fails with `script.bad_argument` for options that aren't a table or nil, and
+/// `script.bad_option` for another option, one that isn't a number, a volume that isn't finite,
+/// or a pitch that isn't above 0.
+fn sound_options(options: Lua_) -> mlua::Result<SoundOptions> {
+    let mut chosen = SoundOptions::default();
+    let options = match options {
+        Lua_::Nil => return Ok(chosen),
+        Lua_::Table(options) => options,
+        other => {
+            let what = "`gg.play_sound`'s options";
+            return Err(entities::argument(what, "a table or nil", &other));
+        }
+    };
+    let bad = |message: String| mlua::Error::external(Error::new("script.bad_option", message));
+    for pair in options.pairs::<Lua_, Lua_>() {
+        let (key, value) = pair?;
+        let key = match &key {
+            Lua_::String(key) => key.to_string_lossy(),
+            other => {
+                let got = other.type_name();
+                return Err(bad(format!(
+                    "a sound's options are named by strings, not by a {got}"
+                )));
+            }
+        };
+        let number = match value {
+            Lua_::Number(x) => x as f32,
+            Lua_::Integer(n) => n as f32,
+            ref other => {
+                return Err(bad(format!(
+                    "a sound's `{key}` is a number, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
+        match &*key {
+            "volume" => chosen.volume = number,
+            "pitch" => chosen.pitch = number,
+            other => {
+                return Err(bad(format!(
+                    "a sound has no `{other}`: its options are `volume` and `pitch`"
+                )));
+            }
+        }
+    }
+    match chosen.refused() {
+        Some(refused) => Err(bad(refused)),
+        None => Ok(chosen),
+    }
+}
+
+/// A fade's `seconds` as a script gives them: nil for none.
+///
+/// Fails with `script.bad_argument` for another kind, or a number that isn't finite and from 0.
+fn fade_of(call: &str, seconds: Lua_) -> mlua::Result<Duration> {
+    let what = format!("`{call}`'s fade");
+    let seconds = match seconds {
+        Lua_::Nil => return Ok(Duration::ZERO),
+        Lua_::Number(x) => x,
+        Lua_::Integer(n) => n as f64,
+        other => return Err(entities::argument(&what, "a number of seconds", &other)),
+    };
+    Duration::try_from_secs_f64(seconds).map_err(|_| {
+        let message = format!("{what} is a number of seconds from 0, not {seconds}");
+        mlua::Error::external(Error::new("script.bad_argument", message))
+    })
+}
+
+/// `gg.play_music(name, fade)`: [`World::play_music_named`], or silence for nil.
+///
+/// What plays never feeds the world, so a mod needs nothing to play music.
+pub(super) fn play_music(_: &Lua, (name, fade): (Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "plays music")?;
+        let name = match name {
+            Lua_::Nil => None,
+            Lua_::String(name) => Some(text_of(shared, &name)?),
+            other => {
+                let what = "`gg.play_music`'s name";
+                return Err(entities::argument(what, "music's name or nil", &other));
+            }
+        };
+        let fade = fade_of("gg.play_music", fade)?;
+        shared.world.borrow_mut().play_music_named(name, fade);
+        Ok(())
+    })
+}
+
+/// `gg.set_volume(bus, volume, fade)`: [`World::set_volume`] of the bus named `main`, `music` or
+/// `sounds`.
+///
+/// What plays never feeds the world, so a mod needs nothing to set a volume.
+pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "sets volumes")?;
+        let named = bus
+            .as_string()
+            .and_then(|bus| Bus::named(&bus.to_str().ok()?));
+        let Some(bus) = named else {
+            let expected = "`\"main\"`, `\"music\"` or `\"sounds\"`";
+            return Err(entities::argument("`gg.set_volume`'s bus", expected, &bus));
+        };
+        let volume = match volume {
+            Lua_::Number(x) => x as f32,
+            Lua_::Integer(n) => n as f32,
+            other => {
+                let what = "`gg.set_volume`'s volume";
+                return Err(entities::argument(what, "a number", &other));
+            }
+        };
+        if !volume.is_finite() {
+            let message = format!("`gg.set_volume`'s volume is a finite number, not {volume}");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        }
+        let fade = fade_of("gg.set_volume", fade)?;
+        shared.world.borrow_mut().set_volume(bus, volume, fade);
         Ok(())
     })
 }
@@ -522,6 +651,101 @@ pub(super) fn change_scene(_: &Lua, scene: Lua_) -> mlua::Result<()> {
         shared.world.borrow_mut().change_scene(&scene);
         Ok(())
     })
+}
+
+/// `gg.set_time_scale(scale)`: [`World::set_time_scale`], so ticks run `scale` times as fast as
+/// real time from the next frame on.
+///
+/// A mod needs `write` of the whole world, because the scale paces every script's ticks.
+pub(super) fn set_time_scale(_: &Lua, scale: Lua_) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "sets the time scale")?;
+        let what = "`gg.set_time_scale`'s scale";
+        let scale = match scale {
+            Lua_::Number(x) => x,
+            Lua_::Integer(n) => n as f64,
+            other => return Err(entities::argument(what, "a number", &other)),
+        };
+        if scale.is_nan() {
+            let message = format!("{what} is a number, not NaN");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        }
+        shared.needs(
+            || Capability::Write(None),
+            || "setting the time scale, which paces every script's ticks,".to_owned(),
+        )?;
+        shared.world.borrow_mut().set_time_scale(scale as f32);
+        Ok(())
+    })
+}
+
+/// `gg.time_scale()`: [`World::time_scale`].
+///
+/// It's refused in a chunk, which runs again where the scale may differ. A mod needs nothing,
+/// because its own ticks run at the scale anyway.
+pub(super) fn time_scale(_: &Lua, (): ()) -> mlua::Result<f64> {
+    shared(|shared| {
+        entities::ticking(shared, "reads the time scale")?;
+        Ok(f64::from(shared.world.borrow().time_scale()))
+    })
+}
+
+/// `gg.srgb(r, g, b, a?)`: linear RGBA, as a vector, from a color in sRGB such as a design's, each
+/// channel from 0 to 1 ([`gg_core::math::srgb`]). Alpha is 1 if not given, and isn't encoded.
+///
+/// Fails with `script.bad_argument` for a channel that isn't a number.
+pub(super) fn srgb(_: &Lua, (r, g, b, a): (Lua_, Lua_, Lua_, Lua_)) -> mlua::Result<Vector> {
+    let channel = |name: &str, value: Lua_| match value {
+        Lua_::Number(x) => Ok(x as f32),
+        Lua_::Integer(n) => Ok(n as f32),
+        other => {
+            let what = format!("`gg.srgb`'s {name}");
+            Err(entities::argument(&what, "a number from 0 to 1", &other))
+        }
+    };
+    let alpha = match a {
+        Lua_::Nil => 1.0,
+        a => channel("alpha", a)?,
+    };
+    let [r, g, b] = [("red", r), ("green", g), ("blue", b)];
+    let color = gg_core::math::srgb(
+        channel(r.0, r.1)?,
+        channel(g.0, g.1)?,
+        channel(b.0, b.1)?,
+        alpha,
+    );
+    Ok(Vector::new(color.x, color.y, color.z, color.w))
+}
+
+/// `gg.hex(text)`: linear RGBA, as a vector, from a hex color as CSS writes it, in sRGB: `#rgb`,
+/// `#rgba`, `#rrggbb` or `#rrggbbaa` ([`gg_core::math::hex`]).
+///
+/// Fails with `script.bad_argument` for anything else.
+pub(super) fn hex(_: &Lua, text: Lua_) -> mlua::Result<Vector> {
+    let Lua_::String(text) = &text else {
+        return Err(entities::argument(
+            "`gg.hex`'s color",
+            "a hex color's text",
+            &text,
+        ));
+    };
+    let text = text.to_string_lossy();
+    let Some(color) = gg_core::math::hex(&text) else {
+        // A mod's text could be as long as its VM's memory.
+        let shown: String = text.chars().take(32).collect();
+        let message = format!(
+            "`gg.hex`'s color is `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa` in hex digits, not \
+             {shown:?}"
+        );
+        return Err(mlua::Error::external(Error::new(
+            "script.bad_argument",
+            message,
+        )));
+    };
+    Ok(Vector::new(color.x, color.y, color.z, color.w))
 }
 
 /// The least absolute component an axis needs. Below it, a rotation's axis is no direction.

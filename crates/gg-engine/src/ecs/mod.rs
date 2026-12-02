@@ -14,6 +14,7 @@
 mod authored;
 mod by_name;
 mod declared;
+mod deferred;
 mod diff;
 mod events;
 mod file;
@@ -46,6 +47,7 @@ use gg_core::{Error, Result};
 
 pub use by_name::Entities;
 pub(crate) use declared::{Declared, Kind, Slot};
+pub use deferred::Deferred;
 pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub(crate) use diff::SceneEdit;
@@ -329,6 +331,9 @@ pub struct World {
     /// (a model spawning, a pass of scripts). There are as many as were ever taken at once,
     /// because a pass of scripts run within another takes its own.
     lists: Vec<Vec<Entity>>,
+    /// The edits queued while entities were borrowed. It's empty as each tick ends, so nothing
+    /// hashes, saves or copies it.
+    deferred: Deferred,
     resources: Resources,
     /// Names the textures its components show, where they cross into text. It's the context's,
     /// shared with copies. The context gives it again after each layer's tick.
@@ -404,6 +409,7 @@ impl World {
             components,
             scratch: Vec::new(),
             lists: Vec::new(),
+            deferred: Deferred::default(),
             resources: Resources::default(),
             assets: Arc::default(),
         }
@@ -683,6 +689,35 @@ impl World {
         self.tables[at.table as usize].get_mut(id, at.row as usize, tick)
     }
 
+    /// `entity`'s components as query `Q` takes them, such as
+    /// `world.fetch::<(&Transform, &Tint)>(entity)`; `None` if it lacks one, or isn't alive.
+    ///
+    /// It finds the entity's row once, where a `get` for each component finds it again.
+    ///
+    /// # Panics
+    ///
+    /// If `Q` names a component twice.
+    pub fn fetch<Q: ReadOnlyQuery>(&self, entity: Entity) -> Option<Q::Item<'_>> {
+        let at = self.location(entity)?;
+        let table = &self.tables[at.table as usize];
+        query::row::<Q>(table, &self.components, at.row as usize)
+    }
+
+    /// Like [`fetch`](Self::fetch), with `&mut T` terms too, such as
+    /// `world.fetch_mut::<(&mut Health, &mut Transform)>(entity)`.
+    ///
+    /// Only the entity's components that `&mut` terms take count as changed, as with
+    /// [`get_mut`](Self::get_mut).
+    ///
+    /// # Panics
+    ///
+    /// If `Q` names a component twice: two terms would reach the same value.
+    pub fn fetch_mut<Q: Query>(&mut self, entity: Entity) -> Option<Q::Item<'_>> {
+        let at = self.location(entity)?;
+        let table = &mut self.tables[at.table as usize];
+        query::row_mut::<Q>(table, &self.components, at.row as usize, self.change_tick)
+    }
+
     /// Whether `entity` is alive.
     pub fn contains(&self, entity: Entity) -> bool {
         self.location(entity).is_some()
@@ -715,6 +750,8 @@ impl World {
         let _zone = gg_core::zone!();
         let mut emptied = self.emptied();
         emptied.resources = mem::take(&mut self.resources);
+        // Queued edits stay: spawns still apply, and edits of entities gone are skipped.
+        emptied.deferred = mem::take(&mut self.deferred);
         *self = emptied;
         self.forget_all_marks();
         self.forget_hooked();
@@ -1017,6 +1054,7 @@ impl World {
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
+            deferred: Deferred::default(),
             resources: Resources::default(),
             assets: self.assets.clone(),
         };

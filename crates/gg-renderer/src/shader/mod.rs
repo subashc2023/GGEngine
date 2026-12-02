@@ -234,10 +234,13 @@ impl Shaders {
     ///
     ///   TAA ([`Antialiasing::Taa`](crate::Antialiasing::Taa)) takes each pixel's history by the
     ///   motion of what's opaque there. A depth-writing shader returning no motion gets zeros
-    ///   returned for it, so what it draws moves only with the camera. A blending shader's motion
-    ///   goes unused, because what's behind keeps its own. A blending shader should discard what's
-    ///   fully transparent, after sampling, like the engine's do. Such a fragment changes no pixel,
-    ///   but its ID would hide what's behind from picks.
+    ///   returned for it, so what it draws moves only with the camera. A blending shader's XYZ go
+    ///   unused, because what's behind keeps its own. Its W, from 0 to 1, marks how much it covers
+    ///   the pixel: TAA then takes more of each frame there, so what blends and moves or animates
+    ///   leaves no trail. The engine's sprites, text, circles and particles return their alpha; a
+    ///   shader returning no motion marks nothing. A blending shader should discard what's fully
+    ///   transparent, after sampling, like the engine's do. Such a fragment changes no pixel, but
+    ///   its ID would hide what's behind from picks.
     /// - Each run of consecutive draws of one mesh with it is one instanced draw, an instance per
     ///   draw. Its push constants are `struct { float4x4 clip_from_world; V* vertices; float4x4*
     ///   transforms; uint2* ids; P* params; float2 view; Frame* frame; uint2* meshlets; uint draw;

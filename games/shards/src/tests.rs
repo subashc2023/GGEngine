@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gg_api::Project;
 use gg_engine::RigidBody2D;
@@ -18,7 +18,7 @@ fn attached(seed: u64) -> (Context, Shards) {
     let mut cx = cx.expect("the project reads");
     let mut shards = Shards::new();
     shards.load(&mut cx).expect("loaded");
-    shards.attach(&mut cx);
+    shards.try_attach(&mut cx).expect("attached");
     (cx, shards)
 }
 
@@ -70,7 +70,7 @@ fn the_sample_mod_cycles_the_shards_colors_and_a_greedy_one_is_refused() {
     let mut cx = cx.mods("Shards", &dir);
     let mut shards = Shards::new();
     shards.load(&mut cx).expect("loaded");
-    shards.attach(&mut cx);
+    shards.try_attach(&mut cx).expect("attached");
     for number in 0..16 {
         shards.tick(cx.world_mut(), Tick { number });
     }

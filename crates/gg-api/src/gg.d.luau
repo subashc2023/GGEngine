@@ -19,8 +19,9 @@ type Handles = { [string]: Field }
 --- What a script's `removed` hook gets: the fields as they were, and where the entity was.
 type Last = { position: vector, [Field]: any }
 
---- A component's field defaults, by field name: a number, a boolean, a vector or `gg.entity`.
-type Defaults = { [string]: number | boolean | vector | Entity }
+--- A component's field defaults, by field name: a number, a boolean, a vector, a string or
+--- `gg.entity`.
+type Defaults = { [string]: number | boolean | vector | string | Entity }
 
 --- `gg.declare`'s options: `on` rides the component on that type.
 type DeclareOptions = { on: string }
@@ -44,6 +45,15 @@ type Contact = { other: Entity, sensor: boolean }
 
 --- A contact that started or stopped, as `gg.contact_events` lists it.
 type ContactEvent = { other: Entity, sensor: boolean, started: boolean }
+
+--- `gg.send`'s options: `after` delays the event by seconds.
+type SendOptions = { after: number? }
+
+--- `gg.play_sound`'s options: a volume and a pitch, each 1 if not given.
+type SoundOptions = { volume: number?, pitch: number? }
+
+--- What `gg.save` keeps and `gg.load` returns: booleans, numbers, vectors, strings and tables.
+type Save = { [any]: any }
 
 --- `gg.tween`'s options.
 type TweenOptions = {
@@ -77,8 +87,8 @@ declare gg: {
     has: (entity: Entity?, component: string) -> boolean,
     --- The living entity whose `Name` is `name`, or nil.
     find: (name: string) -> Entity?,
-    --- Sends `entity` the event `name`, received in the next tick.
-    send: (entity: Entity, name: string, event: { [string]: boolean | number | vector | string | Entity }?) -> (),
+    --- Sends `entity` the event `name`, received in the next tick, or `after` seconds later.
+    send: (entity: Entity, name: string, event: { [string]: boolean | number | vector | string | Entity }?, options: SendOptions?) -> (),
     --- Rotations, as vectors `(x, y, z, w)`. Angles are in radians.
     quat: {
         --- The identity, `(0, 0, 0, 1)`.
@@ -117,9 +127,27 @@ declare gg: {
     --- Sets parameter `name` of the entity's `AnimationStates`.
     set_param: (entity: Entity, name: string, value: number | boolean) -> (),
     --- Plays the sound added as `name`, from an entity, a point, or nowhere.
-    play_sound: (name: string, at: (Entity | vector)?) -> (),
+    play_sound: (name: string, at: (Entity | vector)?, options: SoundOptions?) -> (),
+    --- Plays the music added as `name`, or silence for nil, fading over `fade` seconds.
+    play_music: (name: string?, fade: number?) -> (),
+    --- Fades bus `"main"`, `"music"` or `"sounds"` to `volume` over `fade` seconds.
+    set_volume: (bus: "main" | "music" | "sounds", volume: number, fade: number?) -> (),
+    --- Keeps `save` as save `name`, and writes the saves to the player's disk.
+    save: (name: string, save: Save) -> (),
+    --- A new table of save `name`, or nil.
+    load: (name: string) -> Save?,
+    --- Ends the run once the tick has run.
+    quit: () -> (),
     --- Replaces every entity with the scene file at `scene`, from the asset root, once the tick returns.
     change_scene: (scene: string) -> (),
+    --- Runs ticks `scale` times as fast as real time from the next frame on, within 1/64 to 4.
+    set_time_scale: (scale: number) -> (),
+    --- How fast ticks run against real time: 1 is real time.
+    time_scale: () -> number,
+    --- Linear RGBA from a color in sRGB, each channel from 0 to 1; alpha 1 if not given.
+    srgb: (r: number, g: number, b: number, a: number?) -> vector,
+    --- Linear RGBA from a hex color in sRGB: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
+    hex: (text: string) -> vector,
     --- What a game's UIs show, and what players press and change in them.
     ui: {
         --- Has a text, button, toggle or text field say `text`.
@@ -130,6 +158,14 @@ declare gg: {
         set_disabled: (ui: string, node: string, disabled: boolean) -> (),
         --- Sets what a widget holds.
         set_value: (ui: string, node: string, value: number | boolean | string) -> (),
+        --- Moves a node and its subtree by a vector's `x` and `y`, in canvas units, +Y down.
+        set_offset: (ui: string, node: string, offset: vector) -> (),
+        --- Draws a panel or image cut to `across` of its width and `down` of its height, 0 to 1.
+        set_fill: (ui: string, node: string, across: number, down: number?) -> (),
+        --- Has a panel, text, image or list draw in linear red, green, blue and alpha.
+        set_color: (ui: string, node: string, color: vector) -> (),
+        --- Has a panel or image show the texture of this asset ID or path.
+        set_image: (ui: string, node: string, texture: string) -> (),
         --- The player who pressed the button since the last tick, or nil.
         pressed: (ui: string, node: string) -> number?,
         --- What a widget holds after changes since the last tick, and who made the last; or nil.

@@ -12,7 +12,7 @@ use super::Scripts;
 use super::host::doc;
 use super::{Declaring, Field, FieldRef, Loading, Shared, denied, entities, shared, ungranted};
 use crate::ecs::{ComponentId, Kind};
-use crate::reflect::{Ident, Reflect, Type, Value};
+use crate::reflect::{Ident, Reflect, Type, Types, Value};
 use crate::{Entity, World};
 
 /// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, which is 0.
@@ -140,6 +140,8 @@ fn hashed(component: &str, name: &str, ty: Field) -> u32 {
         Field::MaybeEntity => 10,
         Field::MaybeVec3 => 11,
         Field::DVec3 => 12,
+        Field::String => 13,
+        Field::Enum => 14,
     };
     let names = component.bytes().chain([0]).chain(name.bytes()).chain([0]);
     names.chain([held]).fold(0x811c_9dc5, |hash, byte| {
@@ -174,7 +176,7 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
             ));
         };
         let fields = (world.fields_of(id).iter()).map(|field| (&field.name, field.ty.clone()));
-        let table = handles(lua, shared, &name, id, fields, false)?;
+        let table = handles(lua, shared, &name, id, fields, Some(world.types()))?;
         table.set_readonly(true);
         Ok(table)
     })
@@ -184,22 +186,30 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
 ///
 /// Reading a key it lacks fails with `reflect.no_field`, naming the type's fields. So a misspelt
 /// `Player.nitro` fails where it's read, not where its nil reaches an entity. A field of a kind
-/// scripts don't reach, such as a string, has no handle and fails the same way, saying so. In a
-/// script's own component's table (`hooks`), a hook not yet assigned reads as nil.
+/// scripts don't reach, such as a list, has no handle and fails the same way, saying so.
+///
+/// `types` is the world's, for a Rust type's table: scripts reach its enums whose variants have no
+/// fields, by name. It's `None` for a script's own component's table, whose hooks not yet assigned
+/// read as nil.
 fn handles<'f>(
     lua: &Lua,
     shared: &Shared,
     name: &str,
     id: ComponentId,
     fields: impl Iterator<Item = (&'f Ident, Type)>,
-    hooks: bool,
+    types: Option<&Types>,
 ) -> mlua::Result<Table> {
+    let hooks = types.is_none();
     let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
     let (mut reached, mut unreached) = (Vec::new(), Vec::new());
     for (index, (field, ty)) in fields.enumerate() {
-        let Some(ty) = Field::of(&ty) else {
+        let reached_as = match types {
+            Some(types) => Field::of_in(&ty, types),
+            None => Field::of(&ty),
+        };
+        let Some(ty) = reached_as else {
             unreached.push(field.to_string());
             continue;
         };
@@ -224,8 +234,9 @@ fn handles<'f>(
         let fields = crate::reflect::list(&reached);
         let message = if unreached.contains(&key) {
             format!(
-                "`{component}.{key}` is of a kind scripts don't reach, such as a string or a \
-                 list, so it has no handle; the fields scripts reach are {fields}"
+                "`{component}.{key}` is of a kind scripts don't reach, such as a list, a struct \
+                 or an enum with fields, so it has no handle; the fields scripts reach are \
+                 {fields}"
             )
         } else {
             format!("`{component}` has no field `{key}`; its fields are {fields}")
@@ -301,10 +312,11 @@ pub(super) fn declare(
                 Lua_::Number(x) => (Kind::Number, Value::F64(x)),
                 Lua_::Vector(v) => (Kind::Vector, Value::Vec3(Vec3::new(v.x(), v.y(), v.z()))),
                 Lua_::LightUserData(data) if bits(data) == 0 => (Kind::Entity, Value::Option(None)),
+                Lua_::String(text) => (Kind::Text, Value::String(text.to_str()?.to_owned())),
                 other => {
                     let what = format!(
                         "`{name}.{field}` defaults to a {}, where a field's default is a number, \
-                         a bool, a vector or `gg.entity`",
+                         a bool, a vector, a string or `gg.entity`",
                         other.type_name()
                     );
                     return refuse(loading, "script.bad", what);
@@ -375,7 +387,7 @@ pub(super) fn declare(
             held.own.borrow_mut().push(name.clone());
         }
         let own = declared.iter().map(|(field, kind, _)| (field, kind.ty()));
-        let table = handles(lua, shared, &name, id, own, true)?;
+        let table = handles(lua, shared, &name, id, own, None)?;
         loading.declared = Some(Declaring {
             id,
             component: name,
@@ -389,7 +401,7 @@ pub(super) fn declare(
 }
 
 /// `entity[key]`.
-pub(super) fn read(_: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Result<Lua_> {
+pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Result<Lua_> {
     shared(|shared| {
         let entity = entity_of(entity)?;
         let fields = shared.fields.borrow();
@@ -402,7 +414,7 @@ pub(super) fn read(_: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Resul
         let world = shared.world.borrow();
         let reached = world.field_at(entity, missing(field)?, field.index);
         let reached = reached.map_err(|error| reaching(&world, entity, field, &error))?;
-        Ok(to_lua(reached, field.ty))
+        to_lua(lua, reached, field.ty)
     })
 }
 
@@ -476,24 +488,39 @@ pub(super) fn named(world: &World, entity: Entity) -> String {
         .map_or(entity.to_string(), |id| id.to_string())
 }
 
-/// `field`, which holds `ty`, as a script reads it. Doesn't allocate.
-fn to_lua(field: &dyn Reflect, ty: Field) -> Lua_ {
-    if ty == Field::MaybeEntity {
-        let any: &dyn Any = field;
-        let held = any
-            .downcast_ref::<Option<Entity>>()
-            .expect("an option of an entity");
-        return held.map_or(Lua_::Nil, |entity| {
-            Lua_::LightUserData(handle(entity.to_bits()))
-        });
+/// `field`, which holds `ty`, as a script reads it.
+///
+/// Allocates nothing on the Rust side. A string or an enum's variant makes a Luau string, which
+/// Luau interns, so a string read again is the one it made while that one lives.
+fn to_lua(lua: &Lua, field: &dyn Reflect, ty: Field) -> mlua::Result<Lua_> {
+    let any: &dyn Any = field;
+    match ty {
+        Field::MaybeEntity => {
+            let held = any.downcast_ref::<Option<Entity>>();
+            let held = held.expect("an option of an entity");
+            return Ok(held.map_or(Lua_::Nil, |entity| {
+                Lua_::LightUserData(handle(entity.to_bits()))
+            }));
+        }
+        Field::MaybeVec3 => {
+            let held = any.downcast_ref::<Option<Vec3>>();
+            let held = held.expect("an option of a vector");
+            return Ok(held.map_or(Lua_::Nil, |v| Lua_::Vector(vector3_of(v))));
+        }
+        Field::String => {
+            let held = any.downcast_ref::<String>().expect("a string");
+            return lua.create_string(held).map(Lua_::String);
+        }
+        // A variant without fields reads with an empty list, which allocates nothing.
+        Field::Enum => {
+            let Value::Variant(name, _) = field.to_value() else {
+                unreachable!("an enum's value is a variant");
+            };
+            return lua.create_string(&*name).map(Lua_::String);
+        }
+        _ => {}
     }
-    if ty == Field::MaybeVec3 {
-        let any: &dyn Any = field;
-        let held = any.downcast_ref::<Option<Vec3>>();
-        let held = held.expect("an option of a vector");
-        return held.map_or(Lua_::Nil, |v| Lua_::Vector(vector3_of(v)));
-    }
-    match field.to_value() {
+    Ok(match field.to_value() {
         Value::Bool(b) => Lua_::Boolean(b),
         Value::Int(n) => Lua_::Number(n as f64),
         Value::UInt(n) => Lua_::Number(n as f64),
@@ -506,7 +533,7 @@ fn to_lua(field: &dyn Reflect, ty: Field) -> Lua_ {
         Value::Quat(q) => Lua_::Vector(vector_of(q)),
         Value::Entity(entity) => Lua_::LightUserData(handle(entity.to_bits())),
         _ => unreachable!("scripts reach only fields of the types `Field` names"),
-    }
+    })
 }
 
 /// Sets field `index` of `entity`'s component `id`, which holds `ty`, to a script's `value`.
@@ -598,7 +625,28 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
         Field::DVec3 => Value::DVec3(vec3_of(vector()?).as_dvec3()),
         Field::Quat => Value::Quat(quat_of(vector()?)),
         Field::Entity => Value::Entity(entity_in(value)?),
+        Field::String => Value::String(text_in(value, "a string")?),
+        Field::Enum => Value::Variant(
+            Ident::Owned(text_in(value, "a variant's name, a string")?),
+            Vec::new(),
+        ),
     })
+}
+
+/// The text of `value`, a string, for a field that holds `expected`.
+///
+/// Fails with `reflect.wrong_kind` for another kind, or a string that isn't UTF-8.
+fn text_in(value: &Lua_, expected: &str) -> Result<String> {
+    let Lua_::String(text) = value else {
+        return Err(wrong(expected, value));
+    };
+    match text.to_str() {
+        Ok(text) => Ok(text.to_owned()),
+        Err(_) => Err(Error::new(
+            "reflect.wrong_kind",
+            format!("expected {expected}, got a string that isn't UTF-8"),
+        )),
+    }
 }
 
 /// `reflect.wrong_kind`: `value` isn't `expected`.

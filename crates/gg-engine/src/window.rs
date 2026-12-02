@@ -93,60 +93,27 @@ pub(crate) fn run(
         });
     }
     #[cfg(feature = "dev")]
-    let layout = dock::path(app.name, std::env::consts::OS, |name| {
-        std::env::var_os(name)
-    });
+    let dev = HandlerDev::new(app);
     let pipelines = pipeline_cache::path(app.name, std::env::consts::OS, |name| {
         std::env::var_os(name)
     });
     // A development build opens at the app's size each run, as tools expect.
     let placement = (!cfg!(feature = "dev"))
-        .then(|| {
-            let os = std::env::consts::OS;
-            dirs::dir(app.name, dirs::Kind::State, os, |name| {
-                std::env::var_os(name)
-            })
-        })
+        .then(|| app.user_dir(dirs::Kind::State))
         .flatten()
         .map(|dir| dir.join(placement::FILE));
-    #[cfg(feature = "dev")]
-    let chrome = Chrome::new(app.custom_title_bar);
-    #[cfg(feature = "dev")]
-    let view_input = app.view_panel.map(|_| ViewInput::new());
     let mut handler = Handler {
-        #[cfg(feature = "dev")]
-        dock: Dock::new(
-            layout,
-            chrome,
-            app.view_panel,
-            app.custom_title_bar,
-            &app.docked,
-        ),
         pipelines,
         placement,
         windowed: app.window_size,
         app,
         args,
         snapshot,
-        #[cfg(feature = "dev")]
-        chrome,
         window: None,
-        #[cfg(all(target_os = "windows", feature = "dev"))]
-        frame: None,
         render: None,
+        #[cfg(feature = "dev")]
+        dev,
         resized: None,
-        #[cfg(feature = "dev")]
-        egui: egui_context(),
-        #[cfg(feature = "dev")]
-        egui_runs: true,
-        #[cfg(feature = "dev")]
-        egui_winit: None,
-        #[cfg(feature = "dev")]
-        view_input,
-        #[cfg(feature = "dev")]
-        viewports: None,
-        #[cfg(feature = "dev")]
-        monitor: None,
         gamepads: Gamepads::default(),
         clipboard: Clipboard::default(),
         modifiers: Modifiers::default(),
@@ -189,17 +156,14 @@ struct Handler<'a> {
     args: &'a Args,
     /// The snapshot the run starts from, restored once the window opens.
     snapshot: Option<Snapshot>,
-    #[cfg(feature = "dev")]
-    chrome: Chrome,
     window: Option<Arc<Window>>,
-    /// Windows' frame around the main window, when the UI draws its title bar.
-    #[cfg(all(target_os = "windows", feature = "dev"))]
-    frame: Option<Frame>,
     /// Renders each frame while the next runs.
     ///
-    /// It is declared before `viewports` and `cx`, which hold windows too. So it drops first and
-    /// returns the renderer, and the renderer drops before its windows.
+    /// It is declared before `dev`'s viewports and `cx`, which hold windows too. So it drops first
+    /// and returns the renderer, and the renderer drops before its windows.
     render: Option<RenderThread>,
+    #[cfg(feature = "dev")]
+    dev: HandlerDev,
     /// The pipeline cache's file. It is loaded as the renderer starts and saved as it ends.
     pipelines: Option<PathBuf>,
     /// The window's placement's file, in a build without `dev` ([`placement`]). It is read as the
@@ -211,31 +175,11 @@ struct Handler<'a> {
     /// The main window's size since the renderer was last told. The renderer is told once back
     /// from rendering.
     resized: Option<PhysicalSize<u32>>,
-    #[cfg(feature = "dev")]
-    egui: egui::Context,
-    /// Whether frames run egui's pass, until one shows it has nothing to draw.
-    #[cfg(feature = "dev")]
-    egui_runs: bool,
-    #[cfg(feature = "dev")]
-    egui_winit: Option<WindowInput>,
-    /// Which main-window input reaches the layers through the game's view, in a dockspace.
-    #[cfg(feature = "dev")]
-    view_input: Option<ViewInput>,
-    /// The windows panels tear off into.
-    #[cfg(feature = "dev")]
-    viewports: Option<Viewports>,
-    /// The main window's monitor, as of the window's last move.
-    ///
-    /// The settings' Match monitor caps a game at this monitor's refresh rate.
-    #[cfg(feature = "dev")]
-    monitor: Option<MonitorHandle>,
     /// Opened with the window, because Windows gives a pad's input only to a focused window.
     gamepads: Gamepads,
     clipboard: Clipboard,
     /// The modifiers the main window says are held. The layers get them where they missed them.
     modifiers: Modifiers,
-    #[cfg(feature = "dev")]
-    dock: Dock,
     cx: Context,
     clock: Clock,
     limiter: Limiter,
@@ -260,6 +204,60 @@ struct Handler<'a> {
     ///
     /// It resumes after the loop, because winit on Windows drops a panic that leaves `exiting`.
     panic: Option<Box<dyn Any + Send>>,
+}
+
+/// What a development build's event loop adds: the UI, the windows panels tear off into, and what
+/// routes input between them and the layers.
+///
+/// Its fields drop in this order, after the renderer.
+#[cfg(feature = "dev")]
+struct HandlerDev {
+    chrome: Chrome,
+    /// Windows' frame around the main window, when the UI draws its title bar.
+    #[cfg(target_os = "windows")]
+    frame: Option<Frame>,
+    egui: egui::Context,
+    /// Whether frames run egui's pass, until one shows it has nothing to draw.
+    egui_runs: bool,
+    egui_winit: Option<WindowInput>,
+    /// Which main-window input reaches the layers through the game's view, in a dockspace.
+    view_input: Option<ViewInput>,
+    /// The windows panels tear off into.
+    viewports: Option<Viewports>,
+    /// The main window's monitor, as of the window's last move.
+    ///
+    /// The settings' Match monitor caps a game at this monitor's refresh rate.
+    monitor: Option<MonitorHandle>,
+    dock: Dock,
+}
+
+#[cfg(feature = "dev")]
+impl HandlerDev {
+    /// `app`'s UI, before its window opens. The dock reads its saved layout.
+    fn new(app: &App) -> Self {
+        let layout = dock::path(app.name, std::env::consts::OS, |name| {
+            std::env::var_os(name)
+        });
+        let chrome = Chrome::new(app.custom_title_bar);
+        Self {
+            chrome,
+            #[cfg(target_os = "windows")]
+            frame: None,
+            egui: egui_context(),
+            egui_runs: true,
+            egui_winit: None,
+            view_input: app.view_panel.map(|_| ViewInput::new()),
+            viewports: None,
+            monitor: None,
+            dock: Dock::new(
+                layout,
+                chrome,
+                app.view_panel,
+                app.custom_title_bar,
+                &app.docked,
+            ),
+        }
+    }
 }
 
 impl Handler<'_> {
@@ -309,13 +307,13 @@ impl Handler<'_> {
         };
         let attributes = attributes.with_window_icon(icon);
         #[cfg(feature = "dev")]
-        let attributes = chrome::attributes(self.chrome, attributes);
+        let attributes = chrome::attributes(self.dev.chrome, attributes);
         let window = event_loop.create_window(attributes).map_err(|error| {
             Error::new("engine.window", "can't create the window").with_source(error)
         })?;
         #[cfg(all(target_os = "windows", feature = "dev"))]
-        if self.chrome == Chrome::InWindowsFrame {
-            self.frame = Some(Frame::install(&window)?);
+        if self.dev.chrome == Chrome::InWindowsFrame {
+            self.dev.frame = Some(Frame::install(&window)?);
         }
         let window = Arc::new(window);
         let size = window.inner_size();
@@ -365,12 +363,12 @@ impl Handler<'_> {
     /// Has egui take the main window's input, and tear panels off into windows of their own.
     #[cfg(feature = "dev")]
     fn start_egui(&mut self, event_loop: &ActiveEventLoop, window: &Arc<Window>) {
-        self.egui_winit = Some(WindowInput::new(&self.egui, ViewportId::ROOT, window));
-        self.viewports = Some(Viewports::new(
-            &self.egui,
+        self.dev.egui_winit = Some(WindowInput::new(&self.dev.egui, ViewportId::ROOT, window));
+        self.dev.viewports = Some(Viewports::new(
+            &self.dev.egui,
             event_loop,
             window.clone(),
-            self.chrome,
+            self.dev.chrome,
         ));
     }
 
@@ -383,8 +381,8 @@ impl Handler<'_> {
         // thousands of frames a second.
         #[cfg(feature = "dev")]
         let kept = {
-            self.monitor = window.current_monitor();
-            let rate = crate::layer::refresh_rate(self.monitor.as_ref());
+            self.dev.monitor = window.current_monitor();
+            let rate = crate::layer::refresh_rate(self.dev.monitor.as_ref());
             frame_rate::set_refresh_rate(&mut self.cx, rate);
             crate::game_scale::start(&mut self.cx);
             frame_rate::start(&mut self.cx)
@@ -412,13 +410,17 @@ impl Handler<'_> {
         let ticks = self.stepper.ticks;
         let teardown = Instant::now();
         Restart::tear_down(&mut self.app.stack, &mut self.cx);
-        let cache = (self.render.take()).and_then(|render| {
-            let (renderer, _) = render.stop();
-            renderer.pipeline_cache().ok().flatten()
-        });
+        // The old renderer's cache holds the file's pipelines and this run's. Without it, the file
+        // starts the new cache. Either way the new renderer's pipelines save to the file at exit.
+        let cache = (self.render.take())
+            .and_then(|render| {
+                let (renderer, _) = render.stop();
+                renderer.pipeline_cache().ok().flatten()
+            })
+            .or_else(|| self.pipelines.as_deref().map(pipeline_cache::load));
         let window = (self.window.clone()).expect("a run restarts once its window opened");
-        self.egui = egui_context();
-        self.egui_runs = true;
+        self.dev.egui = egui_context();
+        self.dev.egui_runs = true;
         self.start_egui(event_loop, &window);
         let teardown_ms = teardown.elapsed().as_millis() as u64;
         let restored = restart
@@ -427,6 +429,7 @@ impl Handler<'_> {
                 let started = Instant::now();
                 let settings = Settings {
                     pipeline_cache: cache.as_deref(),
+                    pipeline_cache_file: self.pipelines.as_deref(),
                     ..settings(self.app, self.args)
                 };
                 let size = window.inner_size();
@@ -506,8 +509,8 @@ impl Handler<'_> {
         let (Some(window), Some(render), Some(egui_winit), Some(viewports)) = (
             &self.window,
             &mut self.render,
-            &mut self.egui_winit,
-            &self.viewports,
+            &mut self.dev.egui_winit,
+            &self.dev.viewports,
         ) else {
             return;
         };
@@ -516,14 +519,14 @@ impl Handler<'_> {
             return;
         };
         #[cfg(feature = "dev")]
-        let input = self.egui_runs.then(|| viewports.input(egui_winit));
+        let input = self.dev.egui_runs.then(|| viewports.input(egui_winit));
         #[cfg(all(target_os = "windows", feature = "dev"))]
-        if let Some(frame) = &self.frame {
-            self.dock.set_maximize(frame.maximize());
+        if let Some(frame) = &self.dev.frame {
+            self.dev.dock.set_maximize(frame.maximize());
         }
         #[cfg(feature = "dev")]
-        if let Some(view_input) = &self.view_input {
-            self.dock.set_view_focused(view_input.focused());
+        if let Some(view_input) = &self.dev.view_input {
+            self.dev.dock.set_view_focused(view_input.focused());
         }
         // egui opens the panel windows during the main window's pass.
         #[cfg(feature = "dev")]
@@ -533,24 +536,29 @@ impl Handler<'_> {
                 &mut self.cx,
                 self.clock.start_frame(),
                 &mut self.stepper,
-                input.map(|input| (&self.egui, &mut self.dock, input)),
+                input.map(|input| (&self.dev.egui, &mut self.dev.dock, input)),
             )
         });
         #[cfg(feature = "dev")]
         let mut output = pass.map(|(output, layers_draw)| {
-            self.egui_runs = keeps_egui(&self.app.stack, layers_draw, self.chrome, &self.dock);
+            self.dev.egui_runs = keeps_egui(
+                &self.app.stack,
+                layers_draw,
+                self.dev.chrome,
+                &self.dev.dock,
+            );
             output
         });
         // After the pass, so after the press that asked and took the keys.
         #[cfg(feature = "dev")]
-        if self.dock.take_focus_asked()
-            && let Some(view_input) = &mut self.view_input
+        if self.dev.dock.take_focus_asked()
+            && let Some(view_input) = &mut self.dev.view_input
         {
-            view_input.give_focus(&self.egui);
+            view_input.give_focus(&self.dev.egui);
         }
         #[cfg(feature = "dev")]
         let (ui, tessellated) = match &mut output {
-            Some(output) => tessellate(&self.egui, output),
+            Some(output) => tessellate(&self.dev.egui, output),
             None => (MainUi::none(), Duration::ZERO),
         };
         // Without `dev` there's no UI: frames run no egui pass and hand the renderer none.
@@ -613,8 +621,8 @@ impl Handler<'_> {
                     let outputs = mem::take(&mut output.viewport_output);
                     let windows;
                     (windows, close) =
-                        viewports.end_frame(&self.egui, egui_winit, outputs, renderer);
-                    let view = Viewport::from_points(self.dock.view(), ui.pixels_per_point);
+                        viewports.end_frame(&self.dev.egui, egui_winit, outputs, renderer);
+                    let view = Viewport::from_points(self.dev.dock.view(), ui.pixels_per_point);
                     (view, windows)
                 }
                 // Without egui, the game's view is the whole window.
@@ -640,13 +648,14 @@ impl Handler<'_> {
             hand_off(render, &mut self.cx, view, ui, windows);
         }
         #[cfg(all(target_os = "windows", feature = "dev"))]
-        if let Some(frame) = &self.frame {
-            let ppp = egui_winit::pixels_per_point(&self.egui, window);
-            frame.set_caption(self.dock.caption(), ppp);
+        if let Some(frame) = &self.dev.frame {
+            let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);
+            frame.set_caption(self.dev.dock.caption(), ppp);
         }
         // egui's requests of the main window (the cursor) don't wait for the render.
         #[cfg(feature = "dev")]
         if let Some(output) = output {
+            viewports::copy_out(&output.platform_output);
             (egui_winit.state).handle_platform_output(window, output.platform_output);
         }
         if minimized {
@@ -673,12 +682,12 @@ impl Handler<'_> {
         let Some(window) = &self.window else {
             return;
         };
-        let ppp = egui_winit::pixels_per_point(&self.egui, window);
-        let at = (self.dock.take_window_menu())
+        let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);
+        let at = (self.dev.dock.take_window_menu())
             .map(|pos| Position::from(PhysicalPosition::new(pos.x * ppp, pos.y * ppp)));
         // In Windows' frame, the free space is the OS's, and the frame keeps its right-click.
         #[cfg(target_os = "windows")]
-        let at = (self.frame.as_ref())
+        let at = (self.dev.frame.as_ref())
             .and_then(Frame::take_window_menu)
             .map(Position::from)
             .or(at);
@@ -704,8 +713,8 @@ impl Handler<'_> {
         };
         // The debug overlays' bar takes the mouse while it's open.
         #[cfg(feature = "dev")]
-        let view = (self.view_input.as_ref())
-            .is_none_or(|input| input.focused() && self.dock.view().is_positive())
+        let view = (self.dev.view_input.as_ref())
+            .is_none_or(|input| input.focused() && self.dev.dock.view().is_positive())
             && !self.cx.dev.overlays.bar;
         #[cfg(not(feature = "dev"))]
         let view = true;
@@ -716,15 +725,15 @@ impl Handler<'_> {
         self.grabbed = grab;
         #[cfg(feature = "dev")]
         if grab
-            && let Some(input) = &self.view_input
-            && let Some(at) = self.dock.grab_at(
-                &self.egui,
-                (self.egui_winit.as_ref())
+            && let Some(input) = &self.dev.view_input
+            && let Some(at) = self.dev.dock.grab_at(
+                &self.dev.egui,
+                (self.dev.egui_winit.as_ref())
                     .filter(|_| input.inside())
                     .map(WindowInput::cursor),
             )
         {
-            let ppp = egui_winit::pixels_per_point(&self.egui, window);
+            let ppp = egui_winit::pixels_per_point(&self.dev.egui, window);
             let at = PhysicalPosition::new(at.x * ppp, at.y * ppp);
             match window.set_cursor_position(at) {
                 Ok(()) => debug!(x = at.x, y = at.y, "Cursor moved onto the view"),
@@ -789,10 +798,10 @@ impl Handler<'_> {
             return;
         };
         let monitor = window.current_monitor();
-        if monitor != self.monitor {
+        if monitor != self.dev.monitor {
             let rate = crate::layer::refresh_rate(monitor.as_ref());
             frame_rate::set_refresh_rate(&mut self.cx, rate);
-            self.monitor = monitor;
+            self.dev.monitor = monitor;
         }
     }
 
@@ -834,7 +843,7 @@ impl Handler<'_> {
     /// press given that was since let go.
     fn give_modifiers(&mut self) {
         #[cfg(feature = "dev")]
-        let presses = !self.egui.egui_wants_keyboard_input();
+        let presses = !self.dev.egui.egui_wants_keyboard_input();
         #[cfg(not(feature = "dev"))]
         let presses = true;
         for event in self.modifiers.missing(self.cx.input(), presses) {
@@ -846,12 +855,12 @@ impl Handler<'_> {
     /// view decides.
     #[cfg(feature = "dev")]
     fn view_reach(&mut self, event: &Event<'_>, consumed: bool) -> Reach {
-        let Some(input) = &mut self.view_input else {
+        let Some(input) = &mut self.dev.view_input else {
             return Reach::Event;
         };
-        let under = under(&self.dock, &self.egui, self.egui_winit.as_ref());
-        let shown = self.dock.view().is_positive();
-        input.route(&self.egui, event, consumed, under, shown)
+        let under = under(&self.dev.dock, &self.dev.egui, self.dev.egui_winit.as_ref());
+        let shown = self.dev.dock.view().is_positive();
+        input.route(&self.dev.egui, event, consumed, under, shown)
     }
 
     /// Whether keys reach the layers.
@@ -860,12 +869,12 @@ impl Handler<'_> {
     /// keys or the cursor. Otherwise keys reach the layers while no egui widget has focus.
     #[cfg(feature = "dev")]
     fn keys(&self) -> bool {
-        match &self.view_input {
+        match &self.dev.view_input {
             Some(input) => {
-                let under = under(&self.dock, &self.egui, self.egui_winit.as_ref());
-                input.keys(&self.egui, under, self.dock.view().is_positive())
+                let under = under(&self.dev.dock, &self.dev.egui, self.dev.egui_winit.as_ref());
+                input.keys(&self.dev.egui, under, self.dev.dock.view().is_positive())
             }
-            None => !self.egui.egui_wants_keyboard_input(),
+            None => !self.dev.egui.egui_wants_keyboard_input(),
         }
     }
 
@@ -922,7 +931,7 @@ fn dispatch(stack: &mut Stack, cx: &mut Context, event: &Event<'_>) -> ControlFl
 /// On Linux, opening it connects to the display server. A failed open, read or write warns
 /// (`ui.clipboard`), and that paste or copy does nothing.
 #[derive(Default)]
-struct Clipboard(Option<arboard::Clipboard>);
+pub(crate) struct Clipboard(Option<arboard::Clipboard>);
 
 impl Clipboard {
     fn opened(&mut self) -> Option<&mut arboard::Clipboard> {
@@ -938,7 +947,7 @@ impl Clipboard {
         self.0.as_mut()
     }
 
-    fn paste(&mut self) -> Option<String> {
+    pub(crate) fn paste(&mut self) -> Option<String> {
         match self.opened()?.get_text() {
             Ok(text) => Some(text),
             Err(arboard::Error::ContentNotAvailable) => None,
@@ -952,7 +961,7 @@ impl Clipboard {
         }
     }
 
-    fn copy(&mut self, text: String) {
+    pub(crate) fn copy(&mut self, text: String) {
         if let Some(clipboard) = self.opened()
             && let Err(error) = clipboard.set_text(text)
         {
@@ -986,7 +995,7 @@ impl ApplicationHandler for Handler<'_> {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         #[cfg(feature = "dev")]
-        if let (Some(window), Some(viewports)) = (&self.window, &self.viewports)
+        if let (Some(window), Some(viewports)) = (&self.window, &self.dev.viewports)
             && window.id() != id
         {
             viewports.window_event(id, &event);
@@ -1008,10 +1017,10 @@ impl ApplicationHandler for Handler<'_> {
         #[cfg(feature = "dev")]
         let mut consumed = false;
         #[cfg(feature = "dev")]
-        if self.egui_runs
+        if self.dev.egui_runs
             && !matches!(event, WindowEvent::RedrawRequested)
             && !tab_for_layers
-            && let (Some(window), Some(egui_winit)) = (&self.window, &mut self.egui_winit)
+            && let (Some(window), Some(egui_winit)) = (&self.window, &mut self.dev.egui_winit)
         {
             consumed = egui_winit.on_window_event(window, &event).consumed;
         }
@@ -1035,7 +1044,7 @@ impl ApplicationHandler for Handler<'_> {
         // count a press outside its areas as its own.
         #[cfg(feature = "dev")]
         {
-            consumed |= self.egui_runs
+            consumed |= self.dev.egui_runs
                 && matches!(
                     event,
                     WindowEvent::MouseInput {
@@ -1043,15 +1052,15 @@ impl ApplicationHandler for Handler<'_> {
                         ..
                     }
                 )
-                && egui::Popup::is_any_open(&self.egui);
+                && egui::Popup::is_any_open(&self.dev.egui);
         }
         // Outside a dockspace, a press one of egui's widgets senses within its interact radius is
         // egui's: egui's hit test arms the widget, though egui-winit keeps only presses over its
         // areas. In a dockspace, the view's own widget senses presses beside the view's edge.
         #[cfg(feature = "dev")]
         {
-            consumed |= self.egui_runs
-                && self.view_input.is_none()
+            consumed |= self.dev.egui_runs
+                && self.dev.view_input.is_none()
                 && matches!(
                     event,
                     WindowEvent::MouseInput {
@@ -1059,12 +1068,12 @@ impl ApplicationHandler for Handler<'_> {
                         ..
                     }
                 )
-                && (self.egui_winit.as_ref())
-                    .is_some_and(|input| crate::dock::senses_press(&self.egui, input.cursor()));
+                && (self.dev.egui_winit.as_ref())
+                    .is_some_and(|input| crate::dock::senses_press(&self.dev.egui, input.cursor()));
         }
         // In a dockspace, the view decides what reaches the layers, among what egui keeps.
         #[cfg(feature = "dev")]
-        let kept = consumed && self.view_input.is_none();
+        let kept = consumed && self.dev.view_input.is_none();
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             self.modifiers.set(event::modifier_bits(modifiers));
         }
@@ -1253,7 +1262,7 @@ impl ApplicationHandler for Handler<'_> {
         let stopping = Instant::now();
         let _zone = gg_core::zone!("shutdown");
         #[cfg(feature = "dev")]
-        self.dock.save();
+        self.dev.dock.save();
         // Unless the window never showed, because the run failed as it started.
         if let (Some(path), Some(window), true) = (&self.placement, &self.window, self.shown) {
             Placement::of(window, self.windowed).save(path);
@@ -1286,13 +1295,13 @@ impl ApplicationHandler for Handler<'_> {
         }
         #[cfg(feature = "dev")]
         {
-            self.viewports = None;
+            self.dev.viewports = None;
         }
         self.gamepads = Gamepads::default();
         self.cx = Context::new(None);
         #[cfg(feature = "dev")]
         {
-            self.egui_winit = None;
+            self.dev.egui_winit = None;
         }
         self.window = None;
     }

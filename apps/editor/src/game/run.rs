@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use crate::hub::{self};
 use crate::viewport::Part;
 
+use super::project::Kept;
 use super::{Action, CLIENT, Closing, Game, Level, Listing};
 
 /// How long the connection to the game waits to connect.
@@ -79,7 +80,7 @@ impl Game {
         let Some(send) = self.send.take() else {
             return;
         };
-        let args = gg_run(self.release);
+        let args = gg_run(self.release, self.restore.as_deref());
         let started = (crate::gg(dir).args(&args))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -157,7 +158,7 @@ impl Game {
         let name = event["event"].as_str().unwrap_or_default();
         let level = match name {
             "crashed" | "hung" | "rebuild_failed" | "patch_failed" | "refused" => Level::Error,
-            "snapshot_failed" | "waiting" | "patches_off" => Level::Warn,
+            "snapshot_failed" | "waiting" | "patches_off" | "recoverable" | "kept" => Level::Warn,
             _ => Level::Info,
         };
         let mut rest = event.clone();
@@ -194,6 +195,8 @@ impl Game {
             "crashed" | "hung" | "refused" => self.run_state = RunState::Restarting,
             "waiting" => self.run_state = RunState::Waiting,
             "exited" => self.run_state = RunState::Ended("the game exited".to_owned()),
+            // The recovery prompt offers it.
+            "recoverable" => self.recoverable = Kept::of(event),
             _ => {}
         }
         // The game that served has gone, or is going.
@@ -455,10 +458,20 @@ impl Game {
 
 /// The arguments the editor gives gg to run its game.
 ///
-/// They say `run`, optimized if `release`, embedded, and starting stopped.
-pub(super) fn gg_run(release: bool) -> Vec<&'static str> {
+/// They say `run`, optimized if `release`, embedded, and starting stopped, from snapshot `restore`
+/// if given.
+pub(super) fn gg_run(release: bool, restore: Option<&Path>) -> Vec<String> {
     let optimized: &[&str] = if release { &["--release"] } else { &[] };
-    [&["run"], optimized, &["--embedded", "--", "--stopped"]].concat()
+    let args = [&["run"], optimized, &["--embedded", "--", "--stopped"]].concat();
+    let mut args: Vec<String> = args.into_iter().map(str::to_owned).collect();
+    if let Some(restore) = restore {
+        // gg named it in JSON, so it's UTF-8.
+        args.extend([
+            "--restore".to_owned(),
+            restore.to_string_lossy().into_owned(),
+        ]);
+    }
+    args
 }
 
 /// Reads `from` a line at a time on its own thread, until `from` ends.

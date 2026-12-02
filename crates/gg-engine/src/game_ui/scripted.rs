@@ -11,6 +11,7 @@ use std::mem;
 use std::ops::Range;
 use std::sync::Arc;
 
+use gg_core::math::{Vec2, Vec4};
 use gg_core::{Error, Result};
 use tracing::warn;
 
@@ -32,6 +33,14 @@ pub(crate) enum UiSet<'a> {
     On(bool),
     /// A text field's text.
     Typed(&'a str),
+    /// How far it's moved, like [`GameUi::set_offset`] moves it.
+    Offset(Vec2),
+    /// What a panel or image keeps of its size, like [`GameUi::set_fill`] cuts it.
+    Fill(Vec2),
+    /// Its color, like [`GameUi::set_color`] sets it.
+    Color(Vec4),
+    /// The texture a panel or image shows, by asset ID or path, like [`GameUi::set_image`] sets it.
+    Image(&'a str),
 }
 
 /// What a world's ticks set of UIs ([`World::set_ui`]), in order, and the names scripts read
@@ -76,6 +85,10 @@ enum To {
     Number(f64),
     On(bool),
     Typed(Range<usize>),
+    Offset(Vec2),
+    Fill(Vec2),
+    Color(Vec4),
+    Image(Range<usize>),
 }
 
 impl World {
@@ -83,9 +96,9 @@ impl World {
     ///
     /// The set applies once the tick has run, like scripts' sets do. What a UI shows never feeds
     /// the world, as the module doc says. A name no UI has, or a node that refuses the set, sets
-    /// nothing. It warns once per UI and node as the set applies (`ui.no_ui`, or the codes of
-    /// [`GameUi`]'s setters). Once the queue has held as many sets and as much text, it allocates
-    /// nothing.
+    /// nothing. It warns once as the set applies: per UI name for `ui.no_ui`, and per node and
+    /// code for [`GameUi`]'s refusals. Once the queue has held as many sets and as much text, it
+    /// allocates nothing.
     pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
         let sets = self.sets();
         let mut keep = |text: &str| {
@@ -100,6 +113,10 @@ impl World {
             UiSet::Number(number) => To::Number(number),
             UiSet::On(on) => To::On(on),
             UiSet::Typed(text) => To::Typed(keep(text)),
+            UiSet::Offset(offset) => To::Offset(offset),
+            UiSet::Fill(fill) => To::Fill(fill),
+            UiSet::Color(color) => To::Color(color),
+            UiSet::Image(texture) => To::Image(keep(texture)),
         };
         sets.sets.push(Queued { ui, node, to });
     }
@@ -141,6 +158,10 @@ impl World {
             To::Number(number) => UiSet::Number(*number),
             To::On(on) => UiSet::On(*on),
             To::Typed(span) => UiSet::Typed(&texts[span.clone()]),
+            To::Offset(offset) => UiSet::Offset(*offset),
+            To::Fill(fill) => UiSet::Fill(*fill),
+            To::Color(color) => UiSet::Color(*color),
+            To::Image(span) => UiSet::Image(&texts[span.clone()]),
         };
         let sets = sets.sets.iter();
         sets.map(|queued| (&*queued.ui, &*queued.node, set(&queued.to)))
@@ -183,7 +204,8 @@ impl Context {
 
     /// Applies `queued`, whose text is in `texts`, to each UI it names.
     ///
-    /// It warns once per UI and node of what it can't set.
+    /// It warns once per UI name no UI has. Each UI warns of its own refusals, once per node and
+    /// code ([`GameUi`]'s setters).
     fn set_queued(&mut self, texts: &str, queued: &Queued) {
         let node = &*queued.node;
         let mut found = false;
@@ -200,13 +222,16 @@ impl Context {
                 To::Number(number) => ui.set_number(self, node, *number),
                 To::On(on) => ui.set_value(self, node, UiValue::On(*on)),
                 To::Typed(span) => ui.set_typed(self, node, &texts[span.clone()]),
+                To::Offset(offset) => ui.set_offset(self, node, *offset),
+                To::Fill(fill) => ui.set_fill(self, node, *fill),
+                To::Color(color) => ui.set_color(self, node, *color),
+                To::Image(span) => ui.set_image(self, node, &texts[span.clone()]),
             };
-            if let Err(error) = set {
-                self.warn_once(queued, Some(&error));
-            }
+            // The UI warned of a refusal already.
+            drop(set);
         }
         if !found {
-            self.warn_once(queued, None);
+            self.warn_no_ui(queued);
         }
     }
 
@@ -255,33 +280,22 @@ impl Context {
         uis.warned.push(key);
     }
 
-    /// Warns of `error` setting `queued`, unless it warned of it already.
-    ///
-    /// With `None`, it warns that no UI has `queued`'s name.
-    fn warn_once(&mut self, queued: &Queued, error: Option<&Error>) {
+    /// Warns that no UI has `queued`'s name, unless it warned of that name already.
+    fn warn_no_ui(&mut self, queued: &Queued) {
         let uis = &mut self.ui_parts().uis;
-        let node = error.map(|_| Arc::clone(&queued.node));
-        let key = (Arc::clone(&queued.ui), node);
+        let key = (Arc::clone(&queued.ui), None);
         if uis.warned.contains(&key) {
             return;
         }
         let (ui, node) = (&*queued.ui, &*queued.node);
-        match error {
-            Some(error) => warn!(
-                code = error.code(),
-                ui, node, "A script's set of {node:?} of UI {ui:?} sets nothing: {error:#}"
-            ),
-            None => {
-                let names = uis.names();
-                warn!(
-                    code = "ui.no_ui",
-                    ui,
-                    node,
-                    "No UI was added as {ui:?}, so a script's set of {node:?} sets nothing: the \
-                     UIs are {names:?}"
-                );
-            }
-        }
+        let names = uis.names();
+        warn!(
+            code = "ui.no_ui",
+            ui,
+            node,
+            "No UI was added as {ui:?}, so a script's set of {node:?} sets nothing: the UIs are \
+             {names:?}"
+        );
         uis.warned.push(key);
     }
 }
@@ -299,11 +313,15 @@ impl GameUi {
             // Below 2^53, every whole number is exact and fits.
             Widget::Dropdown { .. } if (0.0..9.007_199_254_740_992e15).contains(&number) => {
                 if number.fract() != 0.0 {
-                    return Err(not_a_choice(&state.name, name, number));
+                    let error = not_a_choice(&state.name, name, number);
+                    return Err(state.refused(name, error));
                 }
                 UiValue::Choice(number as usize)
             }
-            Widget::Dropdown { .. } => return Err(not_a_choice(&state.name, name, number)),
+            Widget::Dropdown { .. } => {
+                let error = not_a_choice(&state.name, name, number);
+                return Err(state.refused(name, error));
+            }
             _ => UiValue::Number(number as f32),
         };
         self.set_value(cx, name, value)
@@ -348,6 +366,7 @@ mod tests {
                 Toggle(name: "sound", text: "SOUND"),
                 Dropdown(name: "difficulty", options: ["EASY", "NORMAL", "HARD"], choice: 1),
                 Field(name: "player", hint: "NAME", most: 8),
+                Panel(name: "bar", width: Fixed(100.0), height: Fixed(10.0)),
             ],
         ),
     ],
@@ -415,6 +434,7 @@ mod tests {
     /// apply. Each warns once per UI and node, however often it's set.
     #[test]
     fn sets_that_fail_set_nothing_and_warn_once() {
+        let logged = crate::testing::logged();
         let (mut cx, [ui, _], _scratch) = hud("ui-sets-fail");
         for _ in 0..2 {
             let world = cx.world_mut();
@@ -430,18 +450,61 @@ mod tests {
         assert_eq!(says(&mut cx, ui, "gold"), "GOLD 2");
         let difficulty = ui.value(&mut cx, "difficulty").expect("a widget");
         assert_eq!(difficulty, UiValue::Choice(1));
-        // The unknown UI, then each node that refused: `difficulty` once for both its refusals.
-        let warned: Vec<(&str, Option<&str>)> = (cx.ui_parts().uis.warned.iter())
-            .map(|(ui, node)| (&**ui, node.as_deref()))
-            .collect();
-        let expected = [
-            ("menu", None),
-            ("hud", Some("silver")),
-            ("hud", Some("gold")),
-            ("hud", Some("difficulty")),
-            ("hud", Some("volume")),
+        // Each UI of the name warns of each node's refusal once per code, and the unknown UI once:
+        // `difficulty` once for both its refusals.
+        let codes = logged
+            .codes
+            .try_iter()
+            .filter(|code| code.starts_with("ui."));
+        let codes: Vec<String> = codes.collect();
+        let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
+        let refusals = [
+            "ui.no_node",
+            "ui.wrong_kind",
+            "ui.bad_value",
+            "ui.bad_value",
         ];
-        assert_eq!(warned, expected);
+        let expected: Vec<&str> = (["ui.no_ui"].into_iter())
+            .chain(refusals)
+            .chain(refusals)
+            .collect();
+        let (mut codes, mut expected) = (codes, expected);
+        codes.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(codes, expected);
+        let warned = &cx.ui_parts().uis.warned;
+        assert_eq!(*warned, [(arc("menu"), None)]);
+    }
+
+    /// A script's offset, fill, color and texture apply like [`GameUi`]'s setters do. A texture
+    /// that doesn't load sets nothing.
+    #[test]
+    fn looks_queued_in_the_world_apply_to_each_ui_so_named() {
+        let (mut cx, uis, scratch) = hud("ui-sets-looks");
+        let pixels = [255; 8];
+        let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
+        let png = crate::image::tests::png(color, depth, 2, &pixels, None);
+        std::fs::write(scratch.0.join("stripe.png"), png).expect("written");
+        let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
+        let world = cx.world_mut();
+        world.set_ui(arc("hud"), arc("bar"), UiSet::Offset(Vec2::new(5.0, -5.0)));
+        world.set_ui(arc("hud"), arc("bar"), UiSet::Fill(Vec2::new(0.5, 1.0)));
+        world.set_ui(arc("hud"), arc("gold"), UiSet::Color(red));
+        world.set_ui(arc("hud"), arc("bar"), UiSet::Image("missing.png"));
+        world.set_ui(arc("hud"), arc("bar"), UiSet::Image("stripe.png"));
+        cx.set_queued_ui();
+        for ui in uis {
+            let state = cx.ui_parts().uis.state(ui);
+            let [bar, gold] = ["bar", "gold"].map(|name| state.named(name).expect("a node"));
+            assert_eq!(state.nodes[bar].offset, Vec2::new(5.0, -5.0));
+            assert_eq!(state.set[bar].fill, Some(Vec2::new(0.5, 1.0)));
+            assert_eq!(state.nodes[gold].looks[0].text, red);
+            let shown = state.nodes[bar].looks[0]
+                .texture
+                .as_ref()
+                .expect("a texture");
+            assert_eq!((&*shown.name, shown.handle.is_some()), ("stripe.png", true));
+        }
     }
 
     /// A UI or node a script read that no UI has warns once, as the tick's sets apply. A run

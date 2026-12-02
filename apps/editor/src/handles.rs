@@ -56,8 +56,8 @@ const SHOWN: f32 = 20.0 * PI / 180.0;
 const EDGE_ON: f32 = 0.087_155_74;
 /// The least of a ray's direction across a plane, |r · n|, at which it meets the plane.
 const GRAZE: f32 = 1e-6;
-/// How far snapping steps: half a unit along the handles' axes, 45°, and half the scale a drag
-/// started from.
+/// How far snapping steps: to multiples of half a unit along the handles' axes ([`on_grid`]), by
+/// 45°, and by half the scale a drag started from.
 const MOVE_STEP: f32 = 0.5;
 const TURN_STEP: f32 = FRAC_PI_4;
 const SCALE_STEP: f32 = 0.5;
@@ -798,8 +798,12 @@ impl Drag {
 
     /// The field's value and the change that gives it, with the cursor at `cursor`, in pixels.
     ///
-    /// It snaps from the start if `snap`. `None` where there's no value, such as past the plane's
-    /// horizon. The drag then keeps its last value.
+    /// It snaps if `snap`: a move to the grid ([`on_grid`]), a turn or scale from the start. `None`
+    /// where there's no value, such as past the plane's horizon. The drag then keeps its last
+    /// value.
+    ///
+    /// A move along an axis snaps along it, and a move across a plane along the plane's two axes.
+    /// Move's center snaps along all three.
     fn value(&self, cursor: Vec2, snap: bool) -> Option<(Field, Change)> {
         let Placed {
             origin,
@@ -817,10 +821,13 @@ impl Drag {
                     by = axes[i] * by.dot(axes[i]);
                 }
                 if snap {
-                    by = axes
-                        .iter()
-                        .map(|&axis| axis * stepped(by.dot(axis), MOVE_STEP))
-                        .sum();
+                    let at = self.parent.matrix.transform_point3(self.start.translation);
+                    let snapped = match handle {
+                        Handle::Axis(i) => [i == 0, i == 1, i == 2],
+                        Handle::Plane(k) => [k != 0, k != 1, k != 2],
+                        _ => [true; 3],
+                    };
+                    by = on_grid(at, by, &axes, snapped);
                 }
                 // Into the parent's space, which the translation is in. This runs in f64,
                 // because f32's inverse of a parent turned and scaled very unevenly loses some of
@@ -913,6 +920,26 @@ fn carried_about(along: &Along, pivot: DVec3, by: DMat3) -> Option<Field> {
 
 fn stepped(x: f32, step: f32) -> f32 {
     (x / step).round() * step
+}
+
+/// The move `by` of an origin at `at`, both in the world, changed to end on the grid of
+/// [`MOVE_STEP`] along each of `axes` that `snapped` names.
+///
+/// The grid's lines run through the world's origin, so the end's coordinate along each such axis
+/// becomes a multiple of the step. The move along the other axes is kept. The axes are units
+/// square to each other, so putting the end on one axis's grid leaves its place along the others.
+/// This runs in f64, because f32 loses the step far from the origin.
+fn on_grid(at: DVec3, by: Vec3, axes: &[Vec3; 3], snapped: [bool; 3]) -> Vec3 {
+    let step = f64::from(MOVE_STEP);
+    let mut to = at + by.as_dvec3();
+    for (axis, snapped) in axes.iter().zip(snapped) {
+        if snapped {
+            let axis = axis.as_dvec3();
+            let along = to.dot(axis);
+            to += axis * ((along / step).round() * step - along);
+        }
+    }
+    (to - at).as_vec3()
 }
 
 /// A scale's ratio from a drag's travel, at least [`LEAST`].
@@ -2136,15 +2163,15 @@ mod tests {
         );
     }
 
-    /// With the command key held, a drag snaps from its start.
+    /// With the command key held, a drag snaps.
     ///
-    /// - A move snaps to half units along the handles' axes.
-    /// - A turn snaps to 45°.
+    /// - A move ends on half units along the handles' axes, counted from the world's origin.
+    /// - A turn snaps to 45° from its start.
     /// - A scale snaps to halves of its start, at least one half.
     ///
     /// Pressing or letting go of the key mid-drag sets the value again, snapped or not.
     #[test]
-    fn the_command_key_snaps_from_where_a_drag_started() {
+    fn the_command_key_snaps_moves_to_the_grid_and_turns_and_scales_from_their_start() {
         let viewpoint = aside(Vec3::ZERO, false);
         let sight = sight(viewpoint);
         let local = turned();
@@ -2166,10 +2193,11 @@ mod tests {
         let Field::Translation(went) = set(&replies) else {
             panic!("{replies:?}");
         };
-        assert!(
-            went.abs_diff_eq(local.translation + (axes[0] * 1.5).as_dvec3(), 1e-4),
-            "{went}"
-        );
+        // The end along X is the multiple of a half nearest 1.3 past the start.
+        let start = local.translation.dot(axes[0].as_dvec3());
+        let gridded = ((start + 1.3) / 0.5).round() * 0.5 - start;
+        let on_grid = local.translation + axes[0].as_dvec3() * gridded;
+        assert!(went.abs_diff_eq(on_grid, 1e-4), "{went}, not {on_grid}");
         // Ring Z, turned 50° round.
         let near = origin + facing(axes[2], toward) * length;
         let turned = origin + Quat::from_axis_angle(axes[2], 50.0 * PI / 180.0) * (near - origin);
@@ -2222,8 +2250,62 @@ mod tests {
             panic!("{unsnapped:?}, {snapped:?}");
         };
         assert!(first.abs_diff_eq(local.translation + (axes[0] * 1.3).as_dvec3(), 1e-4));
-        assert!(snap.abs_diff_eq(local.translation + (axes[0] * 1.5).as_dvec3(), 1e-4));
+        assert!(snap.abs_diff_eq(on_grid, 1e-4), "{snap}, not {on_grid}");
         assert_eq!(again, unsnapped);
+    }
+
+    /// A snapped move lands an entity off the grid on the grid, in the world.
+    ///
+    /// A child at x = 0.37 in the world, under a moved parent, goes to 1 when dragged 0.6 along X.
+    /// Dragged across the XY plane, it goes to the grid along X and Y, and keeps its Z.
+    #[test]
+    fn a_snapped_move_lands_on_the_worlds_grid() {
+        let viewpoint = aside(Vec3::ZERO, false);
+        let sight = sight(viewpoint);
+        let parent = carrying(Transform {
+            translation: DVec3::new(0.1, 0.0, 0.0),
+            ..Transform::IDENTITY
+        });
+        let local = Transform {
+            translation: DVec3::new(0.27, 0.2, -0.3),
+            ..Transform::IDENTITY
+        };
+        let aim = Aim {
+            space: Space::World,
+            ..aim(Tool::Move, viewpoint, picked(local, parent))
+        };
+        let placed = place(&sight, Space::World, &parent, &local).expect("in view");
+        let Placed {
+            origin,
+            axes,
+            length,
+            ..
+        } = placed;
+        let at = |point: Vec3| sight.project(point).expect("in view");
+        let moved = |from: Vec3, by: Vec3| {
+            let replies = drag(
+                &mut Handles::default(),
+                &aim,
+                at(from),
+                &[at(from + by)],
+                true,
+            );
+            let Field::Translation(moved) = set(&replies) else {
+                panic!("{replies:?}");
+            };
+            moved
+        };
+        // In the parent's space, 0.1 short of the world's along X.
+        let along = moved(origin + axes[0] * length * 0.7, Vec3::X * 0.6);
+        let expected = DVec3::new(0.9, 0.2, -0.3);
+        assert!(along.abs_diff_eq(expected, 1e-4), "{along}, not {expected}");
+        let square = origin + (axes[0] + axes[1]) * (PLANE.0 + PLANE.1) / 2.0 * length;
+        let across = moved(square, Vec3::new(0.6, 0.45, 0.0));
+        let expected = DVec3::new(0.9, 0.5, -0.3);
+        assert!(
+            across.abs_diff_eq(expected, 1e-4),
+            "{across}, not {expected}"
+        );
     }
 
     /// A child under a turned parent scaled unevenly moves in the world along its own axis as

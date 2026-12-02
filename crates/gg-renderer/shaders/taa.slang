@@ -15,6 +15,10 @@
 // - A still pixel takes less of this frame (Karis), or it follows each offset and never settles.
 // - A short history gives each frame an equal share, so the first frames average fast.
 // - The history is scaled by the exposure's change.
+// - What blends marks the motion's W by how much it covers (mesh.slang's `MarkedTargets`). The
+//   history follows what's opaque behind it, which doesn't move with it. So a covered pixel takes
+//   up to `CURRENT_COVERED` of this frame, isn't still, and isn't taken to flicker (FSR 2's
+//   reactive mask).
 // - No history, or the point off the frame before or behind its camera: this frame's color alone.
 //
 // Still views: the clip throws out what's thinner than a pixel, or masked near its cutoff, at each
@@ -59,6 +63,9 @@ static const float CURRENT_MOVED = 0.1;
 // This frame's share of the color of a pixel all 8 offsets repeat; its luminance settles by
 // `CURRENT_STILL`. A quarter of the still share's ripple, settling over a few hundred frames.
 static const float CURRENT_REPEATS = 0.01;
+// This frame's least share of a pixel wholly covered by what blends: its history halves each
+// frame. More keeps the offsets' shimmer.
+static const float CURRENT_COVERED = 0.5;
 
 // The falloff of a pixel's weight in this frame's color with its squared distance in pixels: a
 // Gaussian of deviation 0.35, about a pixel box's.
@@ -255,6 +262,8 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
         return;
     }
     float4 drawn = colors.Load(int3(at, 0));
+    // How much what blends covers the pixel.
+    float covered = saturate(textures[resolve.motion].Load(int3(at, 0)).w);
     // The 3 by 3 pixels: their weighed mean, deviation, least and most; this frame's color, each
     // weighed by how far from the pixel's center the offset drew it; and the nearest, of the most
     // depth, as depth runs from 1 at the near plane.
@@ -323,9 +332,9 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
             if (!any(isnan(history))) {
                 float pixels = length(motion * size * 0.5);
                 taken = true;
-                still = pixels <= STILL;
+                still = pixels <= STILL && covered == 0.0;
                 share = max(lerp(CURRENT_STILL, CURRENT_MOVED, saturate(pixels)),
-                            1.0 / (float(resolve.held) + 1.0));
+                            max(1.0 / (float(resolve.held) + 1.0), CURRENT_COVERED * covered));
                 from = uv;
                 float4 left = textures[resolve.flicker].SampleLevel(samplers[LINEAR_CLAMP], uv, 0.0);
                 if (!any(isnan(left))) {
@@ -391,7 +400,7 @@ void resolve_main(uint3 pixel: SV_DispatchThreadID, uint3 local: SV_GroupThreadI
     if (undone > told) {
         evidence = min(evidence + EVIDENCE_GAIN * undone / abs(flicker.y), EVIDENCE_MOST);
     }
-    if (changed) {
+    if (changed || covered > 0.0) {
         evidence = 0.0;
     }
     float swing = flicker.z * SWING_FADES;

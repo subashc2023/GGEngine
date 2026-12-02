@@ -159,6 +159,26 @@ impl Api {
         if changed.contains(&true) {
             *revision += 1;
         }
+        self.hand_viewport(cx);
+    }
+
+    /// Hands the viewport its clients set to `cx` for frames to draw with.
+    ///
+    /// A restart in place hands it to the restored run's context, so an embedded run's tool keeps
+    /// its camera, outline and grid.
+    pub(crate) fn hand_viewport(&self, cx: &mut Context) {
+        let ViewportState {
+            viewpoint,
+            outline,
+            grid,
+            colliders,
+            view_mode,
+            skip,
+            max_fps,
+            render_scale,
+            revision,
+            ..
+        } = &self.viewport;
         let set = &mut cx.dev.viewport;
         set.viewpoint = viewpoint.as_ref().map(engine_viewpoint);
         set.outline = outline.as_ref().map(|outline| Outlining {
@@ -203,7 +223,7 @@ impl Api {
     pub(crate) fn frame_back(&mut self, frame: &mut Extracted, cx: &Context, stepper: &Stepper) {
         let ticks = stepper.ticks;
         if let Some(viewing) = self.viewing.take() {
-            frame.publish = viewing.map(|writer| Publish {
+            frame.dev.publish = viewing.map(|writer| Publish {
                 writer,
                 skip: false,
                 ticks,
@@ -211,7 +231,7 @@ impl Api {
                 failed: None,
             });
         }
-        if let Some(publish) = &mut frame.publish {
+        if let Some(publish) = &mut frame.dev.publish {
             // The client grabs its own cursor for the game, and shows its frame times. It lists
             // the assets again as their database changes. It shows how the game runs, as of this
             // frame's requests, without asking.
@@ -235,12 +255,12 @@ impl Api {
             publish.ticks = ticks;
             publish.started = cx.dev.started;
         }
-        let back = (frame.captured.take()).map(|shot| shot.map(Arc::new));
+        let back = (frame.dev.captured.take()).map(|shot| shot.map(Arc::new));
         let came_back = back.is_some();
         let streaming = frame.loading > 0 || !frame.streaming.is_empty();
         self.film_back(back.as_ref(), streaming, frame.viewpoint);
         // Paths traced short of their samples.
-        let tracing = (frame.path_traced).filter(|&taken| taken < gg_api::PATH_SAMPLES);
+        let tracing = (frame.dev.path_traced).filter(|&taken| taken < gg_api::PATH_SAMPLES);
         match back {
             Some(Ok(shot)) => {
                 let now = Instant::now();
@@ -361,8 +381,8 @@ impl Api {
         }
         self.warn_stuck(came_back, streaming, tracing.is_some());
         let filming = self.film_hands(streaming, ticks);
-        frame.capture = !self.riding.is_empty() || filming;
-        if let Some(images) = frame.images.take() {
+        frame.dev.capture = !self.riding.is_empty() || filming;
+        if let Some(images) = frame.dev.images.take() {
             let listed = ImageList {
                 images: images.iter().map(frame_image).collect(),
             };
@@ -371,7 +391,7 @@ impl Api {
             }
         }
         self.images_riding.append(&mut self.images_asked);
-        frame.list_images = !self.images_riding.is_empty();
+        frame.dev.list_images = !self.images_riding.is_empty();
     }
 
     /// Warns once (`api.capture_waiting`) as the oldest `capture` waiting passes [`CAPTURE_STUCK`].

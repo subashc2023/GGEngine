@@ -25,6 +25,10 @@ use crate::{Component, Entity, Reflect, Tick, World};
 ///
 /// Scenes list tweens. Code and scripts start them with [`World::tween`] and `gg.tween`. These give
 /// the entity a `Tweens` if it has none, and replace a tween of the same field.
+///
+/// A tween of a kinematic body's `Transform`, such as a lift's, moves the body as its velocity
+/// would at the next step of physics. So the body carries and pushes what it meets
+/// ([`BodyType::Kinematic`](crate::BodyType::Kinematic)).
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct Tweens(pub Vec<Tween>);
 

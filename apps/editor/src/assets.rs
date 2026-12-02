@@ -1,17 +1,20 @@
-//! The Assets panel: the project's asset root, one folder at a time, like a content browser.
+//! The Assets panel: the project's asset root, one folder at a time, like a content browser, with a
+//! search of the whole root.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::ListedAsset;
 use gg_api::asset::{AssetKind, Meta};
 use gg_engine::egui::{
-    self, Atom, Button, Color32, Id, Painter, Rect, ScrollArea, Sense, Shape, Stroke, TextStyle,
-    TextWrapMode, Vec2, WidgetText, pos2, vec2,
+    self, Atom, Button, Color32, Id, Painter, Rect, ScrollArea, Sense, Shape, Stroke, TextEdit,
+    TextStyle, TextWrapMode, Vec2, WidgetText, pos2, vec2,
 };
 use tracing::warn;
 
@@ -37,13 +40,30 @@ pub struct Dragged {
     pub kind: AssetKind,
 }
 
-/// The Assets panel: it shows one folder under its root at a time.
+/// What an entry's menu has the OS do with its file or folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shell {
+    /// Shows it selected in the OS's file manager. On Linux, the file manager shows its folder.
+    Reveal,
+    /// Opens a file with the app the OS opens its kind with.
+    Open,
+}
+
+/// Has the OS do what an entry's menu chose. Tests record it instead.
+type Run = Box<dyn FnMut(Shell, &Path) + Send>;
+
+/// The Assets panel: it shows one folder under its root at a time, or what a search finds.
 ///
 /// Folders come first, then files, by name, in rows of as many as fit across.
 ///
 /// - A double click on a folder shows it. Back shows the folder above, up to the root.
+/// - The search field finds the files and folders anywhere under the root whose names hold its
+///   text, in any case. A found entry's path from the root shows under the pointer. A double click
+///   on a found folder shows it and clears the search.
 /// - A texture, model, font or prefab drags as a [`Dragged`], and egui draws its cell under the
-///   cursor. Other files show dimmed, because nothing opens or drags them yet.
+///   cursor. Other files show dimmed, because nothing in the editor opens or drags them.
+/// - A right click opens an entry's menu. Reveal shows the entry in the OS's file manager. Open
+///   opens a file with the OS's app for its kind ([`Shell`]).
 /// - An asset's ID file, `<file>.meta` beside it, doesn't show, unless the game lists a problem
 ///   with it, such as `asset.bad_meta` or `asset.duplicate_id`. That ID file shows in the warning
 ///   color, with the problem under the pointer.
@@ -51,17 +71,23 @@ pub struct Assets {
     root: PathBuf,
     /// The root or a folder under it.
     folder: PathBuf,
-    /// `None` until listed. Listed again after [`RELIST`] or once another folder shows.
+    /// What the search field holds. The search is this, trimmed and in lowercase.
+    search: String,
+    /// `None` until listed. Listed again after [`RELIST`], once another folder shows, or once the
+    /// search changes.
     listed: Option<Listed>,
     /// The ID files of the assets the game last listed with a problem, each with the problem.
     ///
     /// They're kept while no game serves, because `gg run` restarts the game.
     problems: HashMap<PathBuf, String>,
+    run: Run,
 }
 
 struct Listed {
     at: Instant,
-    /// In [`entries`]' order, or why the folder couldn't be listed.
+    /// The search whose finds it lists, or empty for the folder's entries.
+    search: String,
+    /// In [`entries`]' or [`found`]'s order, or why the folder couldn't be listed.
     entries: Result<Vec<Entry>, String>,
 }
 
@@ -72,6 +98,8 @@ struct Entry {
     kind: Kind,
     /// What the game says is wrong with this ID file.
     problem: Option<String>,
+    /// For an entry a search found, its path from the root, with `/` between its parts.
+    found: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +110,15 @@ enum Kind {
     File,
 }
 
+/// What a click in the panel chose.
+#[derive(Debug, PartialEq)]
+enum Chosen {
+    /// A folder to show.
+    Folder(PathBuf),
+    /// What the OS is to do with a file or folder.
+    Shell(Shell, PathBuf),
+}
+
 impl Assets {
     /// Makes the panel at folder `root`.
     ///
@@ -90,8 +127,10 @@ impl Assets {
         Self {
             folder: root.clone(),
             root,
+            search: String::new(),
             listed: None,
             problems: HashMap::new(),
+            run: Box::new(|shell, path| shell.run(path)),
         }
     }
 
@@ -120,24 +159,33 @@ impl Assets {
 
     /// Draws the panel.
     ///
-    /// First come Back, off at the root, and where the folder shown is. Then come the folder's
-    /// entries, or why it couldn't be listed. The panel lists first if the listing is older than
-    /// [`RELIST`]. A click's choice shows from the next frame.
+    /// First come Back, off at the root and while searching, and where the folder shown is. Then
+    /// come the search field and the folder's entries or the search's finds, or why they couldn't
+    /// be listed. The panel lists first if the listing is older than [`RELIST`] or of another
+    /// search. A click's choice and a search's finds show from the next frame.
     pub fn show(&mut self, ui: &mut egui::Ui) {
         let now = Instant::now();
+        let search = self.search.trim().to_lowercase();
         let fresh = |listed: &Listed| now.duration_since(listed.at) < RELIST;
-        if !self.listed.as_ref().is_some_and(fresh) {
-            self.list(now);
+        let current = |listed: &Listed| fresh(listed) && listed.search == search;
+        if !self.listed.as_ref().is_some_and(current) {
+            self.list(now, search);
         }
+        let searching = (self.listed.as_ref()).is_some_and(|listed| !listed.search.is_empty());
         let mut chosen = None;
         ui.horizontal(|ui| {
-            let above = self.folder.parent().filter(|_| self.folder != self.root);
+            let above = self.folder.parent();
+            let above = above.filter(|_| self.folder != self.root && !searching);
             let back = ui.add_enabled(above.is_some(), Button::new(back()));
             if back.on_hover_text("Back to the folder above").clicked() {
-                chosen = above.map(Path::to_path_buf);
+                chosen = above.map(|above| Chosen::Folder(above.to_path_buf()));
             }
-            ui.label(self.place());
+            ui.label(self.place(searching));
         });
+        let field = TextEdit::singleline(&mut self.search)
+            .hint_text("Search assets")
+            .desired_width(f32::INFINITY);
+        ui.add(field);
         ui.separator();
         if let Some(Listed { entries, .. }) = &self.listed {
             match entries {
@@ -145,26 +193,34 @@ impl Assets {
                     ui.colored_label(ui.visuals().error_fg_color, why.as_str());
                 }
                 Ok(entries) if entries.is_empty() => {
-                    ui.weak("Empty");
+                    ui.weak(if searching { "Nothing found" } else { "Empty" });
                 }
                 Ok(entries) => {
                     // Drawn whether or not Back chose a folder.
-                    let opened = cells(ui, &self.folder, entries);
-                    chosen = chosen.or(opened);
+                    let clicked = cells(ui, &self.folder, searching, entries);
+                    chosen = chosen.or(clicked);
                 }
             }
         }
-        if let Some(folder) = chosen {
-            self.folder = folder;
-            self.listed = None;
+        match chosen {
+            Some(Chosen::Folder(folder)) => {
+                self.folder = folder;
+                self.search.clear();
+                self.listed = None;
+            }
+            Some(Chosen::Shell(shell, path)) => (self.run)(shell, &path),
+            None => {}
         }
     }
 
     /// Says where the folder shown is: the root's name, then the folders down to it, such as
-    /// `assets/scenes`.
-    fn place(&self) -> String {
+    /// `assets/scenes`. While `searching`, it says the search is of all the root.
+    fn place(&self, searching: bool) -> String {
         let name = |path: &Path| path.file_name().unwrap_or(path.as_os_str()).to_owned();
         let mut place = name(&self.root).to_string_lossy().into_owned();
+        if searching {
+            return format!("Found in all of {place}");
+        }
         let under = self.folder.strip_prefix(&self.root);
         for part in under.unwrap_or(Path::new("")) {
             place.push('/');
@@ -173,11 +229,20 @@ impl Assets {
         place
     }
 
-    /// Lists the folder as of `now`. Warns if it can't, unless it couldn't last time for the same
-    /// reason.
-    fn list(&mut self, now: Instant) {
-        let folder = &self.folder;
-        let listed = entries(folder, &self.problems);
+    /// Lists the folder as of `now`, or what `search` finds under the root unless it's empty.
+    ///
+    /// Warns if it can't, unless it couldn't last time for the same reason.
+    fn list(&mut self, now: Instant, search: String) {
+        let listed = if search.is_empty() {
+            entries(&self.folder, &self.problems)
+        } else {
+            found(&self.root, &search, &self.problems)
+        };
+        let folder = if search.is_empty() {
+            &self.folder
+        } else {
+            &self.root
+        };
         let entries = listed.map_err(|error| format!("Can't list {}: {error}", folder.display()));
         if let Err(why) = &entries {
             let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
@@ -185,7 +250,90 @@ impl Assets {
                 warn!(code = "editor.unlisted_folder", path = %folder.display(), "{why}");
             }
         }
-        self.listed = Some(Listed { at: now, entries });
+        self.listed = Some(Listed {
+            at: now,
+            search,
+            entries,
+        });
+    }
+}
+
+impl Shell {
+    /// What an entry's menu calls it, naming the OS's file manager.
+    fn label(self) -> &'static str {
+        match self {
+            Self::Reveal if cfg!(target_os = "macos") => "Reveal in Finder",
+            Self::Reveal if cfg!(windows) => "Show in Explorer",
+            Self::Reveal => "Show in Folder",
+            Self::Open => "Open",
+        }
+    }
+
+    /// The OS's command that does this with the file or folder at `path`.
+    ///
+    /// - macOS: `open -R` to reveal, and `open`.
+    /// - Windows: Explorer, given `/select,` to reveal.
+    /// - Elsewhere: `xdg-open`, of the folder `path` is in to reveal, because the file managers
+    ///   share no way to select a file.
+    fn command(self, path: &Path) -> Command {
+        let (program, flag) = if cfg!(target_os = "macos") {
+            ("open", "-R")
+        } else if cfg!(windows) {
+            ("explorer", "/select,")
+        } else {
+            ("xdg-open", "")
+        };
+        let mut command = Command::new(program);
+        let mut path = path;
+        if self == Self::Reveal {
+            if flag.is_empty() {
+                let parent = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty());
+                path = parent.unwrap_or(Path::new("."));
+            } else {
+                command.arg(flag);
+            }
+        }
+        command.arg(path);
+        command
+    }
+
+    /// Has the OS do this with the file or folder at `path`, without waiting for it.
+    ///
+    /// The command runs with no input or output, and a thread of its own waits for it. Warns
+    /// (`editor.shell_failed`) if it can't start, or if it fails with what it wrote to stderr.
+    /// Explorer's status isn't read, because it ends in 1 even after it opens.
+    fn run(self, path: &Path) {
+        let mut command = self.command(path);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let program = command.get_program().to_string_lossy().into_owned();
+        let verb = match self {
+            Self::Reveal => "show",
+            Self::Open => "open",
+        };
+        let shown = path.display().to_string();
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let why = format!("Can't run {program} to {verb} {shown}: {error}");
+                warn!(code = "editor.shell_failed", path = shown, "{why}");
+                return;
+            }
+        };
+        thread::spawn(move || {
+            let output = child.wait_with_output();
+            let why = match output {
+                Ok(output) if output.status.success() || cfg!(windows) => return,
+                Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+                Err(error) => error.to_string(),
+            };
+            let why = format!("{program} couldn't {verb} {shown}: {why}");
+            warn!(code = "editor.shell_failed", path = shown, "{why}");
+        });
     }
 }
 
@@ -228,6 +376,7 @@ fn entries(folder: &Path, problems: &HashMap<PathBuf, String>) -> io::Result<Vec
             name,
             kind,
             problem,
+            found: None,
         });
     }
     // An ID file beside its asset is dropped, because it would only double the asset, unless the
@@ -248,6 +397,46 @@ fn entries(folder: &Path, problems: &HashMap<PathBuf, String>) -> io::Result<Vec
     Ok(entries)
 }
 
+/// Lists the files and folders anywhere under `root` whose names hold `search`, which is lowercase,
+/// in any case.
+///
+/// - Each folder lists as [`entries`] lists it, so the same ID files hide.
+/// - Folders come first, then files, each by name as [`entries`] sorts them, then by path.
+/// - A link to a folder isn't searched, so a link to a folder above can't loop.
+/// - A folder under the root that can't be listed is passed over.
+///
+/// The search runs on the main thread each [`RELIST`]. A root of tens of thousands of files would
+/// hold up the main thread each second it shows, like a large folder does.
+fn found(root: &Path, search: &str, problems: &HashMap<PathBuf, String>) -> io::Result<Vec<Entry>> {
+    let mut found = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        let listed = match entries(&folder, problems) {
+            Ok(listed) => listed,
+            Err(error) if folder == root => return Err(error),
+            Err(_) => continue,
+        };
+        for mut entry in listed {
+            let linked = fs::symlink_metadata(&entry.path).is_ok_and(|meta| meta.is_symlink());
+            if entry.kind == Kind::Folder && !linked {
+                folders.push(entry.path.clone());
+            }
+            if entry.name.to_lowercase().contains(search) {
+                let under = entry.path.strip_prefix(root).unwrap_or(&entry.path);
+                let parts = under.iter().map(OsStr::to_string_lossy);
+                entry.found = Some(parts.collect::<Vec<_>>().join("/"));
+                found.push(entry);
+            }
+        }
+    }
+    found.sort_by_cached_key(|entry| {
+        let file = entry.kind != Kind::Folder;
+        let name = entry.name.clone();
+        (file, entry.name.to_lowercase(), name, entry.found.clone())
+    });
+    Ok(found)
+}
+
 /// The ID file of the asset at `path`, as the game lists it, under asset root `root`.
 ///
 /// The game's paths go from the root, their parts split by `/` on every OS.
@@ -259,52 +448,70 @@ fn id_file(root: &Path, path: &str) -> PathBuf {
     file
 }
 
-/// Draws `folder`'s `entries` in rows of as many as fit across, scrolling down.
+/// Draws `folder`'s `entries`, or a search's if `searching`, in rows of as many as fit across,
+/// scrolling down.
 ///
-/// Returns the folder a double click chose.
-fn cells(ui: &mut egui::Ui, folder: &Path, entries: &[Entry]) -> Option<PathBuf> {
+/// Returns the folder a double click chose, or what an entry's menu chose.
+fn cells(ui: &mut egui::Ui, folder: &Path, searching: bool, entries: &[Entry]) -> Option<Chosen> {
     let gap = ui.spacing().item_spacing.x;
     let across = (ui.available_width() + gap) / (CELL + gap);
     let across = across.floor().max(1.0) as usize;
     let rows = entries.len().div_ceil(across);
     let mut chosen = None;
-    // Each folder has its own scroll, so a folder shows from its top.
-    let scroll = ScrollArea::vertical().id_salt(folder).auto_shrink(false);
-    scroll.show_rows(ui, cell_height(ui), rows, |ui, rows| {
-        for row in rows {
-            let start = row * across;
-            let end = (start + across).min(entries.len());
-            ui.horizontal(|ui| {
-                for entry in &entries[start..end] {
-                    if let Some(folder) = cell(ui, entry) {
-                        chosen = Some(folder);
+    // Each folder has its own scroll, and so do a search's finds, so each shows from its top.
+    let scroll = if searching {
+        ScrollArea::vertical().id_salt("gg editor assets found")
+    } else {
+        ScrollArea::vertical().id_salt(folder)
+    };
+    scroll
+        .auto_shrink(false)
+        .show_rows(ui, cell_height(ui), rows, |ui, rows| {
+            for row in rows {
+                let start = row * across;
+                let end = (start + across).min(entries.len());
+                ui.horizontal(|ui| {
+                    for entry in &entries[start..end] {
+                        if let Some(clicked) = cell(ui, entry) {
+                            chosen = Some(clicked);
+                        }
                     }
-                }
-            });
-        }
-    });
+                });
+            }
+        });
     chosen
 }
 
-/// Draws `entry`'s cell, and returns its folder if double-clicked.
+/// Draws `entry`'s cell. Returns its folder if double-clicked, or what its menu chose.
 ///
-/// An asset's cell is a drag source. A name cut short shows whole as the tooltip, and a problem
-/// shows below it.
-fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<PathBuf> {
+/// - An asset's cell is a drag source.
+/// - The tooltip is a found entry's path, or else a name cut short, whole. A problem shows below
+///   it.
+/// - A right click opens the menu: Reveal for any entry, and Open for a file.
+fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<Chosen> {
     // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
     let (response, cut) = match entry.kind {
         Kind::Asset(kind) => {
             let path = entry.path.clone();
+            let dragged = ui.ctx().is_being_dragged(id);
             let source = ui.dnd_drag_source(id, Dragged { path, kind }, |ui| draw(ui, entry).1);
-            (source.response, source.inner)
+            // The drag source senses only drags. The menu needs clicks, except while the cell is
+            // dragged, when it's drawn on a layer of its own.
+            let response = if dragged {
+                source.response
+            } else {
+                let clicks = ui.interact(source.response.rect, id.with("menu"), Sense::CLICK);
+                source.response | clicks
+            };
+            (response, source.inner)
         }
         Kind::Folder | Kind::File => {
             let (rect, cut) = draw(ui, entry);
             (ui.interact(rect, id, Sense::CLICK), cut)
         }
     };
-    let name = cut.then_some(entry.name.as_str());
+    let name = (entry.found.as_deref()).or(cut.then_some(entry.name.as_str()));
     let tip = match (name, &entry.problem) {
         (Some(name), Some(problem)) => Some(format!("{name}\n{problem}")),
         (name, problem) => name.or(problem.as_deref()).map(str::to_owned),
@@ -313,7 +520,20 @@ fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<PathBuf> {
         Some(tip) => response.on_hover_text(tip),
         None => response,
     };
-    (entry.kind == Kind::Folder && response.double_clicked()).then(|| entry.path.clone())
+    let mut chosen = None;
+    response.context_menu(|ui| {
+        let mut shells = vec![Shell::Reveal];
+        if entry.kind != Kind::Folder {
+            shells.push(Shell::Open);
+        }
+        for shell in shells {
+            if ui.button(shell.label()).clicked() {
+                chosen = Some(Chosen::Shell(shell, entry.path.clone()));
+            }
+        }
+    });
+    let opened = entry.kind == Kind::Folder && response.double_clicked();
+    chosen.or(opened.then(|| Chosen::Folder(entry.path.clone())))
 }
 
 /// A cell's height: its icon and a line of text.
@@ -646,6 +866,220 @@ pub(crate) mod tests {
         assets.take_listed(&[listed("textures/rock.png", None)]);
         assert!(assets.listed.is_none(), "listed again at once");
         assert_eq!(names(&assets), ["moss.png", "rock.png"]);
+    }
+
+    /// Makes `files`, empty, and the folders they're in, under `root`.
+    fn make(root: &Path, files: &[&str]) {
+        for file in files {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().expect("in a folder")).expect("made");
+            fs::write(path, "").expect("written");
+        }
+    }
+
+    /// A search finds the files and folders anywhere under the root whose names hold it, in any
+    /// case.
+    ///
+    /// Folders come first, then files, by name, then by path. Each has its path from the root. An
+    /// asset's ID file stays hidden. Where links can be made, a link to a folder above is found
+    /// by name but not searched, so the search ends.
+    #[test]
+    fn a_search_finds_names_anywhere_under_the_root() {
+        let scratch = Scratch::new("assets-found");
+        make(
+            &scratch.0,
+            &[
+                "Stone.png",
+                "Stone.png.meta",
+                "textures/stone.png",
+                "textures/stones/moss.png",
+                "textures/grass.png",
+                "scripts/stone_wall.luau",
+            ],
+        );
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&scratch.0, scratch.0.join("textures/stone_link"))
+            .expect("linked");
+        let found = found(&scratch.0, "stone", &HashMap::new()).expect("searched");
+        let found: Vec<(&str, Kind)> = (found.iter())
+            .map(|entry| (entry.found.as_deref().expect("a path"), entry.kind))
+            .collect();
+        let texture = Kind::Asset(AssetKind::Texture);
+        let mut expected = vec![
+            ("textures/stones", Kind::Folder),
+            ("Stone.png", texture),
+            ("textures/stone.png", texture),
+            ("scripts/stone_wall.luau", Kind::File),
+        ];
+        #[cfg(unix)]
+        expected.insert(0, ("textures/stone_link", Kind::Folder));
+        assert_eq!(found, expected);
+        let missing = scratch.0.join("missing");
+        assert!(super::found(&missing, "stone", &HashMap::new()).is_err());
+    }
+
+    /// The text a cell's tooltip shows, under the pointer at `at` after a few frames.
+    fn tip(ctx: &egui::Context, assets: &mut Assets, at: Pos2) -> Vec<(String, Rect)> {
+        frame(ctx, assets, vec![Event::PointerMoved(at)]);
+        let mut shown = Vec::new();
+        // egui shows a tooltip once the pointer rests, a second of frames at 60 Hz.
+        for _ in 0..60 {
+            shown = frame(ctx, assets, Vec::new());
+        }
+        shown
+    }
+
+    /// Typed into the search field, a search shows what it finds from the next frame, in all of the
+    /// root. Back is off while it shows.
+    ///
+    /// - A found entry's path from the root shows under the pointer.
+    /// - A double click on a found folder shows that folder and clears the search.
+    /// - A search that finds nothing says so.
+    #[test]
+    fn a_search_typed_shows_what_it_finds_and_a_found_folder_opens() {
+        let scratch = Scratch::new("assets-searched");
+        make(
+            &scratch.0,
+            &[
+                "level.ron",
+                "textures/stone.png",
+                "textures/stones/moss.png",
+            ],
+        );
+        let root = scratch.0.file_name().expect("named").to_string_lossy();
+        let mut assets = Assets::new(scratch.0.clone());
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut assets, Vec::new());
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        let field = find(&shown, "Search assets");
+        click(&ctx, &mut assets, field.center(), 1);
+        frame(&ctx, &mut assets, vec![Event::Text("STONE".to_owned())]);
+        assert_eq!(assets.search, "STONE");
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        find(&shown, &format!("Found in all of {root}"));
+        find(&shown, "stone.png");
+        assert!(
+            !shown.iter().any(|(text, _)| text == "level.ron"),
+            "{shown:?}"
+        );
+        let stone = find(&shown, "stone.png");
+        let shown = tip(&ctx, &mut assets, stone.center());
+        find(&shown, "textures/stone.png");
+        // Back, left of the place, does nothing while searching.
+        let place = find(&shown, &format!("Found in all of {root}"));
+        click(
+            &ctx,
+            &mut assets,
+            pos2(place.min.x - 16.0, place.center().y),
+            1,
+        );
+        assert_eq!(assets.folder, scratch.0);
+        // Half a second of frames, so the next two clicks aren't taken with this one as three.
+        for _ in 0..30 {
+            frame(&ctx, &mut assets, Vec::new());
+        }
+        click(&ctx, &mut assets, find(&shown, "stones").center(), 2);
+        assert_eq!(assets.folder, scratch.0.join("textures/stones"));
+        assert_eq!(assets.search, "");
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        find(&shown, "moss.png");
+        find(&shown, &format!("{root}/textures/stones"));
+        assets.search = "rubble".to_owned();
+        find(&frame(&ctx, &mut assets, Vec::new()), "Nothing found");
+    }
+
+    /// Asks `assets` for its entries' menus' choices to be kept, not run.
+    fn recorded(assets: &mut Assets) -> std::sync::mpsc::Receiver<(Shell, PathBuf)> {
+        let (send, ran) = std::sync::mpsc::channel();
+        assets.run = Box::new(move |shell, path| {
+            send.send((shell, path.to_owned())).expect("sent");
+        });
+        ran
+    }
+
+    /// Right-clicks at `at`.
+    fn right_click(ctx: &egui::Context, assets: &mut Assets, at: Pos2) {
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            ctx,
+            assets,
+            vec![Event::PointerMoved(at), button(true), button(false)],
+        );
+    }
+
+    /// A right click on an entry opens its menu: Reveal for a folder, and Reveal and Open for a
+    /// file or an asset, which drags too. A choice runs once, on the entry's path.
+    #[test]
+    fn an_entrys_menu_reveals_it_or_opens_a_file() {
+        let scratch = Scratch::new("assets-menu");
+        make(&scratch.0, &["stone.png", "notes.txt", "scenes/level.ron"]);
+        let mut assets = Assets::new(scratch.0.clone());
+        let ran = recorded(&mut assets);
+        let ctx = egui::Context::default();
+        frame(&ctx, &mut assets, Vec::new());
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        let reveal = Shell::Reveal.label();
+        for (name, shell) in [
+            ("stone.png", Shell::Open),
+            ("notes.txt", Shell::Open),
+            ("notes.txt", Shell::Reveal),
+            ("scenes", Shell::Reveal),
+        ] {
+            right_click(&ctx, &mut assets, find(&shown, name).center());
+            // The menu fades in over a few frames.
+            let menu = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+            find(&menu, reveal);
+            let opens = menu.iter().any(|(text, _)| text == "Open");
+            assert_eq!(opens, name != "scenes", "{name}: {menu:?}");
+            click(&ctx, &mut assets, find(&menu, shell.label()).center(), 1);
+            let chose: Vec<_> = ran.try_iter().collect();
+            assert_eq!(chose, [(shell, scratch.0.join(name))], "{name}");
+            let after = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+            assert!(
+                !after.iter().any(|(text, _)| text == reveal),
+                "closed: {after:?}"
+            );
+        }
+        assert_eq!(assets.folder, scratch.0, "no menu shows a folder");
+    }
+
+    /// Reveal and Open run the OS's own commands on the path.
+    #[test]
+    fn reveal_and_open_run_the_oss_commands() {
+        let path = Path::new("/project/assets/stone.png");
+        let command = |shell: Shell| {
+            let command = shell.command(path);
+            let args = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned());
+            (
+                command.get_program().to_string_lossy().into_owned(),
+                args.collect::<Vec<_>>(),
+            )
+        };
+        let shown = path.to_string_lossy().into_owned();
+        let folder = Path::new("/project/assets").to_string_lossy().into_owned();
+        let (reveal, open) = if cfg!(target_os = "macos") {
+            (("open", vec!["-R", &shown]), ("open", vec![&*shown]))
+        } else if cfg!(windows) {
+            (
+                ("explorer", vec!["/select,", &shown]),
+                ("explorer", vec![&*shown]),
+            )
+        } else {
+            (("xdg-open", vec![&*folder]), ("xdg-open", vec![&*shown]))
+        };
+        let owned = |(program, args): (&str, Vec<&str>)| {
+            let args = args.into_iter().map(str::to_owned).collect::<Vec<_>>();
+            (program.to_owned(), args)
+        };
+        assert_eq!(command(Shell::Reveal), owned(reveal));
+        assert_eq!(command(Shell::Open), owned(open));
     }
 
     /// Ages `assets`' listing a second.

@@ -547,6 +547,21 @@ impl Layer for Scene {
         let ui = self.assets().ui;
         ui.set_text(cx, "frame", &self.text).expect("a text");
         ui.set_text(cx, "title", "CORNER").expect("a text");
+        // A bar's fill and a flash's color, and a set refused each frame: it warned once, in the
+        // warm-up, and allocates nothing after.
+        let fill = (self.frames % 64) as f32 / 64.0;
+        ui.set_fill(cx, "corner", Vec2::new(1.0, 0.5 + fill / 2.0))
+            .expect("a panel");
+        ui.set_color(cx, "title", Vec4::new(1.0, fill, fill, 1.0))
+            .expect("a text");
+        let refused = ui
+            .set_text(cx, "renamed", "GONE")
+            .expect_err("no such node");
+        assert_eq!(refused.code(), "ui.no_node");
+        let (mut uis, world) = cx.uis_and_world();
+        let alive = world.query::<&Transform>().count();
+        ui.set_visible(&mut uis, "frame", alive > 0)
+            .expect("a node");
         for key in [Key::KeyA, Key::ArrowDown] {
             let pressed = Event::Key {
                 key,
@@ -701,6 +716,7 @@ const CORNER: &str = r#"(
     focus: "typed",
     nodes: [
         Panel(
+            name: "corner",
             anchor: (Start, End),
             margin: (24.0, 24.0),
             padding: (16.0, 16.0),

@@ -90,7 +90,7 @@ use crate::{Controls, Entity, EntityId, Event, Input, Ui, World};
 ///
 /// | When | Called |
 /// |---|---|
-/// | The run starts, bottom up | [`load`], then [`attach`], or [`restored`] from a snapshot |
+/// | The run starts, bottom up | [`load`], then [`attach`] or [`try_attach`], or [`restored`] from a snapshot |
 /// | Each tick, 64 a second | [`commands`] read, then [`tick`] |
 /// | Each input event, top down | [`event`] |
 /// | Each frame, after its ticks | [`update`], then [`ui`] |
@@ -116,6 +116,8 @@ use crate::{Controls, Entity, EntityId, Event, Input, Ui, World};
 ///
 /// [`load`]: Self::load
 /// [`attach`]: Self::attach
+/// [`try_attach`]: Self::try_attach
+/// [`try_attach`]: Self::try_attach
 /// [`restored`]: Self::restored
 /// [`commands`]: Self::commands
 /// [`tick`]: Self::tick
@@ -146,8 +148,21 @@ pub trait Layer {
 
     /// Builds the world the simulation starts from.
     ///
-    /// Called once at start, after every layer has loaded, before the first tick and update.
+    /// Called once at start, after every layer has loaded, before the first tick and update. A
+    /// layer whose building can fail, such as by loading its start scene, writes
+    /// [`try_attach`](Self::try_attach) instead.
     fn attach(&mut self, _cx: &mut Context) {}
+
+    /// Like [`attach`](Self::attach), for a layer whose building can fail:
+    /// `cx.load_start_scene()?; Ok(())`.
+    ///
+    /// The engine calls this method, and its default calls `attach`. So a layer writes one of the
+    /// two. An `Err` fails the run like [`Context::fail`]: the run logs the error by its code, and
+    /// its status is 1. The layers above still attach, and the layers detach as the run ends.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<()> {
+        self.attach(cx);
+        Ok(())
+    }
 
     /// Called instead of [`attach`](Self::attach) when a restored run starts.
     ///
@@ -320,6 +335,9 @@ pub struct Tick {
 impl Tick {
     /// How long a tick simulates: a 64th of a second, exact in `f32`, `f64` and nanoseconds.
     pub const DT: Duration = Duration::from_nanos(15_625_000);
+
+    /// [`DT`](Self::DT) in seconds, as an `f32`: exactly 1/64.
+    pub const SECONDS: f32 = 1.0 / 64.0;
 
     /// The simulation's time once this tick has run: `DT` for the first.
     pub fn time(self) -> Duration {
@@ -685,10 +703,11 @@ pub(crate) struct Dev {
     pub(crate) scripts: crate::luau::Files,
     /// The actions the layers share, to check those scripts read.
     pub(crate) actions: crate::luau::Known,
-    /// The folders of UIs and sounds the layers added, which development builds watch for files
-    /// added.
+    /// The folders of UIs, sounds and prefabs the layers added, which development builds watch
+    /// for files added.
     ui_folders: Vec<folders::UiWatch>,
     sound_folders: Vec<folders::Added>,
+    prefab_folders: Vec<folders::Added>,
     /// The world as edited, while a copy plays in its place ([`Stack::play`]).
     pub(crate) edited: Option<Edited>,
     /// The edits the game's own Inspectors made. The run applies them as a frame starts.
@@ -732,6 +751,7 @@ impl Dev {
             actions: crate::luau::Known::default(),
             ui_folders: Vec::new(),
             sound_folders: Vec::new(),
+            prefab_folders: Vec::new(),
             edited: None,
             authored: crate::edits::Authored::default(),
             game_perf: None,

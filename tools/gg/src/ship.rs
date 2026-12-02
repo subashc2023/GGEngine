@@ -66,8 +66,9 @@ fn shipping(remaps: &[(PathBuf, &str)], forced: Option<&str>) -> Vec<String> {
 
 /// Luau's C++ flags for a build as it ships: `base`, the flags the build takes otherwise, then:
 ///
-/// - `-DNDEBUG`, which turns Luau's asserts off. Luau asserts unless `NDEBUG` is defined, and
-///   neither cc nor luau0-src defines it, so development and release builds assert.
+/// - `-DNDEBUG`, unless `base` has it, which turns Luau's asserts off. Luau asserts unless `NDEBUG`
+///   is defined, and neither cc nor luau0-src defines it. The engine's `.cargo/config.toml` gives it
+///   to every profile, but a game's own config may not.
 /// - Except for MSVC (`msvc`), which has no such flag, `-ffile-prefix-map` for each of `remaps`,
 ///   so the asserts' and other `__FILE__`s name none of the build machine's folders. luau0-src
 ///   splits the flags at whitespace, so a folder with whitespace in its path is left out.
@@ -77,7 +78,9 @@ fn shipping(remaps: &[(PathBuf, &str)], forced: Option<&str>) -> Vec<String> {
 /// builds again there once, and development builds keep theirs.
 fn luau_flags(base: &str, remaps: &[(PathBuf, &str)], msvc: bool) -> String {
     let mut flags: Vec<String> = base.split_whitespace().map(str::to_owned).collect();
-    flags.push("-DNDEBUG".to_owned());
+    if !flags.iter().any(|flag| flag == "-DNDEBUG") {
+        flags.push("-DNDEBUG".to_owned());
+    }
     if !msvc {
         let maps = remaps.iter().filter_map(|(from, to)| {
             let from = from.to_str()?;
@@ -154,6 +157,17 @@ const BUNDLED_NOTICES: [&str; 2] = [
     include_str!("../notices/vulkan-loader.txt"),
     include_str!("../notices/kosmickrisp.txt"),
 ];
+
+/// The variable naming the certificate a Windows executable is signed with: its SHA-1 thumbprint,
+/// in the user's or the machine's certificate store, as signtool's `/sha1` takes it.
+const SIGN_CERT: &str = "GG_SIGN_CERT";
+
+/// The variable naming the RFC 3161 timestamp server a Windows signature is timestamped by, so it
+/// outlives the certificate. [`TIMESTAMP`] without it.
+const SIGN_TIMESTAMP: &str = "GG_SIGN_TIMESTAMP";
+
+/// The timestamp server without [`SIGN_TIMESTAMP`]: DigiCert's, which takes requests from anyone.
+const TIMESTAMP: &str = "http://timestamp.digicert.com";
 
 /// Cargo-about's template, embedded because an installed gg runs without its sources.
 const LICENSES_TEMPLATE: &str = include_str!("../notices.hbs");
@@ -318,7 +332,18 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     let shipped_dir = package.target.join("ship");
     let out = shipped_dir.join(&ship.package);
     let symbols_out = shipped_dir.join(format!("{}-symbols", ship.package));
+    let signing = if cfg!(windows) {
+        Authenticode::of(&|name| std::env::var_os(name))
+    } else {
+        None
+    };
     let shipped = lay_out(&out, &files).and_then(|laid| {
+        if let Some(signing) = &signing {
+            let exe = (files.iter()).find(|(path, _)| path.ends_with(".exe"));
+            if let Some((path, _)) = exe {
+                signing.sign(&at(&out, path))?;
+            }
+        }
         if bundled {
             let libraries: Vec<PathBuf> = (files.iter())
                 .filter(|(path, _)| path.ends_with(".dylib"))
@@ -339,6 +364,14 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         let _ = fs::remove_dir_all(&symbols_out);
     }
     let (laid, symbols) = shipped?;
+    if cfg!(windows) && signing.is_none() {
+        let message = format!(
+            "the executable isn't signed, so Windows' SmartScreen warns each player who downloads \
+             it, and some antivirus quarantines it: `{SIGN_CERT}` names a code-signing \
+             certificate by its thumbprint"
+        );
+        crate::warn("gg.unsigned", &message, &out);
+    }
     let symbols = json!({"dir": symbols_out, "files": symbols});
     crate::print(
         &json!({"shipped": ship.package, "dir": out, "files": laid, "symbols": symbols})
@@ -965,6 +998,58 @@ fn lay_out(out: &Path, files: &[(String, Content)]) -> Result<Vec<Value>, Failur
     Ok(laid)
 }
 
+/// A Windows executable's Authenticode signature, as the environment asks for one.
+#[derive(Debug, PartialEq)]
+struct Authenticode {
+    /// The certificate's SHA-1 thumbprint ([`SIGN_CERT`]).
+    thumbprint: String,
+    /// The timestamp server's URL ([`SIGN_TIMESTAMP`]).
+    timestamp: String,
+}
+
+impl Authenticode {
+    /// The signature [`SIGN_CERT`] asks for, if it's set and not empty. `var` reads the
+    /// environment.
+    fn of(var: &dyn Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let given = |name| {
+            let value = var(name)?.to_string_lossy().trim().to_owned();
+            (!value.is_empty()).then_some(value)
+        };
+        Some(Self {
+            thumbprint: given(SIGN_CERT)?,
+            timestamp: given(SIGN_TIMESTAMP).unwrap_or_else(|| TIMESTAMP.to_owned()),
+        })
+    }
+
+    /// signtool's arguments that sign `exe`: SHA-256 digests for the file and the timestamp,
+    /// with the certificate the thumbprint finds in the stores.
+    fn args(&self, exe: &Path) -> Vec<OsString> {
+        let args = ["sign", "/fd", "SHA256", "/sha1", &self.thumbprint];
+        let timestamp = ["/tr", &self.timestamp, "/td", "SHA256"];
+        let args = args.into_iter().chain(timestamp).map(OsString::from);
+        args.chain([exe.as_os_str().to_owned()]).collect()
+    }
+
+    /// Signs `exe` with signtool, which a Visual Studio developer prompt has on its `PATH`.
+    ///
+    /// # Errors
+    ///
+    /// - `gg.sign`: signtool can't run or fails, as for a thumbprint no store holds.
+    fn sign(&self, exe: &Path) -> Result<(), Failure> {
+        let args = self.args(exe);
+        let shown = format!("signtool sign /sha1 {} {}", self.thumbprint, exe.display());
+        let failed = |what: String| Failure::new("gg.sign", what);
+        let status = (Command::new("signtool").args(&args))
+            .stdout(io::stderr())
+            .status()
+            .map_err(|error| failed(format!("can't run `{shown}`: {error}")))?;
+        if !status.success() {
+            return Err(failed(format!("`{shown}` failed, as it said above")));
+        }
+        Ok(())
+    }
+}
+
 /// Signs the app bundle `app` ad hoc, then verifies it strictly, like Gatekeeper does.
 ///
 /// It signs inside out, because `--deep` is deprecated for signing: each of its `libraries`, then
@@ -1426,6 +1511,9 @@ mod tests {
             "-ffp-contract=off -DNDEBUG -ffile-prefix-map=/home/ada/.cargo=/cargo"
         );
         assert_eq!(luau_flags("", &remaps, true), "-DNDEBUG");
+        // The engine's config gives it already.
+        let engine = "-ffp-contract=off -DNDEBUG";
+        assert_eq!(luau_flags(engine, &[], true), engine);
         // The contract gg-engine's build checks still holds.
         let var = |name: &str| (name == "LUAU_CXXFLAGS").then(|| flags.clone());
         let host = "aarch64-apple-darwin";
@@ -1443,6 +1531,41 @@ mod tests {
 
     /// A game whose manifest names no license is refused before its build, because its notices
     /// would fail after it.
+    /// A Windows executable is signed only when the environment names a certificate, timestamped
+    /// by DigiCert's server unless another is named.
+    #[test]
+    fn windows_signs_with_the_certificate_the_environment_names() {
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                let found = vars.iter().find(|(var, _)| *var == name);
+                found.map(|(_, value)| OsString::from(value))
+            }
+        };
+        assert_eq!(Authenticode::of(&env(&[])), None);
+        assert_eq!(Authenticode::of(&env(&[(SIGN_CERT, " ")])), None);
+        let named = Authenticode::of(&env(&[(SIGN_CERT, "ab12")])).expect("a signature");
+        assert_eq!(named.timestamp, TIMESTAMP);
+        let vars = &[(SIGN_CERT, "ab12"), (SIGN_TIMESTAMP, "http://ts.example")];
+        let signing = Authenticode::of(&env(vars)).expect("a signature");
+        let args = signing.args(Path::new("Shards.exe"));
+        let args: Vec<&str> = args.iter().map(|arg| arg.to_str().expect("text")).collect();
+        assert_eq!(
+            args,
+            [
+                "sign",
+                "/fd",
+                "SHA256",
+                "/sha1",
+                "ab12",
+                "/tr",
+                "http://ts.example",
+                "/td",
+                "SHA256",
+                "Shards.exe"
+            ]
+        );
+    }
+
     #[test]
     fn a_game_without_a_license_is_refused() {
         let manifest = Path::new("/w/game/Cargo.toml");

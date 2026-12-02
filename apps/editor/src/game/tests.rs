@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::path::Path;
 use std::time::SystemTime;
 
 use gg_api::asset::{AssetKind, Meta};
@@ -28,13 +29,110 @@ use crate::viewport::Parts;
 use gg_engine::api::api_viewpoint;
 
 /// The game runs embedded and starts stopped either way; `--release-game` adds `--release` before
-/// the game's own arguments.
+/// the game's own arguments. A recovery's snapshot goes to the game as `--restore`.
 #[test]
 fn the_game_runs_optimized_where_the_editor_is_given_release_game() {
     let as_built = ["run", "--embedded", "--", "--stopped"];
-    assert_eq!(gg_run(false), as_built);
+    assert_eq!(gg_run(false, None), as_built);
     let optimized = ["run", "--release", "--embedded", "--", "--stopped"];
-    assert_eq!(gg_run(true), optimized);
+    assert_eq!(gg_run(true, None), optimized);
+    let restored = gg_run(false, Some(Path::new("snapshots/gg/sandbox.restoring")));
+    let from = ["--restore", "snapshots/gg/sandbox.restoring"];
+    assert_eq!(restored, [&as_built[..], &from[..]].concat());
+}
+
+/// A project switch after a close the user granted writes `discard` to the old run's stdin
+/// before closing it, so `gg run` keeps no snapshot of the edits the user dropped. Otherwise it
+/// writes nothing, and `gg run` keeps unsaved edits for recovery.
+#[cfg(unix)]
+#[test]
+fn a_switch_after_a_close_granted_tells_gg_run_to_discard() {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+
+    for (closing, said) in [(Closing::Granted, "discard\n"), (Closing::No, "")] {
+        let (mut game, _ends) = serving();
+        // A stand-in for `gg run` that says what it read.
+        let mut child = (Command::new("cat").stdin(Stdio::piped()))
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("cat runs");
+        let (stdin, mut stdout) = (child.stdin.take(), child.stdout.take());
+        game.run = Some((child, stdin.expect("piped")));
+        game.closing = closing;
+        let mut cx = Context::seeded(1);
+        // A directory that isn't there, so no gg starts in its place.
+        let other = std::env::temp_dir().join("gg-editor-no-such-project");
+        game.switch(&mut cx, other.clone(), None);
+        assert_eq!(game.dir.as_ref(), Some(&other));
+        let mut read = String::new();
+        (stdout.as_mut().expect("piped"))
+            .read_to_string(&mut read)
+            .expect("read");
+        assert_eq!(read, said, "{closing:?}");
+        assert_eq!(game.ending.len(), 1, "the old run goes on ending");
+        let (_, mut ending) = game.ending.pop().expect("ending");
+        assert!(ending.wait().expect("ended").success());
+    }
+}
+
+/// `gg run`'s `recoverable` offers the edits an earlier run kept.
+///
+/// - Recover moves the snapshot aside and restarts the run from it, in the same project.
+/// - Discard removes it.
+/// - A snapshot that can't move says why, and the run goes on.
+#[test]
+fn recoverable_edits_are_offered_and_recovered_or_discarded() {
+    let scratch = std::env::temp_dir().join(format!("gg-editor-recovery-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).expect("made");
+    let kept = scratch.join("sandbox.recovery");
+    // A project directory that isn't there, so no gg starts.
+    let project = scratch.join("project");
+    let offered = |game: &mut Game| {
+        let send = game.send.take().expect("not started");
+        let recoverable = json!({"event": "recoverable", "snapshot": kept, "kept_s": 300});
+        send.send(Line::Out(recoverable.to_string())).expect("sent");
+        game.take_lines();
+        game.send = Some(send);
+    };
+    let mut cx = Context::seeded(1);
+
+    let mut game = Game::new(Some(project.clone()), Inspector::remote(CLIENT).link());
+    offered(&mut game);
+    let found = Kept {
+        snapshot: kept.clone(),
+        ago: Some(300),
+    };
+    assert_eq!(game.recoverable.as_ref(), Some(&found));
+    let text = Game::recovery_text(&found);
+    assert!(text.contains("unsaved edits 5 minutes ago"), "{text}");
+    assert_eq!(
+        game.logs.back().map(|logged| logged.level),
+        Some(Level::Warn)
+    );
+    // Not there to move.
+    game.recover(&mut cx);
+    assert!(game.message.is_some() && game.restore.is_none());
+    assert_eq!(game.recoverable, None);
+
+    fs::write(&kept, "snapshot").expect("written");
+    let mut game = Game::new(Some(project.clone()), Inspector::remote(CLIENT).link());
+    offered(&mut game);
+    game.recover(&mut cx);
+    let restoring = scratch.join("sandbox.restoring");
+    assert_eq!(game.restore.as_ref(), Some(&restoring));
+    assert_eq!(game.dir.as_ref(), Some(&project));
+    assert_eq!(game.recoverable, None);
+    assert!(!kept.exists());
+    assert_eq!(fs::read_to_string(&restoring).expect("moved"), "snapshot");
+
+    fs::write(&kept, "snapshot").expect("written");
+    let mut game = Game::new(Some(project), Inspector::remote(CLIENT).link());
+    offered(&mut game);
+    game.discard_kept();
+    assert_eq!((game.recoverable.as_ref(), kept.exists()), (None, false));
+    let _ = fs::remove_dir_all(&scratch);
 }
 
 /// The game's ends of the connections of [`serving`]'s layer.

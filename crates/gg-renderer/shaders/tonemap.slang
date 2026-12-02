@@ -1,16 +1,21 @@
-// The view's high dynamic range colors, mapped to 0 to 1 by a tonemapper, a pixel each, onto an
-// image the target encodes as sRGB. Any tonemapper but none also dithers against banding in its 8
-// bits.
+// The view's high dynamic range colors, mapped to 0 to 1 by a tonemapper, a pixel each, with the
+// canvas laid over them, onto a target that encodes sRGB: the view's image, or the frame's output
+// where the view shows. Any tonemapper but none also dithers against banding in its 8 bits. The
+// canvas isn't tonemapped, so a game's UI shows its colors as given.
 
 #include "common.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 
 struct Push {
+    // The view's top left in the target, in pixels.
+    uint2 origin;
     // The view's colors in the bindless set.
     uint image;
     // `Tonemapper::index` in src/tonemap.rs.
     uint tonemapper;
+    // The canvas's colors in the bindless set, premultiplied by their alpha, or `NO_CANVAS`.
+    uint canvas;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -18,6 +23,9 @@ static const uint PBR_NEUTRAL = 0;
 static const uint ACES = 1;
 static const uint AGX = 2;
 static const uint NONE = 3;
+
+// No canvas: `NO_CANVAS` in src/tonemap.rs.
+static const uint NO_CANVAS = 0xFFFFFFFFu;
 
 // A triangle over the viewport, from three vertices and no buffer: (-1, -1), (3, -1) and (-1, 3) in
 // clip space.
@@ -132,8 +140,9 @@ float3 dithered(float3 color, uint2 pixel) {
 
 [shader("fragment")]
 float4 fragment_main(float4 position: SV_Position) : SV_Target {
-    // A pixel's position is its center, so its whole part is the pixel's.
-    int2 pixel = int2(position.xy);
+    // A pixel's position is its center, so its whole part is the pixel's. Pixels count from the
+    // view's top left, so the noise is the same in the view's image and in the output.
+    int2 pixel = int2(position.xy) - int2(push.origin);
     float4 drawn = textures[push.image].Load(int3(pixel, 0));
     // What blends can leave below 0, and the tonemappers would make infinity NaN.
     float3 color = finite(drawn.rgb);
@@ -151,8 +160,16 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
         color = saturate(color);
         break;
     }
+    float alpha = saturate(drawn.a);
+    if (push.canvas != NO_CANVAS) {
+        // Over, premultiplied, as blending over transparent left it. What's past 1 clamps.
+        float4 over = textures[push.canvas].Load(int3(pixel, 0));
+        float covers = saturate(over.a);
+        color = saturate(color * (1.0 - covers) + max(finite(over.rgb), 0.0));
+        alpha = saturate(alpha * (1.0 - covers) + covers);
+    }
     if (push.tonemapper != NONE) {
         color = dithered(color, uint2(pixel));
     }
-    return float4(color, saturate(drawn.a));
+    return float4(color, alpha);
 }

@@ -20,8 +20,9 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     gg.raw_set("send", lua.create_function(send)?)
 }
 
-/// `gg.send(entity, name, event?)`.
-fn send(_: &Lua, (entity, name, event): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
+/// `gg.send(entity, name, event?, options?)`. The option `after` delays it by seconds
+/// ([`World::send_after`](crate::World::send_after)).
+fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "sends an event")?;
         let entity = entities::entity_arg("`gg.send`'s entity", entity)?;
@@ -38,8 +39,14 @@ fn send(_: &Lua, (entity, name, event): (Lua_, Lua_, Lua_)) -> mlua::Result<()> 
             Lua_::Table(table) => fields_of(&name, &table)?,
             other => return Err(argument("`gg.send`'s event", "a table or nil", &other)),
         };
+        let after = match options {
+            Lua_::Nil => 0.0,
+            Lua_::Table(options) => delay(&options)?,
+            other => return Err(argument("`gg.send`'s options", "a table or nil", &other)),
+        };
         let mut world = shared.world.borrow_mut();
-        world.send_value(entity, &name, event).map_err(|error| {
+        let sent = world.send_value_after(entity, &name, event, after);
+        sent.map_err(|error| {
             let message = format!(
                 "can't send `{name}` to entity {}: {error:#}",
                 named(&world, entity)
@@ -47,6 +54,49 @@ fn send(_: &Lua, (entity, name, event): (Lua_, Lua_, Lua_)) -> mlua::Result<()> 
             mlua::Error::external(gg_core::Error::new(error.code(), message))
         })
     })
+}
+
+/// The seconds until an event sent with `options` is received: its `after`, 0 without one.
+///
+/// Fails with `script.bad_option` for another option, or an `after` that isn't a number of seconds
+/// from 0.
+fn delay(options: &Table) -> mlua::Result<f64> {
+    let bad =
+        |message: String| mlua::Error::external(gg_core::Error::new("script.bad_option", message));
+    let mut after = 0.0;
+    for pair in options.pairs::<Lua_, Lua_>() {
+        let (key, value) = pair?;
+        let is_after = key
+            .as_string()
+            .is_some_and(|key| key.as_bytes() == b"after");
+        if !is_after {
+            let key = match &key {
+                Lua_::String(key) => format!("`{}`", key.display()),
+                other => format!("a {}", other.type_name()),
+            };
+            return Err(bad(format!(
+                "`gg.send` has no option {key}: its option is `after`"
+            )));
+        }
+        let seconds = match value {
+            Lua_::Number(x) => x,
+            Lua_::Integer(n) => n as f64,
+            ref other => {
+                let message = format!(
+                    "`gg.send`'s `after` is a number of seconds, not a {}",
+                    other.type_name()
+                );
+                return Err(bad(message));
+            }
+        };
+        if seconds.is_nan() || seconds < 0.0 {
+            return Err(bad(format!(
+                "`gg.send`'s `after` is a number of seconds from 0, not {seconds}"
+            )));
+        }
+        after = seconds;
+    }
+    Ok(after)
 }
 
 /// The struct value of `table`, an event's fields, sorted by name.
@@ -113,7 +163,7 @@ fn fields_table(lua: &Lua, fields: &[(Ident, Value)]) -> mlua::Result<Table> {
 /// - A struct is a table of its fields, and a list an array.
 /// - An enum's variant is its name, or with fields, a table of them with its name as `variant`.
 /// - An option is its value, or nil. So is an asset's handle, or what reflection doesn't read.
-fn lua_of(lua: &Lua, value: &Value) -> mlua::Result<Lua_> {
+pub(super) fn lua_of(lua: &Lua, value: &Value) -> mlua::Result<Lua_> {
     Ok(match value {
         &Value::Bool(b) => Lua_::Boolean(b),
         &Value::Int(n) => Lua_::Number(n as f64),

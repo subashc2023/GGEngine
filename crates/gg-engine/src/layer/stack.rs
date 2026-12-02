@@ -72,23 +72,23 @@ pub(crate) struct Stack {
     not_kept: Option<Error>,
 }
 
-/// Warns once each of bodies and of agents that a world holds and no layer steps, so they never
-/// move: `physics.unstepped` and `navigation.unstepped`.
+/// Warns once each of bodies, agents and camera rigs that a world holds and no layer steps, so they
+/// never move: `physics.unstepped`, `navigation.unstepped` and `camera.unstepped`.
 ///
 /// It looks after every [`EVERY`](Self::EVERY)th tick. It warns at the second look in a row that
 /// finds them, so a layer that starts stepping them a little late isn't warned of.
 #[derive(Default)]
 struct Unstepped {
     /// For each of [`UNSTEPPED`], whether the last look found what it doesn't step.
-    seen: [bool; 2],
-    warned: [bool; 2],
+    seen: [bool; UNSTEPPED.len()],
+    warned: [bool; UNSTEPPED.len()],
 }
 
 type Finds = fn(&World) -> Option<&'static str>;
 
 /// Each kind of step [`Unstepped`] looks for: its code, the step, what isn't done without it, and
 /// what in a world it finds that the step moves.
-const UNSTEPPED: [(&str, &str, &str, Finds); 2] = [
+const UNSTEPPED: [(&str, &str, &str, Finds); 3] = [
     (
         "physics.unstepped",
         "step_physics",
@@ -100,6 +100,12 @@ const UNSTEPPED: [(&str, &str, &str, Finds); 2] = [
         "step_navigation",
         "agents don't move",
         crate::navigation::unstepped,
+    ),
+    (
+        "camera.unstepped",
+        "step_cameras",
+        "cameras don't follow or shake",
+        crate::camera_rig::unstepped,
     ),
 ];
 
@@ -805,7 +811,8 @@ impl Stack {
     ///
     /// Nothing has drawn an ID from `cx`'s world yet. Its seed is where a recording starts.
     ///
-    /// Fails as a layer's [`Layer::load`] does, attaching none.
+    /// Fails as a layer's [`Layer::load`] does, attaching none. A layer's
+    /// [`try_attach`](Layer::try_attach) that fails fails the run like [`Context::fail`] instead.
     pub(crate) fn attach(&mut self, cx: &mut Context) -> Result<()> {
         let _zone = gg_core::zone!();
         if let Some(recorder) = &mut self.recorder {
@@ -816,7 +823,9 @@ impl Stack {
         #[cfg(feature = "dev")]
         cx.read_scenes();
         for layer in &mut self.layers {
-            layer.attach(cx);
+            if let Err(error) = layer.try_attach(cx) {
+                cx.fail(error);
+            }
             cx.share_assets();
         }
         cx.attached = true;
@@ -1692,6 +1701,10 @@ impl<L: Layer> Layer for Hot<L> {
 
     fn attach(&mut self, cx: &mut Context) {
         HotFn::current(L::attach).call((&mut self.0, cx));
+    }
+
+    fn try_attach(&mut self, cx: &mut Context) -> Result<()> {
+        HotFn::current(L::try_attach).call((&mut self.0, cx))
     }
 
     fn restored(&mut self, cx: &mut Context) {

@@ -12,7 +12,8 @@ use super::Context;
 #[cfg(doc)]
 use crate::World;
 use crate::assets;
-use crate::audio::{self, Bus, Music, Place, Sound};
+use crate::audio::{self, Bus, Music, Place, Sound, SoundOptions};
+use crate::luau::saves;
 use crate::perf;
 
 impl Context {
@@ -22,11 +23,12 @@ impl Context {
     /// Ticks queue it with [`World::play_sound`]. Layers play it with
     /// [`play_sound`](Self::play_sound).
     ///
-    /// `name` names it in errors and the log, and to scripts, whose `gg.play_sound` plays it by
-    /// name. The add logs `asset.sound_loaded` at the debug level, with its time. A file added
-    /// again, by any form of its path, gives the first sound. In a development run serving the
-    /// tool API, the sound decodes again as its file changes, and its next play plays the new file.
-    /// A change that doesn't decode warns and keeps the old sound.
+    /// A relative `path` is from the asset root ([`resolve_path`](Self::resolve_path)). `name`
+    /// names it in errors and the log, and to scripts, whose `gg.play_sound` plays it by name. The
+    /// add logs `asset.sound_loaded` at the debug level, with its time. A file added again, by any
+    /// form of its path, gives the first sound. In a development run serving the tool API, the
+    /// sound decodes again as its file changes, and its next play plays the new file. A change
+    /// that doesn't decode warns and keeps the old sound.
     ///
     /// Windowed and embedded runs play sound (ARCHITECTURE.md's Audio). The first sound loaded
     /// opens the default output device, so a game without sounds opens none. A run that can't
@@ -42,7 +44,8 @@ impl Context {
         // `ping` reports the load, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path);
+        let path = path.as_path();
         let file = self.files.file_of(path);
         if let Some(&sound) = file.as_ref().and_then(|file| self.loaded.sounds.get(file)) {
             return Ok(sound);
@@ -80,7 +83,20 @@ impl Context {
     ///
     /// If `sound` is another context's.
     pub fn play_sound(&mut self, sound: Sound, place: Place) {
-        self.audio.play(sound, place, &self.world);
+        self.play_sound_with(sound, place, SoundOptions::default());
+    }
+
+    /// Like [`play_sound`](Self::play_sound), at the volume and pitch `options` give.
+    ///
+    /// # Panics
+    ///
+    /// - If `sound` is another context's.
+    /// - If `options`' volume isn't finite, or its pitch isn't a finite number above 0.
+    pub fn play_sound_with(&mut self, sound: Sound, place: Place, options: SoundOptions) {
+        if let Some(refused) = options.refused() {
+            panic!("{refused}");
+        }
+        self.audio.play(sound, place, options, &self.world);
     }
 
     /// Loads the audio file at `path` (WAV, Ogg Vorbis, FLAC or MP3) as music for
@@ -89,9 +105,9 @@ impl Context {
     /// It's read whole, still compressed, and decoded as it plays on a kira thread, so a long
     /// piece takes little memory.
     ///
-    /// It's like [`add_sound`](Self::add_sound) in naming, adding again, reloading and output. It
-    /// logs `asset.music_loaded` instead, and a play crossfades to a changed file from where it
-    /// was.
+    /// It's like [`add_sound`](Self::add_sound) in its path, naming, adding again, reloading and
+    /// output. It logs `asset.music_loaded` instead, and a play crossfades to a changed file from
+    /// where it was.
     ///
     /// Fails with `engine.bad_music` if the file can't be read, isn't a regular file or is over
     /// 64 MiB. It also fails unless the file is WAV, Ogg Vorbis, FLAC or MP3 of one or two
@@ -103,7 +119,8 @@ impl Context {
         // `ping` reports the load, so `gg run` gives the load longer than a hang.
         #[cfg(feature = "dev")]
         let _loading = crate::api::loading();
-        let path = path.as_ref();
+        let path = self.resolve_path(path);
+        let path = path.as_path();
         let file = self.files.file_of(path);
         if let Some(&music) = file.as_ref().and_then(|file| self.loaded.music.get(file)) {
             return Ok(music);
@@ -135,9 +152,10 @@ impl Context {
     ///
     /// The old music fades out over `fade` as `music` fades in from its start, on the music bus. A
     /// zero fade takes kira's 10 ms, to avoid a click. Playing what already plays changes nothing,
-    /// so a layer can call it each frame. Ticks don't play music. A layer reading the world as it
-    /// updates does. While the run is stopped (`--stopped`, the tool API's `stop`), nothing plays.
-    /// Once the run plays, the layers' last music starts from its start, fading in over its fade.
+    /// so a layer can call it each frame. Ticks queue music with
+    /// [`World::play_music`](crate::World::play_music), which plays like this once the tick has
+    /// run. While the run is stopped (`--stopped`, the tool API's `stop`), nothing plays. Once the
+    /// run plays, the layers' last music starts from its start, fading in over its fade.
     ///
     /// # Panics
     ///
@@ -156,7 +174,8 @@ impl Context {
     ///
     /// 1 is full, 0.5 half (about -6 dB), 0 or less silent. Each bus starts at 1 and keeps its
     /// volume for the run, even without sound. Setting the volume the bus is heading to changes
-    /// nothing. So a layer can set it each frame, like a menu ducking the music does.
+    /// nothing. So a layer can set it each frame, like a menu ducking the music does. Ticks queue
+    /// volumes with [`World::set_volume`](crate::World::set_volume).
     ///
     /// # Panics
     ///
@@ -170,10 +189,14 @@ impl Context {
         self.audio.volume(bus)
     }
 
-    /// Plays and empties the sounds the world's ticks queued ([`World::play_sound`]), once each
-    /// tick has run.
+    /// Plays and empties what the world's ticks queued, once each tick has run.
+    ///
+    /// That is the sounds ([`World::play_sound`]), the music ([`World::play_music`]) and the
+    /// volumes ([`World::set_volume`]). Then it applies what the scripts asked of the run: to save
+    /// what they saved, and to quit.
     pub(crate) fn play_queued(&mut self) {
         self.audio.play_queued(&mut self.world);
+        self.follow_scripts();
     }
 
     /// Like [`play_queued`](Self::play_queued), but skips the sounds in `played` and adds what it
@@ -182,6 +205,7 @@ impl Context {
     /// `played` holds the sounds that earlier runs of a tick played, when rollback reruns it.
     pub(crate) fn play_queued_again(&mut self, played: &mut Vec<Sound>) {
         self.audio.play_queued_again(&mut self.world, played);
+        self.follow_scripts();
     }
 
     /// Has what plays follow `stopped` and `paused` ([`Playback`](audio::Playback)).
@@ -200,4 +224,58 @@ impl Context {
     /// Does nothing, because a build without `dev` neither pauses nor stops.
     #[cfg(not(feature = "dev"))]
     pub(crate) fn follow_playback(&mut self, _stopped: bool, _paused: bool) {}
+}
+
+impl Context {
+    /// Applies what the scripts asked of the run in the tick, taking it: writes their saves to
+    /// the player's data folder, and ends the run like [`exit`](Self::exit).
+    ///
+    /// A run that keeps no state writes nothing. A write that fails warns `script.bad_saves`, and
+    /// the run goes on.
+    fn follow_scripts(&mut self) {
+        let asked = saves::take_asked(&mut self.world);
+        if asked.save
+            && let Some(line) = saves::line(&self.world)
+            && let Err(error) = self.save_state(saves::FILE, line.as_bytes())
+        {
+            saves::unsaved(&error);
+        }
+        if asked.quit {
+            self.exit();
+        }
+    }
+
+    /// Puts the scripts' saves that the player's data folder holds into the world, as a run
+    /// starts. A run that keeps no state (headless, tests) has none.
+    pub(crate) fn read_script_saves(&mut self) {
+        let read = self.read_state(saves::FILE);
+        saves::read(&mut self.world, read);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Context;
+    use crate::audio;
+    use crate::dirs::tests::Scratch;
+
+    /// A sound's, music's or music folder's relative path is from the asset root, not the working
+    /// directory. So it names the file its absolute path names.
+    #[test]
+    fn a_sound_s_and_music_s_relative_paths_are_from_the_asset_root() {
+        let scratch = Scratch::new("sound-relative");
+        let root = scratch.0.clone();
+        std::fs::create_dir_all(root.join("sounds")).expect("a directory");
+        std::fs::create_dir_all(root.join("music")).expect("a directory");
+        let wav = audio::tests::wav(&[0; 480]);
+        std::fs::write(root.join("sounds/chime.wav"), &wav).expect("a WAV");
+        std::fs::write(root.join("music/theme.wav"), &wav).expect("a WAV");
+        let mut cx = Context::seeded(0).root(root.clone());
+        let chime = cx.add_sound("chime", "sounds/chime.wav").expect("a sound");
+        let absolute = root.join("sounds/chime.wav");
+        assert_eq!(cx.add_sound("again", &absolute).expect("it again"), chime);
+        let theme = cx.add_music("theme", "music/theme.wav").expect("music");
+        let folder = cx.add_music_folder("music").expect("the folder");
+        assert_eq!(folder, [theme], "the root's music, once");
+    }
 }

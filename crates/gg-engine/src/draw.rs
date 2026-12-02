@@ -105,7 +105,8 @@ struct Group {
 ///   sprites, circles, text, meshes, then particles. Each z goes in entity ID order, so
 ///   overlapping entities keep their stacking as others come and go.
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
-///   ticks. See [`Emitters::emit`].
+///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
+///   last, until they die ([`Emitters::finish`]).
 /// - Only a table's blending meshes are looked at. They are found again when the table's meshes or
 ///   rows change.
 /// - `shaders` adds the circle and text shaders on first use. Text is laid out in its font of
@@ -155,13 +156,13 @@ pub(crate) fn draw_world(
     scratch.segments.clear();
     scratch.blends.clear();
     scratch.blends.resize(world.tables().len(), None);
-    let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) else {
-        return;
-    };
-    let columns = Columns::of(world);
-    scratch.find(&drawn_transforms, columns);
-    scratch.order(world);
-    scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
+    if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
+        let columns = Columns::of(world);
+        scratch.find(&drawn_transforms, columns);
+        scratch.order(world);
+        scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
+    }
+    scratch.emitters.finish(clock, draws);
 }
 
 impl Scratch {

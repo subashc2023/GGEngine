@@ -45,14 +45,15 @@ Lifecycle, in order:
 2. **Chunk.** The file's top level runs at load, at each reload, and when a lockstep joiner or a
    run restored from a snapshot loads it.
    - It must call `gg.declare` once and return the result, else `script.bad`.
-   - It may read, and call `gg.component`, `gg.declare`, `gg.quat` and `require`
-     ([Modules](#modules)).
+   - It may read, and call `gg.component`, `gg.declare`, `gg.quat`, `gg.srgb`, `gg.hex` and
+     `require` ([Modules](#modules)).
    - `gg.component` finds only types already registered. So a game registers its Rust component
      types before it loads a script that names them, else `script.bad`.
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
      `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.change_scene`,
-     `gg.ui`'s and `gg.action`'s calls, `math.random` and field writes.
+     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random` and
+     field writes.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
@@ -160,21 +161,24 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
 | boolean, nil | Bool fields. nil is an absent `Option<Entity>` or `Option<Vec3>` (a nav agent's destination). |
 | vector | Luau's native four-wide `vector`, made by `vector.create(x, y, z, w)`, w optional. A `Vec2` reads as `(x, y, 0, 0)` and writes from `x`, `y`. A `Vec3` reads as `(x, y, z, 0)`. A `Vec4` reads and writes whole. A `DVec3` position, such as a `Transform`'s `translation`, reads as a `Vec3`, each part rounded to the nearest `f32`. It writes from `x`, `y`, `z` as they are. So positions, the casts' included, step 2 mm at 16 km from the origin and 6 cm at 1,000 km. `vector.angle` is gone. |
 | quaternion | A vector `(x, y, z, w)`, as `gg.quat` makes. Identity is `(0, 0, 0, 1)`. |
+| string | A `String` field, such as a `Text`'s `text`, and a declared field whose default is a string. Reading one makes a Luau string. |
+| enum | An enum field whose variants have no fields, such as a body's kind, as its variant's name: `entity[Body.kind] = "Static"`. A name the enum hasn't is `reflect.no_variant`, naming its variants. |
 
-Scripts can't reach strings, enums, structs and lists: these fields have no handle. A script can
-still give a string field when it makes a component (`gg.spawn`, `gg.add`). It can also find an
-entity by its `Name` (`gg.find`).
+Scripts can't reach structs, lists and enums whose variants have fields: these fields have no
+handle. A script can still give such a field when it makes a component (`gg.spawn`, `gg.add`).
+Script state is numbers, bools, vectors, entities and strings. A script keeps one of a few states
+as a string, by its name.
 
 ## Components and fields
 
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.component(name)` | table | Returns a read-only table of type `name`'s field handles, by field name (`Shard.angle`). A tuple struct's fields are named `0`, `1` and so on (`Tint["0"]`). Call it once, in the chunk. An unknown name is `reflect.unknown_type`, naming the types. In a mod, a type the mod may neither read nor write fails with `mod.ungranted`. |
-| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type. Each entity with one gets this component, at its defaults, before the tick, and each without one loses it, running `removed`. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `received`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
+| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), a string (`"idle"`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type. Each entity with one gets this component, at its defaults, before the tick, and each without one loses it, running `removed`. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `received`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
 
 Reading a handle a table lacks, such as a misspelt `Player.nitro`, fails with `reflect.no_field`,
-naming the type's fields. So does a field of a kind scripts can't reach, such as a string, which
-has no handle. In `gg.declare`'s table, a hook not yet assigned reads as nil.
+naming the type's fields. So does a field of a kind scripts can't reach, such as a list, which has
+no handle. In `gg.declare`'s table, a hook not yet assigned reads as nil.
 | `gg.entity` | | Not a function: the entity-valued "none". Use it as a field's default, or as a cast's `exclude` for none. `gg.alive` says it's dead. `gg.despawn` refuses it (`ecs.no_entity`). |
 
 `entity[handle]` reads that field of that entity, and `entity[handle] = value` writes it. A write
@@ -189,7 +193,7 @@ is checked against the field's description first, so a refused write changes not
 Reads and writes fail with `ecs.no_entity` for a despawned entity. They fail with
 `reflect.missing_component` for an entity without the component. A key that isn't a handle, such
 as `entity.speed` in place of `entity[Spin.speed]`, is `script.bad_argument`. Reads and writes
-don't allocate.
+don't allocate, except a string's: a read makes a Luau string, and a write the field's own.
 
 ## Changing entities
 
@@ -207,12 +211,13 @@ Errors are the engine's, with its codes, naming the entity and the component:
 - `reflect.no_field`: no such field.
 - `reflect.read_only`: a type the world keeps (`Parent`, `ModelNode`, `PrefabRoot`, `ModelRoot`).
 - `reflect.wrong_kind`: a value of another kind, or a field of a kind scripts don't reach. A string
-  field takes a string.
+  field takes a string, and an enum field a variant's name.
+- `reflect.no_variant`: a variant's name the field's enum hasn't.
 - `reflect.no_default`: a field with no default that wasn't given.
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.spawn(components?, options?)` | entity | Spawns an entity. `components` maps type name to a table of fields. A tuple struct's fields are `0`, `1`, and so on; a tuple struct of one field also takes that field's value bare: `{ Name = "Lift", Tint = vector.create(1, 0, 0, 1) }`. `options`: `parent = entity` makes it that entity's last child. `prefab = "id or path"` spawns that prefab's instance with it as the root: the components given replace the prefab's, and `Transform` is the identity if not given. The prefab must be one the game loaded, by Rust's `Context::add_prefab` or a scene naming it, else `asset.no_prefab`. Any other option is `script.bad_option`. |
+| `gg.spawn(components?, options?)` | entity | Spawns an entity. `components` maps type name to a table of fields. A tuple struct's fields are `0`, `1`, and so on; a tuple struct of one field also takes that field's value bare: `{ Name = "Lift", Tint = vector.create(1, 0, 0, 1) }`. `options`: `parent = entity` makes it that entity's last child. `prefab = "id or path"` spawns that prefab's instance with it as the root: the components given replace the prefab's, and `Transform` is the identity if not given. The prefab must be one the game loaded, by Rust's `Context::add_prefab`, its folder's `Context::add_prefabs` or a scene naming it, else `asset.no_prefab`. Any other option is `script.bad_option`. |
 | `gg.despawn(entity)` | | Despawns it and its descendants. |
 | `gg.add(entity, component, fields?)` | | Gives it a component it doesn't have. If it has one already, `reflect.has_component`. `fields` is a table, or, for a tuple struct of one field, that field's value. |
 | `gg.remove(entity, component)` | | Takes the component away. If it has none, `reflect.missing_component`. |
@@ -264,11 +269,14 @@ entity has then receives it in its `received` hook. Rust code sends one with `Wo
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.send(entity, name, event?)` | | Sends `entity` the event `name`. `event` is a table of fields: booleans, numbers, vectors, strings and entities. Another kind is `script.bad_argument`, and a despawned entity is `ecs.no_entity`. |
+| `gg.send(entity, name, event?, options?)` | | Sends `entity` the event `name`. `event` is a table of fields: booleans, numbers, vectors, strings and entities. Another kind is `script.bad_argument`, and a despawned entity is `ecs.no_entity`. `options` is `{ after = seconds }`, which delays it: Rust's `World::send_after`. Another option, or an `after` that isn't a number from 0, is `script.bad_option`. |
 
 - Each event is received once, in the tick after it's sent, in the order sent. That holds for
   scripts' sends and Rust's alike, so the order scripts run in doesn't change what they receive.
   One sent between ticks is received in the next tick.
+- An event sent with `after` is received in the tick that many seconds later, rounded to the
+  nearest tick (a 64th of a second), at least the next. That tick gives it after the events sent
+  without a delay. So a timer is an event a script sends itself: a cooldown, a wave, "do X in 2 s".
 - An entity despawned, or without the component by the script's pass, doesn't receive it.
 - In `received(entity, name, event)`, `event` is a new table each call. A Rust event's struct fields
   are its keys. Numbers are numbers, vectors and quaternions vectors, an option its value or nil,
@@ -282,6 +290,18 @@ entity has then receives it in its `received` hook. Rust code sends one with `Wo
 function Effects.received(entity, name, event)
     if name == "FightEnded" then
         print(if event.won then "Fight won" else "Fight lost")
+    end
+end
+
+-- A wave every 10 seconds: each wave sends the next.
+function Waves.added(entity)
+    gg.send(entity, "Wave", nil, { after = 10 })
+end
+
+function Waves.received(entity, name)
+    if name == "Wave" then
+        gg.spawn({ Enemy = {} }, { prefab = "prefabs/enemy.prefab" })
+        gg.send(entity, "Wave", nil, { after = 10 })
     end
 end
 ```
@@ -316,6 +336,23 @@ end
 return Rules
 ```
 
+## Time scale
+
+A script slows the game for slow motion, or nearly stops it for a moment as a hit lands.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.set_time_scale(scale)` | | Runs ticks `scale` times as fast as real time from the next frame on, like Rust's `World::set_time_scale`: 0.25 for slow motion, 1/8 for a tick or two of hit-stop. It's clamped to 1/64 to 4. A scale that isn't a number, or NaN, is `script.bad_argument`. |
+| `gg.time_scale()` | number | The scale ticks run at: 1 is real time. |
+
+- Each tick still steps 1/64 s of the game, so a tick does the same at any scale. Only how many
+  ticks a real second runs changes.
+- The world holds the scale, so snapshots, rollback and lockstep peers keep it.
+- Sounds play at the scale, pitch included. Music plays at its own rate.
+- A tick that slows the game must set the scale back itself, as with `gg.send(entity, "Resume",
+  nil, { after = 0.1 })`. `after` counts the game's seconds, so it lasts longer in real time while
+  slowed.
+
 ## Math
 
 `gg.quat` is a read-only table of rotations, as vectors. Angles are in radians.
@@ -327,6 +364,18 @@ return Rules
 | `gg.quat.from_axis_angle(axis, angle)` | quaternion | A rotation about `axis`. `axis` may be any length; it is normalized. `script.bad_argument` for an axis with a component that isn't finite, an axis with no component of magnitude 1e-6 or more, or an angle that isn't finite. |
 | `gg.quat.mul(a, b)` | quaternion | The rotation that does `b`, then `a`. |
 | `gg.quat.rotate(q, v)` | vector | `v` turned by `q`. |
+
+The engine's colors are linear red, green, blue and alpha, as vectors. Designs and CSS give colors
+in sRGB, where linear 0.5 shows as 188 of 255, not 128. These convert them:
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.srgb(r, g, b, a?)` | vector | The linear color of an sRGB color, each channel from 0 to 1. Alpha is 1 if not given, and stays as given. A channel that isn't a number is `script.bad_argument`. |
+| `gg.hex(text)` | vector | The linear color of a hex color as CSS writes it: `"#rgb"`, `"#rgba"`, `"#rrggbb"` or `"#rrggbbaa"`. Any other text is `script.bad_argument`. |
+
+```lua
+gg.ui.set_color("hud", "Health", gg.hex("#ffd933"))
+```
 
 `math` is Luau's. Its functions whose precision depends on the platform are libm's instead, so
 results match on every platform.
@@ -371,7 +420,10 @@ end
 A collider's `sensor`, `membership` and `filter` are fields of its component:
 `entity[gg.component("BoxCollider2D").sensor] = true`. A body's `velocity` is a field of its
 `RigidBody2D` or `RigidBody3D`. Each step slows it to the world's speed cap, 400 units a second
-unless the game sets `max_speed` on `Physics2D` or `Physics3D`.
+unless the game sets `max_speed` on `Physics2D` or `Physics3D`. A script that sets a kinematic
+body's `Transform`, or tweens it, moves it as its velocity would, so it carries what stands on it.
+A character's `velocity` and `grounded` are fields of its `CharacterController2D` or
+`CharacterController3D`.
 
 ## Navigation
 
@@ -381,6 +433,12 @@ unless the game sets `max_speed` on `Physics2D` or `Physics3D`.
 
 An agent's destination steers it: `entity[NavAgent.destination] = to`, nil to stop. The agent moves
 at ticks where a layer runs `step_navigation`.
+
+## Cameras
+
+A camera follows and shakes through its components, at ticks where a layer runs `step_cameras`,
+after physics. `CameraFollow` moves its entity after `target`, by `offset`, `lag` and `pull_in`.
+`CameraShake` shakes the drawn view: `entity[CameraShake.trauma] = 1` as a hit lands, and it decays.
 
 ## Animation
 
@@ -402,15 +460,76 @@ gg.tween(entity, Shard.angle, 3.14, 0.5, { curve = "Back", ease = "Out", playbac
 
 | Call | Returns | Does |
 | :- | :- | :- |
-| `gg.play_sound(name, at?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin` and, in a development build, adds one saved to the folder later), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. |
+| `gg.play_sound(name, at?, options?)` | | Plays the sound a layer added as `name` (Rust's `Context::add_sound`, or `Context::add_sounds`, which names `sounds/coin.wav` as `coin` and, in a development build, adds one saved to the folder later), once the tick has run. `at` says where it plays from: an entity, which it follows; a vector, a point; or nowhere, for nil or `gg.entity`, like a UI's sounds. `options` is `{ volume = 0.5, pitch = 1.2 }`, each 1 if not given: the volume scales its place's, and the pitch is a rate, 2 an octave up. Another option, a volume that isn't finite or a pitch that isn't above 0 is `script.bad_option`. |
+| `gg.play_music(name?, fade?)` | | Plays the music a layer added as `name` (Rust's `Context::add_music`, or `Context::add_music_folder`, which names `music/boss.ogg` as `boss`), looping, in place of what plays, once the tick has run. nil plays silence. The old music fades out over `fade` seconds as the new fades in from its start. Asking for what already plays changes nothing, so a tick may ask each time it runs. |
+| `gg.set_volume(bus, volume, fade?)` | | Fades bus `"main"`, `"music"` or `"sounds"` to `volume` over `fade` seconds, once the tick has run. 1 is full, 0.5 about -6 dB, 0 or less silent. Each bus starts at 1. Another bus, or a volume that isn't a finite number, is `script.bad_argument`. |
 
 What plays never feeds the world, so a tick runs alike with or without sound, headless included.
+Rust ticks queue music and volumes the same way, with `World::play_music` and `World::set_volume`.
 
 - So a name no sound has plays nothing and doesn't fail. It warns `audio.no_sound` once, listing
-  the sounds.
+  the sounds. A name no music has warns `audio.no_music` once, listing the music.
+- A tick's last `gg.play_music`, and its last `gg.set_volume` of each bus, win.
 - A call allocates nothing once its VM keeps the name ([names](#the-sandbox)).
 - Each sound started logs `Sound started` at the debug level. None starts while the run is paused,
   as in the ticks `gg step` runs.
+
+```lua
+-- A settings slider sets the music's volume; the boss brings its own music.
+function Menu.tick(entity)
+    local volume = gg.ui.changed("settings", "Music")
+    if volume then
+        gg.set_volume("music", volume)
+    end
+end
+
+function Boss.added(entity)
+    gg.play_music("boss", 2)
+end
+```
+
+## Saves and quitting
+
+A script keeps what outlives a scene or a run, such as a high score, unlocks or settings, as a
+save: a table under a name.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.save(name, table)` | | Keeps `table` as save `name`, in place of what it held, and writes the saves to the player's disk once the tick has run. `name` is a string of 1 to 64 bytes. The table holds booleans, numbers, vectors, strings and tables, 8 deep at most: an array (keys 1 to n) is kept as one, any other table by its string keys. Another kind is `script.bad_argument`. |
+| `gg.load(name)` | table or nil | A new table of save `name`, as the last `gg.save` of it left it, or nil if nothing was saved. |
+| `gg.quit()` | | Ends the run once the tick has run, like Rust's `Context::exit`. A game's Quit button calls it. Embedded in the editor, it stops the play instead. |
+
+- The world keeps the saves, so a scene change keeps them, and snapshots, rollback and lockstep
+  joiners have them. A save is how a script carries state from one scene to the next.
+- The saves are written whole, as the file `scripts.saves` in the app's per-user data folder
+  (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
+  as it starts. A file that can't be read or written warns `script.bad_saves`, and the run goes on.
+- A recording holds the saves its run started with, so a replay starts from them.
+- A lockstep joiner takes its host's saves.
+
+```lua
+local Run = gg.component("Run")
+local Score = gg.declare("Score", {}, { on = "Run" })
+
+-- Rust or a script sends "GameOver" as the run ends.
+function Score.received(entity, name)
+    if name ~= "GameOver" then
+        return
+    end
+    local best = gg.load("best") or { score = 0 }
+    if entity[Run.score] > best.score then
+        gg.save("best", { score = entity[Run.score] })
+    end
+end
+
+function Score.tick(entity)
+    if gg.ui.pressed("menu", "Quit") then
+        gg.quit()
+    end
+end
+
+return Score
+```
 
 ## A game's UI
 
@@ -425,6 +544,10 @@ build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/s
 | `gg.ui.set_visible(ui, node, visible)` | | Shows or hides a node and what's under it. |
 | `gg.ui.set_disabled(ui, node, disabled)` | | Disables or enables a button or widget. |
 | `gg.ui.set_value(ui, node, value)` | | Sets what a widget holds: a number for a slider's value or a drop-down's choice from 0; a boolean for a toggle's; a string for a text field's. |
+| `gg.ui.set_offset(ui, node, offset)` | | Moves a node and its subtree from where layout put them: a vector's `x` and `y`, in canvas units, +Y down. |
+| `gg.ui.set_fill(ui, node, across, down)` | | Draws a panel or image cut to `across` of its width from its left and `down` of its height from its bottom, each 0 to 1. `down` is 1 if left out. A health bar sets `across`. |
+| `gg.ui.set_color(ui, node, color)` | | Has a panel, text, image or list draw in `color`, a vector of linear red, green, blue and alpha. |
+| `gg.ui.set_image(ui, node, texture)` | | Has a panel or image show the texture named by asset ID or path from the asset root. It loads the first time it's named. |
 | `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter on a text field presses it. |
 | `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last. The value is as `set_value` takes it. nil if none changed it. |
 
@@ -435,9 +558,10 @@ build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/s
 - What a UI shows belongs to the run, never the world.
   - Each lockstep peer shows what its own ticks set.
   - A script can't read it, so a tick runs alike with or without a UI, headless included.
-- A set that can't apply sets nothing, and warns once per UI and node:
-  - a name no UI has (`ui.no_ui`);
-  - a node that refuses the set (`ui.no_node`, `ui.wrong_kind`, `ui.bad_value`).
+- A set that can't apply sets nothing, and warns once:
+  - a name no UI has (`ui.no_ui`), once per name;
+  - a node that refuses the set (`ui.no_node`, `ui.wrong_kind`, `ui.bad_value`,
+    `asset.no_texture`), once per UI, node and code.
 - A call allocates nothing once its VM keeps the names ([names](#the-sandbox)). The text is the
   script's own string.
 
@@ -628,11 +752,15 @@ What a mod's scripts need:
 | `gg.despawn` | `write` of the whole world |
 | `gg.send` | `write` of the whole world, because the game's scripts receive it |
 | `gg.change_scene` | `write` of the whole world, because the change replaces every entity |
+| `gg.set_time_scale` | `write` of the whole world, because the scale paces every script's ticks |
+| `gg.time_scale`, `gg.srgb`, `gg.hex` | nothing |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
-| `gg.play_sound` | nothing: what plays never feeds the world |
-| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.play_sound`, `gg.play_music`, `gg.set_volume` | nothing: what plays never feeds the world |
+| `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
+| `gg.load` | `read` of the whole world, because the game's scripts save |
+| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
@@ -686,9 +814,10 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
-| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound, sets or reads a UI, reads an action or draws a random number |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.change_scene`, `gg.ui`'s or `gg.action`'s calls; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
-| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween` |
+| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.ui`'s or `gg.action`'s calls; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send` or `gg.play_sound` |
+| `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
@@ -709,4 +838,4 @@ The engine's errors that reach a script through a call keep their codes, in a `s
 The run warns of names scripts read that nothing has, once each: `ui.no_ui` and `ui.no_node` for
 [a game's UI](#a-games-ui), and `action.unknown` for [actions](#actions).
 
-`Script reloaded` and `Mod loaded` log a script's life, at info.
+`Script reloaded` (`script.reloaded`) and `Mod loaded` log a script's life, at info.

@@ -2,7 +2,8 @@
 //!
 //! - WASD walks the player, and Space jumps.
 //! - Ctrl or a pad's east button rolls: a burst, with a cooldown.
-//! - The mouse turns the camera while the cursor is grabbed.
+//! - The mouse turns the camera while the cursor is grabbed (`Look`). The camera follows the
+//!   player over its shoulder (`CameraFollow`), pulled in by walls.
 //! - Holding the right button aims. Aiming zooms in over the shoulder and slows the walk.
 //! - The left button fires a ray from the view's center at the targets, which tumble over and go.
 //!
@@ -15,14 +16,12 @@
 
 use std::f32::consts::{PI, TAU};
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use gg_engine::math::libm;
-use gg_engine::math::{DVec3, Vec3Swizzles};
 use gg_engine::prelude::*;
-use gg_engine::{BodyType, CastShape, CharacterController3D, GameUi, Ray, RigidBody3D};
+use gg_engine::{CursorGrab, Grab, Look, turn_looks};
 
 #[cfg(test)]
 mod tests;
@@ -41,7 +40,7 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// The furthest a rig looks down and up, in radians.
+/// The furthest a rig's [`Look`] looks down and up, in radians, as the scene sets it.
 /// The camera orbits, so looking up puts the camera low.
 const PITCH: [f32; 2] = [-1.2, 0.5];
 
@@ -97,17 +96,13 @@ struct Player {
     roll_way: Vec2,
 }
 
-/// Puts its entity, a camera, behind `target`'s shoulder, turned by the mouse.
+/// Puts its entity, a camera, behind its [`CameraFollow`]'s target's shoulder, turned by its
+/// [`Look`], which the mouse turns.
+///
+/// Each tick sets the follow's offset and aim from the look and these, and the camera's rotation
+/// from the look. The follow then places the camera, pulled in by walls.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Rig {
-    target: Option<Entity>,
-    /// Its turn to its left about up, in radians, from facing -Z.
-    yaw: f32,
-    /// Its turn up, in radians, within [`PITCH`].
-    pitch: f32,
-    /// How far a unit of the mouse's motion turns it, in radians.
-    #[reflect(min = 0.0, default = 0.0012)]
-    sensitivity: f32,
     /// How far above the target's origin it orbits.
     pivot_height: f32,
     /// How far behind that point it sits, and how far right of it.
@@ -173,16 +168,11 @@ struct Score {
     last: Vec3,
 }
 
-/// What the mouse and keys do, applied at the next tick. Recordings keep them.
+/// What the mouse does, applied at the next tick. Recordings keep it. The keys and pads are
+/// actions, which ticks read as the input left them (`World::action_state`).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Walks every player toward `heading` until the next.
-    Steer { heading: Vec2 },
-    /// Has every player jump, if it stands.
-    Jump,
-    /// Has every player roll, if its cooldown is over.
-    Dodge,
-    /// Turns every rig by the mouse's raw motion, right and down.
+    /// Turns every rig's [`Look`] by the mouse's raw motion, right and down.
     Look { by: Vec2 },
     /// Holds or lets go of the aim.
     Aim { on: bool },
@@ -203,12 +193,11 @@ struct Game {
     actions: Actions<Act>,
     commands: Vec<Command>,
     scripts: Scripts,
-    /// Whether the mouse turns the camera, from a click in the view until Escape.
-    grab: bool,
+    /// The mouse turns the camera while it holds the cursor: from a click in the view until
+    /// Escape, while the world has a rig.
+    grab: CursorGrab,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
-    /// Whether the HUD's text failing to set has been warned of.
-    hud_warned: bool,
 }
 
 impl Game {
@@ -233,7 +222,7 @@ impl Game {
         bound.expect("the bindings are pairs of axes, of other sources");
         // What `gg actions` says each control does.
         let walk = "Walks the player on the level: [x, y], right and forward of where the camera \
-                    looks by `Rig.yaw` alone; 1 is `Player.speed` units a second. The player turns \
+                    looks by `Look.yaw` alone; 1 is `Player.speed` units a second. The player turns \
                     to face its way, or the camera's while aiming";
         actions.describe(Act::Steer, walk);
         let jump = "Jumps if the player stands, leaving the ground at `Player.jump_speed` units a \
@@ -246,9 +235,10 @@ impl Game {
                      since the last roll began";
         actions.describe(Act::Dodge, dodge);
         let look = format!(
-            "Turns the camera around the player while the cursor is grabbed, `Rig.sensitivity` \
-             radians a unit. Right turns right, lowering `Rig.yaw`, kept within 0 to 2π; down \
-             looks down, lowering `Rig.pitch`, kept within {} to {}",
+            "Turns the camera around the player while the cursor is grabbed, `Look.sensitivity` \
+             radians a unit. Right turns right, lowering `Look.yaw`, kept within 0 to 2π; down \
+             looks down, lowering `Look.pitch`, kept within `Look.min_pitch` and \
+             `Look.max_pitch`, {} to {}",
             PITCH[0], PITCH[1]
         );
         actions.describe_control(Control::Motion, look);
@@ -272,9 +262,8 @@ impl Game {
             actions,
             commands: Vec::new(),
             scripts: Scripts::new().expect("Luau starts"),
-            grab: false,
+            grab: CursorGrab::default(),
             hud: None,
-            hud_warned: false,
         }
     }
 }
@@ -282,40 +271,33 @@ impl Game {
 impl Layer for Game {
     /// Registers the game's components, which the start scene names, and loads its script.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // Registered first: the script names Score.
         cx.world_mut()
-            .register_all::<(Player, Rig, Target, Pickup, Score)>()?;
-        self.scripts.load_folder(cx, root.join("scripts"))?;
-        self.hud = Some(cx.add_ui("hud", root.join("ui/hud.ui"))?);
+            .register_all::<(Player, Rig, Look, Target, Pickup, Score)>()?;
+        self.scripts.load_folder(cx, "scripts")?;
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
-        // Development builds watch the start scene as the game runs and apply its saves. A scene
-        // that doesn't load ends the run with its error.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
-    fn restored(&mut self, _: &mut Context) {
-        let heading = Vec2::ZERO;
-        self.commands.push(Command::Steer { heading });
-        self.commands.push(Command::Aim { on: false });
+    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
+    /// scene that doesn't load ends the run with its error.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
         for command in self.commands.drain(..) {
             apply(world, &command);
         }
+        act(world);
         walk(world);
         fall_away(world);
         float(world);
         collect(world);
         step_physics(world);
         orbit(world);
+        step_cameras(world);
         self.scripts.run(world);
     }
 
@@ -331,60 +313,47 @@ impl Layer for Game {
     /// Grabs the cursor while the world has a rig to turn with it, and draws the HUD.
     fn update(&mut self, cx: &mut Context, _: Duration) {
         if let Some(hud) = self.hud {
-            let pickups = cx.world().query::<&Score>().next().map_or(0, |s| s.pickups);
-            let set = hud.set_text_fmt(cx, "pickups", format_args!("PICKUPS {pickups}"));
-            if let Err(error) = set
-                && !self.hud_warned
-            {
-                self.hud_warned = true;
-                warn!(code = "tps.hud", error = %error, "the HUD's pickups text can't be set");
-            }
+            let (mut uis, world) = cx.uis_and_world();
+            let pickups = world.query::<&Score>().next().map_or(0, |s| s.pickups);
+            // A node the HUD lacks warns once, by itself.
+            let _ = hud.set_text_fmt(&mut uis, "pickups", format_args!("PICKUPS {pickups}"));
             hud.draw(cx);
         }
-        self.grab &= cx.world().query::<&Rig>().next().is_some();
-        cx.set_cursor_grabbed(self.grab);
+        self.grab
+            .set_allowed(cx.world().query::<&Rig>().next().is_some());
+        self.grab.update(cx);
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
+        // Queued as input for the next tick, which reads it.
+        self.actions.event_shared(cx, event, |_| {});
+        // The click that grabs the cursor fires nothing. Each tick turns the rigs once, by the
+        // motion since the tick before.
         let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| match change {
-            Change::Axis2(Act::Steer, heading) => commands.push(Command::Steer { heading }),
-            Change::Pressed(Act::Jump) => commands.push(Command::Jump),
-            Change::Pressed(Act::Dodge) => commands.push(Command::Dodge),
-            _ => {}
-        });
-        let rigs = cx.world().query::<&Rig>().next().is_some();
-        match *event {
-            // The click that grabs the cursor fires nothing.
-            Event::MouseButton {
+        match self.grab.event(cx, event) {
+            Grab::Button {
                 button: MouseButton::Left,
                 pressed: true,
-            } if rigs && !self.grab => self.grab = !cx.pointer_over_ui(),
-            Event::MouseButton {
-                button: MouseButton::Left,
-                pressed: true,
-            } if self.grab => commands.push(Command::Fire),
-            Event::MouseButton {
+            } => commands.push(Command::Fire),
+            Grab::Button {
                 button: MouseButton::Right,
                 pressed,
-            } if self.grab || !pressed => commands.push(Command::Aim { on: pressed }),
-            Event::Key {
-                key: Key::Escape,
-                pressed: true,
-                ..
-            } => {
-                self.grab = false;
+            } => commands.push(Command::Aim { on: pressed }),
+            // Letting go of the aim counts even while the cursor is free.
+            Grab::Ignored
+                if *event
+                    == (Event::MouseButton {
+                        button: MouseButton::Right,
+                        pressed: false,
+                    }) =>
+            {
                 commands.push(Command::Aim { on: false });
             }
-            // Each tick turns the rigs once, by the motion since the tick before.
-            Event::MouseMotion { x, y } if self.grab => {
-                let by = Vec2::new(x as f32, y as f32);
-                match commands.last_mut() {
-                    Some(Command::Look { by: queued }) => *queued += by,
-                    _ => commands.push(Command::Look { by }),
-                }
-            }
+            Grab::Released => commands.push(Command::Aim { on: false }),
+            Grab::Motion(by) => match commands.last_mut() {
+                Some(Command::Look { by: queued }) => *queued += by,
+                _ => commands.push(Command::Look { by }),
+            },
             _ => {}
         }
         ControlFlow::Continue(())
@@ -394,28 +363,7 @@ impl Layer for Game {
 /// Applies `command` to `world`.
 fn apply(world: &mut World, command: &Command) {
     match *command {
-        Command::Steer { heading } => {
-            for player in world.query_mut::<&mut Player>() {
-                player.heading = heading.clamp_length_max(1.0);
-            }
-        }
-        Command::Jump => {
-            for player in world.query_mut::<&mut Player>() {
-                player.jump = true;
-            }
-        }
-        Command::Dodge => {
-            for player in world.query_mut::<&mut Player>() {
-                player.dodge = true;
-            }
-        }
-        Command::Look { by } => {
-            for rig in world.query_mut::<&mut Rig>() {
-                // Right turns to the right, about the world's up, and down looks down.
-                rig.yaw = (rig.yaw - by.x * rig.sensitivity).rem_euclid(TAU);
-                rig.pitch = (rig.pitch - by.y * rig.sensitivity).clamp(PITCH[0], PITCH[1]);
-            }
-        }
+        Command::Look { by } => turn_looks(world, by),
         Command::Aim { on } => {
             for rig in world.query_mut::<&mut Rig>() {
                 rig.aiming = on;
@@ -425,10 +373,23 @@ fn apply(world: &mut World, command: &Command) {
     }
 }
 
+/// Applies the actions as the input left them: the steer, and a press of jump or dodge. The run's
+/// player is 0 outside a session.
+fn act(world: &mut World) {
+    let heading = world.action_state(0, Act::Steer).value;
+    let jump = world.action_state(0, Act::Jump).pressed;
+    let dodge = world.action_state(0, Act::Dodge).pressed;
+    for player in world.query_mut::<&mut Player>() {
+        player.heading = heading.clamp_length_max(1.0);
+        player.jump |= jump;
+        player.dodge |= dodge;
+    }
+}
+
 /// Where a rig's camera looks from, and which way.
 fn view(world: &World) -> Option<(Option<Entity>, DVec3, Vec3)> {
-    let (rig, at) = world.query::<(&Rig, &Transform)>().next()?;
-    Some((rig.target, at.translation, at.rotation * Vec3::NEG_Z))
+    let (_, follow, at) = (world.query::<(&Rig, &CameraFollow, &Transform)>()).next()?;
+    Some((follow.target, at.translation, at.forward()))
 }
 
 /// Shoots a ray from the camera's middle, knocking over the target it hits first.
@@ -459,10 +420,8 @@ fn fire(world: &mut World) {
 /// Knocks `target` along `toward`.
 /// The target becomes a dynamic body, tumbling and thrown, until [`fall_away`] removes it.
 fn knock(world: &mut World, target: Entity, toward: Vec3) {
-    if let Some(target) = world.get_mut::<Target>(target) {
+    if let Some((target, body)) = world.fetch_mut::<(&mut Target, &mut RigidBody3D)>(target) {
         target.fall = TOPPLE;
-    }
-    if let Some(body) = world.get_mut::<RigidBody3D>(target) {
         body.body_type = BodyType::Dynamic;
         body.velocity = toward.with_y(0.0).normalize_or_zero() * KNOCK + Vec3::Y * 2.0;
         // About the axis across the shot, so it rolls the way it was hit.
@@ -472,24 +431,22 @@ fn knock(world: &mut World, target: Entity, toward: Vec3) {
 
 /// Counts knocked targets down and removes those whose time is up.
 fn fall_away(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
-    let mut gone = Vec::new();
-    for (entity, target) in world.query_mut::<(Entity, &mut Target)>() {
+    let dt = Tick::SECONDS;
+    let (targets, later) = world.query_deferred::<(Entity, &mut Target)>();
+    for (entity, target) in targets {
         if target.fall > 0.0 {
             target.fall -= dt;
             if target.fall <= 0.0 {
-                gone.push(entity);
+                later.despawn(entity);
             }
         }
     }
-    for entity in gone {
-        world.despawn(entity).expect("a target that fell");
-    }
+    world.apply_deferred();
 }
 
 /// Spins and bobs each pickup.
 fn float(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
+    let dt = Tick::SECONDS;
     for (pickup, at) in world.query_mut::<(&mut Pickup, &mut Transform)>() {
         pickup.phase = (pickup.phase + pickup.bob_rate * dt).rem_euclid(TAU);
         let y = pickup.home + pickup.bob * libm::sinf(pickup.phase);
@@ -504,14 +461,16 @@ fn collect(world: &mut World) {
         return;
     };
     let from = player.1.translation;
-    let mut taken = Vec::new();
-    for (entity, _, at) in world.query::<(Entity, &Pickup, &Transform)>() {
+    let mut taken = 0;
+    let (pickups, later) = world.query_deferred::<(Entity, &Pickup, &Transform)>();
+    for (entity, _, at) in pickups {
         if (at.translation - from).length() < f64::from(REACH) {
-            taken.push(entity);
+            later.despawn(entity);
+            taken += 1;
         }
     }
-    for entity in taken {
-        world.despawn(entity).expect("a pickup just seen");
+    world.apply_deferred();
+    for _ in 0..taken {
         for score in world.query_mut::<&mut Score>() {
             score.pickups += 1;
             info!(pickups = score.pickups, "Pickup collected");
@@ -521,10 +480,11 @@ fn collect(world: &mut World) {
 
 /// Sets each player's velocity from its heading, turning it toward the way it goes, and jumps it.
 fn walk(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
-    let yaw = world.query::<&Rig>().next().map_or(0.0, |rig| rig.yaw);
-    let aiming = world.query::<&Rig>().next().is_some_and(|rig| rig.aiming);
-    let aim = world.query::<&Rig>().next().map_or(0.0, |rig| rig.aim);
+    let dt = Tick::SECONDS;
+    let rig = world.query::<(&Rig, &Look)>().next();
+    let yaw = rig.map_or(0.0, |(_, look)| look.yaw);
+    let aiming = rig.is_some_and(|(rig, _)| rig.aiming);
+    let aim = rig.map_or(0.0, |(rig, _)| rig.aim);
     let query = world.query_mut::<(&mut Player, &mut Transform, &mut CharacterController3D)>();
     for (player, at, character) in query {
         // Forward is where the camera looks, and right is to its right.
@@ -577,38 +537,24 @@ fn walk(world: &mut World) {
     }
 }
 
-/// Puts each rig's camera behind its target's shoulder, nearer where a wall would come between.
+/// Sets each rig's camera behind its target's shoulder: the follow's offset and aim, and the
+/// camera's rotation. The follow then places it, nearer where a wall would come between.
 fn orbit(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
-    let Some((camera, rig)) = world.query::<(Entity, &Rig)>().next().map(|(e, r)| (e, *r)) else {
-        return;
-    };
-    // Eases in and out. `aim` closes `aim_rate` of what's left each second, and the view takes the
-    // smoothstep of it.
-    let goal = f32::from(rig.aiming);
-    let aim = rig.aim + (goal - rig.aim) * (1.0 - libm::expf(-rig.aim_rate * dt));
-    let eased = aim * aim * (3.0 - 2.0 * aim);
-    let Some(target) = rig.target.and_then(|t| world.get::<Transform>(t)) else {
-        return;
-    };
-    let pivot = target.translation + DVec3::Y * f64::from(rig.pivot_height);
-    let turn = Quat::from_rotation_y(rig.yaw) * Quat::from_rotation_x(rig.pitch);
-    let distance = rig.distance + (rig.aim_distance - rig.distance) * eased;
-    let shoulder = rig.shoulder + (rig.aim_shoulder - rig.shoulder) * eased;
-    let offset = turn * Vec3::new(shoulder, 0.0, distance);
-    // A sphere cast from the pivot, so a wall pulls the camera in rather than hiding it.
-    let mut ray = Ray::new(pivot, offset).within(offset.length());
-    ray.exclude = rig.target;
-    let reach = match world.cast_shape(CastShape::Sphere { radius: 0.2 }, Quat::IDENTITY, ray) {
-        Some(hit) => hit.distance,
-        None => offset.length(),
-    };
-    let at = pivot + (offset.normalize_or_zero() * reach).as_dvec3();
-    if let Some(rig) = world.get_mut::<Rig>(camera) {
-        rig.aim = aim;
-    }
-    if let Some(transform) = world.get_mut::<Transform>(camera) {
-        transform.translation = at;
-        transform.rotation = turn;
+    let dt = Tick::SECONDS;
+    for (rig, look, follow, at) in
+        world.query_mut::<(&mut Rig, &Look, &mut CameraFollow, &mut Transform)>()
+    {
+        // Eases in and out. `aim` closes `aim_rate` of what's left each second, and the view takes
+        // the smoothstep of it.
+        let goal = f32::from(rig.aiming);
+        rig.aim += (goal - rig.aim) * (1.0 - libm::expf(-rig.aim_rate * dt));
+        let eased = rig.aim * rig.aim * (3.0 - 2.0 * rig.aim);
+        let turn = look.rotation();
+        let distance = rig.distance + (rig.aim_distance - rig.distance) * eased;
+        let shoulder = rig.shoulder + (rig.aim_shoulder - rig.shoulder) * eased;
+        let pivot = Vec3::Y * rig.pivot_height;
+        follow.aim = pivot;
+        follow.offset = pivot + turn * Vec3::new(shoulder, 0.0, distance);
+        at.rotation = turn;
     }
 }

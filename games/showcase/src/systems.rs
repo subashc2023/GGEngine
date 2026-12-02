@@ -3,40 +3,30 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
-use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationStates, Curve, Ease, Joint3D, MeshDraw, ParamValue, ParticleEmitter, RigidBody3D,
-    Text, Tween,
+    AnimationStates, Curve, Ease, Joint3D, MeshDraw, ParamValue, ParticleEmitter, Text, Tween,
+    turn_looks,
 };
 
-use crate::components::{
-    Burster, Chime, Hud, Launch, Look, MAX_PITCH, Menu, Plasma, StateLabel, Tether, Widgets,
-};
+use crate::components::{Burster, Chime, Hud, Launch, Menu, Plasma, StateLabel, Tether, Widgets};
 use crate::{Command, Showcase, Waves};
 
 /// The thickness a chime's ring thins back to after its flash.
 pub(crate) const RING: f32 = 0.12;
 
-/// Applies `command` to `world`. Walkers are the entities with `walk.luau`'s `Walk`.
+/// Applies `command` to `world`.
 pub(crate) fn apply(world: &mut World, command: &Command) {
-    let (field, value) = match *command {
-        Command::Walk { heading } => (
-            "heading",
-            Value::Vec3(Vec3::new(heading.x, 0.0, -heading.y)),
-        ),
-        Command::Jump => ("jump", Value::Bool(true)),
+    match *command {
         Command::Click => {
             for hud in world.query_mut::<&mut Hud>() {
                 hud.clicks = hud.clicks.saturating_add(1);
             }
-            return;
         }
         Command::Press { ref button } => {
             for menu in world.query_mut::<&mut Menu>() {
                 menu.presses = menu.presses.saturating_add(1);
                 menu.pressed.clone_from(button);
             }
-            return;
         }
         Command::Change {
             ref widget,
@@ -49,37 +39,16 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
                 widgets.changed.push(' ');
                 widgets.changed.push_str(value);
             }
-            return;
         }
-        Command::Scene { ref path } => {
-            world.change_scene(path);
-            return;
-        }
-        Command::Look { by } => {
-            for (look, transform) in world.query_mut::<(&mut Look, &mut Transform)>() {
-                // The mouse's right turns right about the world's up, and its down looks down.
-                look.yaw -= by.x * look.sensitivity;
-                look.pitch = (look.pitch - by.y * look.sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
-                transform.rotation =
-                    Quat::from_rotation_y(look.yaw) * Quat::from_rotation_x(look.pitch);
-            }
-            return;
-        }
-    };
-    let walkers: Vec<_> = match world.entities(Some("Walk")) {
-        Ok(walkers) => walkers.collect(),
-        Err(_) => return,
-    };
-    for walker in walkers {
-        // A walker whose script holds no such field goes without, such as one edited to drop it.
-        let _ = world.set_field(walker, "Walk", field, &value);
+        Command::Scene { ref path } => world.change_scene(path),
+        Command::Look { by } => turn_looks(world, by),
     }
 }
 
 impl Showcase {
     /// Rings each of `world`'s chimes whose time has come, from its entity, and flashes its circle.
     pub(crate) fn ring(&mut self, world: &mut World) {
-        let dt = Tick::DT.as_secs_f32();
+        let dt = Tick::SECONDS;
         for (entity, chime) in world.query_mut::<(Entity, &mut Chime)>() {
             chime.time += dt;
             if chime.time >= chime.every {
@@ -103,7 +72,7 @@ impl Showcase {
 
     /// Bursts each of `world`'s bursters' emitters whose time has come.
     pub(crate) fn burst(world: &mut World) {
-        let dt = Tick::DT.as_secs_f32();
+        let dt = Tick::SECONDS;
         for (burster, emitter) in world.query_mut::<(&mut Burster, &mut ParticleEmitter)>() {
             burster.time += dt;
             if burster.time >= burster.every {
@@ -115,7 +84,7 @@ impl Showcase {
 
     /// Fires each of `world`'s launches' bodies whose time has come.
     pub(crate) fn launch(world: &mut World) {
-        let dt = Tick::DT.as_secs_f32();
+        let dt = Tick::SECONDS;
         let launches = world.query_mut::<(&mut Launch, &mut Transform, &mut RigidBody3D)>();
         for (launch, transform, body) in launches {
             launch.time += dt;

@@ -239,7 +239,7 @@ impl Context {
         self.world.note_coming(&entering);
         self.world.forget_refused(&plan.forgotten);
         changed |= !entering.is_empty() || !plan.forgotten.is_empty();
-        let changes = self.scenes.changes;
+        let changes = self.scenes.dev.changes;
         if self.cells.held.1 != changes {
             self.cells.held = (Vec::new(), changes);
         }

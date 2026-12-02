@@ -64,6 +64,39 @@ pub(super) fn paint(
     }
 }
 
+/// What a fill keeps of `rect` ([`GameUi::set_fill`](super::GameUi::set_fill)): `fill.x` of its
+/// width from its left, and `fill.y` of its height from its bottom.
+pub(super) fn filled(rect: Rect, fill: Vec2) -> Rect {
+    let size = rect.size * fill;
+    Rect {
+        at: Vec2::new(rect.at.x, rect.at.y + rect.size.y - size.y),
+        size,
+    }
+}
+
+/// Draws an image's `look` over `rect` on `canvas`, from `origin`, cut to `fill` like
+/// [`filled`]: the texture is cut, not squashed.
+pub(super) fn paint_image(
+    canvas: &mut Canvas<'_>,
+    rect: Rect,
+    origin: Vec2,
+    look: &Look,
+    fill: Vec2,
+) {
+    let kept = filled(rect, fill);
+    if look.color.w <= 0.0 || kept.size.cmple(Vec2::ZERO).any() {
+        return;
+    }
+    // Texture rows go down from its top, so the bottom's kept part ends at 1.
+    let sprite = Sprite {
+        color: look.color,
+        texture: look.texture.as_ref().and_then(|texture| texture.handle),
+        rect: [Vec2::new(0.0, 1.0 - fill.y), Vec2::new(fill.x, 1.0)],
+        ..Sprite::default()
+    };
+    canvas.draw_sprite(over(kept, origin), sprite);
+}
+
 /// Draws `sprite`'s texture cut into nine over `rect` on `canvas`, from `origin`.
 ///
 /// Corners and edges are `fraction` of the texture in from its sides, drawn `units` wide (at most

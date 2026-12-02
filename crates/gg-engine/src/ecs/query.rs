@@ -179,6 +179,37 @@ impl<'w, Q: Query> QueryIterMut<'w, Q> {
     }
 }
 
+/// Row `row` of `table` as `Q` takes it; `None` if `Q` needs a component the table hasn't.
+///
+/// # Panics
+///
+/// If `Q` names a component twice.
+pub(super) fn row<'w, Q: ReadOnlyQuery>(
+    table: &'w Table,
+    components: &Components,
+    row: usize,
+) -> Option<Q::Item<'w>> {
+    Q::check();
+    let needs = Q::needs(components).filter(|&needs| Q::matches(needs, table))?;
+    Some(Q::fetch_row(needs, table, row))
+}
+
+/// [`row`] with `&mut T` terms, whose columns are marked changed at `tick`, at that row only.
+///
+/// # Panics
+///
+/// If `Q` names a component twice.
+pub(super) fn row_mut<'w, Q: Query>(
+    table: &'w mut Table,
+    components: &Components,
+    row: usize,
+    tick: u64,
+) -> Option<Q::Item<'w>> {
+    Q::check();
+    let needs = Q::needs(components).filter(|&needs| Q::matches(needs, table))?;
+    Some(Q::row_mut(needs, table, row, tick))
+}
+
 /// Calls `f` on each of the `len` rows of `slices`.
 ///
 /// It splits the rows in two at a multiple of `CHUNK`, for two jobs, until each run is a chunk or
@@ -222,8 +253,20 @@ mod seal {
 
         /// The matching `table`'s rows as slices.
         ///
-        /// The `&mut` terms' columns are marked changed at `tick`, at all rows.
-        fn slices_mut<'w>(needs: Self::Needs, table: &'w mut Table, tick: u64) -> Self::Slices<'w>;
+        /// The `&mut` terms' columns are marked changed at `tick`: at row `row` only if given, else
+        /// at all rows.
+        fn slices_at<'w>(
+            needs: Self::Needs,
+            table: &'w mut Table,
+            row: Option<usize>,
+            tick: u64,
+        ) -> Self::Slices<'w>;
+
+        /// The matching `table`'s rows as slices, the `&mut` terms' columns marked changed at
+        /// `tick`, at all rows.
+        fn slices_mut<'w>(needs: Self::Needs, table: &'w mut Table, tick: u64) -> Self::Slices<'w> {
+            Self::slices_at(needs, table, None, tick)
+        }
 
         /// The first `mid` rows of `slices`, and the rest.
         fn split_at<'w>(
@@ -237,10 +280,26 @@ mod seal {
         fn fetch_mut<'w>(needs: Self::Needs, table: &'w mut Table, tick: u64) -> Self::Fetch<'w> {
             Self::rows(Self::slices_mut(needs, table, tick))
         }
+
+        /// Row `row` of the matching `table`, which has it. The `&mut` terms' columns are marked
+        /// changed at `tick`, at that row only.
+        fn row_mut<'w>(
+            needs: Self::Needs,
+            table: &'w mut Table,
+            row: usize,
+            tick: u64,
+        ) -> Self::Item<'w> {
+            let slices = Self::slices_at(needs, table, Some(row), tick);
+            let (_, from) = Self::split_at(slices, row);
+            Self::rows(from).next().expect("the table has the row")
+        }
     }
 
     pub trait ReadOnlyQuery: Query {
         fn fetch<'w>(needs: Self::Needs, table: &'w Table) -> Self::Fetch<'w>;
+
+        /// Row `row` of the matching `table`, which has it.
+        fn fetch_row<'w>(needs: Self::Needs, table: &'w Table, row: usize) -> Self::Item<'w>;
     }
 
     /// A query's term: `&T`, `&mut T` or `Entity`.
@@ -286,6 +345,9 @@ mod seal {
     )]
     pub trait ReadTerm: Term {
         fn fetch<'w>(need: Self::Need, table: &'w Table) -> Self::Fetch<'w>;
+
+        /// Row `row` of a table that has it, and the term's column.
+        fn fetch_row<'w>(need: Self::Need, table: &'w Table, row: usize) -> Self::Item<'w>;
     }
 }
 
@@ -332,6 +394,11 @@ impl<T: Component> ReadTerm for &T {
     fn fetch<'w>(need: ComponentId, table: &'w Table) -> slice::Iter<'w, T> {
         let column = table.column(need);
         column.expect("a matching table has the column").iter()
+    }
+
+    fn fetch_row(need: ComponentId, table: &Table, row: usize) -> &T {
+        let column = table.column(need);
+        &column.expect("a matching table has the column")[row]
     }
 }
 
@@ -415,6 +482,10 @@ impl ReadTerm for Entity {
     fn fetch<'w>((): (), table: &'w Table) -> Copied<slice::Iter<'w, Entity>> {
         table.entities().iter().copied()
     }
+
+    fn fetch_row((): (), table: &Table, row: usize) -> Entity {
+        table.entities()[row]
+    }
 }
 
 /// A term alone is a query.
@@ -436,13 +507,14 @@ macro_rules! term_query {
                 <$term as Term>::has(needs, table)
             }
 
-            fn slices_mut<'w>(
+            fn slices_at<'w>(
                 needs: Self::Needs,
                 table: &'w mut Table,
+                row: Option<usize>,
                 tick: u64,
             ) -> Self::Slices<'w> {
                 let changes = |id| <$term as Term>::CHANGES && <$term as Term>::takes(needs, id);
-                let (components, columns, entities) = table.reach(tick, changes);
+                let (components, columns, entities) = table.reach(row, tick, changes);
                 let column = components
                     .iter()
                     .zip(columns.iter_mut())
@@ -473,6 +545,10 @@ impl<'a, T: Component> seal::ReadOnlyQuery for &'a T {
     fn fetch<'w>(needs: ComponentId, table: &'w Table) -> slice::Iter<'w, T> {
         <&'a T as ReadTerm>::fetch(needs, table)
     }
+
+    fn fetch_row<'w>(needs: ComponentId, table: &'w Table, row: usize) -> &'w T {
+        <&'a T as ReadTerm>::fetch_row(needs, table, row)
+    }
 }
 
 impl<T: Component> ReadOnlyQuery for &T {}
@@ -480,6 +556,10 @@ impl<T: Component> ReadOnlyQuery for &T {}
 impl seal::ReadOnlyQuery for Entity {
     fn fetch<'w>((): (), table: &'w Table) -> Copied<slice::Iter<'w, Entity>> {
         <Entity as ReadTerm>::fetch((), table)
+    }
+
+    fn fetch_row((): (), table: &Table, row: usize) -> Entity {
+        <Entity as ReadTerm>::fetch_row((), table, row)
     }
 }
 
@@ -586,13 +666,14 @@ macro_rules! tuple_query {
                 $($T::has(needs.$i, table))&&+
             }
 
-            fn slices_mut<'w>(
+            fn slices_at<'w>(
                 needs: Self::Needs,
                 table: &'w mut Table,
+                row: Option<usize>,
                 tick: u64,
             ) -> Self::Slices<'w> {
                 let changes = |id| $(($T::CHANGES && $T::takes(needs.$i, id)))||+;
-                let (components, columns, entities) = table.reach(tick, changes);
+                let (components, columns, entities) = table.reach(row, tick, changes);
                 // Each column goes to the one term that takes it, so no two terms reach the same
                 // values: the borrow checker sees each reference moved once.
                 $(let mut $t = None;)+
@@ -627,6 +708,10 @@ macro_rules! tuple_query {
         impl<$($T: ReadTerm),+> seal::ReadOnlyQuery for ($($T,)+) {
             fn fetch<'w>(needs: Self::Needs, table: &'w Table) -> Self::Fetch<'w> {
                 $Rows(zip_fetches!($($T::fetch(needs.$i, table)),+))
+            }
+
+            fn fetch_row<'w>(needs: Self::Needs, table: &'w Table, row: usize) -> Self::Item<'w> {
+                ($($T::fetch_row(needs.$i, table, row),)+)
             }
         }
 
@@ -750,6 +835,40 @@ mod tests {
                 assert_eq!(world.query::<&Visits>().count(), entities.len());
             }
         }
+    }
+
+    /// `fetch` and `fetch_mut` take one entity's components as a query does, `None` for one that
+    /// lacks a component or is gone, and `fetch_mut` marks only that entity's row changed.
+    #[test]
+    fn fetch_takes_one_entity_s_row() {
+        let mut world = World::default();
+        let a = world.spawn((Visits(1), Order(7)));
+        let b = world.spawn((Visits(2), Order(8)));
+        let bare = world.spawn(Visits(3));
+        assert_eq!(
+            world.fetch::<(Entity, &Visits, &Order)>(b),
+            Some((b, &Visits(2), &Order(8)))
+        );
+        assert_eq!(world.fetch::<(&Visits, &Order)>(bare), None);
+        assert_eq!(world.fetch::<&Visits>(bare), Some(&Visits(3)));
+
+        world.advance();
+        let tick = world.change_tick();
+        let (visits, order) = world.fetch_mut::<(&mut Visits, &Order)>(b).expect("found");
+        visits.0 += order.0;
+        assert_eq!(world.get::<Visits>(b), Some(&Visits(10)));
+        let id = world.component::<Visits>().expect("registered");
+        let (table, row) = world.table_row(b).expect("alive");
+        let changed = world.tables()[table as usize]
+            .changed(id)
+            .expect("a column");
+        assert_eq!(changed.row(row as usize), tick, "its row changed");
+        let (_, row) = world.table_row(a).expect("alive");
+        assert!(changed.row(row as usize) < tick, "another row didn't");
+
+        world.despawn(b).expect("alive");
+        assert!(world.fetch_mut::<&mut Visits>(b).is_none());
+        assert!(world.fetch::<Entity>(b).is_none());
     }
 
     /// A panic in `f` reaches `par_for_each`'s caller with its payload, on one thread and four,

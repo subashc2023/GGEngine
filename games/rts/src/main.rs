@@ -25,7 +25,7 @@ use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use gg_engine::math::{DVec3, libm};
+use gg_engine::math::libm;
 use gg_engine::prelude::*;
 use gg_engine::{CANVAS_HEIGHT, Circle, Ray};
 
@@ -300,12 +300,11 @@ impl Layer for Game {
         world.register::<Obstacle>()
     }
 
-    fn attach(&mut self, cx: &mut Context) {
-        // Development builds watch the start scene as the game runs and apply its saves. A scene
-        // that doesn't load ends the run with its error.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
+    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
+    /// scene that doesn't load ends the run with its error.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
@@ -619,16 +618,16 @@ fn apply(world: &mut World, command: Command) {
     }
 }
 
-/// Pans and zooms the camera's transform to its rig.
+/// Pans and zooms the camera's transform to its rig, looking at its focus.
 fn steer_camera(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
+    let dt = Tick::SECONDS;
     for (rig, at) in world.query_mut::<(&mut RtsCamera, &mut Transform)>() {
         let pan = Vec2::new(rig.pan.x, -rig.pan.y) * PAN_SPEED * dt * rig.distance / 24.0;
         rig.focus = (rig.focus + pan).clamp(Vec2::splat(-BOUND), Vec2::splat(BOUND));
         let back = Vec3::new(0.0, libm::sinf(rig.pitch), libm::cosf(rig.pitch)) * rig.distance;
-        at.translation =
-            DVec3::new(f64::from(rig.focus.x), 0.0, f64::from(rig.focus.y)) + back.as_dvec3();
-        at.rotation = Quat::from_rotation_x(-rig.pitch);
+        let focus = DVec3::new(f64::from(rig.focus.x), 0.0, f64::from(rig.focus.y));
+        at.translation = focus + back.as_dvec3();
+        *at = at.looking_at(focus, Vec3::Y);
     }
 }
 
@@ -642,7 +641,7 @@ fn gave_up(stalled: u32, left: f32, radius: f32) -> bool {
 
 /// Walks the moving units toward their targets, and keeps them apart and out of obstacles.
 fn walk_units(world: &mut World, scratch: &mut Scratch) {
-    let step = Tick::DT.as_secs_f32();
+    let step = Tick::SECONDS;
     scratch.obstacles.clear();
     for (obstacle, at) in world.query::<(&Obstacle, &Transform)>() {
         scratch.obstacles.push((on_ground(at), obstacle.radius));
@@ -776,10 +775,7 @@ mod tests {
             target: at,
             stalled: 0,
         };
-        let at = Transform {
-            translation: DVec3::new(f64::from(at.x), 0.0, f64::from(at.y)),
-            ..Transform::IDENTITY
-        };
+        let at = Transform::from_xyz(f64::from(at.x), 0.0, f64::from(at.y));
         world.spawn((unit, at))
     }
 
@@ -877,6 +873,10 @@ mod tests {
         let rig = *world.get::<RtsCamera>(camera).expect("alive");
         assert!(rig.focus.y < -1.0 && rig.focus.x == 0.0, "{}", rig.focus);
         assert_eq!(rig.distance, ZOOM[0]);
+        // It looks at its focus.
+        let at = *world.get::<Transform>(camera).expect("alive");
+        let seen = ground(&Ray::new(at.translation, at.forward())).expect("looks down");
+        assert!((seen - rig.focus).length() < 1e-3, "{seen}");
     }
 
     #[test]
@@ -887,10 +887,7 @@ mod tests {
         let mut game = Game::new();
         let inside = world.spawn((
             Obstacle { radius: 2.0 },
-            Transform {
-                translation: DVec3::new(0.0, 0.0, -10.0),
-                ..Transform::IDENTITY
-            },
+            Transform::from_xyz(0.0, 0.0, -10.0),
         ));
         let walker = unit(&mut world, Vec2::new(0.0, 0.0));
         let edge = unit(&mut world, Vec2::new(20.0, 0.0));
@@ -976,11 +973,7 @@ mod tests {
             max: 50.0,
         };
         let enemy = |world: &mut World, z: f64| {
-            let at = Transform {
-                translation: DVec3::new(0.0, 0.0, z),
-                ..Transform::IDENTITY
-            };
-            world.spawn((Enemy, health, at))
+            world.spawn((Enemy, health, Transform::from_xyz(0.0, 0.0, z)))
         };
         let (near, far) = (enemy(&mut world, -3.0), enemy(&mut world, -9.0));
         world.get_mut::<Unit>(hero).expect("alive").selected = true;

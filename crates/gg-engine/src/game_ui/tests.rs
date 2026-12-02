@@ -1990,3 +1990,207 @@ fn the_tool_api_lists_a_nodes_offset_when_it_has_one() {
         "left out"
     );
 }
+
+/// A refused set warns once per node and code, and later refusals allocate nothing for their
+/// message. A reload that drops a node code set warns once, and the old refusals warn again.
+#[test]
+fn a_refused_set_warns_once_per_node_and_code() {
+    let logged = crate::testing::logged();
+    let (mut cx, ui) = viewed("ui-refused", "cover", COVER);
+    let codes = || {
+        let codes = logged.codes.try_iter();
+        codes
+            .filter(|code| code.starts_with("ui."))
+            .collect::<Vec<_>>()
+    };
+    let first = ui
+        .set_text(&mut cx, "renamed", "GONE")
+        .expect_err("no node");
+    assert!(first.to_string().contains("`renamed`"), "{first}");
+    let again = ui
+        .set_text(&mut cx, "renamed", "GONE")
+        .expect_err("no node");
+    assert_eq!(again.code(), "ui.no_node");
+    assert_eq!(again.to_string(), REFUSED_AGAIN);
+    let offset = ui.set_offset(&mut cx, "renamed", Vec2::ZERO);
+    assert_eq!(offset.expect_err("no node").to_string(), REFUSED_AGAIN);
+    let kind = ui
+        .set_text(&mut cx, "backing", "X")
+        .expect_err("a panel says nothing");
+    assert_eq!(kind.code(), "ui.wrong_kind");
+    assert!(ui.value(&mut cx, "backing").is_err());
+    assert_eq!(codes(), ["ui.no_node", "ui.wrong_kind"]);
+
+    ui.set_visible(&mut cx, "a", false).expect("a node");
+    let edited = COVER.replace("name: \"a\"", "name: \"z\"");
+    cx.ui_parts().uis.reload(0, parse(&edited).unwrap());
+    let gone = ui.set_visible(&mut cx, "a", true).expect_err("gone");
+    assert_eq!(gone.to_string(), REFUSED_AGAIN, "the reload warned");
+    let renamed = ui
+        .set_text(&mut cx, "renamed", "GONE")
+        .expect_err("no node");
+    assert!(renamed.to_string().contains("`renamed`"), "warned again");
+    assert_eq!(codes(), ["ui.no_node", "ui.no_node"]);
+}
+
+/// A HUD of a bar, an icon, a label and a button.
+const BARS: &str = r#"(
+    nodes: [
+        Column(
+            children: [
+                Panel(name: "health", width: Fixed(400.0), height: Fixed(40.0)),
+                Image(name: "icon", texture: "icons/heart.png"),
+                Text(name: "label", text: "HP"),
+                Button(name: "go", text: "GO"),
+            ],
+        ),
+    ],
+)"#;
+
+/// A panel's or image's fill, a node's color and a texture are set by name and kept through a
+/// reload. Kinds that take none, values that aren't finite and textures that don't load are
+/// refused.
+#[test]
+fn a_node_s_fill_color_and_image_are_set_by_name_and_kept_through_a_reload() {
+    let scratch = crate::dirs::tests::Scratch::new("ui-looks");
+    let icons = scratch.0.join("icons");
+    std::fs::create_dir_all(&icons).expect("a directory");
+    let png = |width: u32| {
+        let pixels = vec![255; width as usize * 4];
+        let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
+        crate::image::tests::png(color, depth, width, &pixels, None)
+    };
+    std::fs::write(icons.join("heart.png"), png(2)).expect("written");
+    std::fs::write(icons.join("star.png"), png(4)).expect("written");
+    let path = scratch.0.join("bars.ui");
+    std::fs::write(&path, BARS).expect("written");
+    let mut cx = Context::seeded(0).root(scratch.0.clone());
+    let ui = cx.add_ui("bars", &path).expect("added");
+
+    ui.set_fill(&mut cx, "health", Vec2::new(0.25, 2.0))
+        .expect("a panel");
+    let red = Vec4::new(1.0, 0.0, 0.0, 0.5);
+    ui.set_color(&mut cx, "label", red).expect("a text");
+    let state = cx.ui_parts().uis.state(ui);
+    settled(state);
+    ui.set_image(&mut cx, "icon", "icons/star.png")
+        .expect("an image");
+    let state = cx.ui_parts().uis.state(ui);
+    assert_eq!(state.laid_for, None, "laid out again for its size");
+    let looks = |state: &State| {
+        let [health, label, icon] = ["health", "label", "icon"].map(|name| {
+            let found = state.named(name);
+            found.unwrap_or_else(|| panic!("a node `{name}`"))
+        });
+        let shown = state.nodes[icon].looks[0].texture.clone();
+        let shown = shown.map(|shown| (shown.name.to_string(), shown.handle.is_some()));
+        (
+            state.set[health].fill,
+            state.nodes[label].looks[0].text,
+            shown,
+            state.nodes[icon].natural,
+        )
+    };
+    let set = (
+        Some(Vec2::new(0.25, 1.0)),
+        red,
+        Some(("icons/star.png".to_owned(), true)),
+        Some(Vec2::new(4.0, 1.0)),
+    );
+    assert_eq!(looks(state), set, "the fill clamped");
+    ui.set_image(&mut cx, "icon", "icons/star.png")
+        .expect("the same");
+
+    for (at, (refused, code)) in [
+        (ui.set_fill(&mut cx, "label", Vec2::ONE), "ui.wrong_kind"),
+        (ui.set_fill(&mut cx, "health", Vec2::NAN), "ui.bad_value"),
+        (ui.set_color(&mut cx, "go", red), "ui.wrong_kind"),
+        (
+            ui.set_color(&mut cx, "label", Vec4::INFINITY),
+            "ui.bad_value",
+        ),
+        (
+            ui.set_image(&mut cx, "label", "icons/star.png"),
+            "ui.wrong_kind",
+        ),
+        (
+            ui.set_image(&mut cx, "icon", "icons/none.png"),
+            "asset.no_texture",
+        ),
+        (
+            ui.set_image(&mut cx, "icon", "icons/none.png"),
+            "asset.no_texture",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let error = refused.expect_err("refused");
+        assert_eq!(error.code(), code, "refusal {at}: {error:#}");
+    }
+
+    let document = parse(BARS).unwrap_or_else(|error| panic!("{error:#}"));
+    cx.ui_parts().uis.reload(0, document);
+    assert_eq!(looks(cx.ui_parts().uis.state(ui)), set, "kept");
+    ui.set_fill(&mut cx, "health", Vec2::ONE).expect("whole");
+    let state = cx.ui_parts().uis.state(ui);
+    assert_eq!(looks(state).0, None, "whole again");
+
+    // A fill keeps the left of a rectangle and its bottom.
+    let rect = Rect {
+        at: Vec2::new(10.0, 20.0),
+        size: Vec2::new(100.0, 40.0),
+    };
+    let kept = draw::filled(rect, Vec2::new(0.25, 0.5));
+    assert_eq!(
+        (kept.at, kept.size),
+        (Vec2::new(10.0, 40.0), Vec2::new(25.0, 20.0))
+    );
+}
+
+/// A layer sets its UI through the UIs the context lends while it reads the world.
+#[test]
+fn a_layer_sets_its_ui_while_it_reads_the_world() {
+    let (mut cx, ui) = viewed("ui-and-world", "cover", COVER);
+    cx.world_mut().spawn(crate::Transform::IDENTITY);
+    let (mut uis, world) = cx.uis_and_world();
+    for transform in world.query::<&crate::Transform>() {
+        let lifted = transform.translation.y as f32 - 30.0;
+        ui.set_offset(&mut uis, "a", Vec2::new(0.0, lifted))
+            .expect("a node");
+        ui.set_disabled(&mut uis, "b", true).expect("a button");
+    }
+    assert_eq!(ui.focused(&mut uis).as_deref(), Some("again"));
+    let state = cx.ui_parts().uis.state(ui);
+    let [a, b] = ["a", "b"].map(|name| state.named(name).expect("a node"));
+    assert_eq!(state.nodes[a].offset, Vec2::new(0.0, -30.0));
+    assert!(state.nodes[b].disabled);
+}
+
+/// A color is linear as a tuple, or sRGB as a hex string, as a design gives it.
+///
+/// A hex color that isn't one is refused at its line, with `ui.bad_value`.
+#[test]
+fn ui_files_take_colors_in_srgb_hex() {
+    let text = r##"(nodes: [Panel(color: "#ffd933"), Panel(color: (1.0, 0.85, 0.2, 1.0)),
+        Button(name: Some("b"), looks: (normal: (color: "#00000080", text_color: "#fff")))])"##;
+    let document = parse(text).unwrap_or_else(|error| panic!("{error:#}"));
+    let color = |node: usize| document.nodes[node].looks[0].color;
+    let yellow = gg_core::math::srgb(1.0, 217.0 / 255.0, 51.0 / 255.0, 1.0);
+    assert_eq!(color(0), yellow);
+    assert_eq!(color(1), Vec4::new(1.0, 0.85, 0.2, 1.0), "linear as given");
+    assert_eq!(color(2), Vec4::new(0.0, 0.0, 0.0, 128.0 / 255.0));
+    assert_eq!(document.nodes[2].looks[0].text, Vec4::ONE);
+    for bad in [
+        "(nodes: [\n    Panel(color: \"ffd933\")])",
+        "(nodes: [\n    Panel(color: \"#ffd93\")])",
+        "(nodes: [\n    Panel(color: (1.0, 1.0, 1.0))])",
+    ] {
+        let error = parse(bad)
+            .err()
+            .unwrap_or_else(|| panic!("{bad} is refused"));
+        assert!(error.to_string().starts_with("2:"), "{bad}: {error:#}");
+    }
+    let error = parse("(nodes: [Panel(color: \"red\")])").expect_err("not hex");
+    assert_eq!(error.code(), "ui.bad_value", "{error:#}");
+}

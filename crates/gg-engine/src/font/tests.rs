@@ -1,3 +1,4 @@
+use std::fmt::Write;
 use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -310,6 +311,55 @@ fn text_kept_shaped_draws_as_text_shaped_afresh() {
     let in_use = shapes.entries.iter().filter(|shape| shape.used.is_some());
     assert!(in_use.count() <= texts.len() + KEPT_FRAMES as usize + 1);
     assert!(shapes.glyphs.len() <= 2 * shapes.live.max(256), "compacted");
+}
+
+/// Kept shapes allocate nothing in steady frames that each draw a text of their own, as a counter.
+///
+/// Each frame keeps a new text, and a text drawn [`KEPT_FRAMES`] frames before leaves. So each
+/// frame inserts a key and removes one. Whether a table between half and full grows depends on
+/// where its keys hash, and each `Shapes` keys its own, so the test runs many.
+#[test]
+fn kept_shapes_of_a_text_new_each_frame_allocate_nothing_once_steady() {
+    const WARM_UP: u32 = 400;
+    let glyph = Shaped {
+        advance: 0.5,
+        offset: Vec2::ZERO,
+        line: 0,
+        placed: None,
+    };
+    let mut text = String::with_capacity(32);
+    for run in 0..256 {
+        let mut shapes = Shapes::default();
+        let mut frame = |shapes: &mut Shapes, frame: u32| {
+            for constant in ["Score", "Lives"] {
+                let key = shapes.keyed.hash_one((None::<u32>, constant));
+                if shapes.find(key, None, constant).is_none() {
+                    let from = (shapes.glyphs.len(), shapes.widths.len());
+                    shapes.glyphs.extend([glyph; 5]);
+                    shapes.widths.push(2.5);
+                    shapes.keep(key, None, constant, from);
+                }
+            }
+            text.clear();
+            write!(text, "Frame {frame:06}").expect("a string takes text");
+            let key = shapes.keyed.hash_one((None::<u32>, text.as_str()));
+            assert!(shapes.find(key, None, &text).is_none(), "a text of its own");
+            let from = (shapes.glyphs.len(), shapes.widths.len());
+            shapes.glyphs.extend([glyph; 12]);
+            shapes.widths.push(6.0);
+            shapes.keep(key, None, &text, from);
+            shapes.end_frame();
+        };
+        for at in 0..WARM_UP {
+            frame(&mut shapes, at);
+        }
+        let (allocated, ()) = crate::allocations::counted(|| {
+            for at in WARM_UP..2 * WARM_UP {
+                frame(&mut shapes, at);
+            }
+        });
+        assert_eq!(allocated, 0, "run {run}'s steady frames allocated");
+    }
 }
 
 /// Text measures as it lays out.

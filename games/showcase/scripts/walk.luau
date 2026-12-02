@@ -1,7 +1,7 @@
--- A walker: walks its character, a CharacterController3D's, the way `heading` says, which the game
--- sets from the keys or a pad: forward along -Z as `heading.z` is less than 0, turning about Y as
--- `heading.x` says; and jumps when `jump` is set, if it's standing, which the game sets as a key is
--- pressed and this clears as it takes it.
+-- A walker: walks its character, a CharacterController3D's, by the game's actions, which the layer
+-- shares: forward along -Z as `Walk` goes up, turning about Y as it goes across; and jumps as `Jump`
+-- is pressed, if it's standing. `heading` is the walk as the last tick read it, across in x and
+-- forward as -z. `jump` is a press not yet taken.
 local Transform = gg.component("Transform")
 local Character = gg.component("CharacterController3D")
 
@@ -16,7 +16,12 @@ local Walk = gg.declare("Walk", {
 local forward = vector.create(0, 0, -1)
 
 function Walk.tick(entity, dt)
-    local heading = entity[Walk.heading]
+    local walk = gg.action.axis2("Walk")
+    local heading = vector.create(walk.x, 0, -walk.y)
+    entity[Walk.heading] = heading
+    if gg.action.pressed("Jump") then
+        entity[Walk.jump] = true
+    end
     local turn = gg.quat.from_rotation_y(-heading.x * entity[Walk.turn_speed] * dt)
     -- A unit again, as each product of two rounds a little off one.
     local turned = vector.normalize(gg.quat.mul(turn, entity[Transform.rotation]))

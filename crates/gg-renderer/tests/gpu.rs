@@ -62,6 +62,7 @@ fn main() -> ExitCode {
         circles_match_their_reference,
         text_matches_its_reference,
         the_canvas_matches_its_reference,
+        the_canvas_shows_its_colors_under_any_tonemapper,
         outlines_match_their_reference,
         tonemappers_match_their_reference,
         colors_past_a_half_float_show_as_its_brightest,
@@ -73,6 +74,7 @@ fn main() -> ExitCode {
         exposure_meters_between_its_percentiles,
         a_viewports_exposure_adapts_apart_from_the_games_own,
         an_exposure_jump_under_antialiasing_leaves_no_ghost,
+        a_sprites_new_frame_under_antialiasing_leaves_no_ghost,
         auto_exposed_frames_match_their_reference,
         depth_of_field_blurs_what_is_off_its_focus,
         motion_blur_smears_what_moves_and_the_turning_camera,
@@ -1134,6 +1136,89 @@ fn the_canvas_matches_its_reference() {
     }
     assert!(renderer.streaming().is_empty());
     check(renderer, "canvas", WIDTH, HEIGHT);
+}
+
+/// The canvas shows its colors as given under every tonemapper, over a view the tonemapper maps.
+///
+/// White on the canvas shows as 255 and a 0.2 gray as 124, give or take the dither's step. The
+/// world's white under it maps as the tonemapper says: ACES shows it at about 206. Half a canvas's
+/// white lays half over the view. The frame's output and the view read back agree, though only the
+/// read back keeps the view's tonemapped image.
+fn the_canvas_shows_its_colors_under_any_tonemapper() {
+    const WIDTH: u32 = 64;
+    const HEIGHT: u32 = 32;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let mut draws = Draws::default();
+    draws.push_sprite(Mat4::from_scale(Vec3::splat(8.0)), Sprite::default());
+    // In pixels from the view's bottom left.
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let colored = |color: [f32; 4]| Sprite {
+        color: Vec4::from(color),
+        ..Sprite::default()
+    };
+    let mut canvas = Draws::default();
+    canvas.push_sprite(place([8.0, 16.0], [16.0, 32.0]), colored([1.0; 4]));
+    canvas.push_sprite(
+        place([24.0, 16.0], [16.0, 32.0]),
+        colored([0.2, 0.2, 0.2, 1.0]),
+    );
+    canvas.push_sprite(
+        place([40.0, 16.0], [16.0, 32.0]),
+        colored([0.0, 0.0, 0.0, 0.5]),
+    );
+    let viewport = filling([WIDTH, HEIGHT]);
+    let [white, gray, half, world] = [[8, 16], [24, 16], [40, 16], [56, 16]];
+    for tonemapper in Tonemapper::ALL {
+        for read_view in [false, true] {
+            let data = RenderData {
+                tonemapper,
+                read_view,
+                canvas: &canvas,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(&mut renderer, data);
+            let frame = frame_pixels(&mut renderer);
+            let at = |pixel| pixel_at(&frame, WIDTH, pixel);
+            assert_eq!(at(white), [255; 4], "{tonemapper:?}'s canvas white");
+            let got = at(gray);
+            assert!(
+                close(got, [124, 124, 124, 255]),
+                "{tonemapper:?}'s canvas gray is {got:?}"
+            );
+            // Half black over the view halves its linear light.
+            let shown = at(world);
+            let halved = |channel: u8| {
+                let linear = (f32::from(channel) / 255.0 + 0.055) / 1.055;
+                encoded(0.5 * math::libm::powf(linear, 2.4))
+            };
+            let [r, ..] = at(half);
+            assert!(
+                r.abs_diff(halved(shown[0])) <= 2,
+                "{tonemapper:?} shows {r} under half black, over {shown:?}"
+            );
+            if tonemapper == Tonemapper::Aces {
+                assert!(
+                    (200..=212).contains(&shown[0]),
+                    "ACES maps the world's white to {shown:?}"
+                );
+            }
+            let read = view_read(&renderer);
+            assert_eq!(read, read_view.then_some(([WIDTH, HEIGHT], frame)));
+        }
+    }
+    shut_down(renderer);
 }
 
 /// Outlines of IDs 3 and 7, 3 pixels wide, against their reference.
@@ -5510,6 +5595,88 @@ fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
         ghost < 2.0 * still + 0.002,
         "the frame of the jump is {ghost} from what it settled at, one settled frame {still} from \
          the one before"
+    );
+    shut_down(renderer);
+}
+
+/// A sprite's new frame under TAA shows within a few frames, as a flipbook's does.
+///
+/// The sprite is stripes 2 pixels wide, settled under TAA, then swapped for the stripes between.
+/// Each pixel's 3 by 3 neighborhood spans black and white, so the clip keeps the old stripes. The
+/// sprite marks its pixels as covered, so they take half of each frame: 6 frames on, each stripe
+/// shows its new color. A still pixel's share, 0.04, would leave most of the old.
+fn a_sprites_new_frame_under_antialiasing_leaves_no_ghost() {
+    const SIZE: u32 = 48;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    // 24 pixels a unit.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 2.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let stripes = |first: u8| -> Vec<u8> {
+        let texel = |i: u8| if i % 2 == first { 255 } else { 0 };
+        (0..8)
+            .flat_map(|i| [texel(i), texel(i), texel(i), 255])
+            .collect()
+    };
+    let mut add = |name: &str, first| {
+        let texture = stores
+            .textures
+            .add(name, [8, 1], stripes(first), Mipmaps::None);
+        let texture = texture.expect("a texture");
+        Sprite {
+            texture: Some(texture),
+            sampler: Sampler::NearestClamp,
+            ..Sprite::default()
+        }
+    };
+    let [before, after] = [add("before", 0), add("after", 1)];
+    // 16 pixels across and down, its edges on pixels' edges: 2 pixels a texel.
+    let place = Mat4::from_scale(Vec3::new(16.0 / 24.0, 16.0 / 24.0, 1.0));
+    let drawn = |sprite| {
+        let mut draws = Draws::default();
+        draws.push_sprite(place, sprite);
+        draws
+    };
+    let [before, after] = [drawn(before), drawn(after)];
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &before);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &after);
+    let mut frame = |stores: &mut Stores, draws: &Draws| {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        frame_pixels(&mut renderer)
+    };
+    for _ in 0..40 {
+        frame(&mut stores, &before);
+    }
+    let mut shown = Vec::new();
+    for _ in 0..6 {
+        shown = frame(&mut stores, &after);
+    }
+    let mut settled = Vec::new();
+    for _ in 0..40 {
+        settled = frame(&mut stores, &after);
+    }
+    // The stripes' pixels on the sprite's middle row, against the new stripes settled.
+    let row = |frame: &[u8]| -> Vec<u8> {
+        (16..32)
+            .map(|column| pixel_at(frame, SIZE, [column, 24])[0])
+            .collect()
+    };
+    let (shown, settled) = (row(&shown), row(&settled));
+    let off = shown.iter().zip(&settled).map(|(a, b)| a.abs_diff(*b));
+    assert!(
+        off.max() < Some(24),
+        "6 frames on, the row shows {shown:?}; settled, {settled:?}"
     );
     shut_down(renderer);
 }

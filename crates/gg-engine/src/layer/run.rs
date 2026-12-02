@@ -36,8 +36,9 @@ use crate::opaque::OpaqueMeshes;
 use crate::package::Files;
 use crate::perf::Perf;
 use crate::physics::{
-    BoxCollider3D, CapsuleCollider3D, CharacterController3D, CircleCollider2D, Joint2D, Joint3D,
-    MeshCollider3D, Physics2D, Physics3D, RigidBody3D, SphereCollider3D,
+    BoxCollider3D, CapsuleCollider3D, CharacterController2D, CharacterController3D,
+    CircleCollider2D, Joint2D, Joint3D, MeshCollider3D, Physics2D, Physics3D, RigidBody3D,
+    SphereCollider3D,
 };
 use crate::placed::Placed;
 use crate::scene_files::SceneFiles;
@@ -59,17 +60,15 @@ impl Context {
     /// thread. It plays sound if `aloud` is set ([`add_sound`](Self::add_sound)).
     pub(crate) fn of_run(window: Option<Window>, app: &App, aloud: bool) -> Self {
         let world = app.seed.map_or_else(World::default, World::seeded);
-        let state = window.as_ref().and_then(|_| {
-            dirs::dir(app.name, dirs::Kind::State, std::env::consts::OS, |name| {
-                std::env::var_os(name)
-            })
-        });
+        // The player's data: saves and mods, keyed by the app's identifier.
+        let state = window.as_ref().and_then(|_| app.user_dir(dirs::Kind::Data));
         let mut cx = Self::with_world(window, world);
         cx.loader = Loader::threaded();
         cx.cells.preparing = Preparing::threaded();
         cx.mods.game = app.name.to_owned();
         cx.mods.dir = (app.mods.clone()).or_else(|| Some(state.as_ref()?.join("mods")));
         cx.state = state;
+        cx.read_script_saves();
         if aloud {
             cx.audio = Audio::aloud();
         }
@@ -191,6 +190,7 @@ impl Context {
             world.register::<CapsuleCollider3D>()?;
             world.register::<MeshCollider3D>()?;
             world.register::<CharacterController3D>()?;
+            world.register::<CharacterController2D>()?;
             world.register::<Joint2D>()?;
             world.register::<Joint3D>()?;
             world.register::<NavMeshVolume>()?;
@@ -210,14 +210,20 @@ impl Context {
             world.register::<crate::Streamed>()?;
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
+            world.register::<crate::CameraFollow>()?;
+            world.register::<crate::CameraShake>()?;
+            world.register::<crate::DespawnWhenDone>()?;
+            world.register::<crate::PixelArt>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
             world.register_saved::<crate::luau::Random>()?;
+            world.register_saved::<crate::luau::saves::Saves>()?;
             world.register_saved::<crate::player_input::Acting>()?;
             world.register_saved::<crate::ecs::Gone>()?;
             world.register_saved::<crate::ecs::Started>()?;
             world.register_saved::<crate::ecs::Events>()?;
+            world.register_saved::<crate::time_scale::TimeScale>()?;
             world.register_saved::<CellState>()
         });
         registered.expect("the engine's components describe themselves");
@@ -507,10 +513,11 @@ impl Context {
 
     /// What [`save_state`](Self::save_state) last saved as file `name`, such as settings.
     ///
-    /// The state is for this user and machine, and for the app as [`App::new`] names it. `None` if
-    /// nothing was saved, and in headless runs. `name`, such as `projects.json`, is a file in the
-    /// OS's directory for the app's state, beside the dock's layout. On Windows, that directory is
-    /// `%LOCALAPPDATA%\GGEngine\<app>`.
+    /// The state is for this user and machine, and for the app as [`App::identifier`] keys it.
+    /// `None` if nothing was saved, and in headless runs. `name`, such as `projects.json`, is a
+    /// file in the OS's per-user directory for the app's data, beside its mods. On Windows, that
+    /// directory is `%LOCALAPPDATA%\GGEngine\<app>`; on Linux, `~/.local/share/ggengine/<app>`.
+    /// The file `scripts.saves` holds the scripts' saves (docs/LUAU.md).
     ///
     /// Fails with `engine.state`, naming the file, if `name` isn't only a file name, or the file
     /// exists but can't be read or isn't a regular file.

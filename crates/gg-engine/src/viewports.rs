@@ -21,15 +21,55 @@ use tracing::{debug, warn};
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use crate::chrome::Chrome;
 use crate::render_thread::TextureChanges;
+use crate::window::Clipboard;
 
 scoped_tls::scoped_thread_local! {
     static EVENT_LOOP: ActiveEventLoop
+}
+
+thread_local! {
+    /// The OS's clipboard, for egui's copies and pastes in every window.
+    ///
+    /// egui-winit builds without its own `clipboard`, whose arboard would turn on arboard's
+    /// `image-data` and so the image crate's TIFF codecs. It keeps only text of its own, which a
+    /// paste shortcut fills from here first ([`WindowInput::on_window_event`]) and [`copy_out`]
+    /// copies here.
+    static CLIPBOARD: RefCell<Clipboard> = RefCell::default();
+}
+
+/// Puts the text an egui pass copied (`OutputCommand::CopyText`) on the OS's clipboard. Call
+/// before egui-winit takes `output`.
+pub(crate) fn copy_out(output: &egui::PlatformOutput) {
+    for command in &output.commands {
+        if let egui::OutputCommand::CopyText(text) = command {
+            CLIPBOARD.with_borrow_mut(|clipboard| clipboard.copy(text.clone()));
+        }
+    }
+}
+
+/// Whether a key press is egui-winit's paste shortcut: Paste, Cmd+V on macOS or Ctrl+V elsewhere
+/// by `logical` key or `physical` place, or Shift+Insert on Windows, given the held `modifiers`.
+///
+/// It takes a key by its place too, as egui-winit does for layouts without Latin letters. Where
+/// egui-winit would take the logical key instead, the paste only reads the clipboard needlessly.
+fn pastes(logical: &Key, physical: PhysicalKey, modifiers: ModifiersState) -> bool {
+    let v = matches!(logical, Key::Character(c) if c.eq_ignore_ascii_case("v"))
+        || physical == PhysicalKey::Code(KeyCode::KeyV);
+    let insert = matches!(logical, Key::Named(NamedKey::Insert));
+    let command = match cfg!(target_os = "macos") {
+        true => ModifiersState::SUPER,
+        false => ModifiersState::CONTROL,
+    };
+    matches!(logical, Key::Named(NamedKey::Paste))
+        || (modifiers == command && v)
+        || (cfg!(target_os = "windows") && modifiers == ModifiersState::SHIFT && insert)
 }
 
 /// Runs `frame` with the event loop set, for egui's callback to open windows.
@@ -314,6 +354,7 @@ fn run(shared: &RefCell<Shared>, egui: &egui::Context, viewport: ImmediateViewpo
         .iter_mut()
         .find(|child| child.id == ids.this)
     {
+        copy_out(&output.platform_output);
         (child.input.state).handle_platform_output(&child.window, output.platform_output);
     }
     match shared
@@ -545,6 +586,8 @@ pub(crate) struct WindowInput {
     viewport: ViewportId,
     /// In points.
     cursor: Pos2,
+    /// As the window's last `ModifiersChanged` said, for [`pastes`].
+    modifiers: ModifiersState,
 }
 
 impl WindowInput {
@@ -561,6 +604,7 @@ impl WindowInput {
             ),
             viewport,
             cursor: Pos2::ZERO,
+            modifiers: ModifiersState::empty(),
         }
     }
 
@@ -572,13 +616,21 @@ impl WindowInput {
     ///
     /// egui-winit drops a release when the cursor has left the window and not moved since. That
     /// would leave egui's and the dock's drags held. So this release goes in at the cursor's last
-    /// position.
+    /// position. A paste shortcut first gives egui-winit the OS clipboard's text ([`CLIPBOARD`]).
     pub(crate) fn on_window_event(
         &mut self,
         window: &Window,
         event: &WindowEvent,
     ) -> EventResponse {
+        if let WindowEvent::KeyboardInput { event: key, .. } = event
+            && key.state == ElementState::Pressed
+            && pastes(&key.logical_key, key.physical_key, self.modifiers)
+            && let Some(text) = CLIPBOARD.with_borrow_mut(Clipboard::paste)
+        {
+            self.state.set_clipboard_text(text);
+        }
         match *event {
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             WindowEvent::CursorMoved { position, .. } => {
                 let ppp = egui_winit::pixels_per_point(self.state.egui_ctx(), window);
                 self.cursor = pos2(position.x as f32 / ppp, position.y as f32 / ppp);
@@ -628,6 +680,33 @@ mod tests {
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Rect {
         Rect::from_min_size(pos2(x, y), vec2(width, height))
+    }
+
+    /// Paste, and Cmd+V or Ctrl+V by letter or by place, read the clipboard for egui. V alone,
+    /// or with Shift too, doesn't.
+    #[test]
+    fn a_paste_shortcut_reads_the_clipboard() {
+        let command = match cfg!(target_os = "macos") {
+            true => ModifiersState::SUPER,
+            false => ModifiersState::CONTROL,
+        };
+        let none = ModifiersState::empty();
+        let v = Key::Character("v".into());
+        let other = Key::Character("м".into());
+        let (key_v, key_c) = (
+            PhysicalKey::Code(KeyCode::KeyV),
+            PhysicalKey::Code(KeyCode::KeyC),
+        );
+        assert!(pastes(&v, key_v, command));
+        assert!(
+            pastes(&other, key_v, command),
+            "a layout without Latin letters"
+        );
+        assert!(pastes(&Key::Character("V".into()), key_c, command));
+        assert!(pastes(&Key::Named(NamedKey::Paste), key_c, none));
+        assert!(!pastes(&v, key_v, none));
+        assert!(!pastes(&v, key_v, command | ModifiersState::SHIFT));
+        assert!(!pastes(&Key::Character("c".into()), key_c, command));
     }
 
     /// Two monitors side by side, the left one the main window's.

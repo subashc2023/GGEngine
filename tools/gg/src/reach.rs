@@ -45,7 +45,7 @@ use crate::classify::{self, Binding};
 /// Runs as the game starts: the function that builds the app, which `App::hot` names, and a
 /// layer's `load` and `restored`. A restart in place runs these again.
 const STARTUP: u8 = 1;
-/// Runs as a layer's `attach` builds the world. Only a start afresh builds it.
+/// Runs as a layer's `attach` or `try_attach` builds the world. Only a start afresh builds it.
 const ATTACH: u8 = 2;
 /// Runs as the game runs. A patch reaches this code.
 const RUNTIME: u8 = 4;
@@ -503,7 +503,7 @@ impl VisitMut for Collect {
             Some(trait_name) => {
                 let from = match (trait_name, method.as_str()) {
                     ("Layer", "load" | "restored") => STARTUP,
-                    ("Layer", "attach") => ATTACH,
+                    ("Layer", "attach" | "try_attach") => ATTACH,
                     _ => RUNTIME,
                 };
                 (format!("<{shown} as {trait_name}>::{method}"), from)
@@ -932,6 +932,28 @@ fn describe(text: String, lanes: u32) {}
         let attach = edited("both();\n    }\n\n    fn tick", "    }\n\n    fn tick");
         let told_of = attach.attached(&world, &mut told);
         assert_eq!(told_of, [code("src/main.rs", "<Game as Layer>::attach")]);
+    }
+
+    /// `try_attach` builds the world like `attach`, so code only it reaches is told of the same
+    /// way.
+    #[test]
+    fn code_only_try_attach_reaches_is_told_like_attachs() {
+        let attach = "fn attach(&mut self, cx: &mut Context) {\n        walls(cx);";
+        let tried =
+            "fn try_attach(&mut self, cx: &mut Context) -> Result<()> {\n        walls(cx);";
+        assert_eq!(GAME.matches(attach).count(), 1);
+        let game_of =
+            |text: &str| game(&GAME.replace(attach, tried).replace("cx.spawn(Wall);", text));
+        let world = game_of("cx.spawn(Wall);");
+        let from = |name: &str| world.0[&code("src/main.rs", name)].from;
+        assert_eq!(from("<Game as Layer>::try_attach"), ATTACH);
+        assert_eq!(from("walls"), ATTACH);
+        assert_eq!(from("both"), ATTACH | RUNTIME);
+        let mut told = BTreeMap::new();
+        let towers = game_of("cx.spawn(Tower);");
+        let walls = vec![code("src/main.rs", "walls")];
+        assert_eq!(towers.attached(&world, &mut told), walls);
+        assert_eq!(towers.attached(&world, &mut told), Vec::new(), "told once");
     }
 
     #[test]

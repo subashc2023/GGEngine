@@ -58,6 +58,89 @@ impl Component for Camera {
 
 impl Writable for Camera {}
 
+/// Shows a primary orthographic [`Camera`]'s pixel art crisp: each texel a whole number of the
+/// view's pixels, the camera on the view's pixel grid, and no antialiasing.
+///
+/// The view's height in the world is the least that holds the camera's `height` at a whole number
+/// of pixels a texel, or one pixel a texel if none does. So 16 texels a unit and a height of 10
+/// show 11.25 units in a view 720 pixels high, at 4 pixels a texel. The camera moves a pixel at a
+/// time, along its own axes. So a texel on the texel grid keeps its width as the camera moves,
+/// rather than shimmering between widths. The view's middle stays where the camera is, give or
+/// take half a pixel.
+///
+/// - Sprites stay crisp on the texel grid, sampled by
+///   [`Sampler::NearestClamp`](crate::Sampler::NearestClamp).
+/// - The view draws without antialiasing, whose sub-pixel jitter blurs texels' edges, unless a
+///   layer sets one ([`Context::set_antialiasing`]).
+/// - An [`Environment`](crate::Environment)'s bloom softens every pixel: set it to 0.
+/// - A render scale below 1 renders fewer pixels than the view shows, so texels blur.
+///
+/// It changes nothing for a perspective camera, a camera that isn't primary, or
+/// `texels_per_unit` of 0 or less.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct PixelArt {
+    /// The art's texels a world unit: 16 for 16-texel tiles a unit wide.
+    #[reflect(min = 0.0, default = 16.0)]
+    pub texels_per_unit: f32,
+}
+
+impl Default for PixelArt {
+    /// 16 texels a unit.
+    fn default() -> Self {
+        Self {
+            texels_per_unit: 16.0,
+        }
+    }
+}
+
+impl PixelArt {
+    /// `viewpoint` fitted to a view `size` pixels across and down, as [`PixelArt`] says.
+    ///
+    /// It's `viewpoint` itself unless that's orthographic, of a positive height, and this has
+    /// texels.
+    pub fn fitted(&self, viewpoint: Viewpoint, size: [u32; 2]) -> Viewpoint {
+        let Projection::Orthographic { height, near, far } = viewpoint.projection else {
+            return viewpoint;
+        };
+        let texels = self.texels_per_unit;
+        let [across, down] = size;
+        let fits = texels > 0.0 && texels.is_finite() && height > 0.0 && height.is_finite();
+        if !fits || across == 0 || down == 0 {
+            return viewpoint;
+        }
+        // The view's pixels a texel covers: as many as still show `height`, at least one.
+        let scale = (down as f32 / (height * texels)).floor().max(1.0);
+        let pixels = f64::from(scale * texels);
+        // A texel's edge lands on a pixel's edge where the camera is a whole number of pixels
+        // along each axis from the origin. A view an odd number of pixels across has its middle in
+        // a pixel's middle, so there the camera is half a pixel off.
+        let snapped = |at: f64, side: u32| {
+            let half = if side % 2 == 1 { 0.5 } else { 0.0 };
+            ((at * pixels - half).round() + half) / pixels
+        };
+        let (right, up) = (viewpoint.rotation * Vec3::X, viewpoint.rotation * Vec3::Y);
+        let (right, up) = (right.as_dvec3(), up.as_dvec3());
+        let position = viewpoint.position;
+        let (x, y) = (position.dot(right), position.dot(up));
+        let moved = right * (snapped(x, across) - x) + up * (snapped(y, down) - y);
+        Viewpoint {
+            position: position + moved,
+            projection: Projection::Orthographic {
+                height: down as f32 / (scale * texels),
+                near,
+                far,
+            },
+            ..viewpoint
+        }
+    }
+}
+
+/// The [`PixelArt`] of the camera with ID `camera`, if it has one.
+pub(crate) fn pixel_art(world: &World, camera: EntityId) -> Option<PixelArt> {
+    let entity = world.entity(camera)?;
+    world.get::<PixelArt>(entity).copied()
+}
+
 /// An enum of `Orthographic { height, near, far }` and `Perspective { fov, near }`.
 ///
 /// The field of view is in degrees. A projection is set whole. It refuses a projection that can't
@@ -1560,5 +1643,66 @@ mod tests {
         let (forward, right) = facing(&controller);
         assert!(right.y.abs() < 1e-6, "{right}");
         assert!(forward.y.abs() < 1e-6, "{forward}");
+    }
+
+    /// Pixel art shows at least the camera's height at a whole number of pixels a texel, from a
+    /// camera on the view's pixel grid.
+    ///
+    /// Each texel on the texel grid then starts on a pixel's edge, on each side of a view even or
+    /// odd pixels across. A view too small for one pixel a texel shows a texel a pixel. A
+    /// perspective, or no texels, changes nothing.
+    #[test]
+    fn pixel_art_fits_whole_pixels_a_texel_on_the_pixel_grid() {
+        let art = PixelArt {
+            texels_per_unit: 16.0,
+        };
+        let seen = |position: DVec3| Viewpoint {
+            position,
+            rotation: Quat::IDENTITY,
+            projection: Projection::Orthographic {
+                height: 10.0,
+                near: -1.0,
+                far: 1.0,
+            },
+        };
+        let height = |viewpoint: Viewpoint| match viewpoint.projection {
+            Projection::Orthographic { height, .. } => height,
+            Projection::Perspective { .. } => unreachable!("orthographic"),
+        };
+        let fitted = art.fitted(seen(DVec3::new(0.013, -2.71, 5.0)), [1280, 720]);
+        assert_eq!(height(fitted), 11.25, "4 pixels a texel");
+        for size in [[1280, 720], [1281, 721], [333, 199]] {
+            let fitted = art.fitted(seen(DVec3::new(0.013, -2.71, 5.0)), size);
+            let pixels = f64::from(size[1]) / f64::from(height(fitted));
+            assert_eq!(pixels % 16.0, 0.0, "{size:?}: whole pixels a texel");
+            // Where the texel at the origin starts, in pixels from the view's left and top.
+            let [across, down] = size.map(f64::from);
+            let left = -fitted.position.x * pixels + across / 2.0;
+            let top = fitted.position.y * pixels + down / 2.0;
+            for edge in [left, top] {
+                assert!((edge - edge.round()).abs() < 1e-6, "{size:?}: {edge}");
+            }
+            let moved = (fitted.position - DVec3::new(0.013, -2.71, 5.0)).abs();
+            assert!(
+                moved.max_element() <= 0.5 / pixels + 1e-9,
+                "{size:?}: {moved}"
+            );
+            assert_eq!(fitted.position.z, 5.0, "along its own axes");
+        }
+        let small = art.fitted(seen(DVec3::ZERO), [90, 100]);
+        assert_eq!(height(small), 100.0 / 16.0, "a pixel a texel");
+        let perspective = Viewpoint {
+            projection: Projection::Perspective {
+                fov: 1.0,
+                near: 0.1,
+            },
+            ..seen(DVec3::new(0.013, 0.0, 0.0))
+        };
+        assert_eq!(art.fitted(perspective, [1280, 720]), perspective);
+        let none = PixelArt {
+            texels_per_unit: 0.0,
+        };
+        let flat = seen(DVec3::new(0.013, 0.0, 0.0));
+        assert_eq!(none.fitted(flat, [1280, 720]), flat);
     }
 }

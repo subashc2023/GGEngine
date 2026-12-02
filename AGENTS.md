@@ -100,10 +100,13 @@ as it's saved:
 | Edit | What happens |
 |---|---|
 | Inside function bodies; functions added, removed or re-signed; `use`s; constants only bodies use | Patched in |
-| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`) |
+| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`); in the editor too |
 | Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
 | Code reached only through the game's own trait objects or function pointers | Shows after `gg rebuild` |
-| Code only a layer's `attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+| Code only a layer's `attach` or `try_attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+
+For an edit across several files, run `gg hold` before the first save and `gg release` after the
+last. `gg run` then builds once for them all, and a half-done edit never restarts the game.
 
 The game plays a copy of the world as edited.
 
@@ -152,12 +155,15 @@ A change is done when all seven pass:
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo clippy --workspace --all-targets --features sandbox/tracy -- -D warnings
+cargo clippy -p gg-core -p gg-gpu --all-targets --features gg-core/tracy -- -D warnings
 cargo clippy -p player -p shards -p showcase --no-default-features --all-targets -- -D warnings
 cargo clippy -p gg-engine --all-targets -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo test --workspace
 ```
+
+The `tracy` feature changes only gg-core's `profile` module, and gg-gpu reads its `ENABLED`. So the
+gate checks those two, and CI's Linux job checks the whole workspace with it.
 
 GPU tests render offscreen and compare with reference images, within a tolerance.
 

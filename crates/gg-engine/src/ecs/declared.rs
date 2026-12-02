@@ -1,7 +1,7 @@
 //! Component types scripts declare as they load, backed by no Rust type.
 //!
-//! Each is a struct of bools, numbers, vectors and entities. Its rows are kept flat in one `Vec`
-//! per column, so copying the world allocates no more than for a Rust type. Reflection reaches them
+//! Each is a struct of bools, numbers, vectors, entities and strings. Its rows are kept flat in one
+//! `Vec` per column, so copying the world allocates no more than for a Rust type. Reflection reaches them
 //! through [`Components::declare`](super::table::Components::declare)'s descriptions.
 
 use std::any::Any;
@@ -24,6 +24,8 @@ pub enum Kind {
     Vector,
     /// An `Option<Entity>`: an entity, or none.
     Entity,
+    /// A `String`. A script keeps an enum's variant here by its name.
+    Text,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Self::Number => Type::F64,
             Self::Vector => Type::Vec3,
             Self::Entity => Type::Option(Box::new(Type::Entity)),
+            Self::Text => Type::String,
         }
     }
 
@@ -44,6 +47,7 @@ impl Kind {
             Self::Number => Slot::Number(f64::from_value(value)?),
             Self::Vector => Slot::Vector(Vec3::from_value(value)?),
             Self::Entity => Slot::Entity(Option::<Entity>::from_value(value)?),
+            Self::Text => Slot::Text(String::from_value(value)?),
         })
     }
 }
@@ -74,18 +78,22 @@ impl Declared {
     fn fit(&self, from: &Self, row: &[Slot], to: &mut Vec<Slot>) {
         for ((name, kind), default) in self.fields.iter().zip(&self.defaults) {
             let kept = (from.fields.iter()).position(|(field, of)| field == name && of == kind);
-            to.push(kept.map_or(*default, |at| row[at]));
+            to.push(kept.map_or_else(|| default.clone(), |at| row[at].clone()));
         }
     }
 }
 
 /// A field's value in a row.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// Only `Text` holds memory of its own. Copies go slot into slot (`clone_from`), so a copy of the
+/// world reuses a string's memory where it can, like a Rust type's `String` field.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Slot {
     Bool(bool),
     Number(f64),
     Vector(Vec3),
     Entity(Option<Entity>),
+    Text(String),
 }
 
 impl Slot {
@@ -96,6 +104,7 @@ impl Slot {
             Self::Number(x) => x,
             Self::Vector(v) => v,
             Self::Entity(entity) => entity,
+            Self::Text(text) => text,
         }
     }
 
@@ -105,6 +114,7 @@ impl Slot {
             Self::Number(x) => x,
             Self::Vector(v) => v,
             Self::Entity(entity) => entity,
+            Self::Text(text) => text,
         }
     }
 }
@@ -166,8 +176,8 @@ impl AnyColumn for Column {
         let width = self.declared.fields.len();
         let last = self.len - 1;
         if row != last {
-            self.slots
-                .copy_within(last * width..(last + 1) * width, row * width);
+            let (kept, moved) = self.slots.split_at_mut(last * width);
+            kept[row * width..(row + 1) * width].swap_with_slice(&mut moved[..width]);
         }
         self.slots.truncate(last * width);
         self.len = last;
@@ -209,7 +219,9 @@ impl AnyColumn for Column {
 
     fn set_value(&mut self, row: usize, value: &Value) -> Result<()> {
         let slots = self.slots(value)?;
-        self.row_mut(row).copy_from_slice(&slots);
+        for (slot, given) in self.row_mut(row).iter_mut().zip(slots) {
+            *slot = given;
+        }
         Ok(())
     }
 
@@ -264,7 +276,9 @@ impl AnyColumn for Column {
         self.declared.fit(&with.declared, with.row(0), &mut fitted);
         with.slots = self.row(row).to_vec();
         with.declared = Arc::clone(&self.declared);
-        self.row_mut(row).copy_from_slice(&fitted);
+        for (slot, given) in self.row_mut(row).iter_mut().zip(fitted) {
+            *slot = given;
+        }
     }
 
     fn copy_to(&self, to: &mut dyn AnyColumn) {

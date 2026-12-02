@@ -6,10 +6,10 @@
 //! moves.
 //!
 //! - WASD walks, Shift sprints and Space jumps.
-//! - The mouse looks about while the cursor is grabbed. A click grabs the cursor, and Escape lets
-//!   it go.
+//! - The mouse looks about while the cursor is grabbed (`Look`). A click grabs the cursor, and
+//!   Escape lets it go (`CursorGrab`).
 //! - A click while the cursor is grabbed fires a ray from the eye. Three hits sink a target, and
-//!   each hit throws sparks and flashes the target.
+//!   each hit throws sparks, which go once they're done (`DespawnWhenDone`), and flashes the target.
 //! - The gun holds 12 rounds. R reloads in a second, and an empty gun's click reloads too.
 //! - N stands the targets up for a new round.
 //!
@@ -24,11 +24,10 @@ use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
 
-use gg_engine::math::DVec3;
 use gg_engine::prelude::*;
 use gg_engine::{
-    Camera, CharacterController3D, EmitterShape, Hit3D, ParticleBlend, ParticleEmitter, Ray,
-    RigidBody3D, Tint,
+    CursorGrab, DespawnWhenDone, EmitterShape, Grab, Hit3D, Look, ParticleBlend, ParticleEmitter,
+    turn_looks,
 };
 
 fn main() -> ExitCode {
@@ -45,14 +44,11 @@ fn app() -> App {
     app.layer(Game::new()).debug_overlays()
 }
 
-/// The furthest the player looks up or down: 89°.
-/// It stops short of straight, where yaw would spin.
-const MAX_PITCH: f32 = 1.553_343;
-
 /// How far a shot reaches, in units.
 const RANGE: f32 = 200.0;
 
-/// The player. It walks where it looks, moved by its character controller, and it fires.
+/// The player. It walks where its [`Look`] faces, moved by its character controller, and it
+/// fires along where the look looks. The look turns nothing of its transform.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
 struct Player {
     /// Walking speed, in units a second.
@@ -64,9 +60,6 @@ struct Player {
     /// How fast a jump leaves the ground, in units a second.
     #[reflect(min = 0.0, default = 6.5)]
     jump_speed: f32,
-    /// How far a unit of the mouse's motion turns the view, in radians.
-    #[reflect(min = 0.0, default = 0.0025)]
-    sensitivity: f32,
     /// The eye's height above the capsule's center.
     #[reflect(default = 0.7)]
     eye: f32,
@@ -74,11 +67,6 @@ struct Player {
     heading: Vec2,
     /// Whether Shift is held, as the last sprint command set it.
     sprinting: bool,
-    /// The turn to its left about up, in radians, from facing -Z.
-    yaw: f32,
-    /// The turn up, in radians, no further than [`MAX_PITCH`] either way.
-    #[reflect(min = -1.553_343, max = 1.553_343)]
-    pitch: f32,
     /// Rounds in the gun.
     #[reflect(default = 12)]
     ammo: u32,
@@ -108,18 +96,8 @@ struct Player {
     hits: u32,
 }
 
-impl Player {
-    /// Which way it faces, as a turn from facing -Z.
-    fn look(&self) -> Quat {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
-    }
-}
-
 /// How long a target flashes after a hit, in seconds.
 const FLASH: f32 = 0.18;
-
-/// How long a burst of sparks lives before its entity goes, in seconds. It outlasts its sparks.
-const SPARKS_LIFE: f32 = 1.0;
 
 /// A thing that shots sink below the floor after `health` hits.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -165,29 +143,13 @@ struct Slide {
     dir: f32,
 }
 
-/// A burst of sparks. Its entity goes when `left` seconds have passed.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
-struct Sparks {
-    /// Seconds to go.
-    #[reflect(min = 0.0, default = 1.0)]
-    left: f32,
-}
-
-/// What the keys and the mouse do, applied at the next tick. Recordings keep them.
+/// What the mouse does while the cursor is grabbed, applied at the next tick. Recordings keep it.
+/// The keys and pads are actions, which ticks read as the input left them
+/// (`World::action_state`).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Walks the player along `heading`, across then forward, until the next move.
-    Move { heading: Vec2 },
-    /// Turns the player's view by the mouse's motion, right and down.
+    /// Turns the player's [`Look`] by the mouse's motion, right and down.
     Look { by: Vec2 },
-    /// Jumps, if the player stands.
-    Jump,
-    /// Starts or stops the sprint. It lasts until the next sprint command.
-    Sprint { on: bool },
-    /// Stands the targets back up and clears the clock, for a new round.
-    NewRound,
-    /// Starts a reload, if the magazine isn't full and none is under way.
-    Reload,
     /// Fires a ray from the eye along the view.
     Fire,
 }
@@ -206,8 +168,8 @@ enum Act {
 struct Game {
     actions: Actions<Act>,
     commands: Vec<Command>,
-    /// Whether the mouse looks. It looks from a click until Escape.
-    grab: bool,
+    /// The mouse looks while it holds the cursor: from a click until Escape.
+    grab: CursorGrab,
     /// The HUD's texts, written in place each frame. Once the string has grown, frames allocate
     /// nothing.
     line: String,
@@ -261,12 +223,14 @@ impl Game {
                      at its `Target.hits`, the gun is full and the clock is cleared. `Player.best` \
                      is kept";
         actions.describe(Act::NewRound, round);
-        let look = "Turns the view while the cursor is grabbed, `Player.sensitivity` radians a \
-                    unit: right turns right, lowering `Player.yaw`, and down looks down, lowering \
-                    `Player.pitch`. The pitch stops at 89° either way";
+        let look = "Turns the view while the cursor is grabbed, `Look.sensitivity` radians a \
+                    unit: right turns right, lowering `Look.yaw`, and down looks down, lowering \
+                    `Look.pitch`. The pitch stops at `Look.min_pitch` and `Look.max_pitch`, 89° \
+                    either way";
         actions.describe_control(Control::Motion, look);
         let fire = format!(
-            "A press grabs the cursor; once it's grabbed, each fires along the view from the eye, \
+            "A press off the UI grabs the cursor; once it's grabbed, each fires along the view \
+             from the eye, \
              hitting the `Target` it meets first, up to {RANGE} units: sparks fly where it lands \
              and the target flashes, and the hit that takes its last `Target.health` sinks it. \
              Each shot counts in `Player.shots`, and each hit in `Player.hits`"
@@ -278,7 +242,7 @@ impl Game {
         Self {
             actions,
             commands: Vec::new(),
-            grab: false,
+            grab: CursorGrab::default(),
             line: String::new(),
         }
     }
@@ -287,39 +251,31 @@ impl Game {
 /// Applies `command` to `world`.
 fn apply(world: &mut World, command: &Command) {
     match *command {
-        Command::Move { heading } => {
-            for player in world.query_mut::<&mut Player>() {
-                player.heading = heading;
-            }
-        }
-        Command::Look { by } => {
-            for player in world.query_mut::<&mut Player>() {
-                // The mouse's right turns right, and turning right is less yaw. The mouse's down
-                // looks down.
-                player.yaw -= by.x * player.sensitivity;
-                player.pitch =
-                    (player.pitch - by.y * player.sensitivity).clamp(-MAX_PITCH, MAX_PITCH);
-            }
-        }
-        Command::Sprint { on } => {
-            for player in world.query_mut::<&mut Player>() {
-                player.sprinting = on;
-            }
-        }
-        Command::Jump => {
-            for (player, controller) in world.query_mut::<(&Player, &mut CharacterController3D)>() {
-                if controller.grounded {
-                    controller.velocity.y = player.jump_speed;
-                }
-            }
-        }
-        Command::NewRound => new_round(world),
-        Command::Reload => {
-            for player in world.query_mut::<&mut Player>() {
-                start_reload(player);
-            }
-        }
+        Command::Look { by } => turn_looks(world, by),
         Command::Fire => fire(world),
+    }
+}
+
+/// Applies the actions as the input left them: the walk, the sprint, and a press of jump, reload
+/// or a new round. The run's player is 0 outside a session.
+fn act(world: &mut World) {
+    let heading = world.action_state(0, Act::Move).value;
+    let sprinting = world.action_state(0, Act::Sprint).held();
+    let jump = world.action_state(0, Act::Jump).pressed;
+    let reload = world.action_state(0, Act::Reload).pressed;
+    if world.action_state(0, Act::NewRound).pressed {
+        new_round(world);
+    }
+    let players = world.query_mut::<(&mut Player, &mut CharacterController3D)>();
+    for (player, controller) in players {
+        player.heading = heading;
+        player.sprinting = sprinting;
+        if jump && controller.grounded {
+            controller.velocity.y = player.jump_speed;
+        }
+        if reload {
+            start_reload(player);
+        }
     }
 }
 
@@ -344,15 +300,15 @@ fn new_round(world: &mut World) {
 /// Starts a reload of `player`'s gun, unless it's full or already reloading.
 fn start_reload(player: &mut Player) {
     if player.reload <= 0.0 && player.ammo < player.magazine {
-        player.reload = player.reload_time.max(Tick::DT.as_secs_f32());
+        player.reload = player.reload_time.max(Tick::SECONDS);
     }
 }
 
 /// Casts a ray from the player's eye along its view, and hits the target it meets first.
 fn fire(world: &mut World) {
     let shot = world
-        .query_mut::<(Entity, &mut Player, &Transform)>()
-        .find_map(|(entity, player, at)| {
+        .query_mut::<(Entity, &mut Player, &Look, &Transform)>()
+        .find_map(|(entity, player, look, at)| {
             // A gun that is reloading or empty doesn't fire. An empty gun reloads.
             if player.reload > 0.0 {
                 return None;
@@ -370,7 +326,7 @@ fn fire(world: &mut World) {
             let eye = at.translation + DVec3::Y * f64::from(player.eye);
             let ray = Ray {
                 origin: eye,
-                direction: player.look() * Vec3::NEG_Z,
+                direction: look.rotation() * Vec3::NEG_Z,
                 max_distance: RANGE,
                 exclude: Some(entity),
             };
@@ -396,7 +352,7 @@ fn hit_target(world: &mut World, hit: Hit3D) {
     let tint = world
         .get::<Tint>(hit.entity)
         .map_or(Vec4::ONE, |tint| tint.0);
-    let Some(target) = world.get_mut::<Target>(hit.entity) else {
+    let Some((target, at)) = world.fetch_mut::<(&mut Target, &mut Transform)>(hit.entity) else {
         return;
     };
     // A hit during a flash leaves `base` as it was: the flash hid that tint.
@@ -406,25 +362,20 @@ fn hit_target(world: &mut World, hit: Hit3D) {
     target.flash = FLASH;
     target.health = target.health.saturating_sub(1);
     let (points, health) = (target.points, target.health);
-    spawn_sparks(world, hit);
     if health == 0 {
         // The target sinks below the floor, where no shot reaches, until the next round.
-        if let Some(at) = world.get_mut::<Transform>(hit.entity) {
-            at.translation.y -= DROP;
-        }
+        at.translation.y -= DROP;
         info!(points, "Target down");
     } else {
         info!(points, health, "Target hit");
     }
+    spawn_sparks(world, hit);
 }
 
-/// Bursts sparks out of the surface a shot hit, along its normal.
+/// Bursts sparks out of the surface a shot hit, along its normal. They go once they're done.
 fn spawn_sparks(world: &mut World, hit: Hit3D) {
-    let at = Transform {
-        translation: hit.point + (hit.normal * 0.02).as_dvec3(),
-        rotation: Quat::from_rotation_arc(Vec3::Y, hit.normal),
-        ..Transform::IDENTITY
-    };
+    let at = Transform::from_translation(hit.point + (hit.normal * 0.02).as_dvec3())
+        .with_rotation(Quat::from_rotation_arc(Vec3::Y, hit.normal));
     let emitter = ParticleEmitter {
         rate: 0.0,
         burst_size: 24,
@@ -445,7 +396,7 @@ fn spawn_sparks(world: &mut World, hit: Hit3D) {
         blend: ParticleBlend::Additive,
         ..ParticleEmitter::default()
     };
-    world.spawn((at, emitter, Sparks { left: SPARKS_LIFE }));
+    world.spawn((at, emitter, DespawnWhenDone::default()));
 }
 
 /// Runs the round's clock, and stops it as the last target goes down.
@@ -455,7 +406,7 @@ fn run_clock(world: &mut World) {
         if !player.running {
             continue;
         }
-        player.clock += Tick::DT.as_secs_f32();
+        player.clock += Tick::SECONDS;
         if !up {
             player.running = false;
             player.finished = true;
@@ -480,9 +431,9 @@ fn slide(world: &mut World) {
     }
 }
 
-/// Runs the flash of each target down, and removes the sparks that have burnt out.
+/// Runs the reload and the flash of each target down.
 fn animate(world: &mut World) {
-    let dt = Tick::DT.as_secs_f32();
+    let dt = Tick::SECONDS;
     let white = Vec4::new(4.0, 4.0, 4.0, 1.0);
     for player in world.query_mut::<&mut Player>() {
         if player.reload > 0.0 {
@@ -498,18 +449,6 @@ fn animate(world: &mut World) {
             tint.0 = target.base.lerp(white, target.flash / FLASH);
         }
     }
-    let mut gone = Vec::new();
-    for (entity, sparks) in world.query_mut::<(Entity, &mut Sparks)>() {
-        sparks.left -= dt;
-        if sparks.left <= 0.0 {
-            gone.push(entity);
-        }
-    }
-    for entity in gone {
-        // Fails only for an entity gone already, such as after a scene change this tick took every
-        // one.
-        let _ = world.despawn(entity);
-    }
 }
 
 /// Writes `seconds` to `out` like a clock, to the hundredth: `0:03.42`, `1:00.00`.
@@ -524,32 +463,26 @@ impl Layer for Game {
     /// Registers the components the start scene names.
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
-            .register_all::<(Player, Target, Slide, Sparks)>()
+            .register_all::<(Player, Target, Slide, Look)>()
     }
 
-    fn attach(&mut self, cx: &mut Context) {
-        // Development builds watch the start scene as the game runs and apply its saves. A scene
-        // that doesn't load ends the run with its error.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what was held when the world was taken, such as when `gg run` restarts the game.
-    fn restored(&mut self, _: &mut Context) {
-        let heading = Vec2::ZERO;
-        self.commands.push(Command::Move { heading });
-        self.commands.push(Command::Sprint { on: false });
+    /// Loads the start scene. Development builds watch it as the game runs and apply its saves. A
+    /// scene that doesn't load ends the run with its error.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
         for command in self.commands.drain(..) {
             apply(world, &command);
         }
+        act(world);
         slide(world);
         // The player walks where it looks. The controller keeps its fall or jump.
-        for (player, controller) in world.query_mut::<(&Player, &mut CharacterController3D)>() {
-            let turn = Quat::from_rotation_y(player.yaw);
+        let walkers = world.query_mut::<(&Player, &Look, &mut CharacterController3D)>();
+        for (player, look, controller) in walkers {
+            let turn = look.heading();
             let pace = match player.sprinting {
                 true => player.speed * player.sprint,
                 false => player.speed,
@@ -557,16 +490,18 @@ impl Layer for Game {
             let across = turn * Vec3::new(player.heading.x, 0.0, -player.heading.y) * pace;
             controller.velocity = Vec3::new(across.x, controller.velocity.y, across.z);
         }
+        // Animation's step ends the sparks that are done.
+        step_animation(world);
         step_physics(world);
         animate(world);
         run_clock(world);
         // The camera sits at the eye, where the step left the player.
         let eye = world
-            .query::<(&Player, &Transform)>()
+            .query::<(&Player, &Look, &Transform)>()
             .next()
-            .map(|(player, at)| {
+            .map(|(player, look, at)| {
                 let height = DVec3::Y * f64::from(player.eye);
-                (at.translation + height, player.look())
+                (at.translation + height, look.rotation())
             });
         if let Some((translation, rotation)) = eye {
             for (_, at) in world.query_mut::<(&Camera, &mut Transform)>() {
@@ -587,7 +522,7 @@ impl Layer for Game {
 
     /// Grabs the cursor while the mouse looks, and draws the HUD.
     fn update(&mut self, cx: &mut Context, _: std::time::Duration) {
-        cx.set_cursor_grabbed(self.grab);
+        self.grab.update(cx);
         let player = cx.world().query::<&Player>().next().copied();
         let mut canvas = cx.canvas([Align::Center; 2]);
         let sprite = Sprite {
@@ -660,41 +595,20 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
+        // Queued as input for the next tick, which reads it.
+        self.actions.event_shared(cx, event, |_| {});
+        // The click that grabs the cursor doesn't fire. Each tick turns the view once, by the
+        // motion since the tick before.
         let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| match change {
-            Change::Axis2(Act::Move, heading) => commands.push(Command::Move { heading }),
-            Change::Pressed(Act::Jump) => commands.push(Command::Jump),
-            Change::Pressed(Act::NewRound) => commands.push(Command::NewRound),
-            Change::Pressed(Act::Reload) => commands.push(Command::Reload),
-            Change::Pressed(Act::Sprint) => commands.push(Command::Sprint { on: true }),
-            Change::Released(Act::Sprint) => commands.push(Command::Sprint { on: false }),
-            _ => {}
-        });
-        match *event {
-            Event::MouseButton {
+        match self.grab.event(cx, event) {
+            Grab::Button {
                 button: MouseButton::Left,
                 pressed: true,
-            } if !cx.pointer_over_ui() => {
-                // The click that grabs the cursor doesn't fire.
-                if self.grab {
-                    commands.push(Command::Fire);
-                }
-                self.grab = true;
-            }
-            Event::Key {
-                key: Key::Escape,
-                pressed: true,
-                ..
-            } => self.grab = false,
-            // Each tick turns the view once, by the motion since the tick before.
-            Event::MouseMotion { x, y } if self.grab => {
-                let by = Vec2::new(x as f32, y as f32);
-                match commands.last_mut() {
-                    Some(Command::Look { by: queued }) => *queued += by,
-                    _ => commands.push(Command::Look { by }),
-                }
-            }
+            } => commands.push(Command::Fire),
+            Grab::Motion(by) => match commands.last_mut() {
+                Some(Command::Look { by: queued }) => *queued += by,
+                _ => commands.push(Command::Look { by }),
+            },
             _ => {}
         }
         ControlFlow::Continue(())
@@ -703,7 +617,7 @@ impl Layer for Game {
 
 #[cfg(test)]
 mod tests {
-    use gg_engine::{BodyType, BoxCollider3D, CapsuleCollider3D, RigidBody3D, SphereCollider3D};
+    use gg_engine::LookTurns;
 
     use super::*;
 
@@ -715,31 +629,21 @@ mod tests {
     }
 
     /// A floor, a player 10 units from a target straight ahead, and a camera.
-    fn arena() -> (World, Entity, Entity) {
-        let mut world = World::default();
+    fn arena() -> (Context, Entity, Entity) {
+        let mut cx = Context::seeded(1);
+        let world = cx.world_mut();
         world
-            .register_all::<(Player, Target, Slide, Sparks)>()
+            .register_all::<(Player, Target, Slide, Look)>()
             .expect("they register");
-        let floor = Transform {
-            translation: DVec3::new(0.0, -0.5, 0.0),
-            scale: Vec3::new(40.0, 1.0, 40.0),
-            ..Transform::IDENTITY
-        };
+        let floor = Transform::from_xyz(0.0, -0.5, 0.0).with_scale(Vec3::new(40.0, 1.0, 40.0));
         world.spawn((floor, fixed(), BoxCollider3D::default()));
-        let at = |z: f64, y: f64| Transform {
-            translation: DVec3::new(0.0, y, z),
-            ..Transform::IDENTITY
-        };
         let player = Player {
             speed: 8.0,
             sprint: 1.6,
             jump_speed: 6.5,
-            sensitivity: 0.0025,
             eye: 0.7,
             heading: Vec2::ZERO,
             sprinting: false,
-            yaw: 0.0,
-            pitch: 0.0,
             ammo: 12,
             magazine: 12,
             reload: 0.0,
@@ -751,9 +655,14 @@ mod tests {
             shots: 0,
             hits: 0,
         };
+        let look = Look {
+            turns: LookTurns::Nothing,
+            ..Look::default()
+        };
         let player = world.spawn((
-            at(5.0, 1.0),
+            Transform::from_xyz(0.0, 1.0, 5.0),
             player,
+            look,
             CharacterController3D::default(),
             CapsuleCollider3D {
                 height: 1.8,
@@ -762,7 +671,7 @@ mod tests {
             },
         ));
         let target = world.spawn((
-            at(-5.0, 1.7),
+            Transform::from_xyz(0.0, 1.7, -5.0),
             Target {
                 points: 1,
                 hits: 3,
@@ -781,13 +690,30 @@ mod tests {
             primary: true,
         };
         world.spawn((Transform::IDENTITY, camera));
-        (world, player, target)
+        (cx, player, target)
     }
 
-    fn run(game: &mut Game, world: &mut World, ticks: u64) {
+    /// Ticks the layer `ticks` times on the input queued.
+    fn run(game: &mut Game, cx: &mut Context, ticks: u64) {
         for number in 0..ticks {
-            game.tick(world, Tick { number });
+            cx.tick_layer(game, Tick { number });
         }
+    }
+
+    /// Presses or lets go of `key`, as the window would.
+    fn key(game: &mut Game, cx: &mut Context, key: Key, pressed: bool) {
+        let event = Event::Key {
+            key,
+            pressed,
+            repeat: false,
+        };
+        let _ = game.event(cx, &event);
+    }
+
+    /// Presses `key` and lets go of it before the next tick.
+    fn tap(game: &mut Game, cx: &mut Context, tapped: Key) {
+        key(game, cx, tapped, true);
+        key(game, cx, tapped, false);
     }
 
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
@@ -805,16 +731,19 @@ mod tests {
 
     #[test]
     fn walking_looking_jumping_and_the_camera_follow_the_player() {
-        let (mut world, player, _) = arena();
+        let (mut cx, player, _) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut world, 30);
-        let start = world.get::<Transform>(player).expect("placed").translation;
-        let walk = Command::Move {
-            heading: Vec2::new(0.0, 1.0),
+        run(&mut game, &mut cx, 30);
+        let at = |cx: &Context| {
+            cx.world()
+                .get::<Transform>(player)
+                .expect("placed")
+                .translation
         };
-        game.commands.push(walk);
-        run(&mut game, &mut world, 30);
-        let walked = world.get::<Transform>(player).expect("placed").translation;
+        let start = at(&cx);
+        key(&mut game, &mut cx, Key::KeyW, true);
+        run(&mut game, &mut cx, 30);
+        let walked = at(&cx);
         assert!(
             walked.z < start.z - 2.0 && walked.x.abs() < 0.01,
             "{walked}"
@@ -822,85 +751,111 @@ mod tests {
         // A quarter turn left, then forward goes along -X.
         let by = Vec2::new(-std::f32::consts::FRAC_PI_2 / 0.0025, 0.0);
         game.commands.push(Command::Look { by });
-        run(&mut game, &mut world, 30);
-        let turned = world.get::<Transform>(player).expect("placed").translation;
+        run(&mut game, &mut cx, 30);
+        let turned = at(&cx);
         assert!(turned.x < walked.x - 2.0, "{turned}");
-        game.commands.push(Command::Move {
-            heading: Vec2::ZERO,
-        });
-        game.commands.push(Command::Jump);
-        run(&mut game, &mut world, 10);
-        let up = world.get::<Transform>(player).expect("placed").translation;
+        key(&mut game, &mut cx, Key::KeyW, false);
+        tap(&mut game, &mut cx, Key::Space);
+        run(&mut game, &mut cx, 10);
+        let up = at(&cx);
         assert!(up.y > turned.y + 0.5, "{up}");
-        let (at, _) = world
-            .query::<(&Transform, &Camera)>()
+        let (camera, _) = (cx.world().query::<(&Transform, &Camera)>())
             .next()
             .expect("a camera");
-        assert!((at.translation - up - DVec3::Y * 0.7).length() < 1e-6);
+        assert!((camera.translation - up - DVec3::Y * 0.7).length() < 1e-6);
+    }
+
+    /// A click grabs the cursor and fires nothing. Once it's grabbed, a click fires and the mouse
+    /// looks, and Escape lets go.
+    #[test]
+    fn a_click_grabs_the_cursor_and_then_fires() {
+        let (mut cx, _, _) = arena();
+        let mut game = Game::new();
+        let click = Event::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        let motion = Event::MouseMotion { x: 10.0, y: 0.0 };
+        let _ = game.event(&mut cx, &motion);
+        let _ = game.event(&mut cx, &click);
+        game.update(&mut cx, std::time::Duration::from_millis(16));
+        assert!(cx.cursor_grabbed());
+        assert!(game.commands.is_empty(), "{:?}", game.commands);
+        let _ = game.event(&mut cx, &click);
+        let _ = game.event(&mut cx, &motion);
+        let _ = game.event(&mut cx, &motion);
+        let by = Vec2::new(20.0, 0.0);
+        assert_eq!(game.commands, [Command::Fire, Command::Look { by }]);
+        key(&mut game, &mut cx, Key::Escape, true);
+        game.update(&mut cx, std::time::Duration::from_millis(16));
+        assert!(!cx.cursor_grabbed());
     }
 
     #[test]
     fn three_shots_sink_the_target_they_hit_and_only_that() {
-        let (mut world, player, target) = arena();
+        let (mut cx, player, target) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut world, 10);
+        run(&mut game, &mut cx, 10);
+        let sparks = |cx: &Context| cx.world().query::<&DespawnWhenDone>().count();
         // A shot aimed away from the target hits nothing.
         let by = Vec2::new(400.0, 0.0);
         game.commands.push(Command::Look { by });
         game.commands.push(Command::Fire);
-        run(&mut game, &mut world, 1);
-        assert!(world.contains(target));
+        run(&mut game, &mut cx, 1);
+        assert!(cx.world().contains(target));
         let by = Vec2::new(-400.0, 0.0);
         game.commands.push(Command::Look { by });
         // It takes three hits, each throwing sparks.
         for hit in 1..=3 {
             game.commands.push(Command::Fire);
-            run(&mut game, &mut world, 1);
-            let sunk = world
-                .get::<Transform>(target)
-                .expect("placed")
-                .translation
-                .y
-                < 0.0;
-            assert_eq!(sunk, hit == 3);
-            assert_eq!(world.query::<&Sparks>().count(), hit);
+            run(&mut game, &mut cx, 1);
+            let at = cx.world().get::<Transform>(target).expect("placed");
+            assert_eq!(at.translation.y < 0.0, hit == 3);
+            assert_eq!(sparks(&cx), hit);
         }
-        let shooter = world.get::<Player>(player).expect("a player");
+        let shooter = cx.world().get::<Player>(player).expect("a player");
         assert_eq!((shooter.shots, shooter.hits), (4, 3));
         // That was the last target, so the round is done and its time is the best.
         assert!(shooter.finished && !shooter.running && shooter.best > 0.0);
-        // The sparks burn out.
-        run(&mut game, &mut world, 70);
-        assert_eq!(world.query::<&Sparks>().count(), 0);
+        // The sparks burn out and go.
+        run(&mut game, &mut cx, 70);
+        assert_eq!(sparks(&cx), 0);
     }
 
     /// A new round stands a target up with its own `hits`, and a second round's slower time leaves
     /// the best as it was.
     #[test]
     fn a_new_round_gives_each_target_its_hits_and_keeps_the_best() {
-        let (mut world, player, target) = arena();
-        world.get_mut::<Target>(target).expect("a target").hits = 5;
+        let (mut cx, player, target) = arena();
+        cx.world_mut()
+            .get_mut::<Target>(target)
+            .expect("a target")
+            .hits = 5;
         let mut game = Game::new();
-        run(&mut game, &mut world, 10);
-        let fire = |game: &mut Game, world: &mut World, shots: u32| {
+        run(&mut game, &mut cx, 10);
+        let fire = |game: &mut Game, cx: &mut Context, shots: u32| {
             for _ in 0..shots {
                 game.commands.push(Command::Fire);
-                run(game, world, 1);
+                run(game, cx, 1);
             }
         };
-        fire(&mut game, &mut world, 3);
-        let best = world.get::<Player>(player).expect("a player").best;
-        game.commands.push(Command::NewRound);
-        run(&mut game, &mut world, 1);
-        let stood = world.get::<Target>(target).expect("a target");
+        fire(&mut game, &mut cx, 3);
+        let best = cx.world().get::<Player>(player).expect("a player").best;
+        tap(&mut game, &mut cx, Key::KeyN);
+        run(&mut game, &mut cx, 1);
+        let stood = cx.world().get::<Target>(target).expect("a target");
         assert_eq!(stood.health, 5);
-        let at = world.get::<Transform>(target).expect("placed").translation;
+        let at = cx
+            .world()
+            .get::<Transform>(target)
+            .expect("placed")
+            .translation;
         assert!(at.y > 0.0, "{at}");
-        let shooter = world.get::<Player>(player).expect("a player");
+        let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(!shooter.finished && shooter.clock == 0.0 && shooter.ammo == 12);
         // Five hits a tick apart take longer than three: the best stays.
-        fire(&mut game, &mut world, 5);
-        let shooter = world.get::<Player>(player).expect("a player");
+        fire(&mut game, &mut cx, 5);
+        let shooter = cx.world().get::<Player>(player).expect("a player");
         assert!(
             shooter.finished && shooter.clock > best,
             "{}",
@@ -913,29 +868,31 @@ mod tests {
     /// fires again once `reload_time` has passed.
     #[test]
     fn an_empty_gun_reloads_and_a_full_one_doesnt() {
-        let (mut world, player, _) = arena();
+        let (mut cx, player, _) = arena();
         let mut game = Game::new();
-        run(&mut game, &mut world, 10);
-        game.commands.push(Command::Reload);
-        run(&mut game, &mut world, 1);
-        assert_eq!(world.get::<Player>(player).expect("a player").reload, 0.0);
+        run(&mut game, &mut cx, 10);
+        tap(&mut game, &mut cx, Key::KeyR);
+        run(&mut game, &mut cx, 1);
+        let shooter = |cx: &Context| *cx.world().get::<Player>(player).expect("a player");
+        assert_eq!(shooter(&cx).reload, 0.0);
         // Aimed away, so no target's hit ends the round.
         game.commands.push(Command::Look {
             by: Vec2::new(400.0, 0.0),
         });
-        world.get_mut::<Player>(player).expect("a player").ammo = 0;
+        cx.world_mut()
+            .get_mut::<Player>(player)
+            .expect("a player")
+            .ammo = 0;
         game.commands.push(Command::Fire);
-        run(&mut game, &mut world, 1);
-        let shooter = world.get::<Player>(player).expect("a player");
-        assert!(shooter.reload > 0.0 && shooter.shots == 0 && !shooter.running);
-        let ticks = (1.0 / Tick::DT.as_secs_f32()).ceil() as u64;
-        run(&mut game, &mut world, ticks);
-        let shooter = world.get::<Player>(player).expect("a player");
-        assert_eq!((shooter.reload, shooter.ammo), (0.0, 12));
+        run(&mut game, &mut cx, 1);
+        let empty = shooter(&cx);
+        assert!(empty.reload > 0.0 && empty.shots == 0 && !empty.running);
+        let ticks = (1.0 / Tick::SECONDS).ceil() as u64;
+        run(&mut game, &mut cx, ticks);
+        assert_eq!((shooter(&cx).reload, shooter(&cx).ammo), (0.0, 12));
         game.commands.push(Command::Fire);
-        run(&mut game, &mut world, 1);
-        let shooter = world.get::<Player>(player).expect("a player");
-        assert_eq!((shooter.shots, shooter.ammo), (1, 11));
+        run(&mut game, &mut cx, 1);
+        assert_eq!((shooter(&cx).shots, shooter(&cx).ammo), (1, 11));
     }
 
     #[test]

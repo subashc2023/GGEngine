@@ -1,18 +1,16 @@
 //! Joints: [`Joint2D`] components that hold two bodies together in the XY plane, like rapier's
 //! impulse joints.
+//!
+//! What joints do is `common`'s, one source with 3D's (physics/joints.rs). This module names the
+//! plane's types and what differs.
 
 use gg_core::math::{Vec2, Vec3};
-use rapier2d::prelude::{
-    ColliderSet, GenericJoint, GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis,
-    MotorModel, RigidBodyHandle, RigidBodySet,
-};
-use serde::{Deserialize, Serialize};
+use rapier2d::prelude as rapier;
+use rapier2d::prelude::{JointAxesMask, RigidBodyHandle};
 
 use super::{Physics2D, Rapier, vector};
-use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
-use crate::physics::{Link, joined, lines_between, warn_unjoined};
-use crate::{Component, Entity, Reflect, World};
+use crate::{Component, Entity, Reflect};
 
 /// What a [`Joint2D`] lets its bodies do. Anchors are in each body's space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
@@ -35,9 +33,10 @@ pub enum JointKind2D {
 /// Holds two 2D bodies together, like rapier's impulse joints, in the ticks a layer runs
 /// [`step_physics`](crate::step_physics) in.
 ///
-/// Each body is an entity with a [`RigidBody2D`](super::RigidBody2D) that physics moves. A body's
-/// anchor is in the body's space, and scales with the body like its colliders. The joint sits on
-/// an entity of its own or on either body's entity. An entity has only one joint.
+/// Each body is an entity that physics moves: a [`RigidBody2D`](super::RigidBody2D)'s or a
+/// character's. A body's anchor is in the body's space, and scales with the body like its
+/// colliders. The joint sits on an entity of its own or on either body's entity. An entity has
+/// only one joint.
 ///
 /// - The axis turns with the body but isn't scaled. So a fixed or prismatic joint holds its bodies
 ///   turned alike at any scales, mirrored ones too. A revolute joint's angle is 0 where its bodies
@@ -134,232 +133,64 @@ impl Default for Joint2D {
     }
 }
 
-impl Joint2D {
-    /// rapier's joint for bodies whose entities have `scales`. The scales scale the anchors.
-    fn generic(&self, scales: [Vec2; 2]) -> GenericJoint {
-        let locked = match self.kind {
-            JointKind2D::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
-            JointKind2D::Revolute => JointAxesMask::LOCKED_REVOLUTE_AXES,
-            JointKind2D::Prismatic => JointAxesMask::LOCKED_PRISMATIC_AXES,
-            JointKind2D::Rope | JointKind2D::Spring => JointAxesMask::empty(),
-        };
-        let mut built = GenericJointBuilder::new(locked)
-            .local_anchor1(vector(self.anchor_a * scales[0]))
-            .local_anchor2(vector(self.anchor_b * scales[1]))
-            .contacts_enabled(self.bodies_collide);
-        // Compared, so a NaN `max_force` drives with no force.
-        let max_force = if self.max_force > 0.0 {
-            f64::from(self.max_force)
-        } else {
-            0.0
-        };
-        let free = match self.kind {
-            JointKind2D::Revolute => Some(JointAxis::AngX),
-            JointKind2D::Prismatic => {
-                // The axis is unscaled. Scaled, it would frame a mirrored or stretched body's turn
-                // unlike the other body's, and the joint would turn the body there.
-                let axis = vector(self.axis.try_normalize().unwrap_or(Vec2::X));
-                built = built.local_axis1(axis).local_axis2(axis);
-                Some(JointAxis::LinX)
-            }
-            _ => None,
-        };
-        if let Some(free) = free {
-            if self.limited {
-                built = built.limits(free, [self.lower.into(), self.upper.into()]);
-            }
-            // rapier's motor with neither stiffness nor damping drives as hard as it can toward
-            // nothing.
-            if self.stiffness > 0.0 || self.damping > 0.0 {
-                built = built
-                    .set_motor(
-                        free,
-                        self.target_position.into(),
-                        self.target_velocity.into(),
-                        self.stiffness.into(),
-                        self.damping.into(),
-                    )
-                    .motor_max_force(free, max_force);
-            }
-        }
-        // A rope limits the distance between the anchors to the length. A spring drives the
-        // distance toward the length with a force motor. With neither stiffness nor damping, that
-        // motor would hold the anchors rigidly apart.
-        match self.kind {
-            JointKind2D::Rope => {
-                built = built
-                    .coupled_axes(JointAxesMask::LIN_AXES)
-                    .limits(JointAxis::LinX, [0.0, self.length.into()]);
-            }
-            JointKind2D::Spring => {
-                built = built.coupled_axes(JointAxesMask::LIN_AXES);
-                if self.stiffness > 0.0 || self.damping > 0.0 {
-                    let (length, stiffness) = (self.length.into(), self.stiffness.into());
-                    built = built
-                        .motor_position(JointAxis::LinX, length, stiffness, self.damping.into())
-                        .motor_model(JointAxis::LinX, MotorModel::ForceBased)
-                        .motor_max_force(JointAxis::LinX, max_force);
-                }
-            }
-            _ => {}
-        }
-        built.build()
+// The plane's names for what `common` does alike in both dimensions.
+
+/// The joint component `common` handles.
+type Joint = Joint2D;
+/// Anchors, axes and scales: a body's are across and up.
+type Scale = Vec2;
+/// A scale as a snapshot file holds it.
+type ScaleArray = [f32; 2];
+type Physics = Physics2D;
+const NAME: &str = "Joint2D";
+const BODY: &str = "RigidBody2D";
+/// In the plane, a revolute joint turns about Z whatever its axis.
+const TURNS_ABOUT_AXIS: bool = false;
+
+fn holds(kind: JointKind2D) -> Holds {
+    match kind {
+        JointKind2D::Fixed => Holds::Locked(JointAxesMask::LOCKED_FIXED_AXES),
+        JointKind2D::Revolute => Holds::Turns,
+        JointKind2D::Prismatic => Holds::Slides,
+        JointKind2D::Rope => Holds::Rope,
+        JointKind2D::Spring => Holds::Spring,
     }
 }
 
-/// A joint as the last step left it. A change since then is a game's or an edit's.
-#[derive(Clone)]
-pub(super) struct Jointed {
-    pub(super) entity: Entity,
-    /// rapier's joint, while it joins two bodies.
-    pub(super) handle: Option<ImpulseJointHandle>,
-    /// The bodies rapier's joint joins, and their entities' scales, which scale its anchors.
-    pub(super) bodies: [RigidBodyHandle; 2],
-    pub(super) scales: [Vec2; 2],
-    pub(super) joint: Joint2D,
-    /// Why the joint joins nothing, as last warned. Set only while it joins nothing.
-    pub(super) warned: Option<String>,
-}
-
-impl Link for Jointed {
-    fn entity(&self) -> Entity {
-        self.entity
-    }
-}
-
-/// A joint in a snapshot file, like [`SavedLinked`](super::SavedLinked).
-#[derive(Serialize, Deserialize)]
-pub(super) struct SavedJoint {
-    pub(super) entity: Option<u64>,
-    pub(super) handle: Option<ImpulseJointHandle>,
-    pub(super) bodies: [RigidBodyHandle; 2],
-    pub(super) scales: [[f32; 2]; 2],
-    pub(super) joint: String,
-    pub(super) warned: Option<String>,
+/// A point in a body's space, in space: z 0.
+fn in_space(at: Vec2) -> Vec3 {
+    at.extend(0.0)
 }
 
 impl Physics2D {
-    /// Takes out each joint whose entity has gone or lost its [`Joint2D`].
-    ///
-    /// Then, for each entity with a `Joint2D`, in query order, it makes the joint or takes in what
-    /// changed. Where the joint joins nothing, it takes the joint out and warns once per reason.
-    /// Runs after the bodies are found.
-    pub(super) fn join(&mut self, world: &World) {
-        let joints = &mut self.rapier.impulse_joints;
-        self.joints.retain(|jointed| {
-            let kept = world.get::<Joint2D>(jointed.entity).is_some();
-            if let (false, Some(handle)) = (kept, jointed.handle) {
-                joints.remove(handle, true);
-            }
-            kept
+    /// The body of `entity`, a body's or a character's, and its scale across and up as this step
+    /// took it in.
+    fn body_and_scale(&self, entity: Entity) -> Option<(RigidBodyHandle, Vec2)> {
+        let body = (self.links.get(entity)).map(|linked| (linked.body, linked.transform.scale));
+        let body = body.or_else(|| {
+            let character = self.characters.get(entity);
+            character.map(|character| (character.body, character.transform.scale))
         });
-        for (entity, &joint) in world.query::<(Entity, &Joint2D)>() {
-            let bodies = [joint.body_a, joint.body_b];
-            let joined = joined(world, bodies, "RigidBody2D", |body| {
-                let linked = self.links.get(body);
-                linked.map(|linked| (linked.body, linked.transform.scale.truncate()))
-            });
-            if self.joints.get(entity).is_none() {
-                self.joints.push(Jointed {
-                    entity,
-                    handle: None,
-                    bodies: [RigidBodyHandle::invalid(); 2],
-                    scales: [Vec2::ONE; 2],
-                    joint,
-                    warned: None,
-                });
-            }
-            let jointed = self.joints.get_mut(entity).expect("linked");
-            let Rapier {
-                bodies: rigid,
-                colliders,
-                impulse_joints: joints,
-                ..
-            } = &mut self.rapier;
-            let [(a, scale_a), (b, scale_b)] = match joined {
-                Ok(joined) => joined,
-                Err(unjoined) => {
-                    if let Some(handle) = jointed.handle.take() {
-                        joints.remove(handle, true);
-                    }
-                    warn_unjoined(world, entity, "Joint2D", unjoined, &mut jointed.warned);
-                    jointed.joint = joint;
-                    continue;
-                }
-            };
-            let (bodies, scales) = ([a, b], [scale_a, scale_b]);
-            // rapier's joint, if it still joins these bodies. A body taken out takes its joints
-            // with it, and a body made again is another body.
-            let held = jointed.handle.filter(|&handle| {
-                let held = joints.get(handle);
-                held.is_some_and(|held| [held.body1(), held.body2()] == bodies)
-            });
-            let collide_anew = match held {
-                Some(_) if (jointed.joint, jointed.scales) == (joint, scales) => false,
-                Some(handle) => {
-                    let held = joints.get_mut(handle, true).expect("held");
-                    held.data = joint.generic(scales);
-                    joint.bodies_collide != jointed.joint.bodies_collide
-                }
-                None => {
-                    if let Some(handle) = jointed.handle {
-                        joints.remove(handle, true);
-                    }
-                    let made = joints.insert(a, b, joint.generic(scales), true);
-                    jointed.handle = Some(made);
-                    true
-                }
-            };
-            if collide_anew {
-                recollide(rigid, colliders, bodies);
-            }
-            jointed.bodies = bodies;
-            jointed.scales = scales;
-            jointed.joint = joint;
-            jointed.warned = None;
-        }
+        body.map(|(body, scale)| (body, scale.truncate()))
     }
 }
 
-/// Has rapier find the contacts of `bodies`' colliders afresh at the next step.
-///
-/// Call it when a joint between the bodies is made or starts letting them collide. rapier recycles
-/// a touching pair's contacts while the pair barely moves, and skips its joint check. It doesn't
-/// recycle them if a collider changed other than by moving. A collider put back where it is has
-/// changed that way.
-fn recollide(rigid: &RigidBodySet, colliders: &mut ColliderSet, bodies: [RigidBodyHandle; 2]) {
-    for body in bodies {
-        for &collider in rigid[body].colliders() {
-            if let Some(collider) = colliders.get_mut(collider)
-                && let Some(&at) = collider.position_wrt_parent()
-            {
-                collider.set_position_wrt_parent(at);
-            }
-        }
-    }
-}
+#[path = "../joints.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "one source, compiled for each dimension like rapier's"
+)]
+mod common;
 
-/// Gives `each` the [`lines_between`] of each [`Joint2D`] in `world`, with its entity's ID, in
-/// query order.
-pub(in crate::physics) fn joint_lines(
-    world: &World,
-    drawn_transforms: &DrawnTransforms<'_>,
-    each: &mut impl FnMut(Vec3, Vec3, u64),
-) {
-    for (entity, joint) in world.query::<(Entity, &Joint2D)>() {
-        let id = world.id(entity).expect("found alive").get();
-        let bodies = [joint.body_a, joint.body_b];
-        let anchors = [joint.anchor_a.extend(0.0), joint.anchor_b.extend(0.0)];
-        lines_between(world, drawn_transforms, bodies, anchors, id, each);
-    }
-}
+use common::Holds;
+pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{crate_at, step, transform};
 
     use super::*;
-    use crate::{BodyType, BoxCollider2D, RigidBody2D, Transform};
+    use crate::{BodyType, BoxCollider2D, RigidBody2D, Transform, World};
 
     fn post(world: &mut World, x: f32, y: f32) -> Entity {
         let at = Transform {

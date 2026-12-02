@@ -148,7 +148,6 @@
                 every: 3.0,
                 fade: 0.5,
                 mood: 0.0,
-                time: 0.0,
             ),
             Name: ("Fox: Cross-fading"),
             Transform: (

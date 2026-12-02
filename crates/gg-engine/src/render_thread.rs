@@ -106,35 +106,35 @@ pub(crate) struct Extracted {
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
     /// Empty once everything added before is drawable.
     pub(crate) streaming: Streaming,
-    /// Whether the frame reads the game's view back, for the tool API's captures.
+    /// What a development build's tools ask of the frame, and what it brings back for them.
     #[cfg(feature = "dev")]
+    pub(crate) dev: ExtractedDev,
+}
+
+/// What a development build's tools ask of a frame, and what the frame brings back for them.
+#[cfg(feature = "dev")]
+#[derive(Default)]
+pub(crate) struct ExtractedDev {
+    /// Whether the frame reads the game's view back, for the tool API's captures.
     pub(crate) capture: bool,
     /// The view it read back, if asked and rendered.
-    #[cfg(feature = "dev")]
     pub(crate) captured: Option<Result<Shot>>,
     /// How many paths each pixel had taken, if the frame showed paths traced on a GPU with ray
     /// queries ([`Renderer::path_traced`]).
-    #[cfg(feature = "dev")]
     pub(crate) path_traced: Option<u32>,
     /// The client the view is published to, as the tool API's `view` asked.
-    #[cfg(feature = "dev")]
     pub(crate) publish: Option<Publish>,
     /// The revision of the tool API's viewport the frame drew with.
-    #[cfg(feature = "dev")]
     pub(crate) viewport_revision: u64,
     /// Whether the frame is drawn without the viewport, for a capture of the game's own view.
     ///
     /// A bare frame reads no picks, leaving them for the next frame that isn't bare.
-    #[cfg(feature = "dev")]
     pub(crate) bare: bool,
     /// The view mode, if the viewport or a capture asks for one.
-    #[cfg(feature = "dev")]
     pub(crate) view_mode: Option<crate::api::ViewMode>,
     /// Whether the frame lists the images a view mode finds, for the tool API's `images`.
-    #[cfg(feature = "dev")]
     pub(crate) list_images: bool,
     /// The images listed ([`Renderer::images`]).
-    #[cfg(feature = "dev")]
     pub(crate) images: Option<Vec<gg_renderer::FrameImage>>,
 }
 
@@ -208,23 +208,7 @@ impl Default for Extracted {
             loading: 0,
             streaming: Streaming::default(),
             #[cfg(feature = "dev")]
-            capture: false,
-            #[cfg(feature = "dev")]
-            captured: None,
-            #[cfg(feature = "dev")]
-            path_traced: None,
-            #[cfg(feature = "dev")]
-            publish: None,
-            #[cfg(feature = "dev")]
-            viewport_revision: 0,
-            #[cfg(feature = "dev")]
-            bare: false,
-            #[cfg(feature = "dev")]
-            view_mode: None,
-            #[cfg(feature = "dev")]
-            list_images: false,
-            #[cfg(feature = "dev")]
-            images: None,
+            dev: ExtractedDev::default(),
         }
     }
 }
@@ -279,19 +263,23 @@ impl Render for Renderer {
     fn render(&mut self, frame: &mut Extracted) -> Rendered {
         let start = Instant::now();
         #[cfg(feature = "dev")]
-        let read_view = frame.capture || frame.publish.as_ref().is_some_and(|p| !p.skip);
+        let read_view = frame.dev.capture || frame.dev.publish.as_ref().is_some_and(|p| !p.skip);
         #[cfg(not(feature = "dev"))]
         let read_view = false;
         #[cfg(feature = "dev")]
-        let read_picks = !frame.bare;
+        let read_picks = !frame.dev.bare;
         #[cfg(not(feature = "dev"))]
         let read_picks = true;
         #[cfg(feature = "dev")]
-        let view_mode = frame.view_mode.as_ref().map(crate::api::ViewMode::renderer);
+        let view_mode = frame
+            .dev
+            .view_mode
+            .as_ref()
+            .map(crate::api::ViewMode::renderer);
         #[cfg(not(feature = "dev"))]
         let view_mode = None;
         #[cfg(feature = "dev")]
-        let list_images = frame.list_images;
+        let list_images = frame.dev.list_images;
         #[cfg(not(feature = "dev"))]
         let list_images = false;
         let pixels = frame.pixels.map(|size| Pixels {
@@ -359,11 +347,11 @@ impl Render for Renderer {
         frame.streaming = self.streaming();
         #[cfg(feature = "dev")]
         if list_images && rendered {
-            frame.images = Some(self.images().to_vec());
+            frame.dev.images = Some(self.images().to_vec());
         }
         #[cfg(feature = "dev")]
         {
-            frame.path_traced = self.path_traced().filter(|_| rendered);
+            frame.dev.path_traced = self.path_traced().filter(|_| rendered);
         }
         #[cfg(feature = "dev")]
         let (waited, publish) = if read_view && rendered {
@@ -412,31 +400,31 @@ impl Extracted {
         let read = match read {
             Ok(Some(read)) => read,
             Ok(None) => {
-                if self.capture {
+                if self.dev.capture {
                     let message = "the game's view has no area, as while another panel's tab shows \
                                    over it, or shows pixels from elsewhere, as the editor shows a \
                                    game's";
-                    self.captured = Some(Err(Error::new("api.no_view", message)));
+                    self.dev.captured = Some(Err(Error::new("api.no_view", message)));
                 }
                 return (waited, Duration::ZERO);
             }
             Err(error) => {
-                if let Some(publish) = self.publish.as_mut().filter(|publish| !publish.skip) {
+                if let Some(publish) = self.dev.publish.as_mut().filter(|publish| !publish.skip) {
                     publish.failed = Some(Error::new("api.view", format!("{error:#}")));
                 }
-                if self.capture {
-                    self.captured = Some(Err(error));
+                if self.dev.capture {
+                    self.dev.captured = Some(Err(error));
                 }
                 return (waited, Duration::ZERO);
             }
         };
         let size = read.size();
-        if self.capture {
+        if self.dev.capture {
             let mut pixels = vec![0; size[0] as usize * size[1] as usize * 4];
-            self.captured = Some(read.read_into(&mut pixels).map(|()| Shot { size, pixels }));
+            self.dev.captured = Some(read.read_into(&mut pixels).map(|()| Shot { size, pixels }));
         }
         let viewpoint = crate::api::api_viewpoint(&self.viewpoint);
-        let Some(publish) = self.publish.as_mut().filter(|publish| !publish.skip) else {
+        let Some(publish) = self.dev.publish.as_mut().filter(|publish| !publish.skip) else {
             return (waited, Duration::ZERO);
         };
         let pacer = publish.writer.pacer();
@@ -450,7 +438,7 @@ impl Extracted {
             ticks,
             started,
             viewpoint,
-            self.viewport_revision,
+            self.dev.viewport_revision,
             fill,
         );
         let failed = match (published, copied) {
@@ -593,7 +581,8 @@ impl<R: Render> RenderThread<R> {
     ///
     /// It takes the renderer back once it's rendered the frame, and ends the thread. Then it starts
     /// another thread on what `make` makes, given the old renderer to drop. How that frame went is
-    /// ignored.
+    /// ignored. The view's client keeps its memory: the new thread publishes to it as the old one
+    /// did, so an embedded run's tool goes on showing the view.
     ///
     /// Fails when `make` fails, leaving no renderer. Fails with `engine.render_thread` if the
     /// thread can't start.
@@ -601,8 +590,10 @@ impl<R: Render> RenderThread<R> {
     pub(crate) fn renew(&mut self, make: impl FnOnce(R) -> Result<R>) -> Result<()> {
         let _ = self.take();
         self.end();
-        let trip = (self.home.take()).expect("the renderer is back");
+        let mut trip = (self.home.take()).expect("the renderer is back");
+        let publish = trip.frame.dev.publish.take();
         *self = Self::start(make(trip.renderer)?)?;
+        self.frame_mut().dev.publish = publish;
         Ok(())
     }
 
@@ -779,6 +770,32 @@ mod tests {
         let (fake, last) = render.stop();
         assert_eq!(last.expect("the last frame").drawn.draws, 5);
         assert_eq!(*fake.rendered.lock().unwrap(), [0, 1, 2, 3, 4, 5]);
+    }
+
+    /// A renewed renderer publishes the view to the memory its client gave the old one.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_renewed_renderer_keeps_the_view_s_client() {
+        let reader = gg_api::view::Reader::create(8, 4).expect("memory for the view");
+        let writer = gg_api::view::Writer::open(reader.name()).expect("its writer");
+        let mut render = RenderThread::start(Fake::default()).unwrap();
+        hand(&mut render, 0);
+        render.take();
+        render.frame_mut().dev.publish = Some(Publish {
+            writer,
+            skip: false,
+            ticks: 0,
+            started: std::time::SystemTime::now(),
+            failed: None,
+        });
+        render.renew(|_| Ok(Fake::default())).expect("renewed");
+        let publish = render
+            .frame()
+            .dev
+            .publish
+            .as_ref()
+            .expect("still published");
+        assert_eq!(publish.writer.asked(), Some([8, 4]));
     }
 
     #[test]

@@ -249,7 +249,7 @@ mod tests {
 
     impl Layer for Listener {
         fn tick(&mut self, world: &mut World, _: Tick) {
-            if world.pressed("menu", "play").is_some() {
+            if world.ui_pressed("menu", "play").is_some() {
                 world.spawn(Transform::IDENTITY);
             }
         }

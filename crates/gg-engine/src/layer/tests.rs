@@ -20,7 +20,7 @@ use crate::Name;
 use crate::assets;
 use crate::assets::Asset;
 use crate::audio::{self, Place, Sound};
-use crate::camera::Camera;
+use crate::camera::{Camera, PixelArt};
 #[cfg(feature = "dev")]
 use crate::cells::{Cell, CellState};
 #[cfg(feature = "dev")]
@@ -165,6 +165,42 @@ fn a_layers_antialiasing_takes_the_environments_place() {
     assert_eq!(cx.world().hash(), hash);
     cx.set_antialiasing(None);
     assert_eq!(antialiased(&mut cx), Antialiasing::Taa, "the environment's");
+}
+
+/// A primary camera's pixel art fits the frame's viewpoint to the view, and draws it without the
+/// environment's TAA. A layer's antialiasing still takes the environment's place.
+#[test]
+fn a_cameras_pixel_art_fits_the_view_without_antialiasing() {
+    let mut cx = Context::seeded(1);
+    cx.world_mut().spawn(Environment::default());
+    let camera = Camera {
+        projection: Projection::Orthographic {
+            height: 1.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        primary: true,
+    };
+    let at = Transform {
+        translation: DVec3::new(0.01, 0.0, 0.0),
+        ..Transform::IDENTITY
+    };
+    let art = PixelArt {
+        texels_per_unit: 8.0,
+    };
+    cx.world_mut().spawn((at, camera, art));
+    let frame = handed_off(&mut cx);
+    // 32 pixels down hold 1 unit at 4 pixels a texel; the camera on a pixel, 32 a unit.
+    let expected = Projection::Orthographic {
+        height: 1.0,
+        near: -1.0,
+        far: 1.0,
+    };
+    assert_eq!(frame.viewpoint.projection, expected);
+    assert_eq!(frame.viewpoint.position, DVec3::ZERO);
+    assert_eq!(frame.antialiasing, Antialiasing::None);
+    cx.set_antialiasing(Some(Antialiasing::Smaa));
+    assert_eq!(handed_off(&mut cx).antialiasing, Antialiasing::Smaa);
 }
 
 fn camera_at(x: f32, primary: bool) -> (Transform, Camera) {
@@ -319,7 +355,7 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     // Scripts play them by those names.
     let world = cx.world_mut();
     for name in ["hits/wall", "coin"] {
-        world.play_named(name.into(), Place::Nowhere);
+        world.play_named(name.into(), Place::Nowhere, crate::SoundOptions::default());
     }
     let mut played = Vec::new();
     cx.play_queued_again(&mut played);
@@ -1045,16 +1081,17 @@ impl Layer for Stepping {
         if self.0 {
             crate::step_navigation(world);
             crate::step_physics(world);
+            crate::step_cameras(world);
         }
     }
 }
 
-/// A world holding a body and an agent that no layer steps warns `physics.unstepped` and
-/// `navigation.unstepped`, once each, at the second look a second apart. A world whose layer steps
-/// them, or that holds none, warns of nothing.
+/// A world holding a body, an agent and a camera rig that no layer steps warns
+/// `physics.unstepped`, `navigation.unstepped` and `camera.unstepped`, once each, at the second
+/// look a second apart. A world whose layer steps them, or that holds none, warns of nothing.
 #[test]
-fn bodies_and_agents_that_no_layer_steps_warn_once() {
-    use crate::{NavAgent, RigidBody2D};
+fn bodies_agents_and_rigs_that_no_layer_steps_warn_once() {
+    use crate::{CameraFollow, NavAgent, RigidBody2D};
 
     for (steps, holds) in [(false, true), (true, true), (false, false)] {
         let mut stack = Stack::default();
@@ -1064,6 +1101,7 @@ fn bodies_and_agents_that_no_layer_steps_warn_once() {
             let world = cx.world_mut();
             world.spawn((Transform::IDENTITY, RigidBody2D::default()));
             world.spawn((Transform::IDENTITY, NavAgent::default()));
+            world.spawn((Transform::IDENTITY, CameraFollow::default()));
         }
         stack.attach(&mut cx).expect("loaded");
         let logged = crate::testing::logged();
@@ -1075,6 +1113,7 @@ fn bodies_and_agents_that_no_layer_steps_warn_once() {
         let warned = usize::from(holds && !steps);
         assert_eq!(count("physics.unstepped"), warned, "{steps} {holds}");
         assert_eq!(count("navigation.unstepped"), warned, "{steps} {holds}");
+        assert_eq!(count("camera.unstepped"), warned, "{steps} {holds}");
     }
 }
 
@@ -3335,23 +3374,28 @@ fn a_shader_added_twice_loads_once_for_its_types_and_blend() {
     assert_eq!(shaders.count(), 5);
 }
 
-/// Two files a layer's paths name alike are two files, each loaded.
+/// A layer's relative path is from the asset root, not the working directory, as scene text's.
 ///
-/// One is outside the root, given by a path relative to the working directory. That directory is
-/// gg-engine's, where cargo runs tests. The other file is inside the root.
+/// So it names the root's file, the one its absolute path names, and loads it once. The working
+/// directory, gg-engine's where cargo runs tests, holds a file of the same relative path, which a
+/// path outside the root names and loads apart.
 #[test]
-fn files_named_alike_load_apart() {
+fn a_relative_path_is_from_the_asset_root() {
     let scratch = crate::dirs::tests::Scratch::new("named-alike");
     let shaders = scratch.0.join("tests").join("shaders");
     std::fs::create_dir_all(&shaders).expect("a directory");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
-    std::fs::copy(source, shaders.join("flat_color.slang")).expect("copied");
+    std::fs::copy(&source, shaders.join("flat_color.slang")).expect("copied");
     let mut cx = Context::seeded(0).root(scratch.0.clone());
     let relative = Path::new("tests/shaders/flat_color.slang");
+    assert_eq!(cx.resolve_path(relative), shaders.join("flat_color.slang"));
     for path in [relative, &shaders.join("flat_color.slang")] {
         let shader = cx.add_shader::<[f32; 3], Vec4>("flat", path, Blend::Opaque);
         shader.expect("the shader compiles");
     }
+    assert_eq!(cx.shaders.sources().len(), 1, "one file");
+    let shader = cx.add_shader::<[f32; 3], Vec4>("flat", &source, Blend::Opaque);
+    shader.expect("the shader compiles");
     assert_eq!(cx.shaders.sources().len(), 2);
 }
 
@@ -3780,4 +3824,41 @@ fn a_run_without_a_window_takes_its_clients_scale() {
     assert_eq!(cx.scale(), 2.0);
     cx.set_client_scale(None);
     assert_eq!(cx.scale(), 1.0);
+}
+
+/// A layer's `try_attach` that fails fails the run like `Context::fail`, logging its code. The
+/// layers above still attach, and a layer that writes `attach` attaches through the default.
+#[test]
+fn a_failed_try_attach_fails_the_run_and_the_layers_above_still_attach() {
+    struct Failing;
+
+    impl Layer for Failing {
+        fn try_attach(&mut self, cx: &mut Context) -> Result<()> {
+            cx.world_mut().spawn(crate::Transform::IDENTITY);
+            Err(Error::new("game.no_start", "no start scene"))
+        }
+    }
+
+    struct Above;
+
+    impl Layer for Above {
+        fn attach(&mut self, cx: &mut Context) {
+            cx.world_mut().spawn(crate::Transform::IDENTITY);
+        }
+    }
+
+    let logged = crate::testing::logged();
+    let mut stack = Stack::default();
+    stack.push_layer(Failing);
+    stack.push_layer(Above);
+    let mut cx = Context::seeded(0);
+    stack.attach(&mut cx).expect("loaded");
+    assert!(cx.exiting() && cx.failed);
+    let attached = cx.world().query::<&crate::Transform>().count();
+    assert_eq!(attached, 2, "both attached");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        codes.iter().any(|code| code == "game.no_start"),
+        "{codes:?}"
+    );
 }

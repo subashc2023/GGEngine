@@ -452,6 +452,7 @@
 
 pub mod asset;
 pub mod build;
+pub mod events;
 pub mod fetch;
 pub mod luau;
 pub mod pixel;

@@ -33,8 +33,8 @@
 //! - `sounds.ron`: sounds from where their entities are: bells left, middle and right
 //!   (`sounds/bell.wav`), and a pluck sweeping past the view's edges (`sounds/pluck.wav`).
 //! - `music.ron`: `music/loop.ogg`, looping while the scene is open, its volume a field.
-//! - `listen.ron`: chimes heard in 3D by a camera the mouse turns. A click grabs the cursor, and
-//!   Escape lets it go.
+//! - `listen.ron`: chimes heard in 3D by a camera the mouse turns (`Look`). A click grabs the
+//!   cursor, and Escape lets it go (`CursorGrab`).
 //!
 //! Scripts outside the repository synthesized the bell, the pluck, the music, the tick and the
 //! click.
@@ -93,7 +93,8 @@
 //! - `sponza.ron`: Sponza in a low fog under its sun's sky, with AO, bloom, color grading,
 //!   reflections, auto exposure and a light lens.
 //! - `fog.ron`: Sponza in a height fog that the Puresky and a sun light.
-//! - `walk.ron`: a character walking Sponza, colliding with its triangles and pushing crates.
+//! - `walk.ron`: a character walking Sponza, colliding with its triangles and pushing crates, a
+//!   camera following it (`CameraFollow`).
 //! - `bistro.ron`: Amazon Lumberyard Bistro: specular-glossiness materials, BC7 DDS images, its sun
 //!   and 96 point lights.
 //! - `bistro_grid.ron`: 16 Bistros, 4 by 4, each with its lights, exposed 4 stops down.
@@ -121,11 +122,11 @@ use std::time::Duration;
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
-use gg_engine::{Cell, GameUi, MeshDraw, Music, UiEvent};
+use gg_engine::{Cell, CursorGrab, Grab, Look, MeshDraw, Music};
 
 #[cfg(doc)]
 use components::Plasma;
-use components::{Hud, Jukebox, Look, Menu, Tone, Widgets, register};
+use components::{Hud, Jukebox, Menu, Tone, Widgets, register};
 use systems::apply;
 use ui::{draw_hud, drive_menu, drive_widgets, on_button, said, write_changed};
 
@@ -146,21 +147,17 @@ fn app() -> App {
     app.layer(Showcase::new()).debug_overlays()
 }
 
-/// What the keys and a pad do: walk the walkers of `walk.luau`, and have them jump.
+/// What the keys and a pad do: walk the walkers of `walk.luau`, and have them jump. The layer
+/// shares them, so the script reads them by name (`gg.action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
     Jump,
 }
 
-/// What the keys, a pad and the mouse do, queued for the next tick. Recordings keep them.
+/// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Sets every walker's heading until the next walk command.
-    /// The heading's across part turns the walkers, and its up part walks them forward.
-    Walk { heading: Vec2 },
-    /// Has every walker jump, if it stands.
-    Jump,
     /// Counts a click on the HUD's button, on each [`Hud`].
     Click,
     /// Turns each [`Look`] by the mouse's raw motion, right and down, while the cursor is grabbed.
@@ -300,10 +297,11 @@ fn mix(seed: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// The game's scenes, by their paths from `root`, in name order.
+/// The game's scenes, by their paths from the asset root, in name order.
 /// A run from a package (a build without `dev`) lists the package's. Otherwise it lists the scenes
 /// folder's.
-fn scenes(cx: &Context, root: &Path) -> Vec<String> {
+fn scenes(cx: &Context) -> Vec<String> {
+    let root = cx.asset_root().unwrap_or(Path::new(""));
     let mut paths = cx.package_files();
     if paths.is_empty() {
         let listed = std::fs::read_dir(root.join("scenes")).into_iter().flatten();
@@ -342,25 +340,23 @@ struct Assets {
 }
 
 impl Assets {
-    /// Loads the assets from the game's directory, `root`.
+    /// Loads the assets, by their paths from the asset root.
     /// Fails with the first that doesn't load, such as a shader that doesn't compile.
-    fn load(cx: &mut Context, root: &Path) -> Result<Self, Error> {
-        let sound = |cx: &mut Context, name: &str| {
-            cx.add_sound(name, root.join(format!("sounds/{name}.wav")))
-        };
+    fn load(cx: &mut Context) -> Result<Self, Error> {
+        let sound = |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.wav"));
         let tones = [sound(cx, "bell")?, sound(cx, "pluck")?];
         let (focus, press) = (sound(cx, "tick")?, sound(cx, "click")?);
-        let music = cx.add_music("loop", root.join("music/loop.ogg"))?;
-        let font = cx.add_font("Inter Bold", root.join("fonts/Inter-Bold.ttf"))?;
-        let plasma = cx.add_shader("plasma", root.join("shaders/plasma.slang"), Blend::Opaque)?;
+        let music = cx.add_music("loop", "music/loop.ogg")?;
+        let font = cx.add_font("Inter Bold", "fonts/Inter-Bold.ttf")?;
+        let plasma = cx.add_shader("plasma", "shaders/plasma.slang", Blend::Opaque)?;
         let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[u, v]| Corner {
             position: Vec3::new(u - 0.5, v - 0.5, 0.0),
             uv: Vec2::new(u, v),
         });
         let square = cx.add_mesh("plasma", &corners, &[0, 1, 2, 0, 2, 3]);
         let square = square.expect("the square is two whole triangles");
-        let menu = cx.add_ui("menu", root.join("ui/menu.ui"))?;
-        let widgets = cx.add_ui("widgets", root.join("ui/widgets.ui"))?;
+        let menu = cx.add_ui("menu", "ui/menu.ui")?;
+        let widgets = cx.add_ui("widgets", "ui/widgets.ui")?;
         Ok(Self {
             tones,
             focus,
@@ -391,9 +387,9 @@ struct Showcase {
     /// Each tick's scratch for the state labels, kept so ticks reuse its room.
     labeled: Vec<(Entity, Option<Entity>)>,
     label: String,
-    /// Whether a look wants the cursor grabbed. It does from a click in the view until Escape, or
-    /// until no look is left.
-    grab: bool,
+    /// The looks turn while it holds the cursor: from a click in the view until Escape, while the
+    /// world has a look.
+    grab: CursorGrab,
     /// The scenes, in name order, for Page Up and Page Down.
     scenes: Vec<String>,
 }
@@ -422,7 +418,8 @@ impl Showcase {
         actions.describe(Act::Jump, jump);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
-                    down looks down, lowering `Look.pitch`. The pitch stops at 89° either way";
+                    down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
+                    and `Look.max_pitch`, 89° either way";
         actions.describe_control(Control::Motion, look);
         let click = "In `listen.ron`, a press in the view, off its UI, grabs the cursor. In \
                      `ui.ron`, a press with the cursor on the HUD's button counts a click. In \
@@ -453,7 +450,7 @@ impl Showcase {
             text: String::new(),
             labeled: Vec::new(),
             label: String::new(),
-            grab: false,
+            grab: CursorGrab::default(),
             scenes: Vec::new(),
         }
     }
@@ -461,31 +458,23 @@ impl Showcase {
 
 impl Layer for Showcase {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // Each script declares the component it is. Development builds reload a script as it's
         // saved, and load one added to the folder.
-        self.scripts.load_folder(cx, root.join("scripts"))?;
+        self.scripts.load_folder(cx, "scripts")?;
         register(cx.world_mut())?;
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
-        self.scenes = scenes(cx, root);
+        self.scenes = scenes(cx);
         // Only a scene with a navmesh volume, `navigation.ron`, has a navmesh to show.
         cx.set_navmesh_shown(true);
-        self.assets = Some(Assets::load(cx, root)?);
+        self.assets = Some(Assets::load(cx)?);
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
-        // Development builds watch the scene and apply its saves.
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what may have been held when the world was taken.
-    fn restored(&mut self, _: &mut Context) {
-        let heading = Vec2::ZERO;
-        self.commands.push(Command::Walk { heading });
+    /// Loads the start scene. Development builds watch it and apply its saves.
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
@@ -505,6 +494,8 @@ impl Layer for Showcase {
         step_animation(world);
         step_navigation(world);
         step_physics(world);
+        // After physics, so followers go where their targets ended up.
+        step_cameras(world);
         self.tether(world);
         self.shade(world);
         self.label(world);
@@ -522,8 +513,9 @@ impl Layer for Showcase {
     /// Grabs the cursor while the looks want it, plays the music while a jukebox is in the world,
     /// and draws the HUD while a HUD is in the world.
     fn update(&mut self, cx: &mut Context, _: Duration) {
-        self.grab &= cx.world().query::<&Look>().next().is_some();
-        cx.set_cursor_grabbed(self.grab);
+        self.grab
+            .set_allowed(cx.world().query::<&Look>().next().is_some());
+        self.grab.update(cx);
         let Some(assets) = &self.assets else {
             return;
         };
@@ -555,13 +547,9 @@ impl Layer for Showcase {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, rather than at the next update, so that the next tick applies them.
+        // Queued as input for the next tick, whose scripts read it.
+        self.actions.event_shared(cx, event, |_| {});
         let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| match change {
-            Change::Axis2(Act::Walk, heading) => commands.push(Command::Walk { heading }),
-            Change::Pressed(Act::Jump) => commands.push(Command::Jump),
-            _ => {}
-        });
         let click = Event::MouseButton {
             button: MouseButton::Left,
             pressed: true,
@@ -610,17 +598,14 @@ impl Layer for Showcase {
                 commands.push(Command::Change { widget, value });
             }
         }
-        let looks = cx.world().query::<&Look>().next().is_some();
+        // Each tick turns the looks once, by the motion since the tick before.
+        if let Grab::Motion(by) = self.grab.event(cx, event) {
+            match commands.last_mut() {
+                Some(Command::Look { by: queued }) => *queued += by,
+                _ => commands.push(Command::Look { by }),
+            }
+        }
         match *event {
-            Event::MouseButton {
-                button: MouseButton::Left,
-                pressed: true,
-            } if looks && !cx.pointer_over_ui() => self.grab = true,
-            Event::Key {
-                key: Key::Escape,
-                pressed: true,
-                ..
-            } => self.grab = false,
             Event::Key {
                 key: key @ (Key::PageUp | Key::PageDown),
                 pressed: true,
@@ -635,14 +620,6 @@ impl Layer for Showcase {
                 let at = at.map_or(0, |at| (at + by) % count);
                 let path = self.scenes[at].clone();
                 commands.push(Command::Scene { path });
-            }
-            // Each tick turns the looks once, by the motion since the tick before.
-            Event::MouseMotion { x, y } if self.grab => {
-                let by = Vec2::new(x as f32, y as f32);
-                match commands.last_mut() {
-                    Some(Command::Look { by: queued }) => *queued += by,
-                    _ => commands.push(Command::Look { by }),
-                }
             }
             _ => {}
         }

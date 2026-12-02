@@ -8,12 +8,25 @@
                 ),
                 primary: true,
             ),
-            Name: ("Camera"),
-            Rig: (
+            CameraFollow: (
                 target: Some("74f6e829d918c205"),
+                offset: (1.9, 0.7, 7.5),
+                turn_with_target: false,
+                aim: (0.0, 0.7, 0.0),
+                look_at: false,
+                lag: 0.0,
+                pull_in: 0.2,
+            ),
+            Look: (
                 yaw: 0.0,
                 pitch: -0.2,
                 sensitivity: 0.0012,
+                min_pitch: -1.2,
+                max_pitch: 0.5,
+                turns: Nothing,
+            ),
+            Name: ("Camera"),
+            Rig: (
                 pivot_height: 0.7,
                 distance: 7.5,
                 shoulder: 1.9,

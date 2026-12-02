@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use gg_core::math::{Vec2, Vec4};
 use mlua::{Lua, LuaString, Table, Value as Lua_};
 
 use super::api::text_of;
@@ -16,7 +17,7 @@ use super::entities::{self, argument};
 use super::{Shared, shared};
 use crate::World;
 use crate::game_ui::UiSet;
-use crate::player_input::Change;
+use crate::player_input::UiChange;
 
 /// The UIs' nodes and the actions a VM's scripts read, each queued once for the run to check
 /// (`World::read_ui`, `World::read_action`).
@@ -65,6 +66,10 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     ui.raw_set("set_visible", lua.create_function(set_visible)?)?;
     ui.raw_set("set_disabled", lua.create_function(set_disabled)?)?;
     ui.raw_set("set_value", lua.create_function(set_value)?)?;
+    ui.raw_set("set_offset", lua.create_function(set_offset)?)?;
+    ui.raw_set("set_fill", lua.create_function(set_fill)?)?;
+    ui.raw_set("set_color", lua.create_function(set_color)?)?;
+    ui.raw_set("set_image", lua.create_function(set_image)?)?;
     ui.raw_set("pressed", lua.create_function(pressed)?)?;
     ui.raw_set("changed", lua.create_function(changed)?)?;
     ui.set_readonly(true);
@@ -134,6 +139,80 @@ fn set_value(_: &Lua, (ui, node, value): Args) -> mlua::Result<()> {
     })
 }
 
+/// `gg.ui.set_offset(ui, node, offset)`: how far a node and its subtree move from where layout put
+/// them, a vector's `x` and `y` in canvas units, +Y down.
+fn set_offset(_: &Lua, (ui, node, offset): Args) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_offset", SETS, &ui, &node)?;
+        let Lua_::Vector(offset) = offset else {
+            return Err(argument("`gg.ui.set_offset`'s offset", "a vector", &offset));
+        };
+        let offset = Vec2::new(offset.x(), offset.y());
+        shared
+            .world
+            .borrow_mut()
+            .set_ui(ui, node, UiSet::Offset(offset));
+        Ok(())
+    })
+}
+
+/// `gg.ui.set_fill(ui, node, across, down)`: what a panel or image keeps of its laid-out size,
+/// across from its left and down from its bottom, each 0 to 1. `down` is 1 if left out.
+fn set_fill(_: &Lua, (ui, node, across, down): (Lua_, Lua_, Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_fill", SETS, &ui, &node)?;
+        let across = number("`gg.ui.set_fill`'s fill across", &across)?;
+        let down = match down {
+            Lua_::Nil => 1.0,
+            down => number("`gg.ui.set_fill`'s fill down", &down)?,
+        };
+        let fill = Vec2::new(across as f32, down as f32);
+        shared
+            .world
+            .borrow_mut()
+            .set_ui(ui, node, UiSet::Fill(fill));
+        Ok(())
+    })
+}
+
+/// `gg.ui.set_color(ui, node, color)`: a panel's, text's, image's or list's color, a vector of
+/// linear red, green, blue and alpha.
+fn set_color(_: &Lua, (ui, node, color): Args) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_color", SETS, &ui, &node)?;
+        let Lua_::Vector(color) = color else {
+            return Err(argument("`gg.ui.set_color`'s color", "a vector", &color));
+        };
+        let color = Vec4::new(color.x(), color.y(), color.z(), color.w());
+        shared
+            .world
+            .borrow_mut()
+            .set_ui(ui, node, UiSet::Color(color));
+        Ok(())
+    })
+}
+
+/// `gg.ui.set_image(ui, node, texture)`: the texture a panel or image shows, by asset ID or path
+/// from the asset root.
+fn set_image(_: &Lua, (ui, node, texture): Args) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_image", SETS, &ui, &node)?;
+        let Lua_::String(texture) = texture else {
+            return Err(argument(
+                "`gg.ui.set_image`'s texture",
+                "a string",
+                &texture,
+            ));
+        };
+        let texture = texture.to_str()?;
+        shared
+            .world
+            .borrow_mut()
+            .set_ui(ui, node, UiSet::Image(&texture));
+        Ok(())
+    })
+}
+
 /// For [`names`]: the call sets a UI.
 const SETS: bool = false;
 
@@ -148,7 +227,7 @@ fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
         let (ui, node) = names(shared, "pressed", READS, &ui, &node)?;
         let mut world = shared.world.borrow_mut();
         shared.read.borrow_mut().node(&mut world, &ui, &node);
-        Ok(world.pressed(&ui, &node))
+        Ok(world.ui_pressed(&ui, &node))
     })
 }
 
@@ -165,14 +244,14 @@ fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8
             .borrow_mut()
             .node(&mut shared.world.borrow_mut(), &ui, &node);
         let world = shared.world.borrow();
-        let Some((change, player)) = world.changed(&ui, &node) else {
+        let Some((change, player)) = world.ui_changed(&ui, &node) else {
             return Ok((Lua_::Nil, None));
         };
         let value = match change {
-            Change::Number(number) => Lua_::Number(f64::from(number)),
-            Change::On(on) => Lua_::Boolean(on),
-            Change::Choice(choice) => Lua_::Number(f64::from(choice)),
-            Change::Text(text) => Lua_::String(lua.create_string(text)?),
+            UiChange::Number(number) => Lua_::Number(f64::from(number)),
+            UiChange::On(on) => Lua_::Boolean(on),
+            UiChange::Choice(choice) => Lua_::Number(f64::from(choice)),
+            UiChange::Text(text) => Lua_::String(lua.create_string(text)?),
         };
         Ok((value, Some(player)))
     })
@@ -247,6 +326,17 @@ fn set(
     Ok(())
 }
 
+/// `value` as a number, for argument `what`.
+///
+/// Fails with `script.bad_argument` for a value of another kind.
+fn number(what: &str, value: &Lua_) -> mlua::Result<f64> {
+    match *value {
+        Lua_::Integer(number) => Ok(number as f64),
+        Lua_::Number(number) => Ok(number),
+        ref other => Err(argument(what, "a number", other)),
+    }
+}
+
 /// `value` as a boolean, for argument `what`.
 ///
 /// Fails with `script.bad_argument` for a value of another kind.
@@ -293,7 +383,12 @@ mod tests {
                     gg.ui.set_value(\"hud\", \"volume\", 0.25)\n\
                     gg.ui.set_value(\"hud\", \"difficulty\", 2)\n\
                     gg.ui.set_value(\"hud\", \"sound\", true)\n\
-                    gg.ui.set_value(\"hud\", \"player\", \"ADA\")";
+                    gg.ui.set_value(\"hud\", \"player\", \"ADA\")\n\
+                    gg.ui.set_offset(\"hud\", \"card\", vector.create(4, -8, 0))\n\
+                    gg.ui.set_fill(\"hud\", \"health\", 0.25)\n\
+                    gg.ui.set_fill(\"hud\", \"cooldown\", 1, 0.5)\n\
+                    gg.ui.set_color(\"hud\", \"flash\", vector.create(1, 0, 0, 0.5))\n\
+                    gg.ui.set_image(\"hud\", \"icon\", \"icons/heart.png\")";
         call::<()>(&mut host, &mut world, text).expect("set");
         let expected = [
             ("gold", UiSet::Text("GOLD 30")),
@@ -303,15 +398,25 @@ mod tests {
             ("difficulty", UiSet::Number(2.0)),
             ("sound", UiSet::On(true)),
             ("player", UiSet::Typed("ADA")),
+            ("card", UiSet::Offset(Vec2::new(4.0, -8.0))),
+            ("health", UiSet::Fill(Vec2::new(0.25, 1.0))),
+            ("cooldown", UiSet::Fill(Vec2::new(1.0, 0.5))),
+            ("flash", UiSet::Color(Vec4::new(1.0, 0.0, 0.0, 0.5))),
+            ("icon", UiSet::Image("icons/heart.png")),
         ];
         let expected: Vec<_> = (expected.into_iter())
             .map(|(node, set)| ("hud", node, set))
             .collect();
         assert_eq!(world.ui_sets(), expected);
         let kept = [
+            "card",
+            "cooldown",
             "difficulty",
+            "flash",
             "gold",
+            "health",
             "hud",
+            "icon",
             "over",
             "player",
             "sound",
@@ -408,6 +513,11 @@ mod tests {
             "gg.ui.set_visible(\"hud\", \"over\", 0)",
             "gg.ui.set_disabled(\"hud\", \"start\", nil)",
             "gg.ui.set_value(\"hud\", \"volume\", {})",
+            "gg.ui.set_offset(\"hud\", \"card\", 4)",
+            "gg.ui.set_fill(\"hud\", \"health\", \"full\")",
+            "gg.ui.set_fill(\"hud\", \"health\", 1, true)",
+            "gg.ui.set_color(\"hud\", \"flash\", 1)",
+            "gg.ui.set_image(\"hud\", \"icon\", 3)",
             "gg.ui.pressed(\"menu\", 1)",
             "gg.ui.changed(nil, \"volume\")",
         ] {

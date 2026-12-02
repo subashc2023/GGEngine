@@ -279,3 +279,24 @@ struct Targets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
 };
+
+// `Targets`, and for a shader that blends, how much it covers the pixel, as its motion's W. A
+// blending pipeline keeps the motion's XYZ, which are what's opaque behind, and raises W to the
+// most returned. TAA trusts the history of a pixel so marked less, because the history follows
+// what's behind, not what blends over it (FSR 2's reactive mask). On lavapipe, whose pipelines can
+// blend motion as they blend color (`GraphicsDesc::format` in gg-gpu says when), the XYZ fade
+// toward 0 under what covers.
+struct MarkedTargets {
+    float4 color : SV_Target0;
+    uint2 id : SV_Target1;
+    float4 motion : SV_Target2;
+};
+
+// `color` and `id`, marked as covering by `color`'s alpha.
+MarkedTargets marked(float4 color, uint2 id) {
+    MarkedTargets out;
+    out.color = color;
+    out.id = id;
+    out.motion = float4(0.0, 0.0, 0.0, saturate(color.a));
+    return out;
+}

@@ -599,15 +599,20 @@ impl Table {
 
     /// Its component types, columns and entities, for a query whose terms take the columns apart.
     ///
-    /// A column whose type `changes` accepts is marked all changed at `tick`.
+    /// A column whose type `changes` accepts is marked changed at `tick`: at row `row` only if
+    /// given, else at all rows.
     pub(super) fn reach(
         &mut self,
+        row: Option<usize>,
         tick: u64,
         changes: impl Fn(ComponentId) -> bool,
     ) -> (&[ComponentId], &mut [Box<dyn AnyColumn>], &[Entity]) {
         for (&id, changed) in self.components.iter().zip(&mut self.changed) {
             if changes(id) {
-                changed.mark_all(tick);
+                match row {
+                    Some(row) => changed.mark(row, tick),
+                    None => changed.mark_all(tick),
+                }
             }
         }
         (&self.components, &mut self.columns, &self.entities)

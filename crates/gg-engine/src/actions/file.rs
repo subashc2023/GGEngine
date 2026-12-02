@@ -194,7 +194,7 @@ impl ActionFile {
         actions.others = std::mem::take(&mut self.actions.others);
         self.actions = actions;
         info!(
-            code = "actions.bound",
+            code = gg_api::events::ACTIONS_BOUND,
             path = %watch.path.display(),
             actions = self.actions.actions.len(),
             "Bound the actions again, from their saved file"
@@ -215,7 +215,8 @@ impl Context {
     ///   binding has another number of sources, or a key no name; if an action is listed twice or
     ///   has no binding; or if [`Actions::bind`] refuses a binding.
     pub fn load_actions(&mut self, path: impl AsRef<Path>) -> Result<ActionFile> {
-        let path = path.as_ref();
+        let path = self.resolve_path(path.as_ref());
+        let path = path.as_path();
         let bad = |why: String| {
             let message = format!("can't read the actions at {}: {why}", path.display());
             Error::new("engine.bad_actions", message)

@@ -31,6 +31,9 @@ pub struct Environment {
     /// keeps `exposure`.
     pub auto_exposure: Option<AutoExposure>,
     /// Maps the view's HDR colors into the shown range. Khronos PBR Neutral by default.
+    ///
+    /// It maps the world's sprites and text too. A game's canvas shows its colors as given, over
+    /// what the tonemapper shows.
     pub tonemapper: Tonemapper,
     /// How the view antialiases.
     ///

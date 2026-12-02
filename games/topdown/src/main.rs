@@ -19,14 +19,12 @@
 // records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
+use std::mem;
 use std::ops::ControlFlow;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use gg_engine::math::DVec3;
 use gg_engine::prelude::*;
-use gg_engine::{BodyType, BoxCollider2D, Camera, GameUi, Physics2D, RigidBody2D, Rng};
 
 fn main() -> ExitCode {
     gg_engine::run(app())
@@ -85,8 +83,6 @@ const PLAYER_COLOR: Vec4 = Vec4::new(0.2, 0.6, 1.0, 1.0);
 const LIVES: u32 = 3;
 const HURT_TICKS: u32 = 96;
 const BUMP_SPEED: f32 = 9.0;
-/// The HUD's node for each life, which hides as it's lost.
-const LIFE_NODES: [&str; LIVES as usize] = ["life1", "life2", "life3"];
 
 /// The chance an enemy that dies leaves a pickup, and how near the player takes it.
 const DROP_CHANCE: f32 = 0.25;
@@ -179,17 +175,12 @@ struct Shot {
     heading: Vec2,
 }
 
-/// What the keys, mouse and pads do, applied at the next tick. Recordings keep them.
+/// What the cursor does, applied at the next tick. Recordings keep it. The keys, sticks and
+/// buttons are actions, which ticks read as the input left them (`World::action_state`).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 enum Command {
-    /// Turns every player toward `heading` until the next.
-    Steer { heading: Vec2 },
     /// Aims every player along `aim`, a unit vector.
     Aim { aim: Vec2 },
-    /// Holds or lets go of the trigger.
-    Fire { held: bool },
-    /// Starts a dash along each player's heading, or its aim at rest, if its cooldown is over.
-    Dash,
 }
 
 /// What the keys, mouse and pads are bound to.
@@ -207,18 +198,11 @@ struct Game {
     commands: Vec<Command>,
     /// The HUD, from `ui/hud.ui`.
     hud: Option<GameUi>,
-    /// Whether a failed HUD update was logged, so it is logged once.
-    hud_warned: bool,
-    /// The enemies that touched the player this tick, kept to reuse its memory.
+    /// The enemies that touched the player this tick, kept to reuse its memory. The world's
+    /// contacts are read while they're found, so they can't be changed until after.
     touched: Vec<Entity>,
-    /// Where the enemies that died this tick were, kept to reuse its memory.
-    drops: Vec<Vec2>,
-    /// The tick's entities to despawn, kept to reuse its memory.
-    dead: Vec<Entity>,
-    /// The enemies shots hit this tick, and the knock each shot gives, kept to reuse its memory.
+    /// The enemies shots hit this tick, and the knock each shot gives, kept like `touched`.
     struck: Vec<(Entity, Vec2)>,
-    /// The player's place this tick.
-    player_at: Vec<Vec2>,
     /// The enemies' places, for the Enemy aim overlay, kept to reuse its memory.
     enemies_at: Vec<Vec3>,
 }
@@ -268,12 +252,8 @@ impl Game {
             actions,
             commands: Vec::new(),
             hud: None,
-            hud_warned: false,
             touched: Vec::new(),
-            drops: Vec::new(),
-            dead: Vec::new(),
             struck: Vec::new(),
-            player_at: Vec::new(),
             enemies_at: Vec::new(),
         }
     }
@@ -284,51 +264,47 @@ impl Layer for Game {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
         cx.world_mut()
             .register_all::<(Player, Enemy, Shot, Run, Pickup)>()?;
-        let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/hud.ui");
-        self.hud = Some(cx.add_ui("hud", ui)?);
+        self.hud = Some(cx.add_ui("hud", "ui/hud.ui")?);
         Ok(())
     }
 
-    fn attach(&mut self, cx: &mut Context) {
+    fn try_attach(&mut self, cx: &mut Context) -> Result<(), Error> {
         // No gravity: the room is seen from above.
         let mut physics = Physics2D::default();
         physics.gravity = Vec2::ZERO;
         cx.world_mut().insert_resource(physics);
-        if let Err(error) = cx.load_start_scene() {
-            cx.fail(error);
-        }
-    }
-
-    /// Lets go of what was held as the world was taken, as when `gg run` restarts the game.
-    fn restored(&mut self, _: &mut Context) {
-        let heading = Vec2::ZERO;
-        self.commands.push(Command::Steer { heading });
-        self.commands.push(Command::Fire { held: false });
+        cx.load_start_scene()?;
+        Ok(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
         let _zone = gg_engine::zone!();
         for command in self.commands.drain(..) {
+            let Command::Aim { aim } = command;
             for player in world.query_mut::<&mut Player>() {
-                match command {
-                    Command::Steer { heading } => player.heading = heading,
-                    Command::Aim { aim } => player.aim = aim,
-                    Command::Fire { held } => player.firing = held,
-                    Command::Dash => {
-                        if player.dash_cooldown == 0 {
-                            let moving = player.heading.length() > 0.1;
-                            let way = if moving { player.heading } else { player.aim };
-                            player.dash_heading = way.normalize_or_zero();
-                            player.dash = DASH_TICKS;
-                            player.dash_cooldown = DASH_COOLDOWN;
-                        }
-                    }
-                }
+                player.aim = aim;
             }
         }
-        self.player_at.clear();
+        // The actions as the input left them. The run's player is 0 outside a session.
+        let heading = world.action_state(0, Act::Steer).value;
+        let stick = world.action_state(0, Act::AimStick).value;
+        let firing = world.action_state(0, Act::Fire).held();
+        let dash = world.action_state(0, Act::Dash).pressed;
+        let mut target = None;
         let players = world.query_mut::<(&mut Player, &mut RigidBody2D, &Transform, &mut Sprite)>();
         for (player, body, at, sprite) in players {
+            player.heading = heading;
+            if stick.length() > 0.3 {
+                player.aim = stick.normalize();
+            }
+            player.firing = firing;
+            if dash && player.dash_cooldown == 0 {
+                let moving = player.heading.length() > 0.1;
+                let way = if moving { player.heading } else { player.aim };
+                player.dash_heading = way.normalize_or_zero();
+                player.dash = DASH_TICKS;
+                player.dash_cooldown = DASH_COOLDOWN;
+            }
             player.dash_cooldown = player.dash_cooldown.saturating_sub(1);
             // Blinks while a touch can't cost another life.
             let blink = player.hurt > 0 && player.hurt / 8 % 2 == 0;
@@ -340,14 +316,11 @@ impl Layer for Game {
             } else {
                 player.heading * player.speed
             };
-            self.player_at.push(at.translation.truncate().as_vec2());
+            target = target.or(Some(at.xy()));
         }
-        let target = self.player_at.first().copied();
         let enemies = world.query_mut::<(&mut Enemy, &mut RigidBody2D, &Transform, &mut Sprite)>();
         for (enemy, body, at, sprite) in enemies {
-            let toward = target.map_or(Vec2::ZERO, |target| {
-                (target - at.translation.truncate().as_vec2()).normalize_or_zero()
-            });
+            let toward = target.map_or(Vec2::ZERO, |target| (target - at.xy()).normalize_or_zero());
             body.velocity = toward * enemy.speed + enemy.knock;
             enemy.knock *= KNOCK_KEPT;
             sprite.color = if enemy.flash > 0 {
@@ -365,9 +338,9 @@ impl Layer for Game {
             }
         }
         self.waves(world);
-        self.shoot(world);
+        shoot(world);
         step_physics(world);
-        self.hit(world);
+        self.hit(world, target);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -400,20 +373,8 @@ impl Layer for Game {
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
-        // Queued now, so the next tick applies them.
-        let commands = &mut self.commands;
-        self.actions.event_shared(cx, event, |change| match change {
-            Change::Axis2(Act::Steer, heading) => commands.push(Command::Steer { heading }),
-            Change::Axis2(Act::AimStick, stick) if stick.length() > 0.3 => {
-                commands.push(Command::Aim {
-                    aim: stick.normalize(),
-                });
-            }
-            Change::Pressed(Act::Fire) => commands.push(Command::Fire { held: true }),
-            Change::Released(Act::Fire) => commands.push(Command::Fire { held: false }),
-            Change::Pressed(Act::Dash) => commands.push(Command::Dash),
-            _ => {}
-        });
+        // Queued as input for the next tick, which reads it.
+        self.actions.event_shared(cx, event, |_| {});
         // The aim is from the player to the world point under the cursor, wherever the camera is.
         if let Event::CursorMoved { x, y } = *event {
             let hit = (cx.ray([x, y])).and_then(|ray| ray.meets_plane(DVec3::ZERO, Vec3::Z));
@@ -432,24 +393,17 @@ impl Layer for Game {
 }
 
 impl Game {
-    /// Sets the HUD's texts from the run and draws it.
+    /// Sets the HUD's texts and lives bar from the run, and draws it.
     fn draw_hud(&mut self, cx: &mut Context) {
         let Some(hud) = self.hud else { return };
-        let run = cx.world().query::<&Run>().next().copied();
-        if let Some(run) = run {
-            let wave = hud.set_text_fmt(cx, "wave", format_args!("WAVE {}", run.wave.max(1)));
-            let score = hud.set_text_fmt(cx, "score", format_args!("SCORE {}", run.score));
-            let mut failed = wave.err().or(score.err());
-            for life in 1..=LIVES {
-                let shown = hud.set_visible(cx, LIFE_NODES[life as usize - 1], life <= run.lives);
-                failed = failed.or(shown.err());
-            }
-            if let Some(error) = failed
-                && !self.hud_warned
-            {
-                self.hud_warned = true;
-                warn!(code = "topdown.hud", error = %error, "the HUD's values can't be set");
-            }
+        let (mut uis, world) = cx.uis_and_world();
+        if let Some(run) = world.query::<&Run>().next() {
+            // A node the HUD lacks warns once, by itself.
+            let wave = format_args!("WAVE {}", run.wave.max(1));
+            let _ = hud.set_text_fmt(&mut uis, "wave", wave);
+            let _ = hud.set_text_fmt(&mut uis, "score", format_args!("SCORE {}", run.score));
+            let lives = Vec2::new(run.lives as f32 / LIVES as f32, 1.0);
+            let _ = hud.set_fill(&mut uis, "life_bar", lives);
         }
         hud.draw(cx);
     }
@@ -482,11 +436,8 @@ impl Game {
             }
         }
         if let Some(from) = arrival {
-            let at = Transform {
-                translation: from.extend(0.3).as_dvec3(),
-                scale: Vec3::new(0.8, 0.8, 1.0),
-                ..Transform::IDENTITY
-            };
+            let at = Transform::from_translation(from.extend(0.3).as_dvec3())
+                .with_scale(Vec3::new(0.8, 0.8, 1.0));
             let sprite = Sprite {
                 color: ENEMY_COLOR,
                 ..Sprite::default()
@@ -512,55 +463,6 @@ impl Game {
         }
     }
 
-    /// Counts each player's cooldown down, and spawns a shot from each whose trigger is held.
-    fn shoot(&mut self, world: &mut World) {
-        let mut shots = [None; 4];
-        let mut count = 0;
-        for (player, at) in world.query_mut::<(&mut Player, &Transform)>() {
-            player.cooldown = player.cooldown.saturating_sub(1);
-            if player.firing && player.cooldown == 0 && count < shots.len() {
-                player.cooldown = SHOT_EVERY;
-                let from = at.translation.truncate().as_vec2() + player.aim * 0.7;
-                shots[count] = Some((from, player.aim));
-                count += 1;
-            }
-        }
-        for (from, aim) in shots.into_iter().flatten() {
-            let at = Transform {
-                translation: from.extend(0.2).as_dvec3(),
-                scale: Vec3::new(SHOT_SIZE, SHOT_SIZE, 1.0),
-                ..Transform::IDENTITY
-            };
-            let sprite = Sprite {
-                color: Vec4::new(1.0, 0.9, 0.3, 1.0),
-                ..Sprite::default()
-            };
-            let body = RigidBody2D {
-                body_type: BodyType::Dynamic,
-                fixed_rotation: true,
-                continuous_collision: true,
-                velocity: aim * SHOT_SPEED,
-                ..RigidBody2D::default()
-            };
-            let collider = BoxCollider2D {
-                friction: 0.0,
-                membership: SHOT,
-                filter: ENEMY | WALL,
-                ..BoxCollider2D::default()
-            };
-            world.spawn((
-                at,
-                sprite,
-                body,
-                collider,
-                Shot {
-                    ticks: SHOT_TICKS,
-                    heading: aim,
-                },
-            ));
-        }
-    }
-
     /// Costs the player a life for the enemies that touched it, unless a touch is still recent.
     /// The run starts over at the last life. Each enemy that touched is pushed away from the
     /// player.
@@ -569,16 +471,15 @@ impl Game {
         for (player, at) in world.query_mut::<(&mut Player, &Transform)>() {
             if player.hurt == 0 && !self.touched.is_empty() {
                 player.hurt = HURT_TICKS;
-                hurt = Some(at.translation.truncate().as_vec2());
+                hurt = Some(at.xy());
             }
         }
         let Some(player_at) = hurt else {
             return;
         };
         for entity in self.touched.drain(..) {
-            let at = world.get::<Transform>(entity).map(|at| at.translation);
-            if let (Some(at), Some(enemy)) = (at, world.get_mut::<Enemy>(entity)) {
-                let away = at.truncate().as_vec2() - player_at;
+            if let Some((at, enemy)) = world.fetch_mut::<(&Transform, &mut Enemy)>(entity) {
+                let away = at.xy() - player_at;
                 enemy.knock += away.normalize_or_zero() * BUMP_SPEED;
             }
         }
@@ -588,96 +489,43 @@ impl Game {
             over |= run.lives == 0;
         }
         if over {
-            self.restart(world);
-        }
-    }
-
-    /// Lets the player pick up what it stands on, one life each, while it has less than it started
-    /// with.
-    fn collect(&mut self, world: &mut World) {
-        let Some(player) = self.player_at.first().copied() else {
-            return;
-        };
-        self.dead.clear();
-        let mut lives = 0;
-        for run in world.query_mut::<&mut Run>() {
-            lives = run.lives;
-        }
-        let mut gained = 0;
-        for (entity, pickup, at) in world.query_mut::<(Entity, &Pickup, &Transform)>() {
-            let near = at.translation.truncate().as_vec2().distance(player) < PICKUP_REACH;
-            if near && lives + gained + pickup.lives <= LIVES {
-                gained += pickup.lives;
-                self.dead.push(entity);
-            }
-        }
-        for entity in self.dead.drain(..) {
-            let _ = world.despawn(entity);
-        }
-        for run in world.query_mut::<&mut Run>() {
-            run.lives += gained;
-        }
-    }
-
-    /// Starts the run over from wave 1.
-    /// The room is emptied, the player is back at the start with all its lives, and the score is
-    /// nothing.
-    fn restart(&mut self, world: &mut World) {
-        self.dead.clear();
-        self.dead
-            .extend(world.query::<(Entity, &Enemy)>().map(|(entity, _)| entity));
-        self.dead
-            .extend(world.query::<(Entity, &Shot)>().map(|(entity, _)| entity));
-        self.dead
-            .extend(world.query::<(Entity, &Pickup)>().map(|(entity, _)| entity));
-        for entity in self.dead.drain(..) {
-            let _ = world.despawn(entity);
-        }
-        for run in world.query_mut::<&mut Run>() {
-            let rng = run.rng;
-            *run = Run {
-                wave: 0,
-                score: 0,
-                lives: LIVES,
-                waiting: 0,
-                timer: WAVE_PAUSE,
-                rng,
-            };
-        }
-        for (player, at, body) in
-            world.query_mut::<(&mut Player, &mut Transform, &mut RigidBody2D)>()
-        {
-            at.translation = START.extend(0.3).as_dvec3();
-            body.velocity = Vec2::ZERO;
-            player.dash = 0;
-            player.hurt = 0;
+            restart(world);
         }
     }
 
     /// Removes shots that hit or ran out, takes hits off the enemies they hit, and costs a touched
-    /// player a life.
-    fn hit(&mut self, world: &mut World) {
-        self.dead.clear();
+    /// player a life. Then the player at `player` picks up what it stands on.
+    fn hit(&mut self, world: &mut World, player: Option<Vec2>) {
         self.touched.clear();
+        // The world's queue of edits, out of the world while its contacts are read, so the shots
+        // that hit go once they're read. It keeps its memory.
+        let mut later = mem::take(world.deferred());
         for contact in world.contacts() {
             let [a, b] = contact.entities;
             for (one, other) in [(a, b), (b, a)] {
-                if world.get::<Shot>(one).is_some() {
-                    self.dead.push(one);
-                    if world.get::<Enemy>(other).is_some() {
-                        let heading = world.get::<Shot>(one).map_or(Vec2::ZERO, |s| s.heading);
-                        self.struck.push((other, heading * KNOCK_SPEED));
+                let enemy = world.get::<Enemy>(other).is_some();
+                if let Some(shot) = world.get::<Shot>(one) {
+                    // A shot that touched a wall and an enemy goes once: the second despawn finds
+                    // it gone and is skipped.
+                    later.despawn(one);
+                    if enemy {
+                        self.struck.push((other, shot.heading * KNOCK_SPEED));
                     }
-                } else if world.get::<Player>(one).is_some() && world.get::<Enemy>(other).is_some()
-                {
+                } else if enemy && world.get::<Player>(one).is_some() {
                     self.touched.push(other);
                 }
             }
         }
+        for (entity, shot) in world.query_mut::<(Entity, &mut Shot)>() {
+            shot.ticks = shot.ticks.saturating_sub(1);
+            if shot.ticks == 0 {
+                later.despawn(entity);
+            }
+        }
+        *world.deferred() = later;
         let mut points = 0;
         for (entity, push) in self.struck.drain(..) {
-            let at = world.get::<Transform>(entity).map(|at| at.translation);
-            let Some(enemy) = world.get_mut::<Enemy>(entity) else {
+            let Some((at, enemy)) = world.fetch_mut::<(&Transform, &mut Enemy)>(entity) else {
                 continue;
             };
             // A second shot on a dying enemy is spent but counts nothing.
@@ -687,72 +535,241 @@ impl Game {
             enemy.health = enemy.health.saturating_sub(1);
             enemy.flash = FLASH_TICKS;
             enemy.knock += push;
-            if enemy.health == 0 {
-                self.dead.push(entity);
-                points += ENEMY_POINTS;
-                if let Some(at) = at {
-                    self.drops.push(at.truncate().as_vec2());
-                }
+            if enemy.health > 0 {
+                continue;
             }
-        }
-        // Without a run, no rng rolls the chance, so there are no drops.
-        if world.query::<&Run>().next().is_none() {
-            self.drops.clear();
+            let at = at.xy();
+            world.deferred().despawn(entity);
+            points += ENEMY_POINTS;
+            // One enemy in four leaves a pickup where it died. Without a run, no rng rolls the
+            // chance, so there are no drops.
+            let runs = world.query_mut::<&mut Run>();
+            let dropped = runs
+                .into_iter()
+                .next()
+                .is_some_and(|run| run.rng.chance(DROP_CHANCE));
+            if dropped {
+                world.deferred().spawn(pickup(at));
+            }
         }
         for run in world.query_mut::<&mut Run>() {
             run.score += points;
-            // One enemy in four leaves a pickup where it died.
-            let rng = &mut run.rng;
-            self.drops.retain(|_| rng.chance(DROP_CHANCE));
         }
-        for (entity, shot) in world.query_mut::<(Entity, &mut Shot)>() {
-            shot.ticks = shot.ticks.saturating_sub(1);
-            if shot.ticks == 0 {
-                self.dead.push(entity);
-            }
-        }
-        // A shot may be listed twice, because it touched a wall and an enemy.
-        self.dead.sort_unstable();
-        self.dead.dedup();
-        for entity in self.dead.drain(..) {
-            let _ = world.despawn(entity);
-        }
-        for at in self.drops.drain(..) {
-            spawn_pickup(world, at);
-        }
+        world.apply_deferred();
         self.touch(world);
-        self.collect(world);
+        collect(world, player);
     }
 }
 
-/// Leaves a pickup at `at`.
-fn spawn_pickup(world: &mut World, at: Vec2) {
-    let transform = Transform {
-        translation: at.extend(0.2).as_dvec3(),
-        scale: Vec3::new(0.45, 0.45, 1.0),
-        ..Transform::IDENTITY
+/// Counts each player's cooldown down, and spawns a shot from each whose trigger is held.
+fn shoot(world: &mut World) {
+    let (players, later) = world.query_deferred::<(&mut Player, &Transform)>();
+    for (player, at) in players {
+        player.cooldown = player.cooldown.saturating_sub(1);
+        if !player.firing || player.cooldown > 0 {
+            continue;
+        }
+        player.cooldown = SHOT_EVERY;
+        let from = at.xy() + player.aim * 0.7;
+        let at = Transform::from_translation(from.extend(0.2).as_dvec3())
+            .with_scale(Vec3::new(SHOT_SIZE, SHOT_SIZE, 1.0));
+        let sprite = Sprite {
+            color: Vec4::new(1.0, 0.9, 0.3, 1.0),
+            ..Sprite::default()
+        };
+        let body = RigidBody2D {
+            body_type: BodyType::Dynamic,
+            fixed_rotation: true,
+            continuous_collision: true,
+            velocity: player.aim * SHOT_SPEED,
+            ..RigidBody2D::default()
+        };
+        let collider = BoxCollider2D {
+            friction: 0.0,
+            membership: SHOT,
+            filter: ENEMY | WALL,
+            ..BoxCollider2D::default()
+        };
+        let shot = Shot {
+            ticks: SHOT_TICKS,
+            heading: player.aim,
+        };
+        later.spawn((at, sprite, body, collider, shot));
+    }
+    // Here, so the step that follows moves the shots.
+    world.apply_deferred();
+}
+
+/// Lets the player at `player` pick up what it stands on, one life each, while it has less than it
+/// started with.
+fn collect(world: &mut World, player: Option<Vec2>) {
+    let Some(player) = player else {
+        return;
     };
+    let lives = world.query::<&Run>().last().map_or(0, |run| run.lives);
+    let mut gained = 0;
+    let (pickups, later) = world.query_deferred::<(Entity, &Pickup, &Transform)>();
+    for (entity, pickup, at) in pickups {
+        let near = at.xy().distance(player) < PICKUP_REACH;
+        if near && lives + gained + pickup.lives <= LIVES {
+            gained += pickup.lives;
+            later.despawn(entity);
+        }
+    }
+    world.apply_deferred();
+    for run in world.query_mut::<&mut Run>() {
+        run.lives += gained;
+    }
+}
+
+/// Starts the run over from wave 1.
+/// The room is emptied, the player is back at the start with all its lives, and the score is
+/// nothing.
+fn restart(world: &mut World) {
+    let (enemies, later) = world.query_deferred::<(Entity, &Enemy)>();
+    enemies.for_each(|(entity, _)| later.despawn(entity));
+    let (shots, later) = world.query_deferred::<(Entity, &Shot)>();
+    shots.for_each(|(entity, _)| later.despawn(entity));
+    let (pickups, later) = world.query_deferred::<(Entity, &Pickup)>();
+    pickups.for_each(|(entity, _)| later.despawn(entity));
+    world.apply_deferred();
+    for run in world.query_mut::<&mut Run>() {
+        let rng = run.rng;
+        *run = Run {
+            wave: 0,
+            score: 0,
+            lives: LIVES,
+            waiting: 0,
+            timer: WAVE_PAUSE,
+            rng,
+        };
+    }
+    for (player, at, body) in world.query_mut::<(&mut Player, &mut Transform, &mut RigidBody2D)>() {
+        at.translation = START.extend(0.3).as_dvec3();
+        body.velocity = Vec2::ZERO;
+        player.dash = 0;
+        player.hurt = 0;
+    }
+}
+
+/// A pickup at `at`, to spawn.
+fn pickup(at: Vec2) -> (Transform, Sprite, Pickup) {
+    let transform = Transform::from_translation(at.extend(0.2).as_dvec3())
+        .with_scale(Vec3::new(0.45, 0.45, 1.0));
     let sprite = Sprite {
         color: Vec4::new(0.3, 1.0, 0.45, 1.0),
         ..Sprite::default()
     };
-    world.spawn((transform, sprite, Pickup { lives: 1 }));
+    (transform, sprite, Pickup { lives: 1 })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
+
+    /// The game's directory.
+    fn dir() -> &'static Path {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+    }
+
+    /// A context with the start scene loaded, as the game's `load` and `try_attach` make it, and
+    /// the layer.
+    fn loaded() -> (Context, Game) {
+        let mut cx = Context::seeded(1).project(dir()).expect("the project");
+        let mut game = Game::new();
+        game.load(&mut cx).expect("loaded");
+        game.try_attach(&mut cx).expect("attached");
+        (cx, game)
+    }
+
+    /// Ticks the layer `ticks` times on the input queued, from tick `from`.
+    fn run(cx: &mut Context, game: &mut Game, from: u64, ticks: u64) {
+        for number in from..from + ticks {
+            cx.tick_layer(game, Tick { number });
+        }
+    }
+
+    /// The player's place.
+    fn player(world: &World) -> Vec2 {
+        let (_, at) = (world.query::<(&Player, &Transform)>())
+            .next()
+            .expect("a player");
+        at.xy()
+    }
 
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
     #[test]
     fn the_scene_saves_as_it_is() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut cx = Context::seeded(1).root(dir);
+        let mut cx = Context::seeded(1).root(dir());
         Game::new().load(&mut cx).expect("loaded");
-        let path = dir.join("scenes/main.ron");
+        let path = dir().join("scenes/main.ron");
         let text = std::fs::read_to_string(&path).expect("the scene");
         let roots = cx.load_scene_file(path).expect("the scene loads");
         let saved = cx.world().save_scene(&roots).expect("saved");
         assert_eq!(saved, text);
+    }
+
+    /// The keys walk the player, and letting go stops it.
+    #[test]
+    fn the_keys_walk_the_player() {
+        let (mut cx, mut game) = loaded();
+        let start = player(cx.world());
+        let key = |key, pressed| Event::Key {
+            key,
+            pressed,
+            repeat: false,
+        };
+        let _ = game.event(&mut cx, &key(Key::KeyD, true));
+        run(&mut cx, &mut game, 0, 32);
+        let walked = player(cx.world());
+        // Half a second at 5 units a second.
+        assert!(walked.x > start.x + 2.0, "{start} to {walked}");
+        let _ = game.event(&mut cx, &key(Key::KeyD, false));
+        run(&mut cx, &mut game, 32, 2);
+        let stopped = player(cx.world());
+        run(&mut cx, &mut game, 34, 16);
+        assert!((player(cx.world()) - stopped).length() < 1e-3);
+    }
+
+    /// The held trigger fires along the aim, and three hits bring an enemy down for its points.
+    #[test]
+    fn three_shots_bring_an_enemy_down() {
+        let (mut cx, mut game) = loaded();
+        let at = player(cx.world()) + Vec2::new(2.5, 0.0);
+        let enemy = cx.world_mut().spawn((
+            Transform::from_translation(at.extend(0.3).as_dvec3()),
+            RigidBody2D {
+                body_type: BodyType::Dynamic,
+                fixed_rotation: true,
+                ..RigidBody2D::default()
+            },
+            BoxCollider2D {
+                membership: ENEMY,
+                filter: PLAYER | ENEMY | WALL | SHOT,
+                ..BoxCollider2D::default()
+            },
+            Enemy {
+                speed: 0.0,
+                health: ENEMY_HITS,
+                flash: 0,
+                knock: Vec2::ZERO,
+            },
+        ));
+        let click = |pressed| Event::MouseButton {
+            button: MouseButton::Left,
+            pressed,
+        };
+        let _ = game.event(&mut cx, &click(true));
+        run(&mut cx, &mut game, 0, 1);
+        assert_eq!(cx.world().query::<&Shot>().count(), 1, "fired");
+        run(&mut cx, &mut game, 1, 48);
+        let _ = game.event(&mut cx, &click(false));
+        run(&mut cx, &mut game, 49, 64);
+        assert!(!cx.world().contains(enemy), "down");
+        let score = cx.world().query::<&Run>().next().expect("a run").score;
+        assert_eq!(score, ENEMY_POINTS);
+        assert_eq!(cx.world().query::<&Shot>().count(), 0, "spent");
     }
 }

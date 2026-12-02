@@ -1,5 +1,6 @@
 //! The error type the engine's crates return.
 
+use std::borrow::Cow;
 use std::fmt;
 
 type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -10,7 +11,7 @@ type Source = Box<dyn std::error::Error + Send + Sync + 'static>;
 /// Codes are dotted names, such as `gpu.device_lost`.
 pub struct Error {
     code: &'static str,
-    message: String,
+    message: Cow<'static, str>,
     source: Option<Source>,
 }
 
@@ -22,7 +23,18 @@ impl Error {
     pub fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
-            message: message.into(),
+            message: Cow::Owned(message.into()),
+            source: None,
+        }
+    }
+
+    /// Creates an error of `code` that says `message`, allocating nothing.
+    ///
+    /// It's for a failure repeated each frame, such as a set that warned once already.
+    pub const fn fixed(code: &'static str, message: &'static str) -> Self {
+        Self {
+            code,
+            message: Cow::Borrowed(message),
             source: None,
         }
     }
@@ -39,7 +51,7 @@ impl Error {
     /// It adds context as the error is passed up.
     #[must_use]
     pub fn with_message(mut self, message: impl Into<String>) -> Self {
-        self.message = message.into();
+        self.message = Cow::Owned(message.into());
         self
     }
 

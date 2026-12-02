@@ -1,7 +1,7 @@
 //! The File menu's items and shortcuts, and what the editor shows for them over its UI.
 //!
-//! Over the UI, the editor shows the prompt to save unsaved edits first, and a message saying why a
-//! scene couldn't be opened or saved.
+//! Over the UI, the editor shows the prompt to save unsaved edits first, the prompt to recover the
+//! unsaved edits an earlier run kept, and a message saying why a scene couldn't be opened or saved.
 
 use gg_engine::egui::{self, Button, Id, KeyboardShortcut, Modal};
 
@@ -121,6 +121,39 @@ pub fn prompt(egui: &egui::Context, title: &str, text: &str, saves: bool) -> Opt
     });
     let cancelled = shown.should_close().then_some(Choice::Cancel);
     shown.inner.or(cancelled)
+}
+
+/// How the recovery prompt was answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// Restart the game from the edits an earlier run kept.
+    Recover,
+    /// Drop them.
+    Discard,
+}
+
+/// Shows the prompt to recover the unsaved edits an earlier run kept, saying `text`, blocking
+/// clicks to the UI.
+///
+/// Its buttons are Recover and Discard. Only they answer it: Escape and a click outside don't, so
+/// the edits never go unasked. Returns this frame's choice.
+pub fn recovery(egui: &egui::Context, text: &str) -> Option<Recovery> {
+    let shown = Modal::new(Id::unique("editor recovery")).show(egui, |ui| {
+        ui.set_max_width(WIDTH);
+        ui.heading("Recover unsaved edits?");
+        ui.label(text);
+        let buttons = ui.horizontal(|ui| {
+            let recover = ui.button("Recover");
+            let recover = recover.on_hover_text("Restart the game from the edits kept");
+            let discard = ui.button("Discard");
+            let discard = discard.on_hover_text("Drop the edits kept");
+            let buttons = [(recover, Recovery::Recover), (discard, Recovery::Discard)];
+            let clicked = buttons.into_iter().find(|(button, _)| button.clicked());
+            clicked.map(|(_, choice)| choice)
+        });
+        buttons.inner
+    });
+    shown.inner
 }
 
 /// Why a scene couldn't be opened, saved or made, shown until dismissed.
@@ -269,6 +302,70 @@ mod tests {
                 let dismissed = frames.any(|event| frame(vec![event], prompting));
                 assert!(dismissed, "prompting: {prompting}");
             }
+        }
+    }
+
+    /// The recovery prompt shows until Recover or Discard answers it.
+    ///
+    /// Escape and a click outside answer nothing, so the kept edits never go unasked.
+    #[test]
+    fn the_recovery_prompt_shows_until_recover_or_discard() {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for (button, want) in [(0, Recovery::Recover), (1, Recovery::Discard)] {
+            let ctx = egui::Context::default();
+            let frame = |event: Option<egui::Event>| {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: event.into_iter().collect(),
+                    ..egui::RawInput::default()
+                };
+                let mut answer = None;
+                let mut output = ctx.run_ui(input, |ui| answer = recovery(ui.ctx(), "Kept"));
+                // Like the renderer would.
+                output.textures_delta.clear();
+                answer
+            };
+            assert_eq!(frame(None), None);
+            let corner = egui::pos2(4.0, 4.0);
+            let dismissals = [
+                pressed(egui::Key::Escape, Modifiers::NONE, false),
+                egui::Event::PointerMoved(corner),
+                click(corner, true),
+                click(corner, false),
+            ];
+            for event in dismissals {
+                assert_eq!(frame(Some(event.clone())), None, "{event:?}");
+            }
+            // The prompt's buttons, left to right, where they settled: its bottom row of what
+            // takes clicks. The backdrop takes clicks too, across the screen.
+            let mut buttons: Vec<egui::Pos2> = ctx.viewport(|viewport| {
+                let widgets = viewport.prev_pass.widgets.layers();
+                let widgets = widgets.flat_map(|(_, widgets)| widgets);
+                let clicked = widgets.filter(|widget| {
+                    widget.sense.senses_click() && widget.rect.width() < screen.width() / 2.0
+                });
+                clicked.map(|widget| widget.rect.center()).collect()
+            });
+            let bottom = buttons.iter().map(|at| at.y).fold(f32::MIN, f32::max);
+            buttons.retain(|at| at.y == bottom);
+            buttons.sort_by(|a, b| a.x.total_cmp(&b.x));
+            assert_eq!(buttons.len(), 2, "{buttons:?}");
+            let at = buttons[button];
+            let clicks = [
+                egui::Event::PointerMoved(at),
+                click(at, true),
+                click(at, false),
+            ];
+            let answers: Vec<_> = (clicks.into_iter())
+                .filter_map(|event| frame(Some(event)))
+                .collect();
+            assert_eq!(answers, [want]);
         }
     }
 }

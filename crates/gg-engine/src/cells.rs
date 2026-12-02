@@ -1020,7 +1020,7 @@ pub(crate) struct CellRun {
     pub(crate) came: Vec<(Cell, u64)>,
     /// While the run is stopped, the cells found unlike their files as no streaming source was
     /// near. Those cells stay in. It also holds the scene files' [change
-    /// count](crate::scene_files::SceneFiles::changes) when they were found. After that count,
+    /// count](crate::scene_files::ScenesDev::changes) when they were found. After that count,
     /// they're looked at again.
     #[cfg(feature = "dev")]
     pub(crate) held: (Vec<Cell>, u64),

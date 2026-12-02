@@ -145,8 +145,7 @@ impl Streaming {
 /// 5. Bloom and color grading.
 /// 6. The lens.
 /// 7. Upscaling, if `render_scale` is below 1.
-/// 8. `canvas`.
-/// 9. The tonemapper, then the outline.
+/// 8. The tonemapper, then `canvas` over what it shows, then the outline.
 pub struct RenderData<'a> {
     /// What the view clears to, tonemapped with what it draws, and the frame around it, as it is.
     /// Linear RGBA.
@@ -297,7 +296,8 @@ pub struct RenderData<'a> {
     /// What draws after `draws` in the view's own space, like a game's UI.
     ///
     /// Each transform takes a draw's space to the view's pixels, from its bottom left, +Y up, at
-    /// its near plane. So each draw shows over everything before it.
+    /// its near plane. So each draw shows over everything before it. It isn't tonemapped: its
+    /// colors show as given, clamped to 0 to 1, under any `tonemapper`.
     pub canvas: &'a Draws,
     /// At most [`MAX_PICKS`], read and answered as [`Pick`] says.
     pub picks: &'a [Pick],

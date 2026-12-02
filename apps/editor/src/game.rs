@@ -7,7 +7,12 @@
 //!   engine ([`crate::gg`]). It builds the game, patches in code edits, and restarts after other
 //!   changes. With `--release-game`, it runs `gg run --release --embedded`: optimized, without
 //!   patches.
-//! - The editor closes `gg run`'s stdin as it ends, and that ends the run.
+//! - The editor closes `gg run`'s stdin as it ends or switches projects, and that ends the run.
+//!   After a close the user granted, it writes `discard` first. A crash writes nothing, so `gg run`
+//!   keeps a snapshot of unsaved edits for recovery (`kept`), and the next run says so
+//!   (`recoverable`).
+//! - On `recoverable`, a prompt offers the kept edits. Recover restarts the run from them
+//!   (`--restore`), in place of what's open. Discard removes them.
 //! - The game starts stopped (`--stopped`). Until Play, only edits, scene saves and File > New and
 //!   Open change its world, the world as edited.
 //! - The game renders offscreen. The Viewport shows the game's view from memory they share, as the
@@ -190,7 +195,7 @@ use input::in_view;
 use listing::Listing;
 use logs::{Level, Logged, show_logs};
 use picks::{Dropping, Found, PixelReading, along, picked};
-use project::{Folders, folders};
+use project::{Folders, Kept, folders};
 use run::{ENDING, Line, PLACES, RunState, STATUS_EVERY, Talker};
 use scene::{Action, Closing, Request};
 
@@ -246,6 +251,11 @@ struct Game {
     ///
     /// See [`switch_to`](Self::switch_to).
     switching: Option<PathBuf>,
+    /// The unsaved edits an earlier run kept, as `gg run` said as it started, until the recovery
+    /// prompt is answered.
+    recoverable: Option<Kept>,
+    /// The snapshot the run starts from: the edits a recovery restores.
+    restore: Option<PathBuf>,
     lines: Receiver<Line>,
     /// The sender the threads reading `gg run`'s output share, until the run starts.
     send: Option<Sender<Line>>,
@@ -409,6 +419,8 @@ impl Game {
             waiting: false,
             hub: Hub::default(),
             switching: None,
+            recoverable: None,
+            restore: None,
             lines,
             send: Some(send),
             talker: None,
@@ -479,7 +491,7 @@ impl Layer for Game {
                 self.start();
             }
             None => match self.hub.skip_to() {
-                Some(latest) => self.switch(cx, latest),
+                Some(latest) => self.switch(cx, latest, None),
                 None => self.view.link.unreachable(NO_PROJECT),
             },
         }
@@ -790,11 +802,24 @@ impl Layer for Game {
         {
             self.message = None;
         }
+        // Edits an earlier run kept, offered once nothing else asks.
+        let asking = self.prompt.is_some() || self.message.is_some();
+        if !asking
+            && self.closing == Closing::No
+            && !self.hub_shows()
+            && let Some(kept) = &self.recoverable
+        {
+            match file::recovery(ui.egui(), &Self::recovery_text(kept)) {
+                Some(file::Recovery::Recover) => self.recover(cx),
+                Some(file::Recovery::Discard) => self.discard_kept(),
+                None => {}
+            }
+        }
         // A close granted: a switch to another project goes now. Otherwise the editor's close is
         // made again to go ahead.
         if self.closing == Closing::Granted {
             match self.switching.take() {
-                Some(dir) => self.switch(cx, dir),
+                Some(dir) => self.switch(cx, dir, None),
                 None => ui
                     .egui()
                     .send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
@@ -804,14 +829,17 @@ impl Layer for Game {
 
     /// Closes `gg run`'s stdin, and that ends the game and the run.
     ///
+    /// A close the user granted, after saving or choosing Don't Save, first writes `discard`, so
+    /// `gg run` keeps no snapshot for recovery. An editor that crashes or is killed writes
+    /// nothing, and `gg run` keeps the unsaved edits for the next run to recover.
+    ///
     /// While a game serves, waits for the end for at most [`ENDING`]. It doesn't wait for a build
     /// under way, because `gg run` finishes the build first. Then logs what it measured of the
     /// view's frames.
     fn detach(&mut self, _: &mut Context) {
         let serves = self.talker.is_some();
         self.disconnect();
-        if let Some((mut child, stdin)) = self.run.take() {
-            drop(stdin);
+        if let Some(mut child) = self.end_run(self.discards()) {
             if !serves {
                 self.measures.report();
                 return;
