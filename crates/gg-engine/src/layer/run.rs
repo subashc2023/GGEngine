@@ -30,7 +30,7 @@ use crate::game_ui;
 use crate::interpolation::Past;
 use crate::light::{self, Light};
 use crate::loader::Loader;
-use crate::navigation::{NavAgent, NavMeshVolume};
+use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
 use crate::net::{Code, Session, SessionStatus};
 use crate::opaque::OpaqueMeshes;
 use crate::package::Files;
@@ -194,6 +194,7 @@ impl Context {
             world.register::<Joint2D>()?;
             world.register::<Joint3D>()?;
             world.register::<NavMeshVolume>()?;
+            world.register::<NavMeshVolume2D>()?;
             world.register::<NavAgent>()?;
             world.register::<Flipbook>()?;
             world.register::<ParticleEmitter>()?;

@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 44, "{scenes:?}");
+    assert_eq!(scenes.len(), 45, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1061,6 +1061,49 @@ fn a_mood_cross_fades_its_fox_to_its_next_clip() {
     assert_eq!(fading[1], ("Walk".to_owned(), 2.0 / 32.0), "{fading:?}");
     run(&mut showcase, &mut cx, 31);
     assert_eq!(plays(&cx), [("Walk".to_owned(), 1.0)]);
+}
+
+/// The paths scene bakes a 2D navmesh from its walls' tile map, and its slimes find their way
+/// round the walls to the hero, standing still, never inside a wall.
+#[test]
+fn the_paths_scenes_slimes_reach_the_hero_round_the_walls() {
+    use gg_engine::{Name, NavAgent, Navigation, TileMap};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("paths.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let slimes: Vec<gg_engine::Entity> = world.entities(Some("Chase")).expect("declared").collect();
+    assert_eq!(slimes.len(), 5);
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let hero = named(world, "Hero");
+    let walls = named(world, "Walls");
+    let map = world.get::<TileMap>(walls).expect("a map").clone();
+    let in_wall = |at: gg_engine::math::DVec3| {
+        let tile = TileMap::tile_at(at.as_vec3().truncate()).expect("on the map");
+        map.is_solid(tile.x, tile.y)
+    };
+    for number in 0..1920 {
+        showcase.tick(world, Tick { number });
+        for &slime in &slimes {
+            let at = world.get::<Transform>(slime).expect("placed").translation;
+            assert!(!in_wall(at), "tick {number}: {at}");
+        }
+    }
+    assert!(world.resource::<Navigation>().is_some(), "baked");
+    let hero_at = world.get::<Transform>(hero).expect("placed").translation;
+    for &slime in &slimes {
+        let at = world.get::<Transform>(slime).expect("placed").translation;
+        let agent = world.get::<NavAgent>(slime).expect("an agent");
+        assert!(agent.destination.is_some(), "chasing");
+        assert!(
+            at.truncate().distance(hero_at.truncate()) < 1.6,
+            "{at} by {hero_at}"
+        );
+    }
 }
 
 /// The navigation scene bakes its navmesh, and its agents walk their tours round each other.

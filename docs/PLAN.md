@@ -110,6 +110,13 @@ game's shipped builds through the rented relay.
 - swapchains rebuilt as windows resize;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
 
+**2D games through time** comes first, era by era, from the late 1980s. Each feature the engine
+grows gets a showcase scene, to try in the editor as it lands.
+
+- 2D paths round walls: done (2026-12-02), `paths.ron`.
+- Next: dialogue (boxes, typewriter text, choices, a shop); then slopes, one-way and moving
+  platforms.
+
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
 ## Roadmap
@@ -142,8 +149,9 @@ Its milestones, in the order the scale probe set:
 6. **Colonists**: paths over large grids in tiers, rooms and regions, jobs with claims, needs.
 7. **Mods**: recipes, machines and events in Luau, as Factorio's data and control stages.
 
-**After the flagship: 2D games through time.** Each era's demo, a repository of its own, asks for
-what its games need. The engine's one-file demos in `games/` stay as templates and tests.
+**2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
+repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
+as templates and tests. The late 1980s are under Open.
 
 | Era | Its games | What the engine grows |
 |---|---|---|
@@ -342,7 +350,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A restitution threshold, gravity from a scene, unsimulated colliders told apart, mesh colliders' outlines | rapier gains one, or someone is confused |
 | Animation: root motion, layers and masks, events, IK, 2D blend spaces, shared machine assets, sub-machines, shared bind poses | Movement needs it |
 | Flipbooks of spaced sheets, with clips and events; tweens of other entities and deeper fields, in sequences, with end events | Each with its first game use |
-| Navigation: off-mesh links, area costs, tiled navmeshes, moving obstacles, crowds past ORCA, 2D | A game's agents need it |
+| Navigation: off-mesh links, area costs, tiled navmeshes, moving obstacles, crowds past ORCA; a 2D bake that counts a cell covered by any overlap, not its middle | A game's agents need it |
 | Recast's regions, a navmesh per agent size, partial paths, a neighbor grid, agents facing where they go | Paths bend, sizes differ, or hundreds of agents |
 
 ### Networking and worlds

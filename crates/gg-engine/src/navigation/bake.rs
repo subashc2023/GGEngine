@@ -1,4 +1,5 @@
-//! Baking: the walkable surfaces of the world's static 3D colliders, as a navmesh.
+//! Baking: the walkable surfaces of the world's static 3D colliders, as a navmesh, or the free
+//! cells of a 2D world's plane ([`bake_flat`]).
 //!
 //! - The colliders' triangles are voxelized into a heightfield (columns of solid spans).
 //! - The spans an agent stands on are kept, by the slope of the surface on top, the headroom above
@@ -729,12 +730,7 @@ pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
     };
     let step_height = levels(settings.step_height, f32::floor);
     let height = levels(settings.height, f32::ceil);
-    let radius = libm::ceilf(settings.radius * grid.inverse);
-    let radius = if radius < f32::from(u16::MAX) {
-        radius as u16
-    } else {
-        u16::MAX
-    };
+    let radius = radius_in_cells(settings.radius, &grid);
     let slope = if settings.max_slope < std::f32::consts::FRAC_PI_2 {
         settings.max_slope
     } else {
@@ -751,6 +747,145 @@ pub(super) fn bake(settings: &Settings, shapes: &[Shape]) -> Result<NavMesh> {
     let mut compact = compact(&grid, &field, height, step_height);
     erode(&mut compact, radius);
     Ok(partition(&grid, &compact, settings))
+}
+
+/// What a 2D collider covers, in the XY plane, for a flat bake.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Footprint {
+    /// A box turned by `axis`, the unit direction of its own X.
+    Rect {
+        middle: Vec2,
+        half: Vec2,
+        axis: Vec2,
+    },
+    Circle {
+        middle: Vec2,
+        radius: f32,
+    },
+}
+
+impl Footprint {
+    /// The least and greatest corners of the box bounding it along the axes.
+    fn bounds(self) -> (Vec2, Vec2) {
+        let reach = match self {
+            Self::Rect { half, axis, .. } => Vec2::new(
+                (axis.x * half.x).abs() + (axis.y * half.y).abs(),
+                (axis.y * half.x).abs() + (axis.x * half.y).abs(),
+            ),
+            Self::Circle { radius, .. } => Vec2::splat(radius.abs()),
+        };
+        let middle = match self {
+            Self::Rect { middle, .. } | Self::Circle { middle, .. } => middle,
+        };
+        (middle - reach, middle + reach)
+    }
+
+    /// Whether it covers `point`, edges excluded.
+    fn covers(self, point: Vec2) -> bool {
+        match self {
+            Self::Rect { middle, half, axis } => {
+                let way = point - middle;
+                let along = way.x * axis.x + way.y * axis.y;
+                let side = way.y * axis.x - way.x * axis.y;
+                along.abs() < half.x && side.abs() < half.y
+            }
+            Self::Circle { middle, radius } => (point - middle).length_squared() < radius * radius,
+        }
+    }
+}
+
+/// Bakes the flat navmesh of a 2D world: the cells of the XY plane no `footprints` cover.
+///
+/// The navmesh's X and Z are the world's X and Y, and every floor is at height 0, so each column
+/// holds one cell or none. `settings` holds the bounds that way round, one level high. A cell is
+/// covered where a footprint covers its middle. The free cells are eroded by the agent's radius
+/// and joined into rectangles, as a 3D bake's are. Fails like [`Grid::new`].
+pub(super) fn bake_flat(settings: &Settings, footprints: &[Footprint]) -> Result<NavMesh> {
+    let grid = Grid::new(settings)?;
+    let (width, depth) = (grid.width, grid.depth);
+    let mut covered = vec![false; (width * depth) as usize];
+    for &footprint in footprints {
+        let (low, high) = footprint.bounds();
+        // Compared, so a footprint that isn't a number covers nothing.
+        let range = |low: f32, high: f32, min: f32, cells: u32| {
+            let first = libm::floorf((low - min) * grid.inverse);
+            let last = libm::floorf((high - min) * grid.inverse);
+            let first = if first > 0.0 { first } else { 0.0 };
+            let end = cells as f32 - 1.0;
+            let last = if last < end { last } else { end };
+            (first <= last).then_some((first as u32, last as u32))
+        };
+        let (Some((x0, x1)), Some((z0, z1))) = (
+            range(low.x, high.x, grid.min.x, width),
+            range(low.y, high.y, grid.min.z, depth),
+        ) else {
+            continue;
+        };
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let middle = Vec2::new(
+                    grid.min.x + (x as f32 + 0.5) * grid.size,
+                    grid.min.z + (z as f32 + 0.5) * grid.size,
+                );
+                if footprint.covers(middle) {
+                    covered[(z * width + x) as usize] = true;
+                }
+            }
+        }
+    }
+    let free = |x: i32, z: i32| {
+        x >= 0
+            && z >= 0
+            && x < width as i32
+            && z < depth as i32
+            && !covered[(z as u32 * width + x as u32) as usize]
+    };
+    let mut starts = Vec::with_capacity((width * depth) as usize + 1);
+    let mut opens = Vec::new();
+    for z in 0..depth as i32 {
+        for x in 0..width as i32 {
+            starts.push(opens.len() as u32);
+            if free(x, z) {
+                opens.push(Open {
+                    floor: 0,
+                    ceiling: u32::MAX,
+                    links: [NONE; 4],
+                });
+            }
+        }
+    }
+    starts.push(opens.len() as u32);
+    let mut compact = Compact {
+        width,
+        depth,
+        starts,
+        opens,
+    };
+    for z in 0..depth {
+        for x in 0..width {
+            for open in compact.column(x, z) {
+                for (way, (dx, dz)) in WAYS.into_iter().enumerate() {
+                    let (nx, nz) = (x as i32 + dx, z as i32 + dz);
+                    if free(nx, nz) {
+                        let beside = compact.column(nx as u32, nz as u32).start;
+                        compact.opens[open as usize].links[way] = beside;
+                    }
+                }
+            }
+        }
+    }
+    erode(&mut compact, radius_in_cells(settings.radius, &grid));
+    Ok(partition(&grid, &compact, settings))
+}
+
+/// `radius` in whole cells of `grid`, rounded up, saturating.
+fn radius_in_cells(radius: f32, grid: &Grid) -> u16 {
+    let radius = libm::ceilf(radius * grid.inverse);
+    if radius < f32::from(u16::MAX) {
+        radius as u16
+    } else {
+        u16::MAX
+    }
 }
 
 /// Recast's `rcFilterLowHangingWalkableObstacles` and `rcFilterWalkableLowHeightSpans`.

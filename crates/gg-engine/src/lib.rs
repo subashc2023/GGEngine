@@ -334,7 +334,7 @@ use main_loop::run_headless;
 pub use model::{Model, ModelNode, ModelRoot};
 pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
-pub use navigation::{NavAgent, NavMeshVolume, Navigation, step_navigation};
+pub use navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, step_navigation};
 pub use net::{SessionPhase, SessionStatus};
 pub use owner::Owner;
 pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitter};

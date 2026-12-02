@@ -1215,6 +1215,10 @@ Navigation is gg-engine's `navigation` module. It is our own rather than a crate
 promises the same bits on every platform.
 
 - It bakes a navmesh from the world's static 3D colliders.
+  - A 2D world's (`NavMeshVolume2D`) is baked from its static 2D colliders and tile maps, in the
+    XY plane. It's the same navmesh with every floor at 0: the world's X and Y are its X and Z. So
+    paths, agents and their steering are the 3D ones', and only the bake and the edges where
+    positions come in and go out differ.
 - It finds paths over the navmesh (`World::find_path`).
 - It walks `NavAgent`s along the paths, round each other.
 - `step_navigation` steps it. `step_navigation` is a system that a layer's tick runs. A world

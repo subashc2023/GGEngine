@@ -11,9 +11,12 @@ use super::avoid::{Disc, Lines, MAX_NEIGHBORS, TIME_HORIZON};
 use super::bake::across;
 use super::mesh::NavMesh;
 use super::path::Search;
-use super::{NavAgent, Navigation};
+use super::{NavAgent, Navigation, to_nav, to_world};
 use crate::ecs::mix64;
-use crate::{CharacterController3D, Entity, EntityId, RigidBody3D, Tick, Transform, World};
+use crate::{
+    CharacterController2D, CharacterController3D, Entity, EntityId, RigidBody2D, RigidBody3D, Tick,
+    Transform, World,
+};
 
 /// How far apart in height agents on different floors are, when no navmesh says how tall an agent
 /// is.
@@ -88,9 +91,14 @@ pub(super) fn plan_key(fingerprint: u64, to: Vec3) -> u64 {
 /// The agents are those with a [`NavAgent`] and a [`Transform`], by ID, except those under a
 /// parent. Each of those is warned of once. Each agent plans and heads for its next corner. Then
 /// each steers round its neighbors. Then each velocity goes to what moves its agent.
+///
+/// On a 2D navmesh, agents work in its space ([`to_nav`]): their positions as found, and their
+/// destinations and corners while they plan and head. Their corners go back to the world's plane
+/// after.
 pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     let Navigation {
         mesh,
+        flat,
         fingerprint,
         search,
         crowd,
@@ -99,6 +107,7 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         ..
     } = navigation;
     let mesh = mesh.as_deref();
+    let flat = *flat;
     let Crowd {
         movers,
         near,
@@ -133,8 +142,16 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
             entity,
             id,
             // Navigation is in `f32`, which is precise enough within some 16 km of the origin.
-            position: transform.translation.as_vec3(),
-            velocity: across(agent.velocity),
+            position: if flat {
+                to_nav(transform.translation.as_vec3())
+            } else {
+                transform.translation.as_vec3()
+            },
+            velocity: if flat {
+                agent.velocity.truncate()
+            } else {
+                across(agent.velocity)
+            },
             radius: size_of(agent.radius),
             speed: size_of(agent.speed),
             preferred: Vec2::ZERO,
@@ -147,8 +164,8 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         warn!(
             code = "navigation.no_volume",
             entity = %id,
-            "Entity {id}'s NavAgent has a destination, but the world has no NavMeshVolume to bake \
-             a navmesh from: its agents stand"
+            "Entity {id}'s NavAgent has a destination, but the world has no NavMeshVolume or \
+             NavMeshVolume2D to bake a navmesh from: its agents stand"
         );
         *alone = true;
     }
@@ -158,7 +175,16 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         let agent = world.get_mut::<NavAgent>(mover.entity);
         let agent = agent.expect("found with one this tick");
         let unreached = (unreached.as_slice(), &mut *still_unreached);
-        mover.preferred = head(agent, mover, mesh, (search, unreached), *fingerprint);
+        if flat {
+            let destination = agent.destination;
+            agent.destination = destination.map(to_nav);
+            agent.corners.iter_mut().for_each(|at| *at = to_nav(*at));
+            mover.preferred = head(agent, mover, mesh, (search, unreached), *fingerprint);
+            agent.corners.iter_mut().for_each(|at| *at = to_world(*at));
+            agent.destination = destination;
+        } else {
+            mover.preferred = head(agent, mover, mesh, (search, unreached), *fingerprint);
+        }
     }
     std::mem::swap(unreached, still_unreached);
 
@@ -202,7 +228,11 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
     }
 
     for mover in movers.iter() {
-        apply(world, mesh, mover);
+        if flat {
+            apply_flat(world, mesh, mover);
+        } else {
+            apply(world, mesh, mover);
+        }
     }
 }
 
@@ -416,6 +446,50 @@ fn apply(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
     if walked != at {
         let transform = world.get_mut::<Transform>(entity).expect("found with one");
         transform.translation = walked.as_dvec3();
+    }
+}
+
+/// Gives the velocity `mover` chose to its [`NavAgent::velocity`] and to what moves it, on a 2D
+/// navmesh.
+///
+/// What moves it is its [`CharacterController2D`]'s velocity, else its [`RigidBody2D`]'s, else
+/// its [`Transform`], moved along the navmesh by [`walk`] and keeping its z. Each is written only if
+/// it changes. The velocity is in the XY plane, up included, so a character it steers is one that
+/// gravity doesn't pull, as seen from above.
+fn apply_flat(world: &mut World, mesh: Option<&NavMesh>, mover: &Mover) {
+    let entity = mover.entity;
+    let chosen = mover.chosen;
+    let agent = world
+        .get::<NavAgent>(entity)
+        .expect("found with one this tick");
+    if agent.velocity != chosen.extend(0.0) {
+        let agent = world.get_mut::<NavAgent>(entity).expect("found with one");
+        agent.velocity = chosen.extend(0.0);
+    }
+    if let Some(controller) = world.get::<CharacterController2D>(entity) {
+        if controller.velocity != chosen {
+            let controller = world.get_mut::<CharacterController2D>(entity);
+            controller.expect("found with one").velocity = chosen;
+        }
+        return;
+    }
+    if let Some(body) = world.get::<RigidBody2D>(entity) {
+        if body.velocity != chosen {
+            let body = world.get_mut::<RigidBody2D>(entity);
+            body.expect("found with one").velocity = chosen;
+        }
+        return;
+    }
+    if chosen == Vec2::ZERO {
+        return;
+    }
+    let at = mover.position;
+    let walked = walk(mesh, at, chosen * Tick::DT.as_secs_f32());
+    if walked != at {
+        let transform = world.get_mut::<Transform>(entity).expect("found with one");
+        let z = transform.translation.z;
+        transform.translation = to_world(walked).as_dvec3();
+        transform.translation.z = z;
     }
 }
 

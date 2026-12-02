@@ -34,7 +34,7 @@ use crate::game_ui::GameUi;
 use crate::grid::{self, Plane};
 use crate::navigation;
 #[cfg(doc)]
-use crate::navigation::{NavAgent, NavMeshVolume};
+use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};
 use crate::physics;
 #[cfg(doc)]
 use crate::physics::{
@@ -570,7 +570,7 @@ impl Context {
     /// They draw as the last [`step_navigation`](crate::step_navigation) left them:
     ///
     /// - each navmesh polygon outlined in sky blue along its cells' floors, with its
-    ///   [`NavMeshVolume`]'s entity's ID;
+    ///   [`NavMeshVolume`]'s or [`NavMeshVolume2D`]'s entity's ID;
     /// - each [`NavAgent`]'s path in amber from where its entity draws through the corners it has
     ///   left, its destination marked, with the agent's ID.
     ///

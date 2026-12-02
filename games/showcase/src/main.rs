@@ -80,6 +80,8 @@
 //! - `joints.ron`: revolute, spherical and prismatic joints, motors and limits, a rope, and
 //!   continuous collision against a thin turning plate.
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
+//! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
+//!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000

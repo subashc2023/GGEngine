@@ -1,6 +1,7 @@
 //! Navigation: navmeshes, paths over them, and agents that walk the paths.
 //!
-//! - A navmesh is baked from the world's static 3D colliders ([`NavMeshVolume`]).
+//! - A navmesh is baked from the world's static 3D colliders ([`NavMeshVolume`]), or from a 2D
+//!   world's static 2D colliders and tile maps, in the XY plane ([`NavMeshVolume2D`]).
 //! - Paths are found over it ([`World::find_path`]).
 //! - Agents walk the paths, steering round each other ([`NavAgent`]).
 //!
@@ -15,6 +16,8 @@
 mod agents;
 mod avoid;
 mod bake;
+#[cfg(test)]
+mod flat_tests;
 mod mesh;
 mod path;
 #[cfg(test)]
@@ -24,19 +27,21 @@ use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gg_core::math::{Mat4, Quat, Vec3, Vec4};
+use gg_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Draws, Line, Shaders};
 use tracing::{info, warn};
 
 use crate::draw::DrawnTransforms;
+use crate::ecs::ComponentId;
 use crate::ecs::mix64;
 use crate::model::{Model, ModelRoot, Surface};
 use crate::{
-    BodyType, BoxCollider3D, CapsuleCollider3D, Component, Entity, EntityId, MeshCollider3D,
-    RigidBody3D, SphereCollider3D, Transform, World,
+    BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CircleCollider2D, Component, Entity,
+    EntityId, MeshCollider3D, RigidBody2D, RigidBody3D, SphereCollider3D, TileMap, Transform,
+    World,
 };
 use agents::Crowd;
-use bake::{Settings, Shape, bounds};
+use bake::{Footprint, Settings, Shape, bounds};
 use mesh::NavMesh;
 use path::Search;
 
@@ -98,6 +103,45 @@ impl Default for NavMeshVolume {
     }
 }
 
+/// What a 2D world's navmesh is baked from, for what size of agent: the static 2D colliders inside
+/// a rectangle around its entity's origin, in the XY plane.
+///
+/// The colliders are those of each [`RigidBody2D`] that's static and under no parent: its
+/// [`TileMap`]'s solid tiles, its [`BoxCollider2D`] and its [`CircleCollider2D`], except sensors.
+/// The rectangle is in its entity's space and moves, turns and scales with it. The bake uses the
+/// rectangle bounding it along the world's axes.
+///
+/// The plane is cut into square cells `cell_size` across. A cell is a wall where a collider covers
+/// its middle, so cells a tile's fraction across follow a tile map's walls exactly when the
+/// rectangle's corner is on a tile's. The free area is eroded by `agent_radius`, so a path keeps an
+/// agent's middle that far from walls. An end of a path within a unit of the navmesh snaps onto it.
+///
+/// The world bakes one navmesh, from the volume of the least ID, 2D or 3D
+/// (`navigation.volumes`). With a 2D volume, [`NavAgent`]s walk the XY plane, and paths and
+/// destinations are points in it: their z is 0, and an agent's own z is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct NavMeshVolume2D {
+    /// Width and height of its rectangle.
+    #[reflect(min = 0.0, default = Vec2::new(20.0, 20.0))]
+    pub size: Vec2,
+    /// How far from walls an agent's middle stays, in units.
+    #[reflect(min = 0.0, default = 0.25)]
+    pub agent_radius: f32,
+    /// Width of the cells, in units. A fraction of a tile, such as a quarter, follows its walls.
+    #[reflect(min = 0.01, default = 0.25)]
+    pub cell_size: f32,
+}
+
+impl Default for NavMeshVolume2D {
+    fn default() -> Self {
+        Self {
+            size: Vec2::new(20.0, 20.0),
+            agent_radius: 0.25,
+            cell_size: 0.25,
+        }
+    }
+}
+
 /// An agent that walks the world's navmesh to its `destination`, as [`step_navigation`] steps it.
 ///
 /// - It plans its path from its [`Transform`] when its destination or the navmesh changes. It also
@@ -119,8 +163,12 @@ impl Default for NavMeshVolume {
 /// - its [`RigidBody3D`], where gravity is physics';
 /// - its transform, moved along the navmesh, its height following the floor.
 ///
-/// An agent under a parent isn't moved (`navigation.child_agent`). Without a [`NavMeshVolume`] it
-/// stands (`navigation.no_volume`). Its rotation is the game's to set, such as from `velocity`.
+/// On a 2D navmesh ([`NavMeshVolume2D`]) it walks the XY plane, and its velocity goes to its
+/// [`CharacterController2D`](crate::CharacterController2D), else its [`RigidBody2D`], else its
+/// transform, keeping its z. Its destination, corners and velocity are in the XY plane, z 0.
+///
+/// An agent under a parent isn't moved (`navigation.child_agent`). Without a [`NavMeshVolume`] or
+/// [`NavMeshVolume2D`] it stands (`navigation.no_volume`). Its rotation is the game's to set, such as from `velocity`.
 ///
 /// Its path is simulation state, so snapshots, replays and peers go alike. The steps write
 /// `corners`, `corner`, `planned`, `arrived` and `velocity`. Code, scripts and tools read them, and
@@ -194,7 +242,7 @@ impl Clone for NavAgent {
 /// The world's navigation, a [`Resource`](crate::Resource) [`step_navigation`] adds at a first
 /// step.
 ///
-/// A world with a [`NavMeshVolume`] or a [`NavAgent`] gets it. It holds the navmesh and a
+/// A world with a [`NavMeshVolume`], a [`NavMeshVolume2D`] or a [`NavAgent`] gets it. It holds the navmesh and a
 /// fingerprint of what the navmesh was baked from: the volume and each static body's transform and
 /// colliders, by entity ID. A changed fingerprint bakes again. Agents' paths are planned on the
 /// fingerprint. The static bodies' part is kept while no static body changed.
@@ -205,6 +253,8 @@ impl Clone for NavAgent {
 #[derive(Default)]
 pub struct Navigation {
     mesh: Option<Arc<NavMesh>>,
+    /// Whether the volume is a [`NavMeshVolume2D`], so the navmesh lies in the XY plane.
+    flat: bool,
     fingerprint: u64,
     /// The entity of the volume the navmesh was baked from. The navmesh's lines are picked as it.
     volume: Option<EntityId>,
@@ -228,6 +278,7 @@ impl Clone for Navigation {
     fn clone(&self) -> Self {
         Self {
             mesh: self.mesh.clone(),
+            flat: self.flat,
             fingerprint: self.fingerprint,
             volume: self.volume,
             surfaces: self.surfaces.clone(),
@@ -245,6 +296,7 @@ impl Clone for Navigation {
     /// The copy takes its static bodies' hashes again, because its world is a copy or a rewind.
     fn clone_from(&mut self, source: &Self) {
         self.mesh.clone_from(&source.mesh);
+        self.flat = source.flat;
         self.fingerprint = source.fingerprint;
         self.volume = source.volume;
         self.surfaces.clone_from(&source.surfaces);
@@ -288,7 +340,7 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
 /// It bakes again if what the navmesh is baked from changed, and logs `Navmesh baked` with its
 /// polygons and the time taken. A world restored from a snapshot file has no navmesh yet. A world
 /// loaded whole may keep another world's. Gives the world a [`Navigation`] if it has none and has a
-/// [`NavMeshVolume`] or a [`NavAgent`].
+/// volume, 2D or 3D, or a [`NavAgent`].
 ///
 /// Searches and steps go through this function. So a path is planned on what the static colliders
 /// give now, whichever came first after a load, because peers that loaded at different times must
@@ -296,7 +348,8 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
 /// does.
 pub(crate) fn refresh(world: &mut World) {
     if world.resource::<Navigation>().is_none() {
-        let volumes = world.query::<&NavMeshVolume>().next().is_some();
+        let volumes = world.query::<&NavMeshVolume>().next().is_some()
+            || world.query::<&NavMeshVolume2D>().next().is_some();
         if !volumes && world.query::<&NavAgent>().next().is_none() {
             return;
         }
@@ -311,10 +364,12 @@ pub(crate) fn refresh(world: &mut World) {
 
 /// The static bodies' part of the navmesh's fingerprint, kept while no static body changed.
 ///
-/// A refresh takes it again unless all of these hold:
+/// The bodies are [`RigidBody3D`]s for a 3D volume, [`RigidBody2D`]s for a 2D one. A refresh takes
+/// it again unless all of these hold:
 ///
 /// - the world's serial is the same, so it's no copy, restore or replacement;
-/// - each table with [`RigidBody3D`] and [`Transform`] has the same rows and as many static bodies;
+/// - the volume is of the same plane;
+/// - each table with such bodies and [`Transform`] has the same rows and as many static bodies;
 /// - no row joined such a table since the change tick it was taken at;
 /// - no static body's row changed in a column the fingerprint reads, or might have;
 /// - each mesh collider's model has the surfaces it had.
@@ -325,6 +380,8 @@ pub(crate) fn refresh(world: &mut World) {
 struct Statics {
     /// The world's serial and change tick as they were taken; `None` before they first are.
     seen: Option<(u64, u64)>,
+    /// Whether they were taken for a 2D volume.
+    flat: bool,
     /// The static bodies' summed hashes.
     sum: u64,
     /// Each table with bodies and transforms, in order: its index, rows and static bodies.
@@ -333,13 +390,31 @@ struct Statics {
     models: Vec<(Model, Option<Arc<Vec<Surface>>>)>,
 }
 
+/// A body of 2D or 3D physics, as [`Statics`] counts static ones.
+trait Body: Component {
+    fn fixed(&self) -> bool;
+}
+
+impl Body for RigidBody3D {
+    fn fixed(&self) -> bool {
+        self.body_type == BodyType::Static
+    }
+}
+
+impl Body for RigidBody2D {
+    fn fixed(&self) -> bool {
+        self.body_type == BodyType::Static
+    }
+}
+
 impl Statics {
-    /// Whether `world`'s static bodies hash as they did when taken (see [`Statics`]).
-    fn hold(&self, world: &World) -> bool {
+    /// Whether `world`'s static bodies hash as they did when taken for a volume of the plane
+    /// `flat` says (see [`Statics`]).
+    fn hold(&self, world: &World, flat: bool) -> bool {
         let Some((serial, tick)) = self.seen else {
             return false;
         };
-        if serial != world.serial() {
+        if serial != world.serial() || flat != self.flat {
             return false;
         }
         let assets = world.assets();
@@ -353,24 +428,40 @@ impl Statics {
                 return false;
             }
         }
-        let (Some(body), Some(transform)) = (
-            world.component::<RigidBody3D>(),
-            world.component::<Transform>(),
-        ) else {
+        if flat {
+            let read = [
+                world.component::<RigidBody2D>(),
+                world.component::<Transform>(),
+                world.component::<BoxCollider2D>(),
+                world.component::<CircleCollider2D>(),
+                world.component::<TileMap>(),
+            ];
+            self.tables_hold::<RigidBody2D>(world, tick, &read)
+        } else {
+            let read = [
+                world.component::<RigidBody3D>(),
+                world.component::<Transform>(),
+                world.component::<BoxCollider3D>(),
+                world.component::<SphereCollider3D>(),
+                world.component::<CapsuleCollider3D>(),
+                world.component::<MeshCollider3D>(),
+                world.component::<ModelRoot>(),
+            ];
+            self.tables_hold::<RigidBody3D>(world, tick, &read)
+        }
+    }
+
+    /// Whether the tables of `B` bodies hold as taken at `tick`, with no static body's row changed
+    /// in a column of `read` since.
+    fn tables_hold<B: Body>(&self, world: &World, tick: u64, read: &[Option<ComponentId>]) -> bool {
+        let (Some(body), Some(transform)) =
+            (world.component::<B>(), world.component::<Transform>())
+        else {
             return self.tables.is_empty();
         };
-        let read = [
-            Some(body),
-            Some(transform),
-            world.component::<BoxCollider3D>(),
-            world.component::<SphereCollider3D>(),
-            world.component::<CapsuleCollider3D>(),
-            world.component::<MeshCollider3D>(),
-            world.component::<ModelRoot>(),
-        ];
         let mut kept = self.tables.iter();
         for (index, table) in world.tables().iter().enumerate() {
-            let Some(bodies) = table.column::<RigidBody3D>(body) else {
+            let Some(bodies) = table.column::<B>(body) else {
                 continue;
             };
             if !table.has(transform) {
@@ -382,12 +473,8 @@ impl Statics {
             if at as usize != index || rows as usize != bodies.len() || table.joined().since(tick) {
                 return false;
             }
-            let fixed = |row: &usize| bodies[*row].body_type == BodyType::Static;
-            for marks in read
-                .into_iter()
-                .flatten()
-                .filter_map(|id| table.changed(id))
-            {
+            let fixed = |row: &usize| bodies[*row].fixed();
+            for marks in read.iter().flatten().filter_map(|&id| table.changed(id)) {
                 let mut rows = (0..bodies.len()).filter(|&row| marks.row(row) > tick);
                 if marks.since(tick) && rows.any(|row| fixed(&row)) {
                     return false;
@@ -402,6 +489,26 @@ impl Statics {
         }
         kept.next().is_none()
     }
+
+    /// Takes the tables of `B` bodies with transforms, as [`tables_hold`](Self::tables_hold)
+    /// compares them.
+    fn take_tables<B: Body>(&mut self, world: &World) {
+        self.tables.clear();
+        let (Some(body), Some(transform)) =
+            (world.component::<B>(), world.component::<Transform>())
+        else {
+            return;
+        };
+        for (index, table) in world.tables().iter().enumerate() {
+            if let Some(bodies) = table.column::<B>(body)
+                && table.has(transform)
+            {
+                let fixed = bodies.iter().filter(|body| body.fixed());
+                let entry = (index as u32, bodies.len() as u32, fixed.count() as u32);
+                self.tables.push(entry);
+            }
+        }
+    }
 }
 
 impl Navigation {
@@ -411,17 +518,19 @@ impl Navigation {
     fn refresh(&mut self, world: &World) -> bool {
         let volume = self.volume_of(world);
         let mut took = false;
-        let fingerprint = volume.map_or(0, |volume| {
-            if !self.statics.hold(world) {
-                self.take_statics(world);
+        let fingerprint = volume.map_or(0, |(volume, flat)| {
+            if !self.statics.hold(world, flat) {
+                self.take_statics(world, flat);
                 took = true;
             }
-            mix64(volume_hash(world, volume) ^ self.statics.sum).max(1)
+            mix64(volume_hash(world, volume, flat) ^ self.statics.sum).max(1)
         });
         if fingerprint != self.fingerprint {
             self.fingerprint = fingerprint;
-            self.volume = volume.and_then(|volume| world.id(volume));
-            self.mesh = volume.and_then(|volume| bake_from(world, volume).map(Arc::new));
+            self.flat = volume.is_some_and(|(_, flat)| flat);
+            self.volume = volume.and_then(|(volume, _)| world.id(volume));
+            self.mesh =
+                volume.and_then(|(volume, flat)| bake_from(world, volume, flat).map(Arc::new));
             if let Some(mesh) = &self.mesh {
                 self.search.fit(mesh);
             }
@@ -429,17 +538,21 @@ impl Navigation {
         took
     }
 
-    /// The world's volume, the one of the least ID. Warns once while there's another.
-    fn volume_of(&mut self, world: &World) -> Option<Entity> {
-        let mut volumes = world.query::<(Entity, &NavMeshVolume)>();
-        let first = volumes.next().map(|(entity, _)| entity)?;
+    /// The world's volume, 2D or 3D, the one of the least ID, and whether it's 2D. Warns once
+    /// while there's another.
+    fn volume_of(&mut self, world: &World) -> Option<(Entity, bool)> {
+        let solid = world.query::<(Entity, &NavMeshVolume)>();
+        let flat = world.query::<(Entity, &NavMeshVolume2D)>();
+        let mut volumes = (solid.map(|(entity, _)| (entity, false)))
+            .chain(flat.map(|(entity, _)| (entity, true)));
+        let first = volumes.next()?;
         let id = |entity| world.id(entity).expect("found alive");
-        let mut chosen = (id(first), first);
+        let mut chosen = (id(first.0), first);
         let mut count = 1;
-        for (entity, _) in volumes {
+        for volume in volumes {
             count += 1;
-            if id(entity) < chosen.0 {
-                chosen = (id(entity), entity);
+            if id(volume.0) < chosen.0 {
+                chosen = (id(volume.0), volume);
             }
         }
         if count > 1 && !self.volumes {
@@ -447,8 +560,8 @@ impl Navigation {
             warn!(
                 code = "navigation.volumes",
                 entity = %id,
-                "The world has {count} NavMeshVolumes: its navmesh is baked from entity {id}'s \
-                 alone, the least ID's"
+                "The world has {count} NavMeshVolumes and NavMeshVolume2Ds: its navmesh is baked \
+                 from entity {id}'s alone, the least ID's"
             );
         }
         self.volumes = count > 1;
@@ -457,24 +570,36 @@ impl Navigation {
 
     /// Takes the static bodies' part of the navmesh's fingerprint, and what tells whether it holds.
     ///
-    /// It covers each static body's ID, transform and colliders. A mesh collider counts by its
-    /// model's triangles' hash. Bodies' hashes are summed, so find order counts for nothing.
-    fn take_statics(&mut self, world: &World) {
-        let id = |entity| world.id(entity).map_or(0, EntityId::get);
+    /// It covers each static body's ID, transform and colliders, of 2D bodies for a 2D volume
+    /// (`flat`). A mesh collider counts by its model's triangles' hash, and a tile map by its
+    /// solid rectangles. Bodies' hashes are summed, so find order counts for nothing.
+    fn take_statics(&mut self, world: &World, flat: bool) {
         self.statics.seen = Some((world.serial(), world.change_tick()));
+        self.statics.flat = flat;
         self.statics.models.clear();
+        self.statics.sum = if flat {
+            flat_statics(world)
+        } else {
+            self.solid_statics(world)
+        };
+        self.surfaces
+            .retain_mut(|(_, _, seen)| std::mem::take(seen));
+        if flat {
+            self.statics.take_tables::<RigidBody2D>(world);
+        } else {
+            self.statics.take_tables::<RigidBody3D>(world);
+        }
+    }
+
+    /// The summed hashes of the static 3D bodies and their colliders.
+    fn solid_statics(&mut self, world: &World) -> u64 {
+        let id = |entity| world.id(entity).map_or(0, EntityId::get);
         let mut statics = 0u64;
         for (entity, body, transform) in world.query::<(Entity, &RigidBody3D, &Transform)>() {
             if body.body_type != BodyType::Static || !matches!(world.parent(entity), Ok(None)) {
                 continue;
             }
-            let Transform {
-                translation,
-                rotation,
-                scale,
-            } = *transform;
-            let mut hash = floats(mix64(id(entity)), &translation.as_vec3().to_array());
-            hash = floats(floats(hash, &rotation.to_array()), &scale.to_array());
+            let mut hash = placed_hash(mix64(id(entity)), transform);
             if let Some(boxed) = world.get::<BoxCollider3D>(entity) {
                 hash = floats(mix64(hash ^ 1), &boxed.offset.to_array());
                 hash = floats(hash, &boxed.size.to_array());
@@ -492,27 +617,7 @@ impl Navigation {
             }
             statics = statics.wrapping_add(mix64(hash));
         }
-        self.surfaces
-            .retain_mut(|(_, _, seen)| std::mem::take(seen));
-        self.statics.sum = statics;
-        self.statics.tables.clear();
-        let (Some(body), Some(transform)) = (
-            world.component::<RigidBody3D>(),
-            world.component::<Transform>(),
-        ) else {
-            return;
-        };
-        for (index, table) in world.tables().iter().enumerate() {
-            if let Some(bodies) = table.column::<RigidBody3D>(body)
-                && table.has(transform)
-            {
-                let fixed = bodies
-                    .iter()
-                    .filter(|body| body.body_type == BodyType::Static);
-                let entry = (index as u32, bodies.len() as u32, fixed.count() as u32);
-                self.statics.tables.push(entry);
-            }
-        }
+        statics
     }
 
     /// The hash of the triangles of `entity`'s [`ModelRoot`]'s model as they are now, or 0 for
@@ -563,19 +668,65 @@ fn floats(mut hash: u64, floats: &[f32]) -> u64 {
     hash
 }
 
+/// `hash` mixed with `transform`'s translation, rotation and scale.
+fn placed_hash(hash: u64, transform: &Transform) -> u64 {
+    let Transform {
+        translation,
+        rotation,
+        scale,
+    } = *transform;
+    let hash = floats(hash, &translation.as_vec3().to_array());
+    floats(floats(hash, &rotation.to_array()), &scale.to_array())
+}
+
+/// The summed hashes of the static 2D bodies and the colliders a flat bake reads.
+fn flat_statics(world: &World) -> u64 {
+    let id = |entity| world.id(entity).map_or(0, EntityId::get);
+    let mut statics = 0u64;
+    for (entity, body, transform) in world.query::<(Entity, &RigidBody2D, &Transform)>() {
+        if body.body_type != BodyType::Static || !matches!(world.parent(entity), Ok(None)) {
+            continue;
+        }
+        let mut hash = placed_hash(mix64(id(entity)), transform);
+        if let Some(boxed) = world.get::<BoxCollider2D>(entity) {
+            hash = floats(mix64(hash ^ 1), &boxed.offset.to_array());
+            hash = floats(hash, &boxed.size.to_array());
+            hash = mix64(hash ^ u64::from(boxed.sensor));
+        }
+        if let Some(circle) = world.get::<CircleCollider2D>(entity) {
+            hash = floats(mix64(hash ^ 2), &circle.offset.to_array());
+            hash = floats(hash, &[circle.radius]);
+            hash = mix64(hash ^ u64::from(circle.sensor));
+        }
+        if let Some(map) = world.get::<TileMap>(entity) {
+            hash = mix64(hash ^ 3);
+            for [at, size] in map.solid_rects() {
+                for value in [at.x, at.y, size.x, size.y] {
+                    hash = mix64(hash ^ u64::from(value));
+                }
+            }
+        }
+        statics = statics.wrapping_add(mix64(hash));
+    }
+    statics
+}
+
 /// The volume's part of the navmesh's fingerprint: its ID, global transform and fields.
 ///
 /// The fingerprint mixes it with the static bodies' part ([`Statics`]). The fingerprint is never 0,
 /// which stands for no navmesh.
-fn volume_hash(world: &World, volume: Entity) -> u64 {
+fn volume_hash(world: &World, volume: Entity, flat: bool) -> u64 {
     let id = world.id(volume).map_or(0, EntityId::get);
-    let shape = world.get::<NavMeshVolume>(volume).expect("found with one");
-    let placed = world
-        .global_transform(volume)
-        .map_or(Mat4::IDENTITY, |global| {
-            Mat4::from(global.matrix.as_affine3a())
-        });
+    let placed = placement(world, volume);
     let mut hash = floats(mix64(id), &placed.to_cols_array());
+    if flat {
+        let shape = world
+            .get::<NavMeshVolume2D>(volume)
+            .expect("found with one");
+        hash = floats(mix64(hash ^ 1), &shape.size.to_array());
+        return floats(hash, &[shape.agent_radius, shape.cell_size]);
+    }
+    let shape = world.get::<NavMeshVolume>(volume).expect("found with one");
     hash = floats(hash, &shape.size.to_array());
     floats(
         hash,
@@ -598,21 +749,58 @@ fn unit(rotation: Quat) -> Quat {
     unit.map_or(Quat::IDENTITY, Quat::from_vec4)
 }
 
-/// Bakes the navmesh of `world`'s static colliders inside `volume`'s box.
+/// Where `volume`'s entity is placed in the world, in `f32`.
 ///
-/// Bodies go in entity ID order, so the same entities bake the same navmesh at any order queries
-/// find them in. Logs the bake, or warns of a volume it can't bake.
-fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
-    let _zone = gg_core::zone!();
-    let started = Instant::now();
-    let id = world.id(volume).expect("found alive");
-    let shape = *world.get::<NavMeshVolume>(volume).expect("found with one");
-    // Navigation is in `f32`, which is precise enough within some 16 km of the origin.
-    let placed = world
+/// Navigation is in `f32`, which is precise enough within some 16 km of the origin.
+fn placement(world: &World, volume: Entity) -> Mat4 {
+    world
         .global_transform(volume)
         .map_or(Mat4::IDENTITY, |global| {
             Mat4::from(global.matrix.as_affine3a())
-        });
+        })
+}
+
+/// Bakes the navmesh of `world`'s static colliders inside `volume`'s box, or its rectangle if
+/// `flat`.
+///
+/// Bodies go in entity ID order, so the same entities bake the same navmesh at any order queries
+/// find them in. Logs the bake, or warns of a volume it can't bake.
+fn bake_from(world: &World, volume: Entity, flat: bool) -> Option<NavMesh> {
+    let _zone = gg_core::zone!();
+    let started = Instant::now();
+    let id = world.id(volume).expect("found alive");
+    let baked = if flat {
+        bake_flat_from(world, volume)
+    } else {
+        bake_solid_from(world, volume)
+    };
+    match baked {
+        Ok(mesh) => {
+            let milliseconds = started.elapsed().as_secs_f64() * 1e3;
+            info!(
+                entity = %id,
+                polygons = mesh.polygons.len(),
+                cells = mesh.cells.len(),
+                milliseconds,
+                "Navmesh baked"
+            );
+            Some(mesh)
+        }
+        Err(error) => {
+            warn!(
+                code = error.code(),
+                entity = %id,
+                "Entity {id}'s navmesh volume bakes no navmesh: {error}"
+            );
+            None
+        }
+    }
+}
+
+/// Bakes the navmesh of the static 3D colliders inside `volume`'s box.
+fn bake_solid_from(world: &World, volume: Entity) -> gg_core::Result<NavMesh> {
+    let shape = *world.get::<NavMeshVolume>(volume).expect("found with one");
+    let placed = placement(world, volume);
     let half = shape.size.abs() * 0.5;
     let corners = (0..8).map(|bits: u32| {
         let sign = |bit: u32| if bits & bit == 0 { -1.0 } else { 1.0 };
@@ -647,25 +835,100 @@ fn bake_from(world: &World, volume: Entity) -> Option<NavMesh> {
     for (_, entity) in statics {
         shapes.extend(shapes_of(world, entity));
     }
-    match bake::bake(&settings, &shapes) {
-        Ok(mesh) => {
-            let milliseconds = started.elapsed().as_secs_f64() * 1e3;
-            info!(
-                entity = %id,
-                polygons = mesh.polygons.len(),
-                cells = mesh.cells.len(),
-                milliseconds,
-                "Navmesh baked"
-            );
-            Some(mesh)
-        }
-        Err(error) => {
-            warn!(
-                code = error.code(),
-                entity = %id,
-                "Entity {id}'s NavMeshVolume bakes no navmesh: {error}"
-            );
-            None
+    bake::bake(&settings, &shapes)
+}
+
+/// Bakes the flat navmesh of the static 2D colliders inside `volume`'s rectangle.
+///
+/// The navmesh's X and Z are the world's X and Y ([`to_nav`]).
+fn bake_flat_from(world: &World, volume: Entity) -> gg_core::Result<NavMesh> {
+    let shape = *world
+        .get::<NavMeshVolume2D>(volume)
+        .expect("found with one");
+    let placed = placement(world, volume);
+    let half = shape.size.abs() * 0.5;
+    let corners = (0..4).map(|bits: u32| {
+        let sign = |bit: u32| if bits & bit == 0 { -1.0 } else { 1.0 };
+        placed.transform_point3(Vec3::new(half.x * sign(1), half.y * sign(2), 0.0))
+    });
+    let (min, max) = corners
+        .fold(None, |held: Option<(Vec3, Vec3)>, at| {
+            Some(held.map_or((at, at), |(min, max)| {
+                (bounds(min, at).0, bounds(max, at).1)
+            }))
+        })
+        .expect("a rectangle has corners");
+    let settings = Settings {
+        min: Vec3::new(min.x, 0.0, min.y),
+        max: Vec3::new(max.x, 1.0, max.y),
+        cell_size: shape.cell_size,
+        cell_height: 1.0,
+        radius: shape.agent_radius,
+        // How far off the navmesh a path's end snaps onto it.
+        height: 1.0,
+        step_height: 1.0,
+        max_slope: 0.0,
+    };
+    let mut statics: Vec<(EntityId, Entity)> = world
+        .query::<(Entity, &RigidBody2D, &Transform)>()
+        .filter(|(entity, body, _)| {
+            body.body_type == BodyType::Static && matches!(world.parent(*entity), Ok(None))
+        })
+        .map(|(entity, ..)| (world.id(entity).expect("found alive"), entity))
+        .collect();
+    statics.sort_unstable();
+    let mut footprints = Vec::new();
+    for (_, entity) in statics {
+        footprints_of(world, entity, &mut footprints);
+    }
+    bake::bake_flat(&settings, &footprints)
+}
+
+/// Adds the footprints of a static 2D body's colliders, except sensors, placed as physics places
+/// them.
+///
+/// Physics scales a box across and up, and a circle by the larger of those scales, then turns them
+/// about Z and moves them by the translation.
+fn footprints_of(world: &World, entity: Entity, footprints: &mut Vec<Footprint>) {
+    let transform = *world.get::<Transform>(entity).expect("found with one");
+    let scale = transform.scale.truncate();
+    let turned = unit(transform.rotation) * Vec3::X;
+    let axis = Vec2::new(turned.x, turned.y)
+        .try_normalize()
+        .unwrap_or(Vec2::X);
+    let at = transform.translation.as_vec3().truncate();
+    let place = |offset: Vec2| {
+        at + Vec2::new(
+            axis.x * offset.x - axis.y * offset.y,
+            axis.y * offset.x + axis.x * offset.y,
+        )
+    };
+    if let Some(boxed) = world
+        .get::<BoxCollider2D>(entity)
+        .filter(|boxed| !boxed.sensor)
+    {
+        footprints.push(Footprint::Rect {
+            middle: place(boxed.offset * scale),
+            half: (boxed.size * scale).abs() * 0.5,
+            axis,
+        });
+    }
+    if let Some(circle) = world
+        .get::<CircleCollider2D>(entity)
+        .filter(|circle| !circle.sensor)
+    {
+        footprints.push(Footprint::Circle {
+            middle: place(circle.offset * scale),
+            radius: circle.radius * scale.abs().max_element(),
+        });
+    }
+    if let Some(map) = world.get::<TileMap>(entity) {
+        for (middle, size) in map.solid_boxes(transform.scale) {
+            footprints.push(Footprint::Rect {
+                middle: place(middle),
+                half: size.abs() * 0.5,
+                axis,
+            });
         }
     }
 }
@@ -721,12 +984,24 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
     shapes
 }
 
+/// A point of a 2D world in a flat navmesh's space, whose X and Z are the world's X and Y and
+/// whose floors are at 0. Its z counts for nothing.
+pub(super) fn to_nav(at: Vec3) -> Vec3 {
+    Vec3::new(at.x, 0.0, at.y)
+}
+
+/// A point of a flat navmesh's space in the 2D world, at z 0. It undoes [`to_nav`].
+pub(super) fn to_world(at: Vec3) -> Vec3 {
+    Vec3::new(at.x, at.z, 0.0)
+}
+
 impl World {
     /// The corners of the shortest path over the world's navmesh from `from` to `to`.
     ///
     /// The corners are points where the path turns, past `from`. The last is `to`. An end is on
     /// the navmesh where it is (an agent's middle above its floor). Else it's snapped to the
-    /// nearest point within the agent's height.
+    /// nearest point within the agent's height, or within a unit on a 2D navmesh. A 2D navmesh's
+    /// ends and corners are points of the XY plane, the corners at z 0.
     ///
     /// The navmesh is brought up to date first, so a search sees what the static colliders give
     /// now. That holds even in a world restored from a snapshot file before navigation stepped. It
@@ -740,8 +1015,20 @@ impl World {
             let mesh = Arc::clone(navigation.mesh.as_ref()?);
             let mut corners = Vec::new();
             let search = &mut navigation.search;
-            mesh.find_path(search, (from, to), &mut corners, usize::MAX)
-                .then_some(corners)
+            let ends = if navigation.flat {
+                (to_nav(from), to_nav(to))
+            } else {
+                (from, to)
+            };
+            if !mesh.find_path(search, ends, &mut corners, usize::MAX) {
+                return None;
+            }
+            if navigation.flat {
+                corners
+                    .iter_mut()
+                    .for_each(|corner| *corner = to_world(*corner));
+            }
+            Some(corners)
         });
         found.flatten()
     }
@@ -772,6 +1059,7 @@ const MARK: f32 = 0.2;
 /// Draws the navmesh and each agent's path.
 ///
 /// - The navmesh is each polygon's outline along its cells' floors, picked as the volume's entity.
+///   A 2D navmesh's lie in the XY plane, a little toward the camera.
 /// - An agent's path runs from where `drawn_transforms` has the agent through the corners it has
 ///   left. Its destination is marked by a diamond. The path is picked as the agent.
 ///
@@ -790,10 +1078,17 @@ pub(crate) fn draw_navigation(
     };
     let width = WIDTH * scale;
     let from_origin = Mat4::from_translation(-drawn_transforms.origin().as_vec3());
+    let flat = navigation.flat;
+    // A 2D navmesh's lines lie in the XY plane, toward the camera from the sprites at z 0.
+    let lift = if flat {
+        Vec3::new(0.0, 0.0, LIFT.y)
+    } else {
+        LIFT
+    };
     let mut line = |from: Vec3, to: Vec3, color: Vec4, id: u64| {
         let line = Line {
-            from: from + LIFT,
-            to: to + LIFT,
+            from: from + lift,
+            to: to + lift,
             color,
             width,
         };
@@ -805,7 +1100,14 @@ pub(crate) fn draw_navigation(
     };
     let volume = navigation.volume.map_or(0, EntityId::get);
     for polygon in 0..mesh.polygons.len() as u32 {
-        outline(mesh, polygon, |from, to| line(from, to, POLYGONS, volume));
+        outline(mesh, polygon, |from, to| {
+            let (from, to) = if flat {
+                (to_world(from), to_world(to))
+            } else {
+                (from, to)
+            };
+            line(from, to, POLYGONS, volume);
+        });
     }
     let (Some(transform), Some(agents)) = (
         world.component::<Transform>(),
@@ -831,13 +1133,21 @@ pub(crate) fn draw_navigation(
             let id = world.id(entity).expect("a table's rows are alive").get();
             let (at, _) = drawn_transforms.position_rotation(index, row);
             let at = at.as_vec3();
-            let floor = mesh.floor_under(at).unwrap_or(first.y);
-            let mut from = Vec3::new(at.x, floor, at.z);
+            let mut from = if flat {
+                Vec3::new(at.x, at.y, 0.0)
+            } else {
+                Vec3::new(at.x, mesh.floor_under(at).unwrap_or(first.y), at.z)
+            };
             for &corner in left {
                 line(from, corner, PATHS, id);
                 from = corner;
             }
-            let ways = [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z].map(|way| last + way * MARK);
+            let ways = if flat {
+                [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y]
+            } else {
+                [Vec3::X, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Z]
+            };
+            let ways = ways.map(|way| last + way * MARK);
             for (i, &point) in ways.iter().enumerate() {
                 line(point, ways[(i + 1) % ways.len()], PATHS, id);
             }
