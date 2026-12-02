@@ -205,9 +205,9 @@ impl Context {
     /// The tick reads the input, such as an action [`Actions::event_shared`] fed from a key
     /// ([`World::action_state`]) or a press [`GameUi::event`] gave ([`World::ui_pressed`]). Its
     /// scripts receive the events sent since the last tick. The input leaves as the tick ends, and
-    /// actions keep their values. The edits the tick queued
-    /// apply as it returns ([`World::apply_deferred`]). Only this layer ticks: no scene change,
-    /// cell or sound the tick asked for happens.
+    /// actions keep their values. The edits the tick queued apply as it returns
+    /// ([`World::apply_deferred`]), and so do what it set of the UIs (`gg.ui`'s setters). Only
+    /// this layer ticks: no scene change, cell or sound the tick asked for happens.
     pub fn tick_layer(&mut self, layer: &mut dyn Layer, tick: Tick) {
         let mut input = std::mem::take(&mut self.player_input);
         self.world_mut().take_player_input(&mut input);
@@ -215,6 +215,7 @@ impl Context {
         layer.tick(self.world_mut(), tick);
         self.world_mut().apply_deferred();
         self.world_mut().clear_player_input();
+        self.set_queued_ui();
     }
 
     /// Lets go of every action the run's player holds in the world, by input for the next tick.

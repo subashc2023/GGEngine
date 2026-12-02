@@ -157,9 +157,21 @@ impl<'a> Canvas<'a> {
     ///
     /// If `style.font` is another context's.
     pub fn draw_text(&mut self, transform: Mat4, text: &str, style: &TextStyle) {
+        self.draw_text_start(transform, text, style, text.len());
+    }
+
+    /// Like [`draw_text`](Self::draw_text), drawing only the glyphs of `text`'s first `shown`
+    /// bytes, where the whole text puts them.
+    pub(crate) fn draw_text_start(
+        &mut self,
+        transform: Mat4,
+        text: &str,
+        style: &TextStyle,
+        shown: usize,
+    ) {
         self.drawn.anchor(self.anchor, self.clip);
         let start = self.drawn.draws.len();
-        let glyphs = self.fonts.lay_out(transform, text, style, 0);
+        let glyphs = (self.fonts).lay_out_start(transform, text, style, 0, shown);
         self.drawn.draws.extend_glyphs(self.shaders, glyphs);
         let baseline = Vec3::new(0.0, self.fonts.baseline(), 0.0);
         let baseline = transform.transform_point3(baseline).truncate();

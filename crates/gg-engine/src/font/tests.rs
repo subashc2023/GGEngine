@@ -325,6 +325,7 @@ fn kept_shapes_of_a_text_new_each_frame_allocate_nothing_once_steady() {
         advance: 0.5,
         offset: Vec2::ZERO,
         line: 0,
+        at: 0,
         placed: None,
     };
     let mut text = String::with_capacity(32);
@@ -582,4 +583,60 @@ fn what_isnt_a_font_of_outlines_is_refused() {
     let error = bake("title", path).err().expect("refused");
     assert_eq!(error.code(), "engine.bad_font");
     assert!(error.to_string().contains("\"title\""), "{error}");
+}
+
+/// A text wraps at spaces to stay within a width, keeping its bytes, and a word wider than the
+/// width overflows its own line.
+#[test]
+fn text_wraps_at_spaces_within_a_width() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 2.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let [quick, fox] = ["the quick", "brown fox"].map(|line| fonts.measure(line, &style).x);
+    let width = quick.max(fox);
+    assert!(width < fonts.measure("brown fox jumps", &style).x);
+    let mut lines = String::new();
+    let text = "the quick brown fox jumps";
+    fonts.wrap(text, &style, width, &mut lines);
+    assert_eq!(lines, "the quick\nbrown fox\njumps");
+    assert!(fonts.measure(&lines, &style).x <= width);
+
+    fonts.wrap("a\nthe quick brown", &style, width, &mut lines);
+    assert_eq!(lines, "a\nthe quick\nbrown", "a break starts a line");
+    fonts.wrap("enormously wide", &style, 1.0, &mut lines);
+    assert_eq!(lines, "enormously\nwide", "each word overflows alone");
+    fonts.wrap("", &style, width, &mut lines);
+    assert_eq!(lines, "");
+}
+
+/// A text's start draws only its first characters' glyphs, each where the whole text puts it.
+#[test]
+fn a_texts_start_draws_where_the_whole_text_puts_it() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 2.0,
+        color: Vec4::ONE,
+        align: [Align::Center; 2],
+    };
+    let text = "AV wave\nAV";
+    let at = |fonts: &mut Fonts, shown: usize| -> Vec<Vec2> {
+        let glyphs = fonts.lay_out_start(Mat4::IDENTITY, text, &style, 0, shown);
+        glyphs
+            .map(|(at, ..)| at.w_axis.truncate().truncate())
+            .collect()
+    };
+    let whole = at(&mut fonts, text.len());
+    assert_eq!(whole.len(), 8, "the spaces and the break draw nothing");
+    assert_eq!(at(&mut fonts, 4), whole[..3], "`AV w`");
+    assert_eq!(at(&mut fonts, 9), whole[..7], "into the second line");
+    assert!(at(&mut fonts, 0).is_empty());
 }

@@ -149,7 +149,7 @@ impl Laid {
 ///
 /// Fit, from the children up:
 ///
-/// - A text's fit is its text's box. An image's fit is its texture's size, a unit a pixel.
+/// - A text's fit is its text's box, its lines broken where it wraps. An image's fit is its texture's size, a unit a pixel.
 /// - A container's fit is that of its children taking room, plus its padding. The children sit
 ///   side by side in a row or column with `gap` between; a stack or panel takes the largest.
 /// - A fixed size replaces the fit.
@@ -252,7 +252,7 @@ fn fit(nodes: &[Node], i: usize, fonts: &mut Fonts, fits: &[Vec2]) -> Vec2 {
     let outside = |child: usize| fits[child] + nodes[child].margin * 2.0;
     let counted = children(nodes, i).filter(|&child| nodes[child].takes_room());
     let content = match node.kind {
-        Kind::Text => fonts.measure(&node.text, &node.style(node.looks[0].text)),
+        Kind::Text => fonts.measure(node.said(), &node.style(node.looks[0].text)),
         Kind::Button => {
             fonts.measure(&node.text, &node.style(node.looks[0].text)) + node.padding * 2.0
         }

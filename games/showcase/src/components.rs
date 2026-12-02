@@ -82,6 +82,12 @@ pub(crate) struct Widgets {
     pub(crate) changed: String,
 }
 
+/// Has the showcase draw `ui/dialogue.ui` and give it input while its entity is in the world.
+///
+/// It is used in `talk.ron`, whose `Talker` script sets what the UI shows and reads its choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub(crate) struct Dialogue;
+
 /// Has the game's shader, `shaders/plasma.slang`, draw its entity as a unit square of drifting
 /// waves, once the world ticks. It is used in `shader.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -135,5 +141,5 @@ pub(crate) struct Launch {
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
-    world.register_all::<(StateLabel, Tether, Launch)>()
+    world.register_all::<(StateLabel, Tether, Launch, Dialogue)>()
 }

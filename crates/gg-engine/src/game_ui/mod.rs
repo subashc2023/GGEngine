@@ -20,7 +20,10 @@
 //! - Focusable: button and the widgets (slider, toggle, drop-down, text field).
 //! - Containers: row, column, stack, and list (a column that clips and scrolls).
 //!
-//! A text, or a button's text, breaks lines only at `\n`. It doesn't wrap to its node's width.
+//! A text, or a button's text, breaks lines at `\n`. A text given `wrap` also breaks at spaces to
+//! keep each line within that width. Code may draw only
+//! a text's first characters, each where the whole text puts it, like a typewriter
+//! ([`GameUi::set_reveal`]).
 //!
 //! # Use
 //!
@@ -235,6 +238,10 @@ pub(crate) struct Node {
     pub(crate) font: Option<Named<Font>>,
     /// Its text's em height, in canvas units.
     pub(crate) text_size: f32,
+    /// The width a text's lines break at spaces to stay within, in canvas units.
+    pub(crate) wrap: Option<f32>,
+    /// A wrapping text's text with its breaks, which it fits to and draws. Layout writes it.
+    pub(crate) lines: String,
     /// Its rounded corners' reach, in canvas units, over a color without a texture.
     pub(crate) radius: f32,
     /// Its texture cut into nine, as `(fraction, units)`.
@@ -267,6 +274,14 @@ impl Node {
     /// Whether it takes room in its parent's layout: visible, or hidden keeping its room.
     fn takes_room(&self) -> bool {
         self.visible || self.keeps_room
+    }
+
+    /// What it draws of its text: its lines if it wraps.
+    fn said(&self) -> &str {
+        match self.wrap {
+            Some(_) => &self.lines,
+            None => &self.text,
+        }
     }
 
     /// How its text is drawn, in `color`.
@@ -468,6 +483,8 @@ struct Set {
     image: bool,
     /// The fill code set ([`GameUi::set_fill`]): `None` draws the node whole.
     fill: Option<Vec2>,
+    /// The characters of a text code reveals ([`GameUi::set_reveal`]): `None` draws it all.
+    reveal: Option<u32>,
 }
 
 impl Set {
@@ -482,6 +499,7 @@ impl Set {
             || self.color
             || self.image
             || self.fill.is_some()
+            || self.reveal.is_some()
     }
 }
 
@@ -670,6 +688,9 @@ impl State {
             if node.kind.pictured() {
                 kept.fill = had.fill;
             }
+            if node.kind == Kind::Text {
+                kept.reveal = had.reveal;
+            }
             if node.kind == Kind::List && old.kind == Kind::List {
                 node.scroll = old.scroll;
             }
@@ -771,6 +792,14 @@ impl State {
     fn lay_out(&mut self, fonts: &mut Fonts, view: Vec2) {
         if self.laid_for != Some(view) {
             let _zone = gg_core::zone!("lay out a UI");
+            for node in &mut self.nodes {
+                if let Some(width) = node.wrap {
+                    let mut lines = mem::take(&mut node.lines);
+                    let style = node.style(node.looks[0].text);
+                    fonts.wrap(&node.text, &style, width, &mut lines);
+                    node.lines = lines;
+                }
+            }
             layout::lay_out(&self.nodes, fonts, view, &mut self.laid);
             for i in 0..self.nodes.len() {
                 if self.nodes[i].kind == Kind::List && self.laid.shown[i] {
@@ -1202,6 +1231,26 @@ impl GameUi {
         }
         let fill = fill.clamp(Vec2::ZERO, Vec2::ONE);
         state.set[found].fill = (fill != Vec2::ONE).then_some(fill);
+        Ok(())
+    }
+
+    /// Draws only the first `characters` of the text named `name` from now on, like a typewriter.
+    ///
+    /// The characters shown stay where the whole text puts them, wrapped lines included, so the
+    /// text grows in place. `None` draws it all. Nothing is laid out again, so a layer may set it
+    /// each frame. The reveal is kept when the file is read again, and when the text changes.
+    ///
+    /// Fails with `ui.no_node` for a name no node has, and `ui.wrong_kind` for a node that isn't
+    /// a text.
+    pub fn set_reveal(
+        self,
+        cx: &mut impl UiHost,
+        name: &str,
+        characters: Option<u32>,
+    ) -> Result<()> {
+        let state = cx.parts().uis.state(self);
+        let found = state.settable(name, "reveal", |kind| kind == Kind::Text)?;
+        state.set[found].reveal = characters;
         Ok(())
     }
 

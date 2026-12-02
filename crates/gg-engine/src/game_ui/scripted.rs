@@ -37,10 +37,14 @@ pub(crate) enum UiSet<'a> {
     Offset(Vec2),
     /// What a panel or image keeps of its size, like [`GameUi::set_fill`] cuts it.
     Fill(Vec2),
+    /// How many of a text's characters show, like [`GameUi::set_reveal`] sets it.
+    Reveal(Option<u32>),
     /// Its color, like [`GameUi::set_color`] sets it.
     Color(Vec4),
     /// The texture a panel or image shows, by asset ID or path, like [`GameUi::set_image`] sets it.
     Image(&'a str),
+    /// The focus, moved to the node like [`GameUi::set_focus`] moves it.
+    Focus,
 }
 
 /// What a world's ticks set of UIs ([`World::set_ui_for`]), in order, and the names scripts read
@@ -89,8 +93,10 @@ enum To {
     Typed(Range<usize>),
     Offset(Vec2),
     Fill(Vec2),
+    Reveal(Option<u32>),
     Color(Vec4),
     Image(Range<usize>),
+    Focus,
 }
 
 impl World {
@@ -133,8 +139,10 @@ impl World {
             UiSet::Typed(text) => To::Typed(keep(text)),
             UiSet::Offset(offset) => To::Offset(offset),
             UiSet::Fill(fill) => To::Fill(fill),
+            UiSet::Reveal(characters) => To::Reveal(characters),
             UiSet::Color(color) => To::Color(color),
             UiSet::Image(texture) => To::Image(keep(texture)),
+            UiSet::Focus => To::Focus,
         };
         sets.sets.push(Queued {
             ui,
@@ -190,8 +198,10 @@ impl World {
             To::Typed(span) => UiSet::Typed(&texts[span.clone()]),
             To::Offset(offset) => UiSet::Offset(*offset),
             To::Fill(fill) => UiSet::Fill(*fill),
+            To::Reveal(characters) => UiSet::Reveal(*characters),
             To::Color(color) => UiSet::Color(*color),
             To::Image(span) => UiSet::Image(&texts[span.clone()]),
+            To::Focus => UiSet::Focus,
         };
         let sets = sets.sets.iter();
         sets.map(|queued| (&*queued.ui, &*queued.node, set(&queued.to)))
@@ -257,8 +267,10 @@ impl Context {
                 To::Typed(span) => ui.set_typed(self, node, &texts[span.clone()]),
                 To::Offset(offset) => ui.set_offset(self, node, *offset),
                 To::Fill(fill) => ui.set_fill(self, node, *fill),
+                To::Reveal(characters) => ui.set_reveal(self, node, *characters),
                 To::Color(color) => ui.set_color(self, node, *color),
                 To::Image(span) => ui.set_image(self, node, &texts[span.clone()]),
+                To::Focus => ui.set_focus(self, node),
             };
             // The UI warned of a refusal already.
             drop(set);

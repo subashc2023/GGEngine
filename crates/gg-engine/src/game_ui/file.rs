@@ -236,6 +236,8 @@ struct Fields {
     text: Option<String>,
     font: Option<String>,
     size: Option<Units>,
+    /// A text's width, in canvas units, its lines break at spaces to stay within.
+    wrap: Option<Units>,
     disabled: Option<bool>,
     looks: Option<RawLooks>,
     accent: Option<RawColor>,
@@ -470,6 +472,7 @@ impl Kind {
             "slice" => matches!(self, Panel | Button),
             "text" => matches!(self, Text | Button | Toggle | Field),
             "font" | "size" => matches!(self, Text | Button | Toggle | Dropdown | Field),
+            "wrap" => self == Text,
             "disabled" | "looks" => self.focuses(),
             "accent" => matches!(self, Slider | Toggle | Dropdown | Field | List),
             "clip" => matches!(self, Panel | Row | Column | Stack),
@@ -505,6 +508,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
         text,
         font,
         size: em,
+        wrap,
         disabled,
         looks,
         accent,
@@ -536,6 +540,7 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
         ("text", text.is_some()),
         ("font", font.is_some()),
         ("size", em.is_some()),
+        ("wrap", wrap.is_some()),
         ("disabled", disabled.is_some()),
         ("looks", looks.is_some()),
         ("accent", accent.is_some()),
@@ -606,6 +611,11 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
             "a text's size is above 0",
         ));
     }
+    let wrap = wrap.map(|wrap| wrap.0);
+    if let Some(wrap) = wrap.filter(|&wrap| wrap <= 0.0) {
+        let why = "a text wraps to a width above 0";
+        return Err(bad(&called, "wrap", wrap.to_string(), why));
+    }
     let slice = match slice {
         Some((fraction, _)) if !(0.0..=0.5).contains(&fraction) => {
             let why = "a slice is a fraction of its texture, 0 to 0.5, and its width";
@@ -655,6 +665,8 @@ fn build(kind: Kind, fields: Fields) -> std::result::Result<Built, (&'static str
         text,
         font: font.and_then(named),
         text_size,
+        wrap,
+        lines: String::new(),
         radius,
         slice,
         looks,

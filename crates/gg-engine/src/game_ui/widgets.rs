@@ -8,7 +8,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{Sprite, Texture};
 
-use super::draw::{corners, filled, on_canvas, paint, paint_image, write};
+use super::draw::{corners, filled, on_canvas, paint, paint_image, write, write_start};
 use super::layout::Rect;
 use super::{Canvas, FOCUSED, Kind, Look, Node, Open, State, UiValue, Widget};
 use crate::Align;
@@ -267,7 +267,14 @@ impl State {
                 boxed(canvas);
                 write(canvas, node, &node.text, rect, origin, look.text);
             }
-            Kind::Text => write(canvas, node, &node.text, rect, origin, look.text),
+            Kind::Text => {
+                let text = node.said();
+                let shown = (self.set[i].reveal).map_or(text.len(), |characters| {
+                    let mut starts = text.char_indices().map(|(at, _)| at);
+                    starts.nth(characters as usize).unwrap_or(text.len())
+                });
+                write_start(canvas, node, text, shown, rect, origin, look.text);
+            }
             Kind::Slider => {
                 boxed(canvas);
                 self.draw_slider(i, canvas, origin, look, disc);

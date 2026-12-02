@@ -69,8 +69,10 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     ui.raw_set("set_value", lua.create_function(set_value)?)?;
     ui.raw_set("set_offset", lua.create_function(set_offset)?)?;
     ui.raw_set("set_fill", lua.create_function(set_fill)?)?;
+    ui.raw_set("set_reveal", lua.create_function(set_reveal)?)?;
     ui.raw_set("set_color", lua.create_function(set_color)?)?;
     ui.raw_set("set_image", lua.create_function(set_image)?)?;
+    ui.raw_set("set_focus", lua.create_function(set_focus)?)?;
     ui.raw_set("pressed", lua.create_function(pressed)?)?;
     ui.raw_set("changed", lua.create_function(changed)?)?;
     ui.raw_set("of", lua.create_function(of)?)?;
@@ -105,8 +107,10 @@ fn of(lua: &Lua, player: Lua_) -> mlua::Result<Table> {
     table.raw_set("set_value", bound(lua, player, set_value)?)?;
     table.raw_set("set_offset", bound(lua, player, set_offset)?)?;
     table.raw_set("set_fill", bound(lua, player, set_fill)?)?;
+    table.raw_set("set_reveal", bound(lua, player, set_reveal)?)?;
     table.raw_set("set_color", bound(lua, player, set_color)?)?;
     table.raw_set("set_image", bound(lua, player, set_image)?)?;
+    table.raw_set("set_focus", bound(lua, player, set_focus)?)?;
     table.set_readonly(true);
     kept.raw_set(player, &table)?;
     Ok(table)
@@ -234,6 +238,43 @@ fn set_fill(_: &Lua, (ui, node, across, down): (Lua_, Lua_, Lua_, Lua_)) -> mlua
             .world
             .borrow_mut()
             .set_ui_for(shared.ui_player.get(), ui, node, UiSet::Fill(fill));
+        Ok(())
+    })
+}
+
+/// `gg.ui.set_focus(ui, node)`: moves the focus to a button or widget, like a menu's first choice
+/// as it opens.
+fn set_focus(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_focus", SETS, &ui, &node)?;
+        let player = shared.ui_player.get();
+        (shared.world.borrow_mut()).set_ui_for(player, ui, node, UiSet::Focus);
+        Ok(())
+    })
+}
+
+/// `gg.ui.set_reveal(ui, node, characters)`: how many of a text's characters show, rounded down,
+/// or nil for all of them.
+///
+/// Fails with `script.bad_argument` for a number that isn't finite.
+fn set_reveal(_: &Lua, (ui, node, characters): Args) -> mlua::Result<()> {
+    shared(|shared| {
+        let (ui, node) = names(shared, "set_reveal", SETS, &ui, &node)?;
+        let what = "`gg.ui.set_reveal`'s characters";
+        let characters = match characters {
+            Lua_::Nil => None,
+            given => {
+                let count = number(what, &given)?;
+                if !count.is_finite() {
+                    return Err(argument(what, "a finite number or nil", &given));
+                }
+                // `as` saturates: below 0 shows none, past u32's range all.
+                Some(count.floor() as u32)
+            }
+        };
+        let set = UiSet::Reveal(characters);
+        let player = shared.ui_player.get();
+        shared.world.borrow_mut().set_ui_for(player, ui, node, set);
         Ok(())
     })
 }
@@ -453,6 +494,10 @@ mod tests {
                     gg.ui.set_offset(\"hud\", \"card\", vector.create(4, -8, 0))\n\
                     gg.ui.set_fill(\"hud\", \"health\", 0.25)\n\
                     gg.ui.set_fill(\"hud\", \"cooldown\", 1, 0.5)\n\
+                    gg.ui.set_reveal(\"hud\", \"line\", 12.7)\n\
+                    gg.ui.set_reveal(\"hud\", \"line\", -3)\n\
+                    gg.ui.set_reveal(\"hud\", \"line\", nil)\n\
+                    gg.ui.set_focus(\"hud\", \"start\")\n\
                     gg.ui.set_color(\"hud\", \"flash\", vector.create(1, 0, 0, 0.5))\n\
                     gg.ui.set_image(\"hud\", \"icon\", \"icons/heart.png\")";
         call::<()>(&mut host, &mut world, text).expect("set");
@@ -467,6 +512,10 @@ mod tests {
             ("card", UiSet::Offset(Vec2::new(4.0, -8.0))),
             ("health", UiSet::Fill(Vec2::new(0.25, 1.0))),
             ("cooldown", UiSet::Fill(Vec2::new(1.0, 0.5))),
+            ("line", UiSet::Reveal(Some(12))),
+            ("line", UiSet::Reveal(Some(0))),
+            ("line", UiSet::Reveal(None)),
+            ("start", UiSet::Focus),
             ("flash", UiSet::Color(Vec4::new(1.0, 0.0, 0.0, 0.5))),
             ("icon", UiSet::Image("icons/heart.png")),
         ];
@@ -483,6 +532,7 @@ mod tests {
             "health",
             "hud",
             "icon",
+            "line",
             "over",
             "player",
             "sound",
@@ -607,6 +657,9 @@ mod tests {
             "gg.ui.set_offset(\"hud\", \"card\", 4)",
             "gg.ui.set_fill(\"hud\", \"health\", \"full\")",
             "gg.ui.set_fill(\"hud\", \"health\", 1, true)",
+            "gg.ui.set_reveal(\"hud\", \"line\", \"all\")",
+            "gg.ui.set_reveal(\"hud\", \"line\", 0/0)",
+            "gg.ui.set_focus(\"hud\", 2)",
             "gg.ui.set_color(\"hud\", \"flash\", 1)",
             "gg.ui.set_image(\"hud\", \"icon\", 3)",
             "gg.ui.pressed(\"menu\", 1)",

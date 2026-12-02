@@ -552,9 +552,11 @@ build adds one saved to the folder later. [game_ui's root](../crates/gg-engine/s
 | `gg.ui.set_fill(ui, node, across, down)` | | Draws a panel or image cut to `across` of its width from its left and `down` of its height from its bottom, each 0 to 1. `down` is 1 if left out. A health bar sets `across`. |
 | `gg.ui.set_color(ui, node, color)` | | Has a panel, text, image or list draw in `color`, a vector of linear red, green, blue and alpha. |
 | `gg.ui.set_image(ui, node, texture)` | | Has a panel or image show the texture named by asset ID or path from the asset root. It loads the first time it's named. |
+| `gg.ui.set_reveal(ui, node, characters)` | | Draws only a text's first `characters`, rounded down, each where the whole text puts it, wrapped lines included: a typewriter. nil draws it all. A new text keeps the count. |
+| `gg.ui.set_focus(ui, node)` | | Moves the focus to a button or widget, like a menu's first choice as it opens. A hidden node takes it once shown. |
 | `gg.ui.pressed(ui, node)` | number or nil | The player who pressed the button since the last tick, or nil. If several did, the host's. Enter on a text field presses it. |
 | `gg.ui.changed(ui, node)` | value, number; or nil | What a widget holds after the players' changes since the last tick, and the player who made the last. The value is as `set_value` takes it. nil if none changed it. |
-| `gg.ui.of(player)` | table | The setters above, as `set_text` to `set_image`, whose sets only `player`'s run applies. A run outside a session is player 0's. |
+| `gg.ui.of(player)` | table | The setters above, as `set_text` to `set_focus`, whose sets only `player`'s run applies. A run outside a session is player 0's. |
 
 - A set applies once the tick has run, to every UI added under the name, like Rust's `GameUi`
   setters.
@@ -767,7 +769,7 @@ What a mod's scripts need:
 | `gg.play_sound`, `gg.play_music`, `gg.set_volume` | nothing: what plays never feeds the world |
 | `gg.save`, `gg.quit` | `write` of the whole world, because the game's scripts load the saves, and the run ends for every script |
 | `gg.load` | `read` of the whole world, because the game's scripts save |
-| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
+| `gg.ui.set_text`, `gg.ui.set_visible`, `gg.ui.set_disabled`, `gg.ui.set_value`, `gg.ui.set_offset`, `gg.ui.set_fill`, `gg.ui.set_color`, `gg.ui.set_image`, `gg.ui.set_reveal`, `gg.ui.set_focus`, `gg.ui.of`'s setters, `gg.ui.pressed`, `gg.ui.changed` | refused: no grant reaches the game's UIs |
 | `gg.action.held`, `gg.action.axis`, `gg.action.axis2`, `gg.action.pressed`, `gg.action.released` | refused: no grant reaches the game's input |
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |

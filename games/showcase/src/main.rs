@@ -82,6 +82,9 @@
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
 //! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
 //!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
+//! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out, choices,
+//!   and Mira's shop spending the hero's gold (`scripts/talker.luau`, `scripts/conversations.luau`).
+//!   `Walk` walks, and `Talk` or `Jump` talks and goes on.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
@@ -128,7 +131,7 @@ use gg_engine::{Cell, CursorGrab, Grab, Look, MeshDraw, Music};
 
 #[cfg(doc)]
 use components::Plasma;
-use components::{Hud, Jukebox, Menu, Tone, Widgets, register};
+use components::{Dialogue, Hud, Jukebox, Menu, Tone, Widgets, register};
 use systems::apply;
 use ui::{draw_hud, drive_menu, drive_widgets, on_button, said, write_changed};
 
@@ -149,12 +152,14 @@ fn app() -> App {
     app.layer(Showcase::new()).debug_overlays()
 }
 
-/// What the keys and a pad do: walk the walkers of `walk.luau`, and have them jump. The layer
+/// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, and talk in
+/// `talk.ron`. The layer
 /// shares them, so the script reads them by name (`gg.action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
     Jump,
+    Talk,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -339,6 +344,8 @@ struct Assets {
     menu: GameUi,
     /// The widgets, `ui/widgets.ui`, as [`Widgets`] drives them.
     widgets: GameUi,
+    /// The dialogue's box, choices and purse, `ui/dialogue.ui`, which `talk.ron`'s script sets.
+    dialogue: GameUi,
 }
 
 impl Assets {
@@ -359,6 +366,7 @@ impl Assets {
         let square = square.expect("the square is two whole triangles");
         let menu = cx.add_ui("menu", "ui/menu.ui")?;
         let widgets = cx.add_ui("widgets", "ui/widgets.ui")?;
+        let dialogue = cx.add_ui("dialogue", "ui/dialogue.ui")?;
         Ok(Self {
             tones,
             focus,
@@ -369,6 +377,7 @@ impl Assets {
             plasma,
             menu,
             widgets,
+            dialogue,
         })
     }
 }
@@ -408,6 +417,12 @@ impl Showcase {
                 Act::Jump,
                 Binding::Button(Source::PadButton(PadButton::South)),
             ),
+            (Act::Talk, Binding::Button(Source::Key(Key::KeyE))),
+            (Act::Talk, Binding::Button(Source::Key(Key::Enter))),
+            (
+                Act::Talk,
+                Binding::Button(Source::PadButton(PadButton::West)),
+            ),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -418,6 +433,9 @@ impl Showcase {
         let jump = "Jumps every `Walk` entity that stands, leaving the ground at `Walk.jump_speed` \
                     units a second; a press in the air does nothing";
         actions.describe(Act::Jump, jump);
+        let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
+                    goes on to the next. `Jump` does the same there";
+        actions.describe(Act::Talk, talk);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
                     down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
@@ -546,6 +564,12 @@ impl Layer for Showcase {
         if shown.is_some() {
             drive_widgets(cx, widgets_ui, &self.text);
         }
+        // The script sets what the dialogue shows. Its choices' presses reach it as input.
+        let talk = cx.world().query::<&Dialogue>().next().is_some();
+        assets.dialogue.set_input(cx, talk);
+        if talk {
+            assets.dialogue.draw(cx);
+        }
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
@@ -595,6 +619,11 @@ impl Layer for Showcase {
                 }
                 Some(UiEvent::Back) | None => None,
             };
+            match assets.dialogue.event(cx, event) {
+                Some(UiEvent::Pressed(_)) => cx.play_sound(press, Place::Nowhere),
+                Some(UiEvent::Focused(_)) => cx.play_sound(focus, Place::Nowhere),
+                Some(UiEvent::Changed(..) | UiEvent::Back) | None => {}
+            }
             if let Some((widget, value)) = change {
                 let widget = widget.to_string();
                 commands.push(Command::Change { widget, value });

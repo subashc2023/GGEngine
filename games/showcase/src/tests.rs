@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 45, "{scenes:?}");
+    assert_eq!(scenes.len(), 46, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1104,6 +1104,101 @@ fn the_paths_scenes_slimes_reach_the_hero_round_the_walls() {
             "{at} by {hero_at}"
         );
     }
+}
+
+/// The talk scene's hero talks to Mira by keys: the line types out, a press shows it whole, the
+/// next goes on, and her shop's choices sell a potion and refuse a sword the purse can't pay for.
+///
+/// The line and its choices show in `ui/dialogue.ui`, and the first choice takes the focus.
+#[test]
+fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
+    use gg_engine::Name;
+
+    let (mut cx, mut showcase) = loaded();
+    let ui = showcase.assets.as_ref().expect("loaded").dialogue;
+    let scene = dir().join("scenes").join("talk.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let mut found = world.query::<(gg_engine::Entity, &Name)>();
+    let hero = found
+        .find(|(_, named)| named.0 == "Hero")
+        .expect("a hero")
+        .0;
+    // Beside the stall, Mira across it.
+    let beside = &mut world
+        .get_mut::<Transform>(hero)
+        .expect("placed")
+        .translation;
+    *beside = DVec3::new(18.0, -5.35, 0.2);
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+        }
+    };
+    let press = |showcase: &mut Showcase, cx: &mut Context, key: Key| {
+        for pressed in [true, false] {
+            let event = Event::Key {
+                key,
+                pressed,
+                repeat: false,
+            };
+            let _ = showcase.event(cx, &event);
+        }
+    };
+    let field = |cx: &Context, name: &str| {
+        let value = cx.world().get_field(hero, "Talker", name);
+        value.unwrap_or_else(|error| panic!("Talker.{name}: {error:#}"))
+    };
+    let text = |value: Value| match value {
+        Value::String(text) => text,
+        other => panic!("{other:?}"),
+    };
+
+    run(&mut showcase, &mut cx, 4);
+    press(&mut showcase, &mut cx, Key::KeyE);
+    run(&mut showcase, &mut cx, 9);
+    assert_eq!(text(field(&cx, "line")), "start");
+    assert_eq!(
+        field(&cx, "shown"),
+        Value::F64(5.0),
+        "40 a second, for 8 ticks"
+    );
+    press(&mut showcase, &mut cx, Key::Space);
+    run(&mut showcase, &mut cx, 1);
+    let whole = "Welcome to my stall, traveller! Everything here came in on this morning's cart, \
+                 fresh from the coast.";
+    assert_eq!(
+        field(&cx, "shown"),
+        Value::F64(whole.len() as f64),
+        "shown whole"
+    );
+    press(&mut showcase, &mut cx, Key::Space);
+    run(&mut showcase, &mut cx, 96);
+    assert_eq!(text(field(&cx, "line")), "menu");
+    assert_eq!(field(&cx, "choosing"), Value::Bool(true));
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice1"));
+
+    press(&mut showcase, &mut cx, Key::Enter);
+    run(&mut showcase, &mut cx, 2);
+    assert_eq!(text(field(&cx, "line")), "potion");
+    assert_eq!(field(&cx, "gold"), Value::F64(20.0));
+    assert_eq!(field(&cx, "potions"), Value::F64(1.0));
+    for _ in 0..2 {
+        press(&mut showcase, &mut cx, Key::Space);
+        run(&mut showcase, &mut cx, 2);
+    }
+    run(&mut showcase, &mut cx, 96);
+    assert_eq!(field(&cx, "choosing"), Value::Bool(true), "the menu again");
+    press(&mut showcase, &mut cx, Key::ArrowDown);
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice2"));
+    press(&mut showcase, &mut cx, Key::Enter);
+    run(&mut showcase, &mut cx, 2);
+    assert_eq!(text(field(&cx, "line")), "poor", "25 gold for a sword");
+    assert_eq!(field(&cx, "gold"), Value::F64(20.0));
+    assert_eq!(field(&cx, "sword"), Value::Bool(false));
 }
 
 /// The navigation scene bakes its navmesh, and its agents walk their tours round each other.

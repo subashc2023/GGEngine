@@ -142,11 +142,25 @@ pub(super) fn write(
     origin: Vec2,
     color: Vec4,
 ) {
-    if text.is_empty() || color.w <= 0.0 {
+    write_start(canvas, node, text, text.len(), rect, origin, color);
+}
+
+/// Like [`write()`], drawing only the glyphs of `text`'s first `shown` bytes, where the whole text
+/// puts them.
+pub(super) fn write_start(
+    canvas: &mut Canvas<'_>,
+    node: &Node,
+    text: &str,
+    shown: usize,
+    rect: Rect,
+    origin: Vec2,
+    color: Vec4,
+) {
+    if text.is_empty() || shown == 0 || color.w <= 0.0 {
         return;
     }
     let room = rect.inside(node.padding);
     let at = room.at + room.size * Vec2::new(share(node.align[0]), share(node.align[1]));
     let place = Mat4::from_translation(on_canvas(at, origin));
-    canvas.draw_text(place, text, &node.style(color));
+    canvas.draw_text_start(place, text, &node.style(color), shown);
 }

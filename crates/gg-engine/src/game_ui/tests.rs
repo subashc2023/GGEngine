@@ -2194,3 +2194,66 @@ fn ui_files_take_colors_in_srgb_hex() {
     let error = parse("(nodes: [Panel(color: \"red\")])").expect_err("not hex");
     assert_eq!(error.code(), "ui.bad_value", "{error:#}");
 }
+
+/// A box of dialogue: a text that wraps at 600 units, and a label that doesn't.
+const SAYS: &str = r#"(
+    nodes: [
+        Column(
+            children: [
+                Text(name: "line", text: "", size: 32.0, wrap: 600.0, align: (Start, Start)),
+                Text(name: "who", text: "MIRA"),
+            ],
+        ),
+    ],
+)"#;
+
+/// A wrapping text breaks its lines to its width and fits to them. A text's reveal is set by name
+/// and kept through a reload and a new text; another kind, or a width of 0, is refused.
+#[test]
+fn a_text_wraps_to_its_width_and_reveals_its_start() {
+    let scratch = crate::dirs::tests::Scratch::new("ui-says");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("says.ui");
+    std::fs::write(&path, SAYS).expect("written");
+    let mut cx = Context::seeded(0).root(scratch.0.clone());
+    let ui = cx.add_ui("says", &path).expect("added");
+    let said = "Welcome to my stall, traveller! Everything here came in on this morning's cart, \
+                and none of it is cheap.";
+    ui.set_text(&mut cx, "line", said).expect("a text");
+    let state = cx.ui_parts().uis.state(ui);
+    state.lay_out_again(1920.0);
+    let line = state.named("line").expect("a node");
+    let lines = &state.nodes[line].lines;
+    assert_eq!(lines.len(), said.len(), "the same bytes");
+    assert!(lines.matches('\n').count() >= 2, "{lines:?}");
+    let [_, _, width, height] = rect(state, "line");
+    assert!(width <= 600.0 && width > 400.0, "{width}");
+    assert!(height > 32.0 * 2.0, "three lines or more: {height}");
+    assert_eq!(state.nodes[line].text, said, "what it says is unbroken");
+
+    ui.set_reveal(&mut cx, "line", Some(12)).expect("a text");
+    ui.set_text(&mut cx, "line", "Come again!").expect("a text");
+    let reveal = |cx: &mut Context| {
+        let state = cx.ui_parts().uis.state(ui);
+        state.set[state.named("line").expect("a node")].reveal
+    };
+    assert_eq!(reveal(&mut cx), Some(12), "kept through a new text");
+    let document = parse(SAYS).unwrap_or_else(|error| panic!("{error:#}"));
+    cx.ui_parts().uis.reload(0, document);
+    assert_eq!(reveal(&mut cx), Some(12), "kept through a reload");
+    ui.set_reveal(&mut cx, "line", None).expect("all");
+    assert_eq!(reveal(&mut cx), None);
+
+    let refused = ui.set_reveal(&mut cx, "missing", Some(1));
+    assert_eq!(refused.expect_err("no node").code(), "ui.no_node");
+    let column = SAYS.replace("Column(", r#"Column(name: "box","#);
+    let document = parse(&column).unwrap_or_else(|error| panic!("{error:#}"));
+    cx.ui_parts().uis.reload(0, document);
+    let refused = ui.set_reveal(&mut cx, "box", Some(1));
+    assert_eq!(refused.expect_err("a column").code(), "ui.wrong_kind");
+    let error = parse(&SAYS.replace("wrap: 600.0", "wrap: 0.0")).expect_err("no width");
+    assert!(format!("{error:#}").contains("wrap"), "{error:#}");
+    let error = parse(r#"(nodes: [Button(name: "b", wrap: 9.0)])"#).err();
+    let code = error.map(|error| error.code().to_owned());
+    assert_eq!(code.as_deref(), Some("ui.bad_field"), "a text alone wraps");
+}

@@ -73,6 +73,8 @@ type UiSetters = {
     set_fill: (ui: string, node: string, across: number, down: number?) -> (),
     set_color: (ui: string, node: string, color: vector) -> (),
     set_image: (ui: string, node: string, texture: string) -> (),
+    set_reveal: (ui: string, node: string, characters: number?) -> (),
+    set_focus: (ui: string, node: string) -> (),
 }
 
 --- The engine's calls.
@@ -178,6 +180,10 @@ declare gg: {
         set_color: (ui: string, node: string, color: vector) -> (),
         --- Has a panel or image show the texture of this asset ID or path.
         set_image: (ui: string, node: string, texture: string) -> (),
+        --- Draws only a text's first `characters`, where the whole text puts them; nil draws all.
+        set_reveal: (ui: string, node: string, characters: number?) -> (),
+        --- Moves the focus to a button or widget.
+        set_focus: (ui: string, node: string) -> (),
         --- The player who pressed the button since the last tick, or nil.
         pressed: (ui: string, node: string) -> number?,
         --- What a widget holds after changes since the last tick, and who made the last; or nil.

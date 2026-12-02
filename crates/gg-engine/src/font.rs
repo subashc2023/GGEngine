@@ -323,6 +323,8 @@ struct Shaped {
     advance: f32,
     offset: Vec2,
     line: u32,
+    /// Where its character starts in the whole text, in bytes, for drawing only a text's start.
+    at: u32,
     placed: Option<Placed>,
 }
 
@@ -517,6 +519,21 @@ impl Fonts {
         style: &TextStyle,
         id: u64,
     ) -> Drain<'_, (Mat4, Glyph, u64)> {
+        self.lay_out_start(transform, text, style, id, text.len())
+    }
+
+    /// Like [`lay_out`](Self::lay_out), with only the glyphs of `text`'s first `shown` bytes.
+    ///
+    /// They go where the whole text puts them, so a text typed out a character at a time stays
+    /// still as it grows.
+    pub(crate) fn lay_out_start(
+        &mut self,
+        transform: Mat4,
+        text: &str,
+        style: &TextStyle,
+        id: u64,
+        shown: usize,
+    ) -> Drain<'_, (Mat4, Glyph, u64)> {
         let Self {
             inter,
             unplaced,
@@ -577,7 +594,7 @@ impl Fonts {
             }
             let origin = Vec2::new(pen + shaped.offset.x, baseline + shaped.offset.y);
             pen += shaped.advance;
-            let Some(placed) = shaped.placed else {
+            let Some(placed) = shaped.placed.filter(|_| (shaped.at as usize) < shown) else {
                 continue;
             };
             let [low, high] = placed.plane;
@@ -640,6 +657,32 @@ impl Fonts {
         let height = metrics.ascent - metrics.descent + (lines - 1) as f32 * metrics.advance();
         Vec2::new(widest, height) * style.size
     }
+
+    /// Writes `text` into `into` with a space made a line break wherever the line would be wider
+    /// than `width` canvas units in `style`.
+    ///
+    /// Only spaces break, each into a `\n`, so `into` has the same characters at the same bytes.
+    /// A word wider than `width` overflows its own line. Allocates nothing once `into` has grown.
+    pub(crate) fn wrap(&mut self, text: &str, style: &TextStyle, width: f32, into: &mut String) {
+        into.clear();
+        into.push_str(text);
+        let (mut line, mut space) = (0, None::<usize>);
+        let ends = text.match_indices([' ', '\n']).map(|(at, _)| at);
+        for end in ends.chain([text.len()]) {
+            if self.measure(&into[line..end], style).x > width
+                && let Some(at) = space.take()
+            {
+                into.replace_range(at..=at, "\n");
+                line = at + 1;
+                // The word may be too wide still: it's alone on its line now, and overflows it.
+            }
+            match text.as_bytes().get(end) {
+                Some(b'\n') => (line, space) = (end + 1, None),
+                Some(_) => space = Some(end),
+                None => {}
+            }
+        }
+    }
 }
 
 /// Shapes `text` in `baked`, appending its glyphs and each line's width, in ems, to `into`.
@@ -656,7 +699,10 @@ fn shape(
     let features = features();
     let units = baked.units_per_em;
     let mut unshaped = buffer.take().unwrap_or_default();
+    let mut start = 0;
     for (number, line) in (0..).zip(text.split('\n')) {
+        let line_start = start;
+        start += line.len() + 1;
         let line = line.strip_suffix('\r').unwrap_or(line);
         unshaped.push_str(line);
         // Set as the plan was made for, because shaping checks it.
@@ -671,6 +717,7 @@ fn shape(
                 advance: at.x_advance as f32 / units,
                 offset: Vec2::new(at.x_offset as f32 / units, at.y_offset as f32 / units),
                 line: number,
+                at: (line_start + info.cluster as usize) as u32,
                 placed: baked.placed(info.glyph_id, line, info.cluster),
             });
         }
