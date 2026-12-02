@@ -1,8 +1,0 @@
-(
-    game: "delve",
-    assets: ".",
-    scenes: [
-        "scenes",
-    ],
-    start: "scenes/floor1.ron",
-)

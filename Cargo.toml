@@ -15,7 +15,6 @@ members = [
     "games/showcase",
     "games/topdown",
     "games/tps",
-    "games/delve",
 ]
 
 [workspace.package]

@@ -208,10 +208,11 @@ A module becomes its own crate once it has its own responsibility and a second u
 Game code is Rust, as fast and unrestricted as the engine's own. Each game is a crate on
 `gg-engine` and a [project](#project-state), both made by `gg new`. The crate builds the game's own
 player, statically linked and optimized for shipping. Game crates deny `unsafe`, so a bug in game
-code panics instead of corrupting memory. The engine's demos and test beds are workspace members in
-`games/`, so one change can span engine and game. The engine's code and tests depend on none of
-them, and CI's layering check confirms it. A game made for players, like the flagship, is a game of
-its own.
+code panics instead of corrupting memory. Only the engine's demos and test beds are workspace members in
+`games/`, so one change can span engine and demo. The engine's code and tests depend on none of
+them, and CI's layering check confirms it. Every game made for players, Delve and the flagship
+among them, is a workspace and repository of its own, because its builds, lock, CI and releases
+are its own.
 
 - **A game of its own is a workspace of its own.** `gg new <NAME> --engine <ENGINE>` makes it
   outside the engine's workspace.

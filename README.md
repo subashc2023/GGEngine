@@ -91,8 +91,8 @@ crates/   gg-core (math, logging, profiling), gg-gpu (Vulkan, render graph),
           gg-api (the tool API's protocol), gg-sha256 (SHA-256 and HMAC),
           gg-relay (the relay sessions meet through)
 apps/     sandbox, editor, player, relay
-games/    shards (2D, networked), showcase (a scene per feature), delve (a co-op dungeon
-          crawler in Luau), and six one-file genre demos: cards, fps, platformer, rts, topdown, tps
+games/    the engine's demos: shards (2D, networked), showcase (a scene per feature), and six
+          one-file genre demos: cards, fps, platformer, rts, topdown, tps
 tools/    gg (`cargo gg`), cook (the asset cooker)
 docs/     PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the scripting API)
 ```

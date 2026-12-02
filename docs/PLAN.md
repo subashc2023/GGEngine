@@ -334,8 +334,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
 | Assets: texture thumbnails, loaded on a thread and kept by path and mtime; New Folder, Rename, and New Script and Scene | A project has many textures, or someone files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
-| Delve: the golem boss, the wisp's and spider's brains (art drawn), doors a cleared room opens, paths round walls (2D navigation), a title screen and a pause when alone | Delve grows |
-| Delve together: the rented relay in its manifest, two on one machine (pads apart, split screen), a joiner's own hero from its menu without Attack, foes scaled to the players, a hit-stop only for the hit hero's player | A match through the relay, or players ask |
+| What Delve asks of the engine: 2D navigation round a tile map's walls, two views on one machine (split screen), a time scale per player | Delve takes them up (its PLAN.md) |
 | The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
 
 ## Open questions
@@ -354,8 +353,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
   - Decide before mods that spawn ship.
 - **Which game Phase 21's match is played on.** The 3D demo, whose menu hosted and joined, is
   deleted.
-  - The choices: Shards by its flags (`--relay`, the host printing its code), or Delve through its
-    Host and Join menu.
+  - The choices: Shards by its flags (`--relay`, the host printing its code), or Delve, in its own
+    repository, through its Host and Join menu.
   - Recommendation: Delve. Players start a session from its menu as a shipped game's would, and its
     rollback reruns Luau scripts, which Shards' doesn't. It needs the relay's address in its
     manifest first.
