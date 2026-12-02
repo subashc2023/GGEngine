@@ -179,13 +179,15 @@ fn check(client: &mut Client) {
 
     // A viewport's cap spaces frames out, like a window's frame rate limit does. Once the cap is
     // given back, frames come as the client takes them again.
-    client
-        .call("viewport", json!({"max_fps": 10}))
+    let capping: ViewportState = client
+        .call_as("viewport", json!({"max_fps": 10}))
         .expect("capped");
-    // Takes the frame that took the viewport, and the first capped frame, which is due at once.
-    for _ in 0..2 {
-        take_until(&mut reader, |_, _| true);
-    }
+    // Takes frames up to the one that took the cap, then the next, which is due at once. The game
+    // runs a frame ahead of its client, so a frame drawn before the cap can come between.
+    take_until(&mut reader, |frame, _| {
+        frame.viewport_revision >= capping.revision
+    });
+    take_until(&mut reader, |_, _| true);
     let capped = shortest_apart(&mut reader);
     assert!(
         capped >= Duration::from_millis(90),

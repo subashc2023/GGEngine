@@ -660,7 +660,8 @@ return Kid
     #[test]
     fn a_rider_on_what_a_script_gave_starts_at_the_next_tick() {
         let dir = Scratch::new("luau-entities-rider");
-        let ride = "local Ride = gg.declare(\"Ride\", { rode = 0 }, { on = \"Body\" })\n\
+        // On `Kid`, which stays, where `Body` leaves at the kid's first tick and its rider with it.
+        let ride = "local Ride = gg.declare(\"Ride\", { rode = 0 }, { on = \"Kid\" })\n\
             function Ride.tick(entity, dt)\n\
                 entity[Ride.rode] = entity[Ride.rode] + 1\n\
             end\n\
@@ -926,10 +927,12 @@ return Kid
         assert_eq!(tint(c), Vec4::new(0.0, 0.0, 1.0, 1.0));
         assert_eq!(tint(d), Vec4::ONE, "its default");
         assert_eq!(made.4, 1.0, "read as the vector it holds");
-        // A string has no handle, because a script gives one but doesn't read it.
+        // A string has no handle, because a script gives one but doesn't read it. Reading it says
+        // so.
         let text = r#"return gg.component("Name")["0"]"#;
-        let unreached: Lua_ = call(host, cx.world_mut(), text, ()).expect("ran");
-        assert!(unreached.is_nil());
+        let unreached = call::<Lua_>(host, cx.world_mut(), text, ()).expect_err("no handle");
+        let code = unreached.downcast_ref::<Error>().map(Error::code);
+        assert_eq!(code, Some("reflect.no_field"), "{unreached}");
         for _ in 0..64 {
             step_animation(cx.world_mut());
         }

@@ -8,6 +8,7 @@ use gg_api::view::Writer;
 use gg_api::{By, Failure, Outline, Scene, SceneAction, Status, ViewportSettings, ViewportState};
 use gg_engine::Key;
 use gg_engine::grid::Plane;
+use gg_engine::inspector::Play;
 use gg_engine::math::{DVec2, Quat};
 use gg_engine::reflect::{self, Reflect};
 use gg_engine::{MouseButton, Name, Projection, Scroll, Transform};
@@ -1371,9 +1372,14 @@ fn a_turn_away_and_back_within_a_frame_keeps_the_games_camera() {
 /// The shortcuts are a press or repeat with the command key of N, O or S (the File menu's), or of
 /// D, Z or Y (the Inspector's). Their release does go, and so do other keys with the command key,
 /// and these keys without it.
+///
+/// This holds while a panel has the keys and the cursor is over the view, where keys reach the
+/// view too. The editor's shortcuts then act.
 #[test]
 fn the_editors_shortcuts_keys_dont_reach_the_game() {
     let (mut game, _ends) = serving();
+    game.view.keys = false;
+    assert!(game.editor_keys(game.view.keys));
     let at = [300.0, 200.0];
     let mut command = reading(at);
     command.command = true;
@@ -1412,6 +1418,128 @@ fn the_editors_shortcuts_keys_dont_reach_the_game() {
         sent("KeyD", true),
     ];
     assert_eq!(game.input, expected);
+}
+
+/// In Play while the view has the keys, the game gets every key but Shift+F1's and Shift+F5's.
+///
+/// The File menu's and the Inspector's shortcuts' keys go to the game, Ctrl+P's too, so a game's
+/// Ctrl stays the game's. The editor's shortcuts don't act then, except Stop's. Stopped, or in
+/// Simulate, they act whoever has the keys.
+#[test]
+fn in_play_the_view_gives_the_game_the_editors_shortcuts_keys() {
+    let (mut game, _ends) = serving();
+    assert!(game.view.keys, "the view has the keys from the start");
+    assert!(!game.editor_keys(true) && game.editor_keys(false));
+    let at = [300.0, 200.0];
+    let mut command = reading(at);
+    command.command = true;
+    let press = |key| Event::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    let keys = [
+        Key::KeyS,
+        Key::KeyN,
+        Key::KeyO,
+        Key::KeyD,
+        Key::KeyZ,
+        Key::KeyY,
+        Key::KeyP,
+    ];
+    for key in keys {
+        let _ = game.route(&press(key), &command, Some(VIEW));
+    }
+    let sent = |key: Key| InputEvent::Key {
+        key: key.name().to_owned(),
+        pressed: true,
+        repeat: false,
+    };
+    assert_eq!(game.input, keys.map(sent));
+    game.input.clear();
+    let shifted = Reading {
+        shift: true,
+        ..reading(at)
+    };
+    let _ = game.route(&press(Key::F5), &shifted, Some(VIEW));
+    assert_eq!(game.input, [], "Shift+F5 stops, unseen by the game");
+    let _ = game.route(&press(Key::F5), &reading(at), Some(VIEW));
+    assert_eq!(game.input, [sent(Key::F5)], "F5 alone is the game's");
+    game.view.toolbar.set_world_camera(false);
+    assert!(game.editor_keys(true), "in Simulate");
+    (game.stopped, game.told) = (true, false);
+    assert!(game.editor_keys(true), "stopped");
+}
+
+/// Ctrl+P (Cmd+P) plays a stopped game, pauses a playing one and resumes a paused one, like the
+/// title bar's Play. Shift+F5 stops a playing one, like Stop. Neither does anything while no game
+/// serves.
+#[test]
+fn the_runs_shortcuts_click_play_and_stop() {
+    use crate::overlay::Clicked::{Pause, Resume, To};
+    use crate::shortcuts::Does;
+    let (mut game, _ends) = serving();
+    assert_eq!(game.run_clicked(Does::PlayPause), Some(Pause));
+    assert_eq!(game.run_clicked(Does::Stop), Some(To(Mode::Edit)));
+    game.paused = true;
+    assert_eq!(game.run_clicked(Does::PlayPause), Some(Resume));
+    (game.stopped, game.paused) = (true, false);
+    assert_eq!(game.run_clicked(Does::PlayPause), Some(To(Mode::Play)));
+    assert_eq!(game.run_clicked(Does::Stop), None, "stopped");
+    assert_eq!(game.run_clicked(Does::Frame), None, "not the run's");
+    game.talker = None;
+    assert_eq!(game.run_clicked(Does::PlayPause), None, "no game serves");
+}
+
+/// Outside Play, while the view has the keys, Delete or Backspace (a Mac's delete key) deletes
+/// what's picked through the Inspector's link. A repeat, the command key held, or a panel having
+/// the keys deletes nothing. In Play the game gets the key.
+#[test]
+fn delete_and_backspace_in_the_view_delete_whats_picked() {
+    let (mut game, _ends) = serving();
+    (game.stopped, game.told) = (true, false);
+    let at = [300.0, 200.0];
+    let key = |key, repeat| Event::Key {
+        key,
+        pressed: true,
+        repeat,
+    };
+    for (n, pressed) in [Key::Delete, Key::Backspace].into_iter().enumerate() {
+        let routed = game.route(&key(pressed, false), &reading(at), Some(VIEW));
+        assert_eq!(routed, ControlFlow::Break(()), "{pressed:?}");
+        assert_eq!(game.view.link.deletes(), n + 1, "{pressed:?}");
+    }
+    let mut command = reading(at);
+    command.command = true;
+    let _ = game.route(&key(Key::Delete, true), &reading(at), Some(VIEW));
+    let _ = game.route(&key(Key::Delete, false), &command, Some(VIEW));
+    game.view.keys = false;
+    let _ = game.route(&key(Key::Delete, false), &reading(at), Some(VIEW));
+    assert_eq!(game.view.link.deletes(), 2, "none of those");
+    game.view.keys = true;
+    (game.stopped, game.told) = (false, true);
+    let _ = game.route(&key(Key::Delete, false), &reading(at), Some(VIEW));
+    assert_eq!(game.view.link.deletes(), 2, "in Play");
+    assert_eq!(game.input.len(), 1, "the game's");
+}
+
+/// Edits made while the game plays are kept in the world as edited, unless Play-only edits are
+/// on. Then they change only the copy, in Play and Simulate. Stopped, edits change the world as
+/// edited either way. The switch lasts across plays, and its click doesn't give the view the keys.
+#[test]
+fn play_only_edits_change_only_the_copy_while_the_game_plays() {
+    let (mut game, _ends) = serving();
+    assert_eq!(game.play_edits(), Play::Kept);
+    assert!(!game.click(overlay::Clicked::PlayOnly(true)));
+    assert_eq!(game.play_edits(), Play::CopyOnly);
+    game.view.toolbar.set_world_camera(false);
+    assert_eq!(game.play_edits(), Play::CopyOnly, "in Simulate");
+    game.stopped = true;
+    assert_eq!(game.play_edits(), Play::Stopped);
+    game.stopped = false;
+    assert_eq!(game.play_edits(), Play::CopyOnly, "the next play");
+    game.click(overlay::Clicked::PlayOnly(false));
+    assert_eq!(game.play_edits(), Play::Kept);
 }
 
 /// Started outside a project, with none opened before, the layer opens and runs nothing.

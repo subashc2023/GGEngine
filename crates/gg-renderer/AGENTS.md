@@ -25,7 +25,8 @@ Don't trust Tracy's pass times on a Mac: use Metal System Trace, which times eac
 
 ```sh
 xcrun xctrace record --template 'Metal System Trace' --output target/run.trace \
-  --env DYLD_FALLBACK_LIBRARY_PATH=/usr/local/lib --launch -- "$PWD/target/release/gg-showcase" \
+  --env VULKAN_SDK="$VULKAN_SDK" --env VK_DRIVER_FILES="$VK_DRIVER_FILES" \
+  --env VK_ADD_LAYER_PATH="$VK_ADD_LAYER_PATH" --launch -- "$PWD/target/release/gg-showcase" \
   --package <package> --headless --size 3024x1890 --frames 200
 xcrun xctrace export --input target/run.trace \
   --xpath '/trace-toc/run[@number="1"]/data/table[@schema="metal-gpu-intervals"]'

@@ -2,20 +2,44 @@
 
 use tracing::{error, warn};
 
-use super::REFUSED;
 use super::lockstep::Lockstep;
+use super::{AHEAD, REFUSED};
 use crate::World;
+
+/// The most copies of the world a peer keeps for ticks not yet compared.
+///
+/// A peer runs at most [`MOST_DELAY`](super::MOST_DELAY) or
+/// [`MOST_PREDICTED`](super::MOST_PREDICTED) ticks past the other, so the other's hashes lag less
+/// than this. Past it, ticks keep no copy, and a desync among them can't name where the worlds
+/// parted. A peer that withholds its hashes would otherwise make this one keep a copy each tick.
+pub(super) const MOST_WORLDS: usize = AHEAD as usize;
+
+/// The most of this peer's hashes awaiting the other's: a minute's ticks.
+///
+/// Past it, the other peer is dropped (`net.flooded`), because it sends inputs but no hashes.
+pub(super) const MOST_UNCOMPARED: usize = 60 * 64;
 
 impl Lockstep {
     /// Ends tick `tick`, run on both peers' inputs, leaving `world`.
     ///
     /// With another peer, it sends the hash and compares. It keeps the world until the world is
-    /// compared, unless the peers have parted.
+    /// compared, unless the peers have parted or it keeps [`MOST_WORLDS`] already.
     pub(super) fn finish(&mut self, tick: u64, world: &World) {
         if self.from.is_none() {
             return;
         }
-        if !self.parted {
+        if self.hashes[0].len() >= MOST_UNCOMPARED {
+            warn!(
+                code = "net.flooded",
+                tick,
+                most = MOST_UNCOMPARED,
+                "Dropping the lockstep peer: it sent no hash for the last {MOST_UNCOMPARED} \
+                 ticks this peer ran"
+            );
+            self.lose("it sent no hashes");
+            return;
+        }
+        if !self.parted && self.worlds.len() < MOST_WORLDS {
             let mut kept = self.spares.pop().unwrap_or_default();
             kept.clone_from(world);
             self.worlds.insert(tick, kept);

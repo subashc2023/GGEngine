@@ -480,7 +480,11 @@ port the OS picks. Clients can:
   - It runs a copy of the executable, so the game can build meanwhile.
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).
   - It snapshots the game every few seconds.
-  - It starts the game again from the last snapshot after a crash, a hang or a rebuild.
+  - It starts the game again from the last snapshot after a crash, a hang or a rebuild. The next
+    `gg wait` fails with the crash or hang (`gg.crashed`, `gg.hung`): its first error, and the
+    play the restart lost.
+  - It holds a restart in place while the game's window is minimized, because the game restarts
+    only between frames. A rebuild would reopen the window.
   - `--supervised` ends each game when gg ends, however gg ends. A game that doesn't end cleanly
     within 3 s, such as a hung one, ends at once.
 
@@ -819,6 +823,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     save to both peers like any other save.
   - Why the host keeps nothing: a kept save would part the host's last applied text from the
     joiner's. The next save would then apply differently on each peer.
+  - Only development builds take edits and saves from a peer. A build without `dev` drops a peer
+    that sends one, because both peers would apply a forged edit alike, unseen by the hashes.
 - **A joiner starts from the host's world**, sent as a snapshot file's text compressed by zstd. So
   a restarted peer rejoins.
   - A joiner that loses its host waits for it.
@@ -1085,7 +1091,8 @@ Physics is rapier's, in gg-engine's `physics` module.
 - Games reach physics through components. An entity with a `Transform` and a `RigidBody2D` or a
   `RigidBody3D` is a body.
 - A body's collider components are its shape, in its entity's space.
-- `step_physics` is a system that a layer's tick runs. It steps 2D, then 3D.
+- `step_physics` is a system that a layer's tick runs. It steps 2D, then 3D. A world holding
+  bodies or characters that no layer steps warns `physics.unstepped`, once.
 
 - **Physics' state is the world's.**
   - The state is rapier's bodies, colliders, joints, contacts and what sleeps. It lives in the
@@ -1154,7 +1161,8 @@ promises the same bits on every platform.
 - It bakes a navmesh from the world's static 3D colliders.
 - It finds paths over the navmesh (`World::find_path`).
 - It walks `NavAgent`s along the paths, round each other.
-- `step_navigation` steps it. `step_navigation` is a system that a layer's tick runs.
+- `step_navigation` steps it. `step_navigation` is a system that a layer's tick runs. A world
+  holding agents that no layer steps warns `navigation.unstepped`, once.
   - It runs after what sets the agents' destinations, such as scripts.
   - It runs before physics, because physics moves the characters the agents steer.
 - Its state is the agents' components and the world's `Navigation` resource, which holds the

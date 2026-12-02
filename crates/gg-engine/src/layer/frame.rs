@@ -540,12 +540,16 @@ impl Context {
     }
 
     /// Copies where the world's entities are as a tick starts, for the frames after it to draw
-    /// them from.
+    /// them from, if they draw `between` ticks.
     ///
     /// Also moves the world's change tick on, so what the tick changes is marked as changed since
     /// it started.
-    pub(crate) fn capture(&mut self) {
-        self.past.capture(&mut self.world);
+    pub(crate) fn capture(&mut self, between: bool) {
+        if between {
+            self.past.capture(&mut self.world);
+        } else {
+            self.past.pass(&mut self.world);
+        }
         self.tick_started = self.world.change_tick();
     }
 

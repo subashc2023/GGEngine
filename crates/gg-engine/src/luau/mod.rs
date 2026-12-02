@@ -4,7 +4,7 @@
 //! ([`Scripts`]). Mods are scripts a player installs ([`Mods`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
 use std::path::Path;
@@ -51,6 +51,8 @@ mod random;
 mod reference;
 mod ui;
 
+#[cfg(feature = "dev")]
+pub(crate) use action::Known;
 #[cfg(feature = "dev")]
 pub(crate) use compile::compiles;
 #[cfg(feature = "dev")]
@@ -143,24 +145,27 @@ const BUDGET: u32 = 1_000_000;
 /// `gg.spawn`, `gg.despawn`, `gg.add`, `gg.remove` and `gg.alive` change the world at once. This
 /// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
 /// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
-/// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.ui`'s,
-/// `gg.action`'s or `math.random`, and writes no field (`script.loading`). The reason is that a
+/// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`,
+/// `gg.change_scene`, `gg.ui`'s, `gg.action`'s or `math.random`, and writes no field
+/// (`script.loading`). The reason is that a
 /// chunk runs again as a lockstep joiner loads it. Failures keep the engine's codes, such as
 /// `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument of another
 /// kind.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
-/// [`World::play`] and [`World::set_param`]. `gg.each`, `gg.has` and `gg.find` find entities by
+/// [`World::play`] and [`World::set_param`]. `gg.change_scene` asks like
+/// [`World::change_scene`]. `gg.each`, `gg.has` and `gg.find` find entities by
 /// component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a sound by the
 /// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.ui`'s sets
 /// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
 /// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
 /// which is the tick's input. `gg.action`'s calls read the actions a layer shares
 /// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor reads a UI,
-/// and reads no action. A call that takes a name allocates nothing once its VM has been given that
-/// name, if the name is among the first 64 names the VM is given. `gg.ui.changed` of a text field
-/// makes its string.
+/// and reads no action. A call that takes a name allocates nothing once its VM keeps that name: it
+/// keeps up to 1024 until a chunk runs. `gg.ui.changed` of a text field makes its string.
+/// Each UI's node and action read is queued once for the run to check, which warns of names
+/// nothing has and never feeds the world.
 ///
 /// Scripts run alike on every platform, because the simulation must. docs/LUAU.md's sandbox lists
 /// what is gone or checked.
@@ -312,15 +317,20 @@ struct Shared {
     budget: Cell<u32>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
-    /// The first [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
-    /// `gg.play_sound`…).
+    /// At most [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
+    /// `gg.play_sound`…), by their interned strings' addresses. A chunk's run clears it.
     ///
     /// Each entry is the Luau string and its text. The string is held so its address stays its
     /// own. A call naming one again finds the text by the interned string's address, because
-    /// reading a Luau string's text through mlua allocates.
-    names: RefCell<Vec<(LuaString, Arc<str>)>>,
-    /// The entities `gg.each` lists, kept for its memory.
-    found: RefCell<Vec<Entity>>,
+    /// reading a Luau string's text through mlua allocates. It's never iterated, so its order
+    /// counts for nothing.
+    names: RefCell<HashMap<usize, (LuaString, Arc<str>)>>,
+    /// Whether `script.names` warned since `names` was last cleared.
+    names_full: Cell<bool>,
+    /// What `gg.find` and `gg.each` keep between calls, for the world they last read.
+    index: RefCell<finding::Index>,
+    /// The UIs' nodes and the actions the scripts read, each queued once for the run to check.
+    read: RefCell<ui::Read>,
     /// What the scripts last started that only `step_animation` moves (`gg.tween`, `gg.play`,
     /// `gg.set_param`), such as "a tween", until the next pass checks a layer steps it.
     ///
@@ -344,6 +354,15 @@ struct Shared {
 }
 
 impl Shared {
+    /// The texts of the names kept, sorted. For tests.
+    #[cfg(test)]
+    fn kept(&self) -> Vec<String> {
+        let names = self.names.borrow();
+        let mut kept: Vec<String> = names.values().map(|(_, name)| name.to_string()).collect();
+        kept.sort();
+        kept
+    }
+
     /// Whether the scripts may read, and may write, components of type `component`.
     ///
     /// A mod's scripts may reach those its grant names and its own.

@@ -44,7 +44,7 @@ use crate::vma::Memory;
 use crate::{
     COLOR_RANGE, ColorImage, Device, StorageImage, Swapchain, copy_region, vk_error, vk_failed,
 };
-use batches::{Plan, Timelines};
+use batches::{Plan, Timelines, Written};
 use graph::{BufferDecl, Hazard, ImageDecl, PassKind, Queue, Use};
 use timer::Timer;
 use transients::Transients;
@@ -70,7 +70,7 @@ const ID_BYTES: usize = size_of::<[u32; 2]>();
 /// What the frames' arenas hold and the most a frame has taken, in bytes.
 ///
 /// [`Frames::arenas`] gives them. [`Frame::upload`] copies into the arenas. A run's log compares
-/// the two, because an arena grows by doubling and keeps what it grew to.
+/// the two: an arena grows by doubling, then keeps about a quarter more than its frames take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arenas {
     /// The bytes of every slot's arena's buffers.
@@ -109,6 +109,8 @@ pub struct Frames {
     /// Whether the frame being recorded has written a buffer outside its passes, in its first
     /// batch. A compute-queue batch then waits for that batch.
     buffers_written: bool,
+    /// What frames wrote outside their passes that no compute-queue batch has waited for.
+    written: Written,
     arenas: Vec<Arena>,
     staging: Arena,
     /// For a device that uploads through a transfer queue, reaches N when the Nth submission of
@@ -309,6 +311,8 @@ struct Scratch {
     rendered: Vec<vk::Semaphore>,
     swapchains: Vec<vk::SwapchainKHR>,
     images: Vec<u32>,
+    /// Each present's fence, if every swapchain gave one ([`Swapchain::present_fence`]).
+    fences: Vec<vk::Fence>,
     results: Vec<vk::Result>,
 }
 
@@ -339,6 +343,7 @@ impl Frames {
             plan: Plan::default(),
             batch_commands: Vec::new(),
             buffers_written: false,
+            written: Written::default(),
             arenas: (0..FRAMES_IN_FLIGHT).map(Arena::frame).collect(),
             staging: Arena::staging(),
             transfer_timeline: vk::Semaphore::null(),
@@ -629,16 +634,24 @@ impl Frames {
                         hazard: Hazard::ACQUIRED,
                     })
                 }
-                Target::Image(image) => Some(Tracked {
-                    index: 0,
-                    layout: image.layout(),
-                    hazard: Hazard::ANYTHING,
-                }),
-                Target::Storage(image) => Some(Tracked {
-                    index: 0,
-                    layout: image.layout(),
-                    hazard: Hazard::ANYTHING,
-                }),
+                // A target starts from what earlier frames' last uses left, so its first use
+                // waits for those uses alone, not for all work before it.
+                Target::Image(image) => {
+                    let (layout, hazard) = image.kept();
+                    Some(Tracked {
+                        index: 0,
+                        layout,
+                        hazard,
+                    })
+                }
+                Target::Storage(image) => {
+                    let (layout, hazard) = image.kept();
+                    Some(Tracked {
+                        index: 0,
+                        layout,
+                        hazard,
+                    })
+                }
             };
             if i == 0 && image.is_none() {
                 return Ok(());
@@ -1598,6 +1611,7 @@ impl<'a> Frame<'a> {
         scratch.rendered.clear();
         scratch.swapchains.clear();
         scratch.images.clear();
+        scratch.fences.clear();
         self.submit_uploads(frame)?;
         // The presents' barriers end the graphics queue's last batch. That batch signals what the
         // presents wait on after every command, layout changes included. So the barriers need no
@@ -1610,9 +1624,11 @@ impl<'a> Frame<'a> {
         self.frames.submitted = frame;
         for (target, image) in self.targets.iter_mut().zip(self.frames.images.iter()) {
             match (target, image) {
-                (Target::Image(target), Some(Tracked { layout, .. })) => target.set_layout(*layout),
-                (Target::Storage(target), Some(Tracked { layout, .. })) => {
-                    target.set_layout(*layout);
+                (Target::Image(target), Some(tracked)) => {
+                    target.keep(tracked.layout, tracked.hazard);
+                }
+                (Target::Storage(target), Some(tracked)) => {
+                    target.keep(tracked.layout, tracked.hazard);
                 }
                 _ => {}
             }
@@ -1672,7 +1688,7 @@ impl<'a> Frame<'a> {
             ..
         } = &mut *self.frames;
         let raw = device.raw();
-        for (target, image) in self.targets.iter().zip(images.iter_mut()) {
+        for (target, image) in self.targets.iter_mut().zip(images.iter_mut()) {
             let (
                 Target::Swapchain(swapchain),
                 Some(Tracked {
@@ -1704,6 +1720,9 @@ impl<'a> Frame<'a> {
             scratch.rendered.push(swapchain.rendered(*index));
             scratch.swapchains.push(swapchain.raw());
             scratch.images.push(*index);
+            if let Some(fence) = swapchain.present_fence(*index) {
+                scratch.fences.push(fence);
+            }
         }
     }
 
@@ -1721,8 +1740,10 @@ impl<'a> Frame<'a> {
             plan,
             batch_commands,
             buffers_written,
+            written,
             ..
         } = &mut *self.frames;
+        written.frame(*buffers_written, plan.batches[0].value, *transfer_wait);
         let acquired = &slots[self.slot].acquired;
         // Each batch's waits and signals. A semaphore's wait covers all the other queue did
         // before the signal. The wait makes that visible to all its own queue does after, through
@@ -1732,28 +1753,28 @@ impl<'a> Frame<'a> {
         for (i, batch) in plan.batches.iter().enumerate() {
             let (own, other) = (batch.queue.index(), batch.queue.other().index());
             let (waits, signals) = (scratch.waits.len(), scratch.signals.len());
-            let first = i == 0 || Some(i) == first_compute;
             let mut waits_on = batch.waits;
-            if Some(i) == first_compute && *buffers_written {
-                // This waits for what the frame wrote outside its passes, in its first batch, the
-                // graphics queue's. A compute-queue pass may read it.
-                waits_on = waits_on.max(plan.batches[0].value);
-                timelines.waited[own] = timelines.waited[own].max(waits_on);
+            let mut transfer = if i == 0 { *transfer_wait } else { 0 };
+            if Some(i) == first_compute {
+                // This waits for what this frame or an earlier one wrote outside its passes, in a
+                // first batch, the graphics queue's, and for the copies they took over. A
+                // compute-queue pass may read them.
+                let (graphics, copies) = written.compute_waits(timelines);
+                waits_on = waits_on.max(graphics);
+                transfer = copies;
             }
             if waits_on > 0 {
                 let semaphore = queue_timelines[other];
                 let wait = vk::SemaphoreSubmitInfo::default().semaphore(semaphore);
                 scratch.waits.push(wait.value(waits_on).stage_mask(all));
             }
-            if first && *transfer_wait > 0 {
+            if transfer > 0 {
                 // This waits for what the frame takes over from the transfer queue. Its copies
                 // have finished already, but a texture's ownership transfer still needs the
                 // semaphore between its halves. Without maintenance8, a wait for an ownership
                 // transfer's release is for all commands. ash's headers predate maintenance8.
                 let wait = vk::SemaphoreSubmitInfo::default().semaphore(*transfer_timeline);
-                scratch
-                    .waits
-                    .push(wait.value(*transfer_wait).stage_mask(all));
+                scratch.waits.push(wait.value(transfer).stage_mask(all));
             }
             if i == 0 {
                 for (&semaphore, (target, image)) in
@@ -1900,11 +1921,17 @@ impl<'a> Frame<'a> {
         scratch
             .results
             .resize(scratch.swapchains.len(), vk::Result::SUCCESS);
-        let info = vk::PresentInfoKHR::default()
+        // Presents signal fences only if every swapchain gave one.
+        let fenced = scratch.fences.len() == scratch.swapchains.len();
+        let mut fences = vk::SwapchainPresentFenceInfoEXT::default().fences(&scratch.fences);
+        let mut info = vk::PresentInfoKHR::default()
             .wait_semaphores(&scratch.rendered)
             .swapchains(&scratch.swapchains)
             .image_indices(&scratch.images)
             .results(&mut scratch.results);
+        if fenced {
+            info = info.push_next(&mut fences);
+        }
         let presented = {
             let _zone = gg_core::zone!("present");
             // SAFETY: each image was acquired for this frame, and the frame's submission signals
@@ -1933,12 +1960,12 @@ impl<'a> Frame<'a> {
         }
         let mut results = scratch.results.iter();
         for (i, (target, image)) in self.targets.iter_mut().zip(images.iter()).enumerate() {
-            if let (Target::Swapchain(swapchain), Some(_)) = (target, image) {
+            if let (Target::Swapchain(swapchain), Some(tracked)) = (target, image) {
                 let result = results
                     .next()
                     .expect("a result for each swapchain presented");
                 // Every swapchain hears how its present went, whatever another's did.
-                let Err(error) = swapchain.presented(*result) else {
+                let Err(error) = swapchain.presented(tracked.index, fenced, *result) else {
                     continue;
                 };
                 match heard(i, &error, swapchain.lost()) {

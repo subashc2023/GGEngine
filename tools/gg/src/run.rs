@@ -282,6 +282,8 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         patches,
         closed,
         told: Some(told),
+        crash: None,
+        ended: Vec::new(),
     };
     let supervised = supervisor.supervise();
     if let Some(patches) = &mut supervisor.patches {
@@ -507,6 +509,12 @@ struct Supervisor<'a> {
     closed: Option<Arc<AtomicBool>>,
     /// For gg's other commands to read while no game answers.
     told: Option<Told>,
+    /// The `crashed` or `hung` event of the process that just ended so, until the run knows what
+    /// follows and notes it as an outcome ([`ended_outcome`]).
+    crash: Option<Value>,
+    /// The crashes and hangs `wait` lists while patches are off, each with `at`, the latest
+    /// [`runs::MOST_KEPT`]. With patches on, [`Patches`] keeps them among its outcomes.
+    ended: Vec<Value>,
 }
 
 /// A peer, or the lone game.
@@ -650,6 +658,9 @@ impl Supervisor<'_> {
             {
                 next = Next::Wait(patch::OUTDATED);
             }
+            if let Some(crash) = self.crash.take() {
+                self.note_ended(&crash, &next);
+            }
             match next {
                 Next::Start(from) => {
                     if afresh {
@@ -711,6 +722,7 @@ impl Supervisor<'_> {
                 };
                 State {
                     pids: games.iter().map(|game| game.pid).collect(),
+                    reloads: self.ended.clone(),
                     ..State::new(phase)
                 }
             }
@@ -720,6 +732,31 @@ impl Supervisor<'_> {
             (_, why) => why.clone(),
         };
         told.tell(&State { why, ..state }, looked);
+    }
+
+    /// Notes the `crash` of a process, `crashed` or `hung` as printed, as an outcome for `wait`,
+    /// with what follows it, `next`.
+    fn note_ended(&mut self, crash: &Value, next: &Next) {
+        // How much play the restart loses: the time since its snapshot was written.
+        let lost = match next {
+            Next::Start(Some(from)) => fs::metadata(&from.path)
+                .and_then(|metadata| metadata.modified())
+                .ok()
+                .and_then(|written| SystemTime::now().duration_since(written).ok()),
+            _ => None,
+        };
+        let outcome = ended_outcome(crash, next, lost);
+        match &mut self.patches {
+            Some(patches) => patches.ended(outcome),
+            None => {
+                let mut outcome = outcome;
+                outcome["at"] = json!(runs::now_ms());
+                if self.ended.len() == runs::MOST_KEPT {
+                    self.ended.remove(0);
+                }
+                self.ended.push(outcome);
+            }
+        }
     }
 
     /// Has [`Patches::warned`] keep what `games` warned of. Their restart on a rebuild hides it.
@@ -917,7 +954,7 @@ impl Supervisor<'_> {
         let _ = game.child.kill();
         let _ = game.child.wait();
         let (log, errors) = self.remains(peer, game);
-        event(&json!({
+        let hung = json!({
             "event": "hung",
             "pid": game.pid,
             "frames": game.frames,
@@ -925,7 +962,9 @@ impl Supervisor<'_> {
             "log": log,
             "errors": errors,
             "stacks": stacks,
-        }));
+        });
+        event(&hung);
+        self.crash = Some(hung);
         Ok(Some(game.failed(self.served)))
     }
 
@@ -953,18 +992,20 @@ impl Supervisor<'_> {
             return Happened::Refused;
         }
         let own = status.success() || log.as_deref().is_some_and(ended_itself);
-        event(&json!({
+        let ended = json!({
             "event": if own { "exited" } else { "crashed" },
             "pid": game.pid,
             "status": status.code(),
             "log": log,
             "errors": errors,
-        }));
+        });
+        event(&ended);
         if own {
             Happened::Exited {
                 clean: status.success(),
             }
         } else {
+            self.crash = Some(ended);
             game.failed(self.served)
         }
     }
@@ -1099,6 +1140,7 @@ impl Game {
         Process {
             pid: self.pid,
             session: self.session.as_ref(),
+            waiting: self.waiting.as_deref(),
         }
     }
 
@@ -1191,6 +1233,42 @@ fn next(happened: Happened, latest: Option<&Snapshotted>, restarts: bool) -> Nex
         Happened::Rebuilt { fresh: false } => Next::Start(latest.cloned()),
         Happened::Refused => Next::Start(None),
     }
+}
+
+/// The most errors of a crashed or hung process that its outcome keeps, the first logged.
+const MOST_ERRORS: usize = 5;
+
+/// The outcome `wait` lists for a process that crashed or hung, from its printed event `ended`.
+///
+/// It keeps the event's `event`, `pid`, `status` or `seconds`, `log`, `stacks`, and its first
+/// [`MOST_ERRORS`] errors, with `errors_more` for the rest. It adds what follows, from `next`:
+/// - `restored`: the snapshot the game restarts from, with its `ticks` and `lost_ms`, the play
+///   since it was written, which is lost (`lost`). `null` if the game starts afresh.
+/// - `waits`: why the run waits for a change to rebuild the game instead.
+/// - `ended`: true if the run ends.
+fn ended_outcome(ended: &Value, next: &Next, lost: Option<Duration>) -> Value {
+    let mut outcome = json!({"event": ended["event"], "pid": ended["pid"], "log": ended["log"]});
+    for field in ["status", "seconds", "stacks"] {
+        if let Some(value) = ended.get(field).filter(|value| !value.is_null()) {
+            outcome[field] = value.clone();
+        }
+    }
+    let errors = ended["errors"].as_array().map_or(&[][..], Vec::as_slice);
+    outcome["errors"] = json!(&errors[..errors.len().min(MOST_ERRORS)]);
+    if errors.len() > MOST_ERRORS {
+        outcome["errors_more"] = json!(errors.len() - MOST_ERRORS);
+    }
+    match next {
+        Next::Start(Some(from)) => {
+            let lost_ms = lost.map(millis);
+            outcome["restored"] =
+                json!({"snapshot": from.path, "ticks": from.ticks, "lost_ms": lost_ms});
+        }
+        Next::Start(None) => outcome["restored"] = Value::Null,
+        Next::Wait(why) => outcome["waits"] = json!(why),
+        Next::End(_) => outcome["ended"] = json!(true),
+    }
+    outcome
 }
 
 /// A file's modified time and length. `None` while unreadable, such as while cargo replaces it.
@@ -2259,6 +2337,8 @@ mod tests {
             patches: None,
             closed: None,
             told: None,
+            crash: None,
+            ended: Vec::new(),
         };
         let stopped = supervisor.stop(0, &mut game, true);
         let ended = game.child.try_wait().expect("waited for");
@@ -2349,6 +2429,53 @@ mod tests {
         assert_eq!(
             next(Happened::Refused, Some(&latest), true),
             Next::Start(None)
+        );
+    }
+
+    /// A crash's outcome keeps its first errors and says what follows: the snapshot it restarts
+    /// from and the play that's lost, or why the run waits.
+    #[test]
+    fn a_crash_is_an_outcome_with_its_errors_and_what_it_lost() {
+        let panic = json!({"level": "ERROR", "code": "log.panic", "message": "boost 6 is too high",
+                           "location": "src/main.rs:133:13"});
+        let crashed = json!({
+            "event": "crashed",
+            "pid": 42,
+            "status": 101,
+            "log": "logs/game-42.jsonl",
+            "errors": vec![panic.clone(); MOST_ERRORS + 2],
+        });
+        let latest = Snapshotted {
+            path: PathBuf::from("dogfood-1.snapshot"),
+            ticks: 300,
+            entities: 7,
+            bytes: 4096,
+        };
+        let from = Next::Start(Some(latest));
+        let outcome = ended_outcome(&crashed, &from, Some(Duration::from_millis(2400)));
+        assert_eq!(
+            outcome,
+            json!({
+                "event": "crashed",
+                "pid": 42,
+                "status": 101,
+                "log": "logs/game-42.jsonl",
+                "errors": vec![panic; MOST_ERRORS],
+                "errors_more": 2,
+                "restored": {"snapshot": "dogfood-1.snapshot", "ticks": 300, "lost_ms": 2400},
+            })
+        );
+        let hung = json!({"event": "hung", "pid": 42, "frames": 9, "seconds": 10, "log": null,
+                          "errors": [], "stacks": "hung-42.txt"});
+        let waits = ended_outcome(
+            &hung,
+            &Next::Wait("it ended before its first snapshot"),
+            None,
+        );
+        assert_eq!(
+            waits,
+            json!({"event": "hung", "pid": 42, "seconds": 10, "log": null, "errors": [],
+                   "stacks": "hung-42.txt", "waits": "it ended before its first snapshot"})
         );
     }
 }

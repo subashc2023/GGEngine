@@ -247,8 +247,28 @@ impl Events {
         wait: Duration,
         max_bytes: usize,
     ) -> Read {
+        self.read_coded(from, last, min, None, wait, max_bytes)
+    }
+
+    /// Reads like [`read`](Self::read), only the events whose `code` field starts with `code`, if
+    /// given. `last` then counts only those.
+    ///
+    /// An event's line is flat JSON, so its code is the text after `"code":"`.
+    pub fn read_coded(
+        &self,
+        from: Option<u64>,
+        last: Option<usize>,
+        min: Level,
+        code: Option<&str>,
+        wait: Duration,
+        max_bytes: usize,
+    ) -> Read {
+        // A JSON string escapes its quotes, so a message can't hold the key's text.
+        let key = code.map(|code| format!("\"code\":\"{code}"));
         // `tracing`'s levels order the more verbose ones after the less verbose ones.
-        let wanted = |kept: &Kept| kept.level <= min;
+        let wanted = |kept: &Kept| {
+            kept.level <= min && key.as_deref().is_none_or(|key| kept.line.contains(key))
+        };
         let deadline = Instant::now().checked_add(wait);
         let _holding = Holding::new();
         let mut ring = self.lock();
@@ -605,6 +625,38 @@ mod tests {
         assert_eq!((lines(&first), first.next), (vec![&*line(0)], 1));
         let rest = events.read(Some(first.next), None, Level::TRACE, Duration::ZERO, 16);
         assert_eq!((lines(&rest), rest.next), (vec![&*line(1), &*line(2)], 3));
+    }
+
+    #[test]
+    fn a_read_of_a_code_takes_the_events_whose_code_starts_so() {
+        let events = Events::new();
+        let coded = |n: usize, code: &str| format!("{{\"n\":{n},\"code\":\"{code}\"}}");
+        events.push(Level::WARN, &coded(0, "script.error"));
+        events.push(Level::WARN, &line(1));
+        // A message naming a code holds it escaped, so it isn't the event's code.
+        events.push(
+            Level::WARN,
+            r#"{"n":2,"message":"see \"code\":\"script.error\""}"#,
+        );
+        events.push(Level::ERROR, &coded(3, "script.unreadable"));
+        events.push(Level::WARN, &coded(4, "play.not_kept"));
+        let at = |last, code| {
+            let read = events.read_coded(None, last, Level::WARN, code, Duration::ZERO, 1 << 20);
+            lines(&read)
+                .iter()
+                .map(|line| line.to_string())
+                .collect::<Vec<_>>()
+        };
+        let scripts = [coded(0, "script.error"), coded(3, "script.unreadable")];
+        assert_eq!(at(None, Some("script.")), scripts);
+        // `last` counts only the events of the code.
+        assert_eq!(
+            at(Some(1), Some("script.")),
+            [coded(3, "script.unreadable")]
+        );
+        assert_eq!(at(None, Some("play.not_kept")), [coded(4, "play.not_kept")]);
+        assert_eq!(at(None, Some("net.")), Vec::<String>::new());
+        assert_eq!(at(None, None).len(), 5);
     }
 
     #[test]

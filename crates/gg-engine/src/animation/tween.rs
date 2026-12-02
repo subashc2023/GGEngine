@@ -119,15 +119,21 @@ impl Tween {
     }
 
     /// Takes `dt` seconds from its delay, then advances its time by the rest, and sets `entity`'s
-    /// field. Returns whether it has ended.
-    fn step(&mut self, world: &mut World, entity: Entity, dt: f32) -> Result<bool> {
+    /// field, found through `found`. Returns whether it has ended.
+    fn step(
+        &mut self,
+        world: &mut World,
+        entity: Entity,
+        dt: f32,
+        found: &mut Found,
+    ) -> Result<bool> {
         let past = super::waited(&mut self.delay, dt);
         if self.delay > 0.0 {
             return Ok(false);
         }
         self.time += past;
         let (at, ended) = self.progress();
-        let target = Target::find(world, &self.component, &self.field)?;
+        let target = found.find(world, &self.component, &self.field)?;
         let eased = self.curve.eased(self.ease, at);
         target.set(world, entity, (&self.from, &self.to), eased)?;
         Ok(ended)
@@ -310,6 +316,7 @@ fn bounce_out(at: f32) -> f32 {
 
 /// Where a tween's field is: the component type, the field's index, and the vector component
 /// eased, if any.
+#[derive(Clone, Copy)]
 struct Target {
     id: ComponentId,
     index: u32,
@@ -365,6 +372,22 @@ impl Target {
         };
         let index = u32::try_from(index).expect("a type's fields number fewer than u32's");
         Ok(Self { id, index, part })
+    }
+
+    /// Whether it is where `field` of `component` is, in `world`, by comparing names only.
+    fn is(&self, world: &World, component: &str, field: &str) -> bool {
+        let (name, part) = match field.split_once('.') {
+            Some((name, part)) => (name, Some(part)),
+            None => (field, None),
+        };
+        let part_is = match (self.part, part) {
+            (None, None) => true,
+            (Some(at), Some(part)) => reflect::COMPONENTS[at] == part,
+            _ => false,
+        };
+        part_is
+            && world.component_name(self.id) == component
+            && (world.fields_of(self.id).get(self.index as usize)).is_some_and(|of| of.name == name)
     }
 
     /// Sets `entity`'s field to `eased` of the way `between` a tween's ends, unless the field holds
@@ -506,10 +529,36 @@ impl World {
     }
 }
 
+/// The targets a tick's tweens found last, so tweens of a field already found compare names
+/// instead of searching.
+///
+/// It lives for one tick, during which the world's types don't change.
+#[derive(Default)]
+struct Found {
+    targets: [Option<Target>; 8],
+    /// The entry the next search replaces, round and round.
+    next: usize,
+}
+
+impl Found {
+    /// Finds `field` of `component` in `world`, as [`Target::find`] does and fails.
+    fn find(&mut self, world: &World, component: &str, field: &str) -> Result<Target> {
+        let known = self.targets.iter().flatten();
+        if let Some(&target) = known.into_iter().find(|t| t.is(world, component, field)) {
+            return Ok(target);
+        }
+        let target = Target::find(world, component, field)?;
+        self.targets[self.next] = Some(target);
+        self.next = (self.next + 1) % self.targets.len();
+        Ok(target)
+    }
+}
+
 /// Advances each tween a tick and sets its field, in query order over entities and list order
 /// within an entity. Tweens that end leave. Tweens that fail are warned of and leave.
 pub(super) fn step(world: &mut World) {
     let dt = Tick::DT.as_secs_f32();
+    let mut found = Found::default();
     let mut entities = world.take_list();
     entities.extend(world.query::<(Entity, &Tweens)>().map(|(entity, _)| entity));
     for &entity in &entities {
@@ -518,7 +567,7 @@ pub(super) fn step(world: &mut World) {
             Some(Tweens(tweens)) => mem::take(tweens),
             None => continue,
         };
-        tweens.retain_mut(|tween| match tween.step(world, entity, dt) {
+        tweens.retain_mut(|tween| match tween.step(world, entity, dt, &mut found) {
             Ok(ended) => !ended,
             Err(error) => {
                 let id = world.id(entity).expect("listed alive");
@@ -554,6 +603,40 @@ mod tests {
 
     fn transform(world: &World, entity: Entity) -> Transform {
         *world.get::<Transform>(entity).expect("placed")
+    }
+
+    /// A tick's tweens find each field once, and each finds its own: another vector component,
+    /// another field or another type is found apart, also past the targets kept.
+    #[test]
+    fn tweens_find_each_field_they_name() {
+        let mut world = World::default();
+        world.spawn((Transform::IDENTITY, Sprite::default()));
+        let mut found = Found::default();
+        let fields = [
+            ("Transform", "translation.x"),
+            ("Transform", "translation.y"),
+            ("Transform", "translation"),
+            ("Transform", "scale.z"),
+            ("Transform", "rotation"),
+            ("Sprite", "color.w"),
+            ("Sprite", "color"),
+            ("Sprite", "color.x"),
+            ("Transform", "scale"),
+            ("Transform", "scale.x"),
+        ];
+        for _ in 0..2 {
+            for (component, field) in fields {
+                let got = found.find(&world, component, field).expect("a field");
+                let want = Target::find(&world, component, field).expect("a field");
+                let (got, want) = (
+                    (got.id, got.index, got.part),
+                    (want.id, want.index, want.part),
+                );
+                assert_eq!(got, want, "{component}.{field}");
+            }
+        }
+        assert!(found.find(&world, "Transform", "translation.q").is_err());
+        assert!(found.find(&world, "Nothing", "translation").is_err());
     }
 
     /// A tween played once moves its field steadily and exactly from start to end over its

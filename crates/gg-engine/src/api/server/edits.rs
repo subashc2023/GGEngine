@@ -20,7 +20,8 @@ use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 
 /// The request of an edit or patch offered to a lockstep session. The request's answer reads it.
 pub(super) enum Offer {
-    Apply,
+    /// An `apply`, with the world as edited's refusal of what the playing copy took, if any.
+    Apply(Option<Failure>),
     Step {
         author: String,
     },
@@ -53,9 +54,10 @@ impl Api {
 pub(super) fn answer_done(reply: Reply, offer: &Offer, ticks: u64, done: Result<Done>) {
     match (offer, done) {
         (_, Err(error)) => reply.send(Err(failure(&error))),
-        (Offer::Apply, Ok(Done::Applied(made))) => reply.result(&Applied {
+        (Offer::Apply(not_kept), Ok(Done::Applied(made))) => reply.result(&Applied {
             ticks,
             entities: made.iter().map(EntityId::to_string).collect(),
+            not_kept: not_kept.clone(),
         }),
         (Offer::Step { author }, Ok(Done::Stepped(stepped))) => {
             let edit = stepped.map(|operations| gg_api::Edit {
@@ -73,7 +75,7 @@ pub(super) fn answer_done(reply: Reply, offer: &Offer, ticks: u64, done: Result<
             name: name.clone(),
             ticks,
         }),
-        (Offer::Apply | Offer::Prefab { .. }, Ok(Done::Stepped(_))) => {
+        (Offer::Apply(_) | Offer::Prefab { .. }, Ok(Done::Stepped(_))) => {
             unreachable!("an apply applies")
         }
         (Offer::Step { .. }, Ok(Done::Applied(_))) => unreachable!("an undo or a redo steps"),

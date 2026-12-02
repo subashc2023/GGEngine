@@ -77,6 +77,9 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-12-01)
 - **Scripts typed in editors**: luau-lsp types the engine's calls and a game's components, so a
   misspelt field is an error in a strict script; `gg run` and `gg new` set it up (2026-12-01)
+- **Audit, first wave**: crashes and hangs reach `gg wait`; shipped games show fatal errors, pace
+  themselves and refuse peers' edits; scripts change scenes and name their mistakes; tool answers
+  sized for agents; one engine build per edit, with Luau optimized (2026-12-01)
 
 ## Open
 
@@ -124,8 +127,11 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg run --peers 2` windows apart, through a relay or embedded; an app's name and run defaults in a manifest, the sandbox's too | Someone needs them |
 | `gg input` clicks that leave the OS cursor ungrabbed | An agent plays a game through it while someone works at the desk |
 | Restarts in place for rollback peers and for `gg rebuild --fresh`; one keeping the device, pipelines and textures | Rollback peers or fresh starts are edited often, or a restart's 130 ms grows |
-| gg building patches itself on Linux and Windows too, saving the 0.35 s `dx tools hotpatch` adds to each and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it, as CI builds no patches |
+| gg building patches itself on Linux and Windows too, saving the 0.35 s `dx tools hotpatch` adds to each and patching a layer type a restart added (DEFECTS' Tools) | Someone works there to check it; CI patches only through dx, on Linux |
 | Through the API: `cast` of a shape | An agent needs one |
+| `gg status` reporting a crash or hang since the last `gg wait`; a held restart taken outside a frame while minimized, not after the window shows | Agents check status between waits, or games stay minimized while edited |
+| `entities` paged by the last ID listed, so pages hold while the game plays | An agent pages a playing game's entities |
+| Log lines over the API without `filename`, `line_number` and `threadName` | An agent's context fills with log lines |
 
 ### Shipping and CI
 
@@ -136,9 +142,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `gg ship` of a game without code, as the reference player under its name | A game has no code of its own |
 | Faster development builds: the engine as a dylib, every dependency optimized (.cargo/config.toml names those that are) | Rebuilds or debug physics get slow |
 | Debug events compiled out of shipping builds, which keep them for agents (`release_max_level_debug`) | They cost a shipped game |
-| CI: GPU tests on Windows and macOS, windowed frames' allocations, captures' names, time gates | A runner with a GPU, or a break CI misses |
-| ship.yml's caches; micro-benchmarks | ship.yml runs often, or a hot path gets a target |
-| Faster CI builds: rust-lld on Windows (−9 to −16 s a job), gg-engine's four one-test binaries as one (−2 to −6 s), slangc processes in parallel (up to −13 s on Linux) | CI's minutes or waits matter more |
+| CI: GPU tests and hot reload on Windows and macOS, windowed frames' allocations, captures' names, time gates | A runner with a GPU, or a break CI misses |
+| ship.yml's caches; micro-benchmarks | ship.yml runs more than weekly, or a hot path gets a target |
+| Faster CI builds: rust-lld on Windows (−9 to −16 s a job), gg-engine's four one-test binaries as one (−2 to −6 s) | CI's minutes or waits matter more |
 | Tracy: thread names on macOS, egui's own scopes (`profiling` 1.0.18 takes tracy-client 0.18) | Someone profiles on macOS, or `profiling` moves to 0.19 |
 | A clean exit on Ctrl+C in windowed runs; layers pushed and popped mid-run; a layer reading and drawing in one loop | A console ends runs, or a tool needs it |
 | Hand checks: Windows' frame on Windows 10 and across monitors of mixed scale; the cursor's grab on each OS | Someone is at such a machine |
@@ -170,7 +176,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; an engine tile map | A game's 2D art needs it |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
-| SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; a run's graphics options beyond antialiasing | A game needs them |
+| SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; graphics options beyond antialiasing, vsync, a frame cap and borderless fullscreen: exclusive fullscreen and resolutions | A game needs them |
 | HDR displays (HDR10, scRGB); exposure metered by center or spot, local, adapting while paused, on the GPU without lag | A game's light needs it |
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, grain, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
@@ -293,9 +299,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Lights and cameras drawn in the editor's view, a camera piloted from it, handles through the game's camera | Someone frames or places by eye |
 | The view in a window of its own, key focus shown round it outside Play, a game's HUD hidden while editing | Someone misses it |
 | The editor's camera: eased projection switches, a view lock, an Orbit cursor, kept settings, the grid to the horizon | Someone misses one |
-| Handles: snap steps of one's own, drag readouts, trackball turns, picking through overlaps | Someone misses one |
+| Handles: snap steps of one's own, drag readouts, trackball turns, picking through overlaps, a group pivot at the picks' center | Someone misses one |
 | Dock: splits and tab drags in torn-off windows, minimum widths, top panels hidden, Alt keys, macOS's menu bar, Wayland, deferred viewports | A tool needs it |
-| Inspector: list elements, drag speeds, picked entity fields, multi-edit, component search, script hints; Entities' icons and instance marks | Edits need it |
+| Inspector: list elements, drag speeds, picked entity fields, multi-edit, component search, script hints; Entities' icons and instance marks; entities copied and pasted, between scenes too | Edits need it |
 | Scenes from the editor: opened from Assets, renamed, deleted; Play and Stop recorded or in lockstep | Someone works on scenes there |
 | More drops from Assets: textures onto space or rows, fonts as text, from a torn-off panel | Someone lays out 2D so |
 | The embedded game: its view shared without CPU copies (0.35 ms each way at 1080p), Logs filtered, `logs` saying what dropped | Past 1080p, or busy logs |

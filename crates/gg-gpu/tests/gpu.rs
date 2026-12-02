@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         the_graphs_own_images_share_memory_where_their_uses_dont_overlap,
         depth_and_colors_take_turns_in_memory,
         images_left_undeclared_free_their_memory,
+        images_declared_anew_keep_those_made,
         frames_time_their_passes_on_the_gpu,
         streamed_textures_can_be_written_over_on_every_path,
         bc7_textures_stream_and_decode_on_every_path,
@@ -1848,6 +1849,73 @@ fn depth_and_colors_take_turns_in_memory() {
     assert_eq!(pixels, [0, 0, 255, 255].repeat(2), "the blue image sampled");
 
     drop((frames, image, pipeline, device, instance));
+    check(&validation);
+}
+
+/// Declaring an image anew, at another size, or letting one go stale keeps the other images made.
+///
+/// The kept image keeps its bindless slot, which a remade image wouldn't: retired slots wait for
+/// their frames. The new image of another size takes the block of the one it replaces if it fits.
+/// Synchronization validation sees each image's first use in reused memory wait for the last.
+fn images_declared_anew_keep_those_made() {
+    let instance = instance();
+    let validation = instance.validation();
+    let device = device(&instance);
+    let mut image = ColorImage::new(&device, 2, 1, "anew test target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    // Clears "kept", and "other" of `other` texels a side if any, then samples them.
+    let graph_of = |other: Option<u32>| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let kept = graph.color("kept", [64, 64]);
+        let mut passes = vec![graph.render(label!("kept")).clear(kept, [1.0; 4]).add()];
+        let other = other.map(|side| graph.color("other", [side, side]));
+        if let Some(other) = other {
+            let clear = graph.render(label!("other")).clear(other, [1.0; 4]);
+            passes.push(clear.add());
+        }
+        let mut sampling = (graph.render(label!("sample")))
+            .clear(target, [0.0; 4])
+            .sample(kept);
+        if let Some(other) = other {
+            sampling = sampling.sample(other);
+        }
+        passes.push(sampling.add());
+        (graph, kept, passes)
+    };
+    // The kept image's slot, and the bytes the frame's images hold.
+    let mut run = |(graph, kept, passes): &(Graph, gg_gpu::ImageId, Vec<PassId>)| {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let (&sample, rest) = passes.split_last().expect("a sampling pass");
+        for &pass in rest {
+            drop(frame.render(pass));
+        }
+        let pass = frame
+            .render(sample)
+            .expect("an offscreen image is always there");
+        let slot = pass.sampled(*kept);
+        drop(pass);
+        frame.submit().expect("the frame's submission");
+        (slot, frames.transient_bytes())
+    };
+    let (alone, larger, smaller) = (graph_of(None), graph_of(Some(64)), graph_of(Some(32)));
+    let (slot, one) = run(&alone);
+    let (with_other, two) = run(&larger);
+    assert_eq!(with_other, slot, "the kept image kept as another came");
+    assert!(two > one, "the other image takes a block of its own");
+    let (resized, bytes) = run(&smaller);
+    assert_eq!(resized, slot, "the kept image kept as the other shrank");
+    assert_eq!(bytes, two, "the smaller image takes the larger's block");
+    for frame in 0..=UNDECLARED_FRAMES {
+        let (kept, _) = run(&alone);
+        assert_eq!(kept, slot, "the kept image kept {frame} frames on");
+    }
+    assert_eq!(run(&alone), (slot, one), "the stale image's block retired");
+
+    drop((frames, image, device, instance));
     check(&validation);
 }
 

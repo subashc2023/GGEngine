@@ -22,9 +22,12 @@ impl Game {
     ///   view to the editor's camera.
     /// - Otherwise the tools take the event, and the game gets nothing. A press off the handles
     ///   asks the game for a pick.
-    /// - In every mode, neither gets the key of a File menu or Inspector shortcut, as
-    ///   [`shortcuts_key`] says. In Play, neither gets Shift+F1's key either, which frees the
-    ///   cursor.
+    /// - Neither gets the key of a File menu or Inspector shortcut, as [`shortcuts_key`] says,
+    ///   except in Play while the view has the keys. Then the game gets them, and the editor's
+    ///   shortcuts don't act ([`editor_keys`](Self::editor_keys)), so a game's Ctrl stays the
+    ///   game's.
+    /// - In Play, neither gets Shift+F1's key, which frees the cursor, nor Shift+F5's, which
+    ///   stops.
     pub(super) fn route(
         &mut self,
         event: &Event<'_>,
@@ -36,14 +39,17 @@ impl Game {
         // Shift+F1 lets go of the cursor, whatever the game does with it (a game may not let go
         // itself), as in Unreal. A press in the view grabs it again if the game asks. The game
         // never gets Shift+F1's press. Escape, which may open the game's menu, is the game's own.
-        let frees = through && frees_cursor(event, reading.shift);
+        let frees = through && shifted(event, Key::F1, reading.shift);
+        // Shift+F5 stops as the UI takes it from egui's input.
+        let stops = through && stops(event, reading.shift);
         let press = matches!(*event, Event::MouseButton { pressed: true, .. });
         if frees {
             self.grab = Grab::Released;
         } else if through && press {
             self.grab = Grab::Asks;
         }
-        let shortcut = frees || shortcuts_key(event, reading.command);
+        let editors = self.editor_keys(self.view.keys) && shortcuts_key(event, reading.command);
+        let shortcut = frees || stops || editors;
         let handled = if shortcut || (through && !lets_go(event)) {
             ControlFlow::Continue(())
         } else {
@@ -89,6 +95,14 @@ impl Game {
         }
         self.tell(reading.cursor, view);
         handled
+    }
+
+    /// Whether the editor's shortcuts act, with the view having the keys or not (`view_keys`).
+    ///
+    /// They act except in Play while the view has the keys, which then go to the game. Stop's
+    /// Shift+F5 acts either way.
+    pub(super) fn editor_keys(&self, view_keys: bool) -> bool {
+        !(self.through() && view_keys)
     }
 
     /// Tells the game the view's input started or stopped going to it, as
@@ -152,19 +166,20 @@ fn shortcuts_key(event: &Event<'_>, command: bool) -> bool {
     command && (SHORTCUTS.iter().any(file) || INSPECTOR_KEYS.contains(&key))
 }
 
-/// Whether `event` is a press, or a repeat, of F1 with `shift` held, which frees the cursor.
+/// Whether `event` is a press, or a repeat, of `key` with `shift` held.
 ///
-/// Its release goes on, like a shortcut's release.
-fn frees_cursor(event: &Event<'_>, shift: bool) -> bool {
-    let f1 = matches!(
-        *event,
-        Event::Key {
-            key: Key::F1,
-            pressed: true,
-            ..
-        }
-    );
-    f1 && shift
+/// Shift+F1 frees the cursor. Its release goes on, like a shortcut's release.
+fn shifted(event: &Event<'_>, key: Key, shift: bool) -> bool {
+    let pressed = matches!(*event, Event::Key { key: of, pressed: true, .. } if of == key);
+    pressed && shift
+}
+
+/// Whether `event` is a press, or a repeat, of Stop's key ([`Does::Stop`]) with `shift` held.
+fn stops(event: &Event<'_>, shift: bool) -> bool {
+    let stop = SHORTCUTS
+        .iter()
+        .find(|shortcut| shortcut.does == Does::Stop);
+    stop.is_some_and(|stop| shifted(event, stop.key, shift))
 }
 
 /// Whether `event` lets go of what's held: a key's or a button's release, or the loss of the

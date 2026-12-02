@@ -6,15 +6,15 @@ together.
 The v0.1 goal: change a running game by asking. You tell a coding agent what to change, and the
 running game picks up each edit with its state intact.
 
-**Status:** pre-release. Phases 0 to 22 of [the roadmap](docs/PLAN.md) are done, but for a hand
-check of the macOS build and a match played on other networks. Nothing is published to crates.io,
-and the APIs still change.
+**Status:** pre-release. Phases 0 to 22 of [the roadmap](docs/PLAN.md) are done, except
+[what's open](docs/PLAN.md#open): a hand check of the sandbox on Linux and a match played on other
+networks. Nothing is published to crates.io, and the APIs still change.
 
 ## What it is
 
 - **Game code is Rust.** A game is a stack of layers over an ECS world, with Luau for scripts and
   mods.
-- **Agents are first-class.** Development builds serve a JSON tool API (`cargo gg`, or MCP) to
+- **Agents are first-class.** Development builds serve a JSON tool API (`gg`, or MCP) to
   inspect, capture, set, undo and step the game. `cargo gg run` hot-patches code edits, restarts
   the game in place for edits to its types, and rebuilds from a snapshot when neither can apply.
 - **Project state is text.** Scenes, prefabs, manifests and asset IDs are RON files that diff and
@@ -47,11 +47,13 @@ which sets the variables the build and runs find them by.
   [CI's action](.github/actions/slangc/action.yml) pins, whose SPIR-V the reference images expect.
   The build uses `SLANGC`, then the Vulkan SDK's, then the first on the `PATH`.
 - A C and C++ compiler, for VMA, Luau, zstd and meshoptimizer.
+- On macOS, for dx: [Homebrew](https://brew.sh).
 - On Linux: `pkgconf`, `libudev-dev`, `libasound2-dev` and, for dx's build, `libssl-dev` (Debian
   names).
 - † For edits that patch into a running game: `dx`, dioxus-cli at the release of the workspace's
   `subsecond`. Without it, `cargo gg run` rebuilds and restarts the game for every edit. On macOS
-  its build needs Homebrew's `openssl@3`, which setup installs.
+  its build needs Homebrew's `openssl@3`, which setup installs. Setup goes on without dx where its
+  build can't run, and says why.
 - On macOS, for quick restarts: your terminal, or the app running your agent, under System
   Settings › Privacy & Security › Developer Tools. Otherwise macOS scans each new build as it
   first launches: about 3 s a restart for a game's 200 MB debug executable, and 2.4 s more for a
@@ -63,7 +65,7 @@ which sets the variables the build and runs find them by.
 ```sh
 cargo gg setup                      # slangc, dx, cargo-about, and the Vulkan SDK on macOS
 cargo run -p editor                 # the editor's hub: open a project, such as games/shards
-cargo run -p sandbox                # 100,000 sprites and a scene file
+cargo run -p sandbox                # 10,000 sprites and a scene file; --release, 100,000
 cargo run -p sandbox -- --help      # the flags every app shares
 cargo gg help                       # the command-line tool and the tool API
 
@@ -76,14 +78,18 @@ cargo gg ship shards                        # a shipping build in target/ship/sh
 ```
 
 To change a running game with an agent, run it under `cargo gg run`, then ask the agent. It edits
-the code and uses `cargo gg` (or `cargo gg mcp`) to see the result.
+the code and uses `target/debug/gg`, which `cargo gg run` built, to see the result. `cargo gg`
+would wait on the build's lock while the game rebuilds. For MCP, [.mcp.json](.mcp.json) registers
+`gg mcp` with agents that read it, as Claude Code does. Elsewhere, register the same command, such
+as `claude mcp add gg -- target/debug/gg mcp`.
 
 ## Layout
 
 ```text
 crates/   gg-core (math, logging, profiling), gg-gpu (Vulkan, render graph),
           gg-renderer (passes, materials), gg-engine (what games use), gg-macros (derives),
-          gg-api (the tool API's protocol), gg-relay (the relay sessions meet through)
+          gg-api (the tool API's protocol), gg-sha256 (SHA-256 and HMAC),
+          gg-relay (the relay sessions meet through)
 apps/     sandbox, editor, player, relay
 games/    shards (2D, networked), showcase (a scene per feature), and six one-file genre demos:
           cards, fps, platformer, rts, topdown, tps

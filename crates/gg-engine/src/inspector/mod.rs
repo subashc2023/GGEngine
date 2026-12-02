@@ -19,6 +19,7 @@ mod fields;
 mod inspected;
 mod link;
 mod placed;
+mod presets;
 mod remote;
 #[cfg(test)]
 mod tests;
@@ -36,17 +37,19 @@ use tracing::warn;
 use commands::Command;
 use fields::{Fields, Slot};
 use inspected::{Inspected, Pending};
-pub use link::InspectorLink;
+pub use link::{InspectorLink, Play};
 use link::{Linked, Linking, Picking, links_field};
 pub use placed::Placed;
+use presets::Preset;
 use remote::Remote;
 
 use gg_core::Result;
 
 use crate::ecs::{Log, Operation};
 use crate::edits::{self, Authored, Done};
+use crate::math::DVec3;
 use crate::reflect::{Meta, Shape, Type, Value};
-use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
+use crate::{Context, EntityId, Layer, Name, Reflect, Ui, World};
 
 /// The Entities and Inspector panels.
 ///
@@ -63,11 +66,14 @@ use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
 /// - A click picks only a row's entity. Ctrl (Cmd on macOS) adds or removes it. Shift picks the
 ///   rows from the active pick's to it. A click below the rows, or the Entity menu, unpicks. The
 ///   entity picked last is the active one, and the Inspector panel shows it.
-/// - A row's context menu, the one below the rows, the + menu and the Entity menu create empty
-///   entities and pick them.
+/// - A row's context menu, the one below the rows, the + menu and the Entity menu create entities
+///   and pick them. Each makes an empty entity, or a preset from a submenu: a light, a camera, a
+///   sprite, a text, a particle emitter or a rigid body with a box collider. A root goes where the
+///   link says ([`InspectorLink::create_at`]).
 /// - A row's menu and the Entity menu duplicate entities and pick the copies (also Ctrl+D, Cmd+D).
-///   They also delete entities with their descendants (also the panel's Delete key). Each acts on
-///   all picked at once as one edit. Entities under another picked one go with it.
+///   They also delete entities with their descendants (also the panel's Delete key, and the
+///   link's [`delete`](InspectorLink::delete)). Each acts on all picked at once as one edit.
+///   Entities under another picked one go with it.
 /// - A row's menu also renames its entity in its row, copies its ID and moves it to the roots.
 /// - Dragging a row onto another makes its entity that one's last child. Dragging it onto the space
 ///   below the rows makes it a root. Each keeps its place in the world, as
@@ -75,7 +81,8 @@ use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
 /// - A double click, or the menu's Frame in View, frames the entity through the link, as
 ///   [`InspectorLink::framed`] says.
 /// - While the panel has the keys (from a press in it until a press elsewhere), F frames the
-///   picked entities, F2 renames the active one and Delete deletes them.
+///   picked entities, F2 renames the active one and Delete deletes them. Backspace deletes too,
+///   because a Mac keyboard's delete key is Backspace.
 ///
 /// # Inspector
 ///
@@ -90,7 +97,8 @@ use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
 /// - Each vector component (set at its own path) and rotation angle has a button of its axis. The
 ///   button resets it to its default.
 /// - The Add Component menu, below the components, adds one with its type's default. The menu
-///   beside each header removes it.
+///   beside each header copies the component, pastes the value copied onto every picked entity
+///   with one, as one edit, and removes it. A copy outlives the pick and the world.
 /// - An entity of a prefab's instance says which instance. It marks each own component and field
 ///   that differs from its prefab's, and each component the prefab doesn't give, as the tool
 ///   API's `entity` finds them. It marks them strong and with a bar of the selection's color. A
@@ -98,6 +106,8 @@ use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
 /// - The Edit menu, Ctrl+Z (Cmd+Z) and Ctrl+Shift+Z or Ctrl+Y undo and redo. A drag or a typed
 ///   number is one edit. A step can be refused for another author's later set of what it changes
 ///   (`ops.overwrites`). Then Undo anyway (or Redo anyway) shows beside the refusal, and forces it.
+/// - The Edit and Entity menus' keys act in any panel, unless another layer has them
+///   ([`InspectorLink::leave_keys`]).
 ///
 /// # Edits and worlds
 ///
@@ -109,7 +119,9 @@ use crate::{Context, EntityId, Layer, Name, Reflect, Transform, Ui, World};
 /// - A recording keeps them, and a lockstep peer applies them at the same tick. A server's client
 ///   refuses them (`net.no_edit`), because its server's next state would take them away.
 /// - What they create is the open scene's, and they leave it unsaved.
-/// - While a copy plays, they pass through to the world as edited, so `stop` keeps them.
+/// - While a copy plays, they pass through to the world as edited, so `stop` keeps them. The
+///   Inspector panel says how edits go, as the link says ([`InspectorLink::playing`]). A remote
+///   Inspector's edits change only the copy while the link says so ([`Play::CopyOnly`]).
 ///
 /// Until an edit applies, a set field is drawn as the set will make it. A refusal, a pick of what
 /// the edit made and the Edit menu's names show only once it applies.
@@ -194,6 +206,10 @@ pub struct Inspector {
     /// What it shares with its links.
     link: Rc<RefCell<Linked>>,
     remote: Option<Remote>,
+    /// The component value last copied, by its type's name, for Paste Component Values.
+    ///
+    /// It outlives the pick and the world, so a value goes from one scene's entity to another's.
+    copied: Option<(String, Value)>,
 }
 
 /// What the Inspector had of a world it left, by serial.
@@ -240,7 +256,18 @@ const DUPLICATE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, eg
 /// The Entities panel's own keys while it has them, like other editors' hierarchies.
 const FRAME: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key::F);
 const RENAME: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key::F2);
-const DELETE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::NONE, egui::Key::Delete);
+/// Delete or Backspace, the menus naming the first.
+///
+/// A Mac keyboard's delete key is Backspace, and its Delete is fn+delete.
+const DELETE: [KeyboardShortcut; 2] = {
+    let delete = KeyboardShortcut::new(Modifiers::NONE, egui::Key::Delete);
+    let backspace = KeyboardShortcut::new(Modifiers::NONE, egui::Key::Backspace);
+    if cfg!(target_os = "macos") {
+        [backspace, delete]
+    } else {
+        [delete, backspace]
+    }
+};
 
 /// An undo or redo.
 ///
@@ -304,15 +331,15 @@ struct Cues {
 impl Cues {
     /// Adds `egui`'s input as the drawing window has it, a torn-off panel's or the main one.
     ///
-    /// Its keys ask for a step or duplicate unless a text field there has them. A text field's
-    /// keys undo its text.
-    fn read(&mut self, egui: &egui::Context) {
+    /// Its keys ask for a step or duplicate while the Inspector has its `keys`, unless a text field
+    /// there has them. A text field's keys undo its text.
+    fn read(&mut self, egui: &egui::Context, keys: bool) {
         let pointer =
             egui.input(|input| (input.pointer.any_pressed(), input.pointer.any_released()));
         self.pressed |= pointer.0;
         self.released |= pointer.1;
         self.held |= egui.egui_is_using_pointer() || egui.egui_wants_keyboard_input();
-        if egui.text_edit_focused() {
+        if !keys || egui.text_edit_focused() {
             return;
         }
         egui.input_mut(|input| {
@@ -378,6 +405,8 @@ struct Pass {
     saves: Vec<EntityId>,
     cues: Cues,
     chosen: Option<Step>,
+    /// A component's value its menu copied, by the type's name.
+    copied: Option<(String, Value)>,
 }
 
 impl Layer for Inspector {
@@ -454,13 +483,18 @@ impl Layer for Inspector {
                     Some(remote) => remote.pending(self.picked),
                     None => self.pending(log),
                 };
+                // A game's own Inspector keeps every edit.
+                let play = match self.link.borrow().play {
+                    Play::CopyOnly if remote.is_none() => Play::Kept,
+                    play => play,
+                };
                 // A new panel floats smaller than its contents.
                 let scroll = egui::ScrollArea::vertical();
-                scroll.show(ui, |ui| self.inspect(source, ui, &mut pass, &pending));
+                scroll.show(ui, |ui| self.inspect(source, ui, &mut pass, &pending, play));
             });
         }
         // The Edit and Entity menus' keys, wherever the panels are.
-        pass.cues.read(ui.egui());
+        pass.cues.read(ui.egui(), self.has_keys());
         self.duplicate_picked(source, &mut pass);
         // Every pass goes out, even one egui discards, because only that pass had the frame's
         // input. Empty passes go too, because their cues end an edit.
@@ -485,6 +519,11 @@ impl Inspector {
     /// Inspector shares.
     pub fn link(&self) -> InspectorLink {
         InspectorLink(self.link.clone())
+    }
+
+    /// Whether its keys act: unless another layer has them ([`InspectorLink::leave_keys`]).
+    fn has_keys(&self) -> bool {
+        !self.link.borrow().keys_left
     }
 
     /// A remote Inspector, which shows the world of the game its link reaches.
@@ -596,11 +635,59 @@ impl Inspector {
         chosen
     }
 
+    /// Draws the items that create an entity, as the last of `parent`'s children or a root.
+    ///
+    /// The first, `empty`, makes an empty entity. A submenu after it, Create Child or Create
+    /// Entity, makes a [`Preset`]: a light, a camera, a sprite, a text, a particle emitter or a
+    /// rigid body with a box collider. A preset `world` can't make shows disabled, saying why on
+    /// hover. Both are off unless `enabled`. A root goes where the link last said
+    /// ([`InspectorLink::create_at`]). The create chosen goes in `operations`.
+    fn create_items(
+        &self,
+        world: &dyn Inspected,
+        ui: &mut egui::Ui,
+        empty: &str,
+        parent: Option<EntityId>,
+        enabled: bool,
+        operations: &mut Vec<Command>,
+    ) {
+        let at = self.link.borrow().create_at.unwrap_or(DVec3::ZERO);
+        let made = |preset: Preset| preset.create(world, parent, at);
+        if ui.add_enabled(enabled, egui::Button::new(empty)).clicked()
+            && let Ok(create) = made(Preset::Empty)
+        {
+            operations.push(create);
+        }
+        let submenu = match parent {
+            Some(_) => "Create Child",
+            None => "Create Entity",
+        };
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.menu_button(submenu, |ui| {
+                for preset in Preset::MENU {
+                    let item = egui::Button::new(preset.name());
+                    match made(preset) {
+                        Ok(create) => {
+                            if ui.add(item).clicked() {
+                                operations.push(create);
+                            }
+                        }
+                        Err(why) => {
+                            ui.add_enabled(false, item).on_disabled_hover_text(why);
+                        }
+                    }
+                }
+            })
+        });
+    }
+
     /// The Entity menu; the operation chosen goes in `operations`.
     ///
-    /// - Create Empty makes a root.
+    /// - Create Empty and Create Entity's presets make a root
+    ///   ([`create_items`](Self::create_items)).
     /// - While an entity is picked, Unpick unpicks all.
-    /// - While the active one is alive, Create Empty Child makes its child.
+    /// - While the active one is alive, Create Empty Child and Create Child's presets make its
+    ///   child.
     /// - While one picked is alive, Duplicate (like Ctrl+D) and Delete act on those picked and
     ///   their descendants, each as one edit.
     fn entity_menu(
@@ -612,10 +699,9 @@ impl Inspector {
         let live = self.picked.filter(|&id| world.alive(id) == Some(true));
         let uppermost = self.uppermost(world);
         let any = !uppermost.is_empty();
-        if ui.button("Create Empty").clicked() {
-            operations.push(empty(None));
-        }
-        let child = ui.add_enabled(live.is_some(), egui::Button::new("Create Empty Child"));
+        self.create_items(world, ui, "Create Empty", None, true, operations);
+        let child = live.is_some();
+        self.create_items(world, ui, "Create Empty Child", live, child, operations);
         let shortcut = ui.ctx().format_shortcut(&DUPLICATE);
         let duplicate = egui::Button::new("Duplicate").shortcut_text(shortcut);
         let duplicate = ui.add_enabled(any, duplicate);
@@ -624,9 +710,6 @@ impl Inspector {
         let unpick = ui.add_enabled(self.picked.is_some(), egui::Button::new("Unpick"));
         if unpick.clicked() {
             self.unpick();
-        }
-        if let Some(id) = live.filter(|_| child.clicked()) {
-            operations.push(empty(Some(id)));
         }
         if any && duplicate.clicked() {
             operations.push(Command::Duplicate(uppermost.clone()));
@@ -657,7 +740,7 @@ impl Inspector {
     /// 4. The Edit menu's or a key's step.
     ///
     /// Each gesture's first set ends the other gesture's edit going on. The pass's input ends only
-    /// the panels' own.
+    /// the panels' own. A component's value the pass copied is kept for a paste.
     fn queue(&mut self, world: &World, pass: Pass, authored: &mut Authored) {
         // Only a remote Inspector has saves.
         let Pass {
@@ -666,7 +749,11 @@ impl Inspector {
             cues,
             chosen,
             saves: _,
+            copied,
         } = pass;
+        if copied.is_some() {
+            self.copied = copied;
+        }
         let mut linked = mem::take(&mut self.link.borrow_mut().pending);
         for linking in linked.drain(..) {
             match linking {
@@ -678,6 +765,12 @@ impl Inspector {
                 Linking::Create(components) => {
                     let parent = None;
                     self.operate(world, authored, Command::Create { parent, components });
+                }
+                Linking::Delete => {
+                    let uppermost = self.uppermost(world);
+                    if !uppermost.is_empty() {
+                        self.operate(world, authored, Command::Delete(uppermost));
+                    }
                 }
                 Linking::Seal => self.seal(Gesture::Link),
             }
@@ -838,6 +931,14 @@ impl Inspector {
                 }]
             }
             Command::Unlink(entity) => vec![Operation::Unlink { entity }],
+            Command::Paste(entities, component, value) => (entities.into_iter())
+                .map(|entity| Operation::Set {
+                    entity,
+                    component: component.clone().into(),
+                    path: String::new(),
+                    value: value.clone(),
+                })
+                .collect(),
             Command::Reparent(entity, parent) => world.reparent_in_place(entity, parent),
             // A set of the name it has, or an add of one. The log undoes both alike.
             Command::Rename(entity, name) => vec![match Inspected::name(world, entity) {
@@ -1111,6 +1212,7 @@ impl Inspector {
 
     /// Draws the Inspector panel: the active pick's components.
     ///
+    /// - At the top, while a copy plays, how edits go, as `play` says.
     /// - Above the components, how many are picked, if several.
     /// - Each component goes under a collapsing header with its fields' widgets, and a removal
     ///   menu beside it.
@@ -1124,8 +1226,19 @@ impl Inspector {
         ui: &mut egui::Ui,
         pass: &mut Pass,
         pending: &Pending,
+        play: Play,
     ) {
-        pass.cues.read(ui.ctx());
+        pass.cues.read(ui.ctx(), self.has_keys());
+        match play {
+            Play::Stopped => {}
+            Play::Kept => {
+                let kept = "Playing: edits are kept in the world as edited, and Stop keeps them";
+                ui.colored_label(ui.visuals().warn_fg_color, kept);
+            }
+            Play::CopyOnly => {
+                ui.label("Playing: edits change only the copy that plays, and Stop drops them");
+            }
+        }
         if let Some(not_done) = &self.not_done {
             ui.label(not_done.as_str());
             let anyway = match self.forcible {
@@ -1198,10 +1311,10 @@ impl Inspector {
                     .id_salt(component)
                     .default_open(true)
                     .show(ui, |ui| {
-                        let value = match value {
+                        let value = match &value {
                             Ok(value) => value,
                             Err(error) => {
-                                ui.label(error);
+                                ui.label(error.as_str());
                                 return;
                             }
                         };
@@ -1223,15 +1336,29 @@ impl Inspector {
                             meta: &meta,
                             default: None,
                         };
-                        if let Some(value) = fields.value(ui, slot, &value, "", false) {
+                        if let Some(value) = fields.value(ui, slot, value, "", false) {
                             fields.edit("", value);
                         }
                         fields.refusal(ui, &ty, "");
                     })
                     .header_response;
                 if component != PARENT {
-                    let (rect, reverts) = (header.rect, overrides.is_some());
-                    component_menu(ui, rect, id, component, reverts, &mut pass.operations);
+                    let copied = self.copied.as_ref();
+                    let paste = copied.filter(|(of, _)| of == component).map(|(_, pasted)| {
+                        let has = |pick: &EntityId| {
+                            world.alive(*pick) == Some(true)
+                                && world.components(*pick).contains(&component)
+                        };
+                        (pasted, self.picks().filter(has).collect())
+                    });
+                    let menued = Menued {
+                        id,
+                        component,
+                        reverts: overrides.is_some(),
+                        value: value.as_deref().ok(),
+                        paste,
+                    };
+                    component_menu(ui, header.rect, menued, pass);
                 }
                 let said = match (added, overrides) {
                     (true, _) => Some(format!("Added to this instance: {prefab} gives it none")),
@@ -1362,22 +1489,40 @@ const PARENT: &str = "Parent";
 const DOT: f32 = 1.0;
 const DOTS_APART: f32 = 4.0;
 
-/// Draws the menu of `component` at the right end of its `header`'s row.
+/// What a component's menu acts on.
+struct Menued<'a> {
+    id: EntityId,
+    component: &'a str,
+    /// Whether it differs from the entity's prefab's.
+    reverts: bool,
+    /// Its value, if it reads, for Copy Component.
+    value: Option<&'a Value>,
+    /// The value copied, while it's of this component's type, and the picked entities with the
+    /// component, which Paste Component Values sets it on.
+    paste: Option<(&'a Value, Vec<EntityId>)>,
+}
+
+/// Draws the menu of a component, as `menued` says, at the right end of its `header`'s row.
 ///
-/// Remove Component removes it from `id`. If it `reverts` (differs from the entity's prefab's),
-/// Revert to Prefab resets it whole. The operation goes in `operations`.
+/// - Revert to Prefab resets it whole, if it differs from the entity's prefab's.
+/// - Copy Component keeps its value, while it reads.
+/// - Paste Component Values sets the value copied on every picked entity with the component, as
+///   one edit. It's on while the value copied is of the component's type.
+/// - Remove Component removes it.
+///
+/// The value copied goes in `pass`, like the operation chosen.
 ///
 /// A framed header is as wide as `ui`. The menu is made after it, so it covers the header's end
 /// and takes the clicks there. The menu is in a child of `ui`, leaving the cursor where the
 /// header's body left it.
-fn component_menu(
-    ui: &mut egui::Ui,
-    header: egui::Rect,
-    id: EntityId,
-    component: &str,
-    reverts: bool,
-    operations: &mut Vec<Command>,
-) {
+fn component_menu(ui: &mut egui::Ui, header: egui::Rect, menued: Menued<'_>, pass: &mut Pass) {
+    let Menued {
+        id,
+        component,
+        reverts,
+        value,
+        paste,
+    } = menued;
     let size = egui::Vec2::splat(ui.spacing().interact_size.y);
     // `ui`'s end, not the header's: an unframed header ends at its name.
     let at = egui::pos2(shown_right(ui) - size.x, header.top());
@@ -1406,10 +1551,23 @@ fn component_menu(
     button.ui(&mut menu, |ui| {
         if reverts && ui.button("Revert to Prefab").clicked() {
             let (component, path) = (component.to_owned(), String::new());
-            operations.push(Command::Revert(id, component, path));
+            pass.operations.push(Command::Revert(id, component, path));
+        }
+        let copy = ui.add_enabled(value.is_some(), egui::Button::new("Copy Component"));
+        if let Some(value) = value.filter(|_| copy.clicked()) {
+            pass.copied = Some((component.to_owned(), value.clone()));
+        }
+        let pastes = paste.is_some();
+        let pasting = ui.add_enabled(pastes, egui::Button::new("Paste Component Values"));
+        let pasting = pasting.on_disabled_hover_text("Copy a component of this type first");
+        if let Some((value, ids)) = paste.filter(|_| pasting.clicked()) {
+            let component = component.to_owned();
+            pass.operations
+                .push(Command::Paste(ids, component, value.clone()));
         }
         if ui.button("Remove Component").clicked() {
-            operations.push(Command::Remove(id, component.to_owned()));
+            pass.operations
+                .push(Command::Remove(id, component.to_owned()));
         }
     });
 }
@@ -1484,20 +1642,6 @@ fn shown_right(ui: &egui::Ui) -> f32 {
     let scroll = &ui.spacing().scroll;
     let bar = scroll.bar_width + scroll.bar_outer_margin;
     ui.max_rect().right().min(ui.clip_rect().right()) - bar
-}
-
-/// The command that creates an empty entity, the last of `parent`'s children or a root.
-///
-/// The entity has a name that says it's empty and a transform that leaves it where its parent is.
-fn empty(parent: Option<EntityId>) -> Command {
-    let name = Name("Empty Entity".to_owned());
-    Command::Create {
-        parent,
-        components: vec![
-            ("Name".into(), name.to_value()),
-            ("Transform".into(), Transform::IDENTITY.to_value()),
-        ],
-    }
 }
 
 /// `id`'s children by ID, as "Children: 5f3a9c0e12b47d68, 0c41b2e79d6a3f15".

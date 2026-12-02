@@ -8,7 +8,7 @@ use gg_core::math::{Quat, Vec4};
 use gg_core::{Error, Result};
 
 use super::Playback;
-use super::skeleton::{Channel, Clip, Path};
+use super::skeleton::{Clip, Path};
 use crate::ecs::node_id;
 use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transform, World};
 
@@ -143,6 +143,9 @@ pub(super) struct SpareNames {
     longest: usize,
     /// The most plays one machine has held once it stepped. It never shrinks.
     most: usize,
+    /// A root's shown plays as [`step`] blends them: each clip's index, weight and place in the
+    /// clip. Kept so a tick allocates nothing.
+    shown: Vec<(u32, f32, f32)>,
 }
 
 impl Clone for SpareNames {
@@ -200,11 +203,6 @@ pub(super) fn named<'c>(clips: &'c [Clip], name: &str) -> Option<&'c Clip> {
     clips.iter().find(|clip| clip.name == name)
 }
 
-/// The first channel of `clip` that moves `part`'s `path`.
-fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
-    (clip.channels.iter()).find(|channel| channel.part == part && channel.path == path)
-}
-
 /// Steps each animation player one [`Tick::DT`].
 ///
 /// Each play advances and eases its weight. A play of a clip its model lacks leaves with a warning
@@ -215,6 +213,9 @@ fn moving(clip: &Clip, part: u32, path: Path) -> Option<&Channel> {
 /// A part is written only where it changed. Its node is found by the ID [`node_id`] mixes from the
 /// root's ID, without a map, so a tick allocates nothing. A state machine's plays that leave give
 /// their names to `spare`.
+///
+/// Each play's clip is found by name once a tick, and each channel by part and path in log time
+/// ([`Clip::moving`]). So a root costs channels times plays, not channels squared.
 pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
     let dt = Tick::DT.as_secs_f32();
     // The plays state machines' players hold after the step.
@@ -263,24 +264,37 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
         if machine {
             held += plays.len();
         }
-        let shown = |play: &Play| play.weight > 0.0;
-        for (i, play) in plays.iter().enumerate().filter(|(_, play)| shown(play)) {
-            let clip = named(&clips, &play.clip).expect("kept for its clip");
-            for channel in &clip.channels {
+        // The shown plays' clips, weights and places in their clips, each clip found once.
+        let shown = &mut spare.shown;
+        shown.clear();
+        shown.extend((plays.iter()).filter(|play| play.weight > 0.0).map(|play| {
+            let at = (clips.iter()).position(|clip| clip.name == play.clip);
+            let at = at.expect("kept for its clip");
+            (at as u32, play.weight, play.clip_time(clips[at].duration))
+        }));
+        let shown = &spare.shown;
+        // The node last found, because a part's channels often come together.
+        let mut last: Option<(u32, Entity)> = None;
+        for (i, &(clip, _, _)) in shown.iter().enumerate() {
+            for channel in &clips[clip as usize].channels {
                 let (part, path) = (channel.part, channel.path);
                 // The part is blended at the first play that moves it.
-                let earlier = plays[..i].iter().filter(|play| shown(play));
-                if earlier
-                    .filter_map(|play| named(&clips, &play.clip))
-                    .any(|clip| moving(clip, part, path).is_some())
-                {
+                let earlier = &shown[..i];
+                let moves = |&(clip, _, _): &(u32, f32, f32)| {
+                    clips[clip as usize].moving(part, path).is_some()
+                };
+                if earlier.iter().any(moves) {
                     continue;
                 }
-                let value = blend(&clips, &plays[i..], part, path);
-                let Some(node) = node_id(id, part as usize).and_then(|node| world.entity(node))
-                else {
+                let value = blend(&clips, &shown[i..], part, path);
+                let node = match last {
+                    Some((was, node)) if was == part => Some(node),
+                    _ => node_id(id, part as usize).and_then(|node| world.entity(node)),
+                };
+                let Some(node) = node else {
                     continue;
                 };
+                last = Some((part, node));
                 let Some(&transform) = world.get::<Transform>(node) else {
                     continue;
                 };
@@ -303,24 +317,22 @@ pub(super) fn step(world: &mut World, spare: &mut SpareNames) {
 
 /// The pose of `part`'s `path`, blended by weight from the `plays` whose clips move it.
 ///
-/// [`step`] says how. A lone play's sample is used as it is.
-fn blend(clips: &[Clip], plays: &[Play], part: u32, path: Path) -> Vec4 {
+/// Each play is its clip's index in `clips`, its weight and its place in the clip. [`step`] says
+/// how. A lone play's sample is used as it is.
+fn blend(clips: &[Clip], plays: &[(u32, f32, f32)], part: u32, path: Path) -> Vec4 {
     let mut first: Option<Vec4> = None;
     let (mut sum, mut total, mut count) = (Vec4::ZERO, 0.0, 0);
-    for play in plays.iter().filter(|play| play.weight > 0.0) {
-        let Some(clip) = named(clips, &play.clip) else {
+    for &(clip, weight, time) in plays {
+        let Some(channel) = clips[clip as usize].moving(part, path) else {
             continue;
         };
-        let Some(channel) = moving(clip, part, path) else {
-            continue;
-        };
-        let mut value = channel.sample(play.clip_time(clip.duration));
+        let mut value = channel.sample(time);
         let first = *first.get_or_insert(value);
         if path == Path::Rotation && first.dot(value) < 0.0 {
             value = -value;
         }
-        sum += value * play.weight;
-        total += play.weight;
+        sum += value * weight;
+        total += weight;
         count += 1;
     }
     let first = first.expect("the first play moves it");
@@ -398,7 +410,7 @@ pub(crate) mod tests {
     use gg_core::math::DVec3;
 
     use super::*;
-    use crate::animation::{Interpolation, step_animation};
+    use crate::animation::{Channel, Interpolation, step_animation};
     use crate::gltf::{Imported, Part};
     use crate::model::tests::added;
     use crate::{Context, Model};
@@ -435,36 +447,36 @@ pub(crate) mod tests {
         Imported {
             parts: vec![part(None), part(Some(0))],
             clips: vec![
-                Clip {
-                    name: "Slide".to_owned(),
-                    duration: 1.0,
-                    channels: vec![
+                Clip::new(
+                    "Slide".to_owned(),
+                    1.0,
+                    vec![
                         channel(0, Path::Translation, linear, &[0.0, 1.0], &slide),
                         channel(1, Path::Rotation, linear, &[0.0, 1.0], &turn),
                     ],
-                },
-                Clip {
-                    name: "Lift".to_owned(),
-                    duration: 2.0,
-                    channels: vec![channel(
+                ),
+                Clip::new(
+                    "Lift".to_owned(),
+                    2.0,
+                    vec![channel(
                         0,
                         Path::Translation,
                         Interpolation::Step,
                         &[0.0, 1.0, 2.0],
                         &lift,
                     )],
-                },
-                Clip {
-                    name: "Swing".to_owned(),
-                    duration: 1.0,
-                    channels: vec![channel(
+                ),
+                Clip::new(
+                    "Swing".to_owned(),
+                    1.0,
+                    vec![channel(
                         1,
                         Path::Rotation,
                         Interpolation::CubicSpline,
                         &[0.0, 1.0],
                         &swing,
                     )],
-                },
+                ),
             ],
             ..Imported::default()
         }
@@ -507,6 +519,38 @@ pub(crate) mod tests {
     /// A line goes between keys, with rotation the shorter way. A step is held until the next key.
     /// A cubic spline goes through the values with its tangents. Before the first key the first
     /// key holds, and after the last key the last key holds.
+    /// A clip finds the first channel that moves a part's path, whatever order its channels come
+    /// in, and none for a part or path none moves.
+    #[test]
+    fn a_clip_finds_the_first_channel_moving_a_parts_path() {
+        let channel = |part, path, value: f32| Channel {
+            part,
+            path,
+            interpolation: Interpolation::Step,
+            times: vec![0.0],
+            values: vec![value; if path == Path::Rotation { 4 } else { 3 }],
+        };
+        let channels = vec![
+            channel(7, Path::Scale, 1.0),
+            channel(2, Path::Rotation, 2.0),
+            channel(7, Path::Translation, 3.0),
+            channel(2, Path::Rotation, 4.0),
+            channel(0, Path::Translation, 5.0),
+            channel(7, Path::Translation, 6.0),
+        ];
+        let clip = Clip::new("Mixed".to_owned(), 1.0, channels);
+        let found = |part, path| clip.moving(part, path).map(|channel| channel.values[0]);
+        assert_eq!(found(7, Path::Scale), Some(1.0));
+        assert_eq!(found(2, Path::Rotation), Some(2.0));
+        assert_eq!(found(7, Path::Translation), Some(3.0));
+        assert_eq!(found(0, Path::Translation), Some(5.0));
+        assert_eq!(found(0, Path::Rotation), None);
+        assert_eq!(found(1, Path::Translation), None);
+        assert_eq!(found(9, Path::Scale), None);
+        let empty = Clip::new("Empty".to_owned(), 0.0, Vec::new());
+        assert!(empty.moving(0, Path::Translation).is_none());
+    }
+
     #[test]
     fn channels_sample_along_their_keys() {
         let clips = clips().clips;

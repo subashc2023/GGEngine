@@ -110,7 +110,14 @@ pub(crate) struct Client {
     local: u64,
     /// The whole text of each of the latest [`KEPT`] states, by tick. A new state is against one of
     /// them.
+    ///
+    /// Their bytes together stay within `most_kept`: the oldest go first, but never the latest.
     texts: BTreeMap<u64, String>,
+    /// The most bytes `texts` holds together, [`MAX_WORLD`] but in tests.
+    ///
+    /// A server may claim any state up to [`MAX_WORLD`] bytes, and zstd packs a run of one byte
+    /// into a few packets. Without this bound, [`KEPT`] such states would all be kept.
+    most_kept: usize,
     parts: BTreeMap<u64, Parts>,
     /// The latest state whole, until it's taken between ticks.
     state: Option<Header>,
@@ -210,6 +217,7 @@ impl Client {
             tagged: 0,
             local: 0,
             texts: BTreeMap::new(),
+            most_kept: MAX_WORLD,
             parts: BTreeMap::new(),
             state: None,
             world: World::default(),
@@ -594,6 +602,16 @@ impl Client {
     /// [rebuilt](rebuild) whole and kept as the latest whole state.
     fn decode(&mut self, header: Header, bytes: Vec<u8>, now: Instant) {
         let tick = header.tick;
+        if header.size > self.most_kept {
+            warn!(
+                code = "net.bad_state",
+                tick,
+                size = header.size,
+                most = self.most_kept,
+                "The server's state after tick {tick} claims more bytes than a client keeps"
+            );
+            return;
+        }
         let base = match header.base {
             Some(base) => {
                 let Some(base) = self.texts.get(&base) else {
@@ -614,8 +632,11 @@ impl Client {
         match text {
             Ok(text) => {
                 self.texts.insert(tick, text);
-                while self.texts.len() > KEPT {
-                    self.texts.pop_first();
+                // `tick` is the latest, so it's last and never let go.
+                let mut kept: usize = self.texts.values().map(String::len).sum();
+                while self.texts.len() > KEPT || (kept > self.most_kept && self.texts.len() > 1) {
+                    let (_, oldest) = self.texts.pop_first().expect("more than one text");
+                    kept -= oldest.len();
                 }
                 self.state = Some(header);
                 self.arrived = Some(now);
@@ -1071,6 +1092,43 @@ mod tests {
             .expect("compressed");
         let read = decompress(&against, base, text.len()).expect("decompressed");
         assert_eq!(read, text.as_bytes());
+    }
+
+    /// The states kept hold at most `most_kept` bytes together, and a state claiming more is
+    /// dropped.
+    ///
+    /// The oldest go first, but the latest is kept whatever its size.
+    #[test]
+    fn the_states_kept_hold_a_most_in_bytes_together() {
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        let now = Instant::now();
+        (client.since, client.came) = (100, now);
+        let state = |tick: u64, text: &str| {
+            let bytes = zstd::bulk::compress(text.as_bytes(), 3).expect("compressed");
+            let line = format!("s {tick} - 0 0 0 0 0 1 {}\n", text.len());
+            [line.as_bytes(), &bytes].concat()
+        };
+        let text = "gg-snapshot 2\n";
+        client.most_kept = 3 * text.len();
+        for tick in 101..106 {
+            client.read_packet(&state(tick, text), now);
+        }
+        assert_eq!(
+            client.texts.keys().copied().collect::<Vec<_>>(),
+            [103, 104, 105]
+        );
+        let long = format!("{text}{}", "x".repeat(text.len()));
+        client.read_packet(&state(106, &long), now);
+        assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [105, 106]);
+        let past = "x".repeat(3 * text.len() + 1);
+        client.read_packet(&state(107, &past), now);
+        assert!(!client.texts.contains_key(&107), "past the most");
     }
 
     /// A state rebuilds whole against its base, and is kept for the next.

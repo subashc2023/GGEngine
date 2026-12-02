@@ -4,7 +4,7 @@
 //! did is dropped. An edit of only the copy (the API's `play`) passes nothing. Undoing or redoing
 //! such an edit passes nothing either.
 
-use gg_core::Result;
+use gg_core::{Error, Result};
 use tracing::warn;
 
 use super::Context;
@@ -21,7 +21,8 @@ pub(crate) struct Through {
     ///
     /// For an append, they are the operations of the log's last edit, the edit the append adds to.
     next: Option<Vec<Operation>>,
-    /// How many edits the author's log in the copy had done.
+    /// How many edits the author's log in the copy had done, counted from the first it ever did
+    /// ([`Log::first`]).
     ///
     /// It is the log's place for the edit an apply logs or a redo steps. It is one past the place
     /// of the edit an undo steps.
@@ -47,7 +48,7 @@ impl Through {
         Some(Self {
             edit: edit.clone(),
             next: next.map(<[Operation]>::to_vec),
-            done: log.map_or(0, |log| log.edits().len()),
+            done: log.map_or(0, |log| log.first() + log.edits().len()),
             play,
         })
     }
@@ -68,13 +69,17 @@ impl Through {
     /// Nothing passes once the copy's ticks have changed scene, because the two worlds' entities
     /// then belong to different scenes. Nothing passes for an edit of only the copy, or for an undo
     /// or redo of one. The copy's log has such an edit at the place `Edited::played` keeps.
-    pub(crate) fn pass(self, cx: &mut Context, done: &Result<Done>) {
+    ///
+    /// Returns the refusal it warned of, `play.not_kept`, for an edit the copy took and the world
+    /// as edited didn't.
+    pub(crate) fn pass(self, cx: &mut Context, done: &Result<Done>) -> Option<Error> {
         let took = done.is_ok();
         let undo = matches!(self.edit, Edit::Undo { .. });
         let changes = cx.world().scene_changes();
         let author = self.edit.author();
         let (now, held) = log_of(cx, author).map_or((0, 0), |log| {
-            (log.edits().len(), log.edits().len() + log.undone().len())
+            let now = log.first() + log.edits().len();
+            (now, now + log.undone().len())
         });
         let edited = cx.dev.edited.as_mut().expect("a copy plays");
         // Any edit except an amend ends its author's gesture in the copy, refused or not
@@ -102,20 +107,20 @@ impl Through {
             stepped.is_some_and(|at| played.iter().any(|(by, on)| by == author && *on == at));
         played.retain(|(by, at)| by != author || *at < held);
         if self.play || alone {
-            return;
+            return None;
         }
         if edited.world.scene_changes() != changes {
-            if matches!(done, Ok(Done::Applied(_) | Done::Stepped(Some(_)))) {
-                let author = self.edit.author();
-                warn!(
-                    code = "play.not_kept",
-                    author,
-                    "the playing copy has changed scene, so an edit of {author}'s doesn't pass \
-                     through to the world as edited, whose entities are another scene's: a stop \
-                     brings that world back without it, and a scene save leaves it out"
-                );
+            if !matches!(done, Ok(Done::Applied(_) | Done::Stepped(Some(_)))) {
+                return None;
             }
-            return;
+            let author = self.edit.author();
+            let message = format!(
+                "the playing copy has changed scene, so an edit of {author}'s doesn't pass \
+                 through to the world as edited, whose entities are another scene's: a stop \
+                 brings that world back without it, and a scene save leaves it out"
+            );
+            warn!(code = "play.not_kept", author, "{message}");
+            return Some(Error::new("play.not_kept", message));
         }
         let edit = match self.edit {
             Edit::Apply { author, operations } if took && !operations.is_empty() => {
@@ -137,10 +142,10 @@ impl Through {
             // A refused append rolled back and dropped the edit it added to. The exception is a
             // roll back that was refused too, so the copy's log kept the edit.
             Edit::Append { author, .. } => {
-                let Some(base) = self.next else { return };
+                let base = self.next?;
                 let kept = log_of(cx, &author).and_then(Log::undoable) == Some(&base[..]);
                 if kept || !steps(cx, &author, true, &base) {
-                    return;
+                    return None;
                 }
                 // Forced, because the copy rolled it back over any later set.
                 Edit::Undo {
@@ -155,21 +160,19 @@ impl Through {
                 let kept = done.as_ref().is_err_and(|error| {
                     matches!(error.code(), "ops.scene_changed" | "ops.overwrites")
                 });
-                let Some(next) = self.next.filter(|_| !kept) else {
-                    return;
-                };
+                let next = self.next.filter(|_| !kept)?;
                 if !steps(cx, &author, undo, &next) {
-                    if matches!(done, Ok(Done::Stepped(Some(_)))) {
-                        let step = if undo { "undo" } else { "redo" };
-                        warn!(
-                            code = "play.not_kept",
-                            author,
-                            "the playing copy's {step} doesn't pass through to the world as \
-                             edited, which would step another edit of {author}'s: a stop brings \
-                             that world back as it is, and a scene save writes it so"
-                        );
+                    if !matches!(done, Ok(Done::Stepped(Some(_)))) {
+                        return None;
                     }
-                    return;
+                    let step = if undo { "undo" } else { "redo" };
+                    let message = format!(
+                        "the playing copy's {step} doesn't pass through to the world as edited, \
+                         which would step another edit of {author}'s: a stop brings that world \
+                         back as it is, and a scene save writes it so"
+                    );
+                    warn!(code = "play.not_kept", author, "{message}");
+                    return Some(Error::new("play.not_kept", message));
                 }
                 if undo {
                     Edit::Undo { author, force }
@@ -177,27 +180,29 @@ impl Through {
                     Edit::Redo { author, force }
                 }
             }
-            _ => return,
+            _ => return None,
         };
         let author = edit.author().to_owned();
         let applied = |cx: &mut Context, edit| cx.apply_edit(edit);
         let refused = cx.in_edited(|cx| scene_files::client_edit(cx, edit, applied).err());
-        if let Some(Some(error)) = refused {
-            // Entities code spawned as the copy played, such as a round's, belong only to the copy.
-            let why = if error.code() == "ecs.no_entity" {
-                ", as the entity is the playing copy's alone, such as one its code spawned"
-            } else {
-                ""
-            };
-            warn!(
-                code = "play.not_kept",
-                author,
-                refused = error.code(),
-                "the playing copy took an edit of {author}'s that the world as edited refuses{why}: \
-                 a stop brings that world back without it, and a scene save leaves it out. \
-                 {error:#}"
-            );
-        }
+        let error = refused.flatten()?;
+        // Entities code spawned as the copy played, such as a round's, belong only to the copy.
+        let why = if error.code() == "ecs.no_entity" {
+            ", as the entity is the playing copy's alone, such as one its code spawned"
+        } else {
+            ""
+        };
+        let message = format!(
+            "the playing copy took an edit of {author}'s that the world as edited refuses{why}: a \
+             stop brings that world back without it, and a scene save leaves it out. {error:#}"
+        );
+        warn!(
+            code = "play.not_kept",
+            author,
+            refused = error.code(),
+            "{message}"
+        );
+        Some(Error::new("play.not_kept", message))
     }
 }
 

@@ -10,7 +10,7 @@ use gg_core::{Error, Result};
 
 use super::connection::Reply;
 use super::failure;
-use super::view::{FilmShot, api_viewpoint};
+use super::view::{FilmShot, api_viewpoint, crop, scaled};
 use crate::World;
 use crate::render_thread::Shot;
 use crate::scene_files::{Open, SceneFile};
@@ -63,8 +63,11 @@ pub(super) struct Png {
     pub(super) shot: Arc<Shot>,
     /// `None` for a pixel-only capture, which writes nothing.
     pub(super) path: Option<PathBuf>,
-    /// The pixel whose bytes the answer gives.
+    /// The pixel of the whole view whose bytes the answer gives.
     pub(super) at: Option<[f64; 2]>,
+    /// The part of the view the PNG keeps, and the most pixels of its longer side.
+    pub(super) rect: Option<[u32; 4]>,
+    pub(super) most_side: Option<u32>,
     /// Whether the engine named the path (none given). If so, the directory is pruned.
     pub(super) named: bool,
     pub(super) ticks: u64,
@@ -113,14 +116,29 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
                 continue;
             }
         };
-        let [width, height] = png.shot.size;
+        // `at` is a pixel of the whole view.
+        let pixel = png.at.and_then(|at| pixel_at(&png.shot, at));
+        let Some(shot) = crop(&png.shot, png.rect) else {
+            let [width, height] = png.shot.size;
+            let message = format!(
+                "the view, of {width}x{height} pixels, has none of the rect {:?}",
+                png.rect.unwrap_or_default()
+            );
+            png.reply.send(Err(Failure::new("api.no_view", message)));
+            continue;
+        };
+        let shot = match png.most_side {
+            Some(most) => scaled(&shot, most),
+            None => shot,
+        };
+        let [width, height] = shot.size;
         let written = (png.path.as_deref())
-            .map_or(Ok(()), |path| write_png(path, &png.shot, png.named))
+            .map_or(Ok(()), |path| write_png(path, &shot, png.named))
             .map(|()| Captured {
                 path: png.path,
                 width,
                 height,
-                pixel: png.at.and_then(|at| pixel_at(&png.shot, at)),
+                pixel,
                 ticks: png.ticks,
                 streaming: png.streaming,
             });

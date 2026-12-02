@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gg": {
+      "command": "target/debug/gg",
+      "args": ["mcp"]
+    }
+  }
+}

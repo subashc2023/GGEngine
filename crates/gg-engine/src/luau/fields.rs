@@ -25,14 +25,25 @@ pub(super) fn bits(data: LightUserData) -> u64 {
     data.0.addr() as u64
 }
 
+/// The error of `code` with `message`.
+fn fail(code: &'static str, message: String) -> mlua::Error {
+    mlua::Error::external(Error::new(code, message))
+}
+
 /// The entity `data` is.
+///
+/// Fails with `reflect.wrong_kind` for a field's handle.
 pub(super) fn entity_of(data: LightUserData) -> mlua::Result<Entity> {
     Entity::from_bits(bits(data)).ok_or_else(|| {
-        mlua::Error::runtime("that's a field's handle, not an entity, whose fields it reaches")
+        let message = "that's a field's handle, not an entity, whose fields it reaches";
+        fail("reflect.wrong_kind", message.to_owned())
     })
 }
 
 /// The field of `fields` (sorted by handle bits) that `key` is the handle of.
+///
+/// Fails with `script.bad_argument` for a key that isn't a handle, such as `entity.speed` in place
+/// of `entity[Spin.speed]`.
 pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&'f FieldRef> {
     let at = match key {
         &Lua_::LightUserData(data) if bits(data) >> 32 == 0 => {
@@ -44,8 +55,17 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
         _ => None,
     };
     at.map(|at| &fields[at]).ok_or_else(|| {
-        mlua::Error::runtime(
-            "an entity's fields are reached by handles, such as `gg.component(\"Shard\").angle`",
+        let key = match key {
+            Lua_::String(name) => format!("`{}`, a string", name.display()),
+            Lua_::LightUserData(_) => "an entity".to_owned(),
+            other => format!("a {}", other.type_name()),
+        };
+        fail(
+            "script.bad_argument",
+            format!(
+                "an entity's fields are reached by handles, such as \
+                 `entity[gg.component(\"Shard\").angle]`, not by {key}"
+            ),
         )
     })
 }
@@ -144,38 +164,78 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
         }
         let Some(id) = world.component_named(&name) else {
             let names = crate::reflect::list(world.component_types());
-            return Err(mlua::Error::runtime(format!(
-                "there's no component type `{}`; the component types are {names}. A Rust type \
-                 registers before a script that names it loads (`World::register`)",
-                &*name
-            )));
+            return Err(fail(
+                "reflect.unknown_type",
+                format!(
+                    "there's no component type `{}`; the component types are {names}. A Rust \
+                     type registers before a script that names it loads (`World::register`)",
+                    &*name
+                ),
+            ));
         };
         let fields = (world.fields_of(id).iter()).map(|field| (&field.name, field.ty.clone()));
-        let table = handles(lua, shared, &name, id, fields)?;
+        let table = handles(lua, shared, &name, id, fields, false)?;
         table.set_readonly(true);
         Ok(table)
     })
 }
 
 /// A table of the handles of `fields` (name and type) of component type `id`, named `name`.
+///
+/// Reading a key it lacks fails with `reflect.no_field`, naming the type's fields. So a misspelt
+/// `Player.nitro` fails where it's read, not where its nil reaches an entity. A field of a kind
+/// scripts don't reach, such as a string, has no handle and fails the same way, saying so. In a
+/// script's own component's table (`hooks`), a hook not yet assigned reads as nil.
 fn handles<'f>(
     lua: &Lua,
     shared: &Shared,
     name: &str,
     id: ComponentId,
     fields: impl Iterator<Item = (&'f Ident, Type)>,
+    hooks: bool,
 ) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
+    let (mut reached, mut unreached) = (Vec::new(), Vec::new());
     for (index, (field, ty)) in fields.enumerate() {
         let Some(ty) = Field::of(&ty) else {
+            unreached.push(field.to_string());
             continue;
         };
+        reached.push(field.to_string());
         let index = u32::try_from(index).expect("fewer than 2^32 fields");
         let handle = handle_of(&mut refs, name, id, (index, field, ty), may);
         table.raw_set(&**field, handle)?;
     }
+    let component = name.to_owned();
+    let no_field = move |_: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
+        let Lua_::String(key) = &key else {
+            let message = format!(
+                "`{component}`'s handles are by field name, a string, not a {}",
+                key.type_name()
+            );
+            return Err(fail("reflect.no_field", message));
+        };
+        let key = key.to_string_lossy();
+        if hooks && matches!(&*key, "tick" | "added" | "removed" | "received") {
+            return Ok(Lua_::Nil);
+        }
+        let fields = crate::reflect::list(&reached);
+        let message = if unreached.contains(&key) {
+            format!(
+                "`{component}.{key}` is of a kind scripts don't reach, such as a string or a \
+                 list, so it has no handle; the fields scripts reach are {fields}"
+            )
+        } else {
+            format!("`{component}` has no field `{key}`; its fields are {fields}")
+        };
+        Err(fail("reflect.no_field", message))
+    };
+    let meta = lua.create_table()?;
+    meta.raw_set("__index", lua.create_function(no_field)?)?;
+    meta.set_readonly(true);
+    table.set_metatable(Some(meta))?;
     Ok(table)
 }
 
@@ -315,7 +375,7 @@ pub(super) fn declare(
             held.own.borrow_mut().push(name.clone());
         }
         let own = declared.iter().map(|(field, kind, _)| (field, kind.ty()));
-        let table = handles(lua, shared, &name, id, own)?;
+        let table = handles(lua, shared, &name, id, own, true)?;
         loading.declared = Some(Declaring {
             id,
             component: name,
@@ -378,12 +438,15 @@ pub(super) fn describe(_: &Lua, data: LightUserData) -> mlua::Result<String> {
 }
 
 /// The id of `field`'s component type in the world scripts run in.
+///
+/// Fails with `reflect.unknown_type` if the world has no such type with the field as it was.
 pub(super) fn missing(field: &FieldRef) -> mlua::Result<ComponentId> {
     field.id.ok_or_else(|| {
-        mlua::Error::runtime(format!(
+        let message = format!(
             "this world has no component type `{}` with field `{}` as it was",
             field.component, field.name
-        ))
+        );
+        fail("reflect.unknown_type", message)
     })
 }
 

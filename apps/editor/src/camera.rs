@@ -405,6 +405,11 @@ impl OrbitCamera {
         self.ease = None;
     }
 
+    /// The point it looks at and orbits, or, while it eases, the one it's going to.
+    pub fn pivot(&self) -> DVec3 {
+        self.rig.pivot
+    }
+
     /// What the drag under way does, if one is.
     pub fn moving(&self) -> Option<Move> {
         self.drag.map(|drag| drag.what)

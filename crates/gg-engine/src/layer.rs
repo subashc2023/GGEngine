@@ -26,7 +26,10 @@ pub(crate) use stack::Offered;
 #[cfg(feature = "dev")]
 pub(crate) use stack::ROLLBACK_RESTART;
 pub(crate) use stack::Stack;
-pub use window::Window;
+#[cfg(feature = "dev")]
+pub(crate) use window::refresh_rate;
+pub(crate) use window::toggles_mode;
+pub use window::{Monitor, Window, WindowMode};
 
 use std::any::type_name;
 #[cfg(feature = "dev")]
@@ -680,6 +683,8 @@ pub(crate) struct Dev {
     hot_reload: Option<HotReload>,
     /// The script files the layers loaded, which development builds watch.
     pub(crate) scripts: crate::luau::Files,
+    /// The actions the layers share, to check those scripts read.
+    pub(crate) actions: crate::luau::Known,
     /// The folders of UIs and sounds the layers added, which development builds watch for files
     /// added.
     ui_folders: Vec<folders::UiWatch>,
@@ -724,6 +729,7 @@ impl Dev {
             asset_watch: None,
             hot_reload: None,
             scripts: crate::luau::Files::default(),
+            actions: crate::luau::Known::default(),
             ui_folders: Vec::new(),
             sound_folders: Vec::new(),
             edited: None,
@@ -801,7 +807,8 @@ pub(crate) struct Edited {
     /// The edits authors made only of the copy (the API's `play`).
     ///
     /// Each is kept by its author and its place in the author's log in the copy, counted from the
-    /// first done. Undoing or redoing one passes nothing through ([`Through`](through::Through)).
+    /// first it ever did ([`Log::first`](crate::ecs::Log::first)). Undoing or redoing one passes
+    /// nothing through ([`Through`](through::Through)).
     pub(crate) played: Vec<(String, usize)>,
     /// Each layer's queue as the copy began to play, bottom up.
     ///

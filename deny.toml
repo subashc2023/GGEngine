@@ -72,3 +72,18 @@ allow = [
 [licenses.private]
 # The workspace's own crates, which aren't published.
 ignore = true
+
+# RustSec's advisories against the graph's crates, which games link: vulnerabilities and unsound
+# code fail the check. Check with `cargo deny check advisories`, which fetches the advisory
+# database; advisories.yml runs it weekly rather than at each push, so a newly published advisory
+# fails no unrelated push. An advisory accepted, with the reason, goes in `ignore`.
+[advisories]
+# Unmaintained crates only among the workspace's own dependencies, which it could replace.
+unmaintained = "workspace"
+ignore = []
+
+# Where crates may come from: crates.io alone, so that Cargo.lock can't name another registry or a
+# git repository unseen. Check with `cargo deny check sources`; CI runs it.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

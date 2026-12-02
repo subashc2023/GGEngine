@@ -6,8 +6,12 @@
 //! - Values last from change to change. Presses and releases are the tick's.
 //! - A mod reads no action, because no grant reaches its game's input.
 
+use std::sync::Arc;
+
 use gg_core::math::Vec2;
 use mlua::{Lua, Table, Value as Lua_, Vector};
+#[cfg(feature = "dev")]
+use tracing::warn;
 
 use super::api::text_of;
 use super::entities::{self, argument};
@@ -98,7 +102,7 @@ fn value(action: Lua_, player: Lua_, call: &str) -> mlua::Result<Vec2> {
 /// - `script.bad_argument`: a name that isn't a string.
 ///
 /// Also fails as mlua does for a name that isn't UTF-8.
-fn name(shared: &Shared, call: &str, action: &Lua_) -> mlua::Result<std::sync::Arc<str>> {
+fn name(shared: &Shared, call: &str, action: &Lua_) -> mlua::Result<Arc<str>> {
     entities::ticking(shared, "reads an action")?;
     if let Some(held) = &shared.held {
         let message = format!(
@@ -111,13 +115,71 @@ fn name(shared: &Shared, call: &str, action: &Lua_) -> mlua::Result<std::sync::A
             message,
         )));
     }
-    match action {
-        Lua_::String(name) => text_of(shared, name),
-        other => Err(argument(
-            &format!("`gg.action.{call}`'s action"),
-            "an action's name",
-            other,
-        )),
+    let action = match action {
+        Lua_::String(name) => text_of(shared, name)?,
+        other => {
+            return Err(argument(
+                &format!("`gg.action.{call}`'s action"),
+                "an action's name",
+                other,
+            ));
+        }
+    };
+    let mut world = shared.world.borrow_mut();
+    shared.read.borrow_mut().action(&mut world, &action);
+    Ok(action)
+}
+
+/// What a development build's run knows of the actions, to check those scripts read
+/// (`World::read_action`): those the layers share, and those read that it hasn't checked.
+///
+/// It checks only once a layer has shared actions ([`Actions::event_shared`]). So a headless run
+/// or a replay, which shares none, warns of none. A check only warns, so it never feeds the world.
+#[cfg(feature = "dev")]
+#[derive(Debug, Default)]
+pub(crate) struct Known {
+    /// Each shared action's name, as `Debug` writes it.
+    shared: Vec<String>,
+    /// The names read before any action was shared.
+    unchecked: Vec<Arc<str>>,
+    warned: Vec<Arc<str>>,
+}
+
+#[cfg(feature = "dev")]
+impl Known {
+    /// Adds `names`, of actions a layer shares, and checks the names read until now.
+    pub(crate) fn share(&mut self, names: impl IntoIterator<Item = String>) {
+        for name in names {
+            if !self.shared.contains(&name) {
+                self.shared.push(name);
+            }
+        }
+        let mut unchecked = std::mem::take(&mut self.unchecked);
+        self.read(&mut unchecked);
+    }
+
+    /// Checks `read`, names scripts read, warning `action.unknown` once of each no shared action
+    /// has.
+    ///
+    /// It keeps them unchecked while no action is shared.
+    pub(crate) fn read(&mut self, read: &mut Vec<Arc<str>>) {
+        if self.shared.is_empty() {
+            self.unchecked.append(read);
+            return;
+        }
+        for name in read.drain(..) {
+            if self.shared.iter().any(|shared| **shared == *name) || self.warned.contains(&name) {
+                continue;
+            }
+            let actions = crate::reflect::list(&self.shared);
+            warn!(
+                code = "action.unknown",
+                action = &*name,
+                "A script reads action {name:?}, which no layer shares, so it reads at rest: the \
+                 shared actions are {actions}"
+            );
+            self.warned.push(name);
+        }
     }
 }
 
@@ -185,6 +247,33 @@ mod tests {
         let read: (bool, Option<u8>, Option<u8>, f32) =
             call(&mut host, &mut world, read).expect("read");
         assert_eq!(read, (false, None, Some(0), -0.5), "Walk is still held");
+    }
+
+    /// Each action a VM reads is queued once for the run to check. The run warns once of a name no
+    /// shared action has, and keeps the names read before any action is shared until one is.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn actions_scripts_read_that_none_has_warn_once() {
+        let logged = crate::testing::logged();
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        let read = "gg.action.held(\"Jump\")\ngg.action.pressed(\"Jupm\")\n\
+                    gg.action.axis(\"Jump\")\ngg.action.axis2(\"Jupm\")";
+        for _ in 0..2 {
+            call::<()>(&mut host, &mut world, read).expect("read");
+        }
+        let sets = world.resource::<crate::game_ui::Sets>().expect("queued");
+        let queued: Vec<&str> = sets.actions_read().iter().map(|name| &**name).collect();
+        assert_eq!(queued, ["Jump", "Jupm"], "each once");
+        let mut known = Known::default();
+        let mut names: Vec<Arc<str>> = vec!["Jump".into(), "Jupm".into()];
+        known.read(&mut names);
+        assert!(logged.codes.try_iter().next().is_none(), "none shared yet");
+        known.share(["Jump".to_owned(), "Walk".to_owned()]);
+        let mut again: Vec<Arc<str>> = vec!["Jupm".into(), "Walk".into()];
+        known.read(&mut again);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes, ["action.unknown"]);
     }
 
     /// Arguments of other kinds are refused, and so is a mod's read, at any grant.

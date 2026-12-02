@@ -291,7 +291,7 @@ fn grounded(world: &World, player: Entity) -> Option<Entity> {
         Some(at.translation.y - f64::from(at.scale.y) * 0.5)
     };
     let feet = feet(world, player)?;
-    world.contacts().find_map(|contact| {
+    world.contacts_of(player).find_map(|contact| {
         let other = contact.other(player).filter(|_| !contact.sensor)?;
         let at = world.get::<Transform>(other)?;
         (at.translation.y + f64::from(at.scale.y) * 0.5 <= feet + FOOT_SLACK).then_some(other)

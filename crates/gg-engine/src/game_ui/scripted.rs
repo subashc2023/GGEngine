@@ -34,7 +34,8 @@ pub(crate) enum UiSet<'a> {
     Typed(&'a str),
 }
 
-/// What a world's ticks set of UIs ([`World::set_ui`]), in order.
+/// What a world's ticks set of UIs ([`World::set_ui`]), in order, and the names scripts read
+/// for the run to check ([`World::read_ui`], [`World::read_action`]).
 ///
 /// It is a resource, empty between ticks, so no snapshot holds one. No hash, recording or scene
 /// reads it.
@@ -43,6 +44,17 @@ pub(crate) struct Sets {
     sets: Vec<Queued>,
     /// The sets' texts, one after another, kept for their room.
     texts: String,
+    /// Each UI's name and node's name read.
+    nodes_read: Vec<(Arc<str>, Arc<str>)>,
+    actions_read: Vec<Arc<str>>,
+}
+
+impl Sets {
+    /// The actions read and not yet checked. For tests.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn actions_read(&self) -> &[Arc<str>] {
+        &self.actions_read
+    }
 }
 
 /// A set of node `node` of the UIs a layer added as `ui`.
@@ -75,10 +87,7 @@ impl World {
     /// [`GameUi`]'s setters). Once the queue has held as many sets and as much text, it allocates
     /// nothing.
     pub(crate) fn set_ui(&mut self, ui: Arc<str>, node: Arc<str>, set: UiSet<'_>) {
-        if self.resource::<Sets>().is_none() {
-            self.insert_resource(Sets::default());
-        }
-        let sets = self.resource_mut::<Sets>().expect("inserted");
+        let sets = self.sets();
         let mut keep = |text: &str| {
             let from = sets.texts.len();
             sets.texts.push_str(text);
@@ -93,6 +102,29 @@ impl World {
             UiSet::Typed(text) => To::Typed(keep(text)),
         };
         sets.sets.push(Queued { ui, node, to });
+    }
+
+    /// The queue of sets and names read, made if the world has none.
+    fn sets(&mut self) -> &mut Sets {
+        if self.resource::<Sets>().is_none() {
+            self.insert_resource(Sets::default());
+        }
+        self.resource_mut::<Sets>().expect("inserted")
+    }
+
+    /// Queues node `node` of the UIs added as `ui`, which a script read (`gg.ui.pressed`,
+    /// `gg.ui.changed`), for the run to check once the tick has run.
+    ///
+    /// A run with UIs warns once per UI and node of a name none has (`ui.no_ui`, `ui.no_node`). A
+    /// run without UIs, such as a replay, checks nothing.
+    pub(crate) fn read_ui(&mut self, ui: Arc<str>, node: Arc<str>) {
+        self.sets().nodes_read.push((ui, node));
+    }
+
+    /// Queues action `action`, which a script read (`gg.action`'s calls), for the run to check
+    /// once the tick has run, like `luau::Known` says.
+    pub(crate) fn read_action(&mut self, action: Arc<str>) {
+        self.sets().actions_read.push(action);
     }
 
     /// The UI sets queued and not yet applied, with their texts. For tests.
@@ -121,19 +153,28 @@ impl Context {
     /// queue.
     ///
     /// Allocates nothing that setting the same through [`GameUi`] wouldn't.
+    ///
+    /// It also checks the names scripts read ([`World::read_ui`], [`World::read_action`]).
     pub(crate) fn set_queued_ui(&mut self) {
         let Some(sets) = self.ui_sets() else {
             return;
         };
-        if sets.sets.is_empty() {
+        if sets.sets.is_empty() && sets.nodes_read.is_empty() && sets.actions_read.is_empty() {
             return;
         }
         let mut taken = mem::take(sets);
         for queued in &taken.sets {
             self.set_queued(&taken.texts, queued);
         }
+        for (ui, node) in &taken.nodes_read {
+            self.check_read(ui, node);
+        }
+        #[cfg(feature = "dev")]
+        self.dev.actions.read(&mut taken.actions_read);
         taken.sets.clear();
         taken.texts.clear();
+        taken.nodes_read.clear();
+        taken.actions_read.clear();
         // Kept for its room.
         if let Some(sets) = self.ui_sets() {
             *sets = taken;
@@ -167,6 +208,51 @@ impl Context {
         if !found {
             self.warn_once(queued, None);
         }
+    }
+
+    /// Warns once if no UI named `ui` has a node named `node`, which a script read.
+    ///
+    /// A run without UIs checks nothing, because it may be one that shows none, such as a replay.
+    fn check_read(&mut self, ui: &Arc<str>, node: &Arc<str>) {
+        let uis = &mut self.ui_parts().uis;
+        if uis.count() == 0 {
+            return;
+        }
+        let (mut named, mut has) = (false, false);
+        for at in 0..uis.count() {
+            let game_ui = GameUi(u32::try_from(at).expect("fewer than 2³² UIs"));
+            if uis.is_named(game_ui, ui) {
+                named = true;
+                has |= uis.state(game_ui).named(node).is_some();
+            }
+        }
+        if has {
+            return;
+        }
+        let key = (Arc::clone(ui), named.then(|| Arc::clone(node)));
+        if uis.warned.contains(&key) {
+            return;
+        }
+        let (ui, node) = (&**ui, &**node);
+        if named {
+            warn!(
+                code = "ui.no_node",
+                ui,
+                node,
+                "A script reads node {node:?} of UI {ui:?}, which has no node of that name, so \
+                 it reads nil"
+            );
+        } else {
+            let names = uis.names();
+            warn!(
+                code = "ui.no_ui",
+                ui,
+                node,
+                "A script reads node {node:?} of UI {ui:?}, but no UI was added as {ui:?}, so it \
+                 reads nil: the UIs are {names:?}"
+            );
+        }
+        uis.warned.push(key);
     }
 
     /// Warns of `error` setting `queued`, unless it warned of it already.
@@ -356,6 +442,34 @@ mod tests {
             ("hud", Some("volume")),
         ];
         assert_eq!(warned, expected);
+    }
+
+    /// A UI or node a script read that no UI has warns once, as the tick's sets apply. A run
+    /// without UIs, such as a replay, checks none.
+    #[test]
+    fn names_scripts_read_that_no_ui_has_warn_once() {
+        let logged = crate::testing::logged();
+        let (mut cx, _, _scratch) = hud("ui-reads");
+        for _ in 0..2 {
+            let world = cx.world_mut();
+            world.read_ui(arc("hud"), arc("start"));
+            world.read_ui(arc("hud"), arc("restart"));
+            world.read_ui(arc("menu"), arc("play"));
+            cx.set_queued_ui();
+        }
+        let ui_codes = || {
+            let codes = logged.codes.try_iter();
+            codes
+                .filter(|code| code.starts_with("ui."))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ui_codes(), ["ui.no_node", "ui.no_ui"]);
+        let mut bare = Context::seeded(0);
+        bare.world_mut().read_ui(arc("menu"), arc("play"));
+        bare.set_queued_ui();
+        assert!(ui_codes().is_empty(), "no UIs, no check");
+        let sets = bare.ui_sets().expect("queued");
+        assert!(sets.nodes_read.is_empty(), "taken");
     }
 
     /// Each refusal keeps its setter's code.

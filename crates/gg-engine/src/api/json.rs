@@ -566,8 +566,80 @@ fn json(value: &Value, names: &dyn Names) -> JsonValue {
     serde_json::from_str(&out).expect("written as JSON")
 }
 
-/// `world`'s component types and the named types, as `types` answers them.
-pub(super) fn describe(world: &World) -> gg_api::Types {
+/// `world`'s component types and the named types, as `types` answers them for `asked`.
+///
+/// With names, only those components, and the named types the names reach through fields and
+/// variants. Without docs, every doc is empty.
+///
+/// Fails with `reflect.unknown_type` for a name no component or named type has.
+pub(super) fn describe(world: &World, asked: &gg_api::Describe) -> Result<gg_api::Types> {
+    let all = described_all(world, asked.docs);
+    if asked.names.is_empty() {
+        return Ok(all);
+    }
+    let known = |name: &str| {
+        all.components
+            .iter()
+            .any(|component| component.name == name)
+            || all.types.iter().any(|info| info.name == name)
+    };
+    if let Some(unknown) = asked.names.iter().find(|name| !known(name)) {
+        let message = format!(
+            "no component or named type is named `{unknown}`; `types` without names lists them"
+        );
+        return Err(Error::new("reflect.unknown_type", message));
+    }
+    // The named types the names reach, the names among them.
+    let mut reached: Vec<&str> = asked.names.iter().map(String::as_str).collect();
+    let mut next = 0;
+    while let Some(&name) = reached.get(next) {
+        next += 1;
+        let Some(info) = all.types.iter().find(|info| info.name == name) else {
+            continue;
+        };
+        let fields: Vec<&gg_api::FieldInfo> = match &info.shape {
+            gg_api::Shape::Struct { fields, .. } => fields.iter().collect(),
+            gg_api::Shape::Enum(variants) => variants.iter().flat_map(|v| &v.fields).collect(),
+            gg_api::Shape::Opaque => Vec::new(),
+        };
+        for field in fields {
+            let mut ty = &field.ty;
+            loop {
+                match ty {
+                    gg_api::Type::Option(of)
+                    | gg_api::Type::List(of)
+                    | gg_api::Type::Array(of, _) => {
+                        ty = of;
+                    }
+                    gg_api::Type::Named(named) => {
+                        if !reached.contains(&named.as_str()) {
+                            reached.push(named);
+                        }
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+    }
+    let reached: Vec<String> = reached.into_iter().map(str::to_owned).collect();
+    let gg_api::Types {
+        mut components,
+        mut types,
+        revision,
+    } = all;
+    components.retain(|component| asked.names.contains(&component.name));
+    types.retain(|info| reached.contains(&info.name));
+    Ok(gg_api::Types {
+        components,
+        types,
+        revision,
+    })
+}
+
+/// Every component type of `world` and every named type, with their docs if `docs`.
+fn described_all(world: &World, docs: bool) -> gg_api::Types {
+    let doc = |doc: &str| if docs { doc.to_owned() } else { String::new() };
     let types = world.types();
     let components = world.component_types().map(|name| {
         let (default, refused) = match world.default_of(name) {
@@ -592,7 +664,7 @@ pub(super) fn describe(world: &World) -> gg_api::Types {
                 Show::Degrees => gg_api::Show::Degrees,
                 Show::Color => gg_api::Show::Color,
             },
-            doc: field.meta.doc.to_string(),
+            doc: doc(&field.meta.doc),
             // No default holds a living entity or a texture.
             default: field.default.as_ref().map(|default| json(default, world)),
         };
@@ -600,7 +672,7 @@ pub(super) fn describe(world: &World) -> gg_api::Types {
     };
     let described = types.iter().map(|(_, info)| gg_api::TypeInfo {
         name: info.name.to_string(),
-        doc: info.doc.to_string(),
+        doc: doc(&info.doc),
         shape: match &info.shape {
             Shape::Struct {
                 fields: given,

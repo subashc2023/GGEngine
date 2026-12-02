@@ -23,7 +23,8 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{iter, mem};
 
 use gg_api::{
-    Client, Failure, LogEvents, Note, NoteLevel, Patch, Patched, Session, Snapshotted, UNBUILT,
+    Client, Failure, LogEvents, Note, NoteLevel, Patch, Patched, Pulse, Session, Snapshotted,
+    UNBUILT,
 };
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -174,6 +175,10 @@ pub(crate) struct Patches {
     ///
     /// Each edit is told once.
     told: BTreeMap<Code, u64>,
+    /// Whether a restart in place waits for the game's window to show ([`HELD`]).
+    ///
+    /// The sources are looked at again once no process is [`MINIMIZED`].
+    held: bool,
 }
 
 /// What builds the game: dx, which patches build against, or cargo, for a game patches can't
@@ -209,7 +214,23 @@ impl Builder {
 pub(crate) struct Process<'a> {
     pub(crate) pid: u32,
     pub(crate) session: Option<&'a Session>,
+    /// What its frames had paused for at the last ping it answered, such as [`MINIMIZED`].
+    pub(crate) waiting: Option<&'a str>,
 }
+
+impl Process<'_> {
+    fn minimized(&self) -> bool {
+        self.waiting == Some(MINIMIZED)
+    }
+}
+
+/// What `ping` answers while frames pause for a minimized window. A game restarts in place only
+/// between frames, so it refuses a restart meanwhile with `api.restart`.
+const MINIMIZED: &str = "minimized";
+
+/// Why a restart in place waits.
+const HELD: &str = "the game's window is minimized, and it restarts in place only between frames, \
+                    which pause meanwhile; the restart waits until the window shows again";
 
 impl Patches {
     /// Builds `run`'s game with dx and watches its sources, if patches are on.
@@ -336,6 +357,7 @@ impl Patches {
             snapshots: Vec::new(),
             taken: Vec::new(),
             saved: None,
+            held: false,
         }))
     }
 
@@ -358,6 +380,10 @@ impl Patches {
             None if self.rebuilt.is_some() => "restarting",
             None if games.is_empty() => "waiting",
             None if games.iter().any(|game| game.session.is_none()) => "starting",
+            None if self.held => {
+                state.why = Some(HELD.to_owned());
+                "changed"
+            }
             None if self.fresh || self.seen != self.looked => "changed",
             None => "running",
         };
@@ -422,6 +448,20 @@ impl Patches {
             self.reloads.remove(0);
         }
         self.reloads.push(outcome);
+    }
+
+    /// Notes that a process of the game crashed or hung, for `wait` to list and fail with once.
+    ///
+    /// `ended` is the outcome, `crashed` or `hung`, without its `at`.
+    pub(crate) fn ended(&mut self, ended: Value) {
+        self.outcome(ended);
+    }
+
+    /// Holds a restart in place until no process is [`MINIMIZED`]. Prints `restart_held` once.
+    fn hold(&mut self, pid: Option<u32>, files: &[PathBuf]) {
+        if !mem::replace(&mut self.held, true) {
+            event(&json!({"event": "restart_held", "pid": pid, "files": files, "why": HELD}));
+        }
     }
 
     /// Notes the warnings of the game's processes that ended to restart from the newest rebuild.
@@ -499,6 +539,10 @@ impl Patches {
                 self.served();
             }
         }
+        // A held restart in place goes ahead once the window shows, through a fresh look.
+        if self.held && !games.iter().any(Process::minimized) {
+            (self.held, self.fresh) = (false, true);
+        }
         let due = self.fresh || self.seen != self.looked;
         let quiet = now.duration_since(self.since) >= QUIET;
         if quiet && self.job.is_none() && self.rebuilt.is_none() {
@@ -522,6 +566,7 @@ impl Patches {
             && self.asked.is_none()
             && self.failed.is_none()
             && !self.fresh
+            && !self.held
             && self.seen == self.looked;
         let sources = idle.then(|| {
             let mut hasher = DefaultHasher::new();
@@ -552,6 +597,8 @@ impl Patches {
             built = true;
         }
         self.processes.clear();
+        // A new process looks again once it serves.
+        self.held = false;
         // A new process runs the build's layouts.
         self.layout = None;
         self.restarts.clear();
@@ -569,7 +616,7 @@ impl Patches {
     /// Once quiet, the sources are looked at, and the game is rebuilt if they differ from what ran.
     pub(crate) fn waiting(&mut self) {
         self.processes.clear();
-        self.fresh = true;
+        (self.fresh, self.held) = (true, false);
     }
 
     /// Waits for the job under way, so dx removes the environment it wrote and no build outlives
@@ -648,6 +695,10 @@ impl Patches {
             }
             Act::Restart(file, _, _, _, _) if self.snapshots.len() != games.len() => {
                 self.rebuild(&file, "restarts are off, which a restart in place needs");
+            }
+            // Asked now, the game would refuse it, and a rebuild would reopen its window.
+            Act::Restart(_, _, files, ..) if games.iter().any(Process::minimized) => {
+                self.hold(None, &files);
             }
             Act::Restart(file, why, files, hashes, unreadable) => {
                 let serving = games
@@ -848,6 +899,7 @@ impl Patches {
                     let applying = tables.into_iter().map(|(pid, session, table, restart)| {
                         let thread = thread::spawn(move || {
                             let start = Instant::now();
+                            let restarts = restart.is_some();
                             let applied =
                                 Client::connect(&session, "gg", CONNECT).and_then(|mut client| {
                                     client.set_timeout(None)?;
@@ -856,6 +908,14 @@ impl Patches {
                             match applied {
                                 Ok((patched, warned)) => {
                                     Outcome::Applied(patched, start.elapsed(), warned)
+                                }
+                                // Minimized since the look: it restarts once the window shows.
+                                Err(failure)
+                                    if restarts
+                                        && failure.code == "api.restart"
+                                        && minimized(&session) =>
+                                {
+                                    Outcome::Held
                                 }
                                 Err(failure) => Outcome::Failed(failure),
                             }
@@ -1098,7 +1158,8 @@ impl Patches {
                             note(to, "gg.patch_failed", &message, &fields);
                             self.failed = Some(failure);
                         }
-                        Outcome::Superseded => {}
+                        // Only a restart in place is held.
+                        Outcome::Superseded | Outcome::Held => {}
                         Outcome::Unreadable => {
                             let file = unreadable.clone().unwrap_or_default();
                             self.rebuild(&file, "an edit gg can't read, which rustc builds");
@@ -1127,7 +1188,7 @@ impl Patches {
     ///
     /// A failure to build leaves the game as it was, like a patch's failure does. The game's
     /// refusal or failure rebuilds it instead, every peer, restoring the snapshots if the restart
-    /// ended it.
+    /// ended it. A refusal while the window is minimized holds the restart instead ([`HELD`]).
     ///
     /// The run's outcomes list a restart once. `told` is set once the outcome is listed. It holds
     /// the edits to code only `attach` reaches that the first answer found, and each process is
@@ -1285,6 +1346,7 @@ impl Patches {
                 self.rebuild(&restart.file, &why);
             }
             Outcome::Superseded => {}
+            Outcome::Held => self.hold(pid, files),
             Outcome::Unreadable => {
                 self.rebuild(&restart.file, "an edit gg can't read, which rustc builds");
             }
@@ -1431,6 +1493,16 @@ enum Outcome {
     Superseded,
     /// The patch built a module gg can't read. It isn't applied, and the game is rebuilt.
     Unreadable,
+    /// The game refused to restart in place while its window is [`MINIMIZED`]. The restart waits
+    /// for the window ([`HELD`]).
+    Held,
+}
+
+/// Whether the game of `session` answers `ping` as [`MINIMIZED`].
+fn minimized(session: &Session) -> bool {
+    let pulse = Client::connect(session, "gg", CONNECT)
+        .and_then(|mut client| client.call_as::<Pulse>("ping", Value::Null));
+    pulse.is_ok_and(|pulse| pulse.waiting.as_deref() == Some(MINIMIZED))
 }
 
 enum Diff {
@@ -2141,7 +2213,12 @@ fn walk(dir: &Path, root: bool, keep: &impl Fn(&Path) -> bool, stamps: &mut Stam
                 walk(&path, false, keep, stamps);
             }
         } else if keep(&path) {
-            stamps.insert(path, entry.metadata().ok().and_then(run::stamped));
+            // Not the entry's own metadata: Windows reads it from the directory, which NTFS may
+            // update late, so a save could keep its old stamp. On Unix both are a `stat`.
+            stamps.insert(
+                path.clone(),
+                fs::metadata(&path).ok().and_then(run::stamped),
+            );
         }
     }
 }
@@ -2323,7 +2400,8 @@ fn tell_attach(sessions: Vec<Session>, codes: &[Code]) {
     let message = format!(
         "Edits to {} change code only a layer's `attach` runs ({}), which builds the world as the \
          game starts afresh; this run keeps its world, as its restarts start from snapshots, so \
-         `gg rebuild --fresh`, which starts the game afresh, shows the change",
+         `gg rebuild --fresh`, which starts the game afresh, shows the change; run it after `gg \
+         scene save`, because a fresh start loses the world's unsaved edits",
         listed(&files),
         quoted.join(", ")
     );
@@ -2356,6 +2434,24 @@ mod tests {
         format!("{}: {}\n", escaped(target), deps.join(" "))
     }
 
+    /// Writes files under `root`, each write stamped a second past the last.
+    ///
+    /// So a scan sees every edit, whatever the clock's resolution and whether the edit keeps the
+    /// file's length. The times are long past, and stamps are only compared for equality.
+    fn writer(root: &Path) -> impl Fn(&str, &str) + '_ {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        move |path, text| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
+            fs::write(&path, text).expect("written");
+            let second = 1_000_000_000 + WRITES.fetch_add(1, Ordering::Relaxed);
+            let at = SystemTime::UNIX_EPOCH + Duration::from_secs(second);
+            let file = fs::File::options().write(true).open(&path).expect("opened");
+            file.set_modified(at).expect("stamped");
+        }
+    }
+
     #[test]
     fn a_dep_info_file_gives_the_paths_its_first_rule_depends_on() {
         let root = std::env::temp_dir().join("gg dep info");
@@ -2382,11 +2478,7 @@ mod tests {
     fn a_build_watches_what_its_dep_info_says_it_read() {
         let root = std::env::temp_dir().join(format!("gg-inputs-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            fs::write(path, text).expect("written");
-        };
+        let write = writer(&root);
         let game = "fn main() {\n    run();\n}\n\nfn run() {\n    \
                     show(include_str!(\"level.txt\"));\n}\n";
         let tested = "pub fn tick() {}\n\n#[cfg(test)]\nmod tests;\n";
@@ -2501,6 +2593,7 @@ mod tests {
     fn a_src_a_build_script_watches_itself_is_watched_whole() {
         let root = std::env::temp_dir().join(format!("gg-scripts-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
+        // The files keep the clock's times, which tell the scripts' runs apart.
         let write = |path: &str, text: &str| {
             let path = root.join(path);
             fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
@@ -2604,11 +2697,7 @@ mod tests {
     fn edits_inside_function_bodies_of_the_games_modules_patch_and_other_changes_rebuild() {
         let root = std::env::temp_dir().join(format!("gg-sources-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            fs::write(path, text).expect("written");
-        };
+        let write = writer(&root);
         let game = "fn main() {\n    run(1);\n    title();\n}\n\nfn title() {\n    show(1);\n}\n\n\
                     fn run(_: u32) {\n    step(1);\n}\n\nimpl Layer for Game {\n    fn load(&mut \
                     self) {\n        paint(1);\n    }\n\n    fn attach(&mut self) {\n        \
@@ -2655,8 +2744,7 @@ mod tests {
         };
         assert_eq!(hashes, baseline.modules);
         assert!(prints.is_some() && prints == baseline.prints);
-        // An edit in a function body the running game reaches. Each edit here changes the file's
-        // length, because an edit within the clock's resolution of the last may leave its time.
+        // An edit in a function body the running game reaches.
         write("game/src/main.rs", &game.replace("step(1)", "step(22)"));
         let Diff::Bodies(hashes, None, Some(_), _) = now() else {
             panic!("bodies");
@@ -2795,11 +2883,7 @@ mod tests {
     fn edits_after_a_restart_in_place_are_compared_with_what_it_built() {
         let root = std::env::temp_dir().join(format!("gg-layout-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            fs::write(path, text).expect("written");
-        };
+        let write = writer(&root);
         let game = "fn main() {}\n\nstruct Game {\n    lives: u32,\n}\n\nimpl Layer for Game {\n    \
                     fn tick(&mut self) {\n        step(1);\n    }\n}\n";
         write("Cargo.toml", "[workspace]");
@@ -2890,11 +2974,7 @@ mod tests {
     fn edits_to_constants_patch_where_function_bodies_alone_use_them() {
         let root = std::env::temp_dir().join(format!("gg-consts-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            fs::write(path, text).expect("written");
-        };
+        let write = writer(&root);
         let consts = "pub const SPEED: f32 = 2.0;\npub const LANES: usize = 3;\n\
                       pub const START: f32 = 1.0;\npub const NAME: &str = \"Road\";\n";
         let game = "mod consts;\n\nuse consts::*;\n\nstruct Road([f32; LANES]);\n\n\
@@ -2921,8 +3001,12 @@ mod tests {
         let baseline = Baseline::new(&sources);
         let path = root.join("game/src/consts.rs");
         let now = || diff(&sources, &baseline, &sources.scan(None), &Ran::new());
-        // Each edit here changes the file's length, because an edit within the clock's resolution
-        // of the last may leave its time.
+        // An edit that keeps the file's length is seen by its time.
+        write("game/src/consts.rs", &consts.replace("2.0", "4.5"));
+        let Diff::Bodies(hashes, None, Some(_), _) = now() else {
+            panic!("bodies");
+        };
+        assert_ne!(hashes[&path], baseline.modules[&path]);
         write("game/src/consts.rs", &consts.replace("2.0", "3.75"));
         let Diff::Bodies(hashes, None, Some(_), _) = now() else {
             panic!("bodies");
@@ -2958,11 +3042,7 @@ mod tests {
     fn edits_to_test_code_change_nothing() {
         let root = std::env::temp_dir().join(format!("gg-tested-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let write = |path: &str, text: &str| {
-            let path = root.join(path);
-            fs::create_dir_all(path.parent().expect("a directory")).expect("a directory");
-            fs::write(path, text).expect("written");
-        };
+        let write = writer(&root);
         let game = "mod ship;\n\n#[cfg(test)]\nmod tests;\n\nfn main() {\n    run(1);\n}\n\n\
                     fn run(_: u32) {}\n\n#[cfg(test)]\nmod checks {\n    fn one() {}\n}\n";
         write("Cargo.toml", "[workspace]");
@@ -2991,8 +3071,6 @@ mod tests {
             };
             hashes == baseline.modules
         };
-        // Each edit here changes the file's length, because an edit within the clock's resolution
-        // of the last may leave its time.
         write(
             "game/src/main.rs",
             &game.replace("fn one() {}", "fn one() { two(); }"),
@@ -3094,6 +3172,7 @@ mod tests {
             snapshots: Vec::new(),
             taken: Vec::new(),
             saved: None,
+            held: false,
         }
     }
 
@@ -3253,6 +3332,77 @@ mod tests {
         }
     }
 
+    /// A restart in place refused while the window is minimized waits for the window instead of
+    /// rebuilding. The run says why it waits, and looks again once no process is minimized.
+    #[test]
+    fn a_restart_refused_while_minimized_waits_for_the_window() {
+        let root = std::env::temp_dir().join(format!("gg-held-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        let main = root.join("game/src/main.rs");
+        fs::write(&main, "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        let restart = Restarting {
+            file: main.clone(),
+            why: "a field added".to_owned(),
+            layout: patches.baseline.clone(),
+            since: SystemTime::now(),
+        };
+        let files = [main.clone()];
+        let restarted = Restarted {
+            restart: &restart,
+            files: &files,
+            lib: None,
+            built: Duration::from_millis(500),
+        };
+        let mut told = None;
+        let to = Vec::new();
+        patches.restarted(Some(7), Outcome::Held, true, None, restarted, to, &mut told);
+        let session = Session {
+            app: "Game".to_owned(),
+            pid: 7,
+            address: "127.0.0.1:4000".parse().expect("an address"),
+            token: "t".to_owned(),
+            log: None,
+            engine: "0.1.0 debug".to_owned(),
+            aslr_reference: 26064,
+            player: None,
+            project: None,
+            protocol: Some(gg_api::PROTOCOL),
+            hot: true,
+            cold: None,
+        };
+        let game = |waiting| Process {
+            pid: 7,
+            session: Some(&session),
+            waiting,
+        };
+        let state = patches.state(&[game(Some(MINIMIZED))]);
+        assert_eq!(
+            (state.phase, state.why.as_deref(), state.current),
+            ("changed", Some(HELD), Some(false))
+        );
+        assert!(patches.job.is_none(), "no rebuild");
+        assert!(patches.reloads.is_empty(), "not a failure");
+        let later = || Instant::now() + QUIET;
+        patches.tend(&[game(Some(MINIMIZED))], later());
+        assert!(patches.held, "held while minimized");
+        patches.tend(&[game(None)], later());
+        let _ = fs::remove_dir_all(&root);
+        assert!(!patches.held && !patches.fresh, "looked again");
+        assert_eq!(patches.state(&[game(None)]).phase, "running");
+    }
+
     /// A rebuild for a save notes when the newest file was saved.
     ///
     /// Its outcome counts `saved_ms` to when its game serves again. An asked rebuild, for no save,
@@ -3345,10 +3495,12 @@ mod tests {
         let serving = [Process {
             pid: 7,
             session: Some(&session),
+            waiting: None,
         }];
         let starting = [Process {
             pid: 7,
             session: None,
+            waiting: None,
         }];
         let told = |patches: &Patches, games: &[Process]| {
             let state = patches.state(games);
@@ -3520,11 +3672,13 @@ mod tests {
             vec![Process {
                 pid: 7,
                 session: Some(session),
+                waiting: None,
             }]
         };
         let starting = vec![Process {
             pid: 7,
             session: None,
+            waiting: None,
         }];
         let bodies = || Diff::Bodies(edited.clone(), None, None, Texts::new());
         // A change a patch can't carry rebuilds, no matter what the process is doing.
@@ -3627,6 +3781,7 @@ mod tests {
             Process {
                 pid: 8,
                 session: Some(&rollback),
+                waiting: None,
             },
         ];
         let said = format!("{why}, and the game can't restart in place: its peers roll back");

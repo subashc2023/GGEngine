@@ -46,6 +46,10 @@ pub(super) struct Candidate {
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     /// Whether the driver reports each heap's budget (`VK_EXT_memory_budget`).
     pub(super) memory_budget: bool,
+    /// The extension through which presents signal fences once done with their semaphores:
+    /// `VK_KHR_swapchain_maintenance1`, else `VK_EXT_swapchain_maintenance1`, with its feature.
+    /// `None` for neither, or without a surface whose instance has surface maintenance.
+    pub(super) present_fences: Option<&'static CStr>,
     /// Whether the GPU draws through mesh shaders (`VK_EXT_mesh_shader`), with `geometryShader`.
     pub(super) mesh_shaders: bool,
     /// Whether compute shaders trace rays: `VK_KHR_ray_query` and `VK_KHR_acceleration_structure`,
@@ -241,6 +245,9 @@ impl Candidate {
             host_copy,
             memory,
             memory_budget: has_extension(&extensions, vk::EXT_MEMORY_BUDGET_NAME),
+            present_fences: surface
+                .filter(|_| instance.surface_maintenance())
+                .and_then(|_| present_fences(instance, physical, &extensions)),
             // The extension requires its `meshShader` feature (vk.xml's `<feature>` among its
             // requirements), so the feature isn't queried. Under Vulkan SDK 1.4.335's validation
             // layer, the query crashed test runs that open dozens of devices, well after it.
@@ -399,6 +406,31 @@ fn builds_from_packed_vertices(instance: &Instance, physical: vk::PhysicalDevice
     }
     (features3.buffer_features)
         .contains(vk::FormatFeatureFlags2::ACCELERATION_STRUCTURE_VERTEX_BUFFER_KHR)
+}
+
+/// `VK_KHR_swapchain_maintenance1`'s name, which ash 0.38's headers predate. Its structures alias
+/// the EXT extension's.
+const KHR_SWAPCHAIN_MAINTENANCE1_NAME: &CStr = c"VK_KHR_swapchain_maintenance1";
+
+/// The swapchain maintenance extension the device lists with its `swapchainMaintenance1`
+/// feature, KHR's before EXT's; `None` for neither.
+fn present_fences(
+    instance: &Instance,
+    physical: vk::PhysicalDevice,
+    extensions: &[vk::ExtensionProperties],
+) -> Option<&'static CStr> {
+    let name = [
+        KHR_SWAPCHAIN_MAINTENANCE1_NAME,
+        vk::EXT_SWAPCHAIN_MAINTENANCE1_NAME,
+    ]
+    .into_iter()
+    .find(|&name| has_extension(extensions, name))?;
+    let mut feature = vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default();
+    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut feature);
+    // SAFETY: the physical device came from this instance, and lists an extension whose features
+    // these are.
+    unsafe { (instance.raw()).get_physical_device_features2(physical, &mut features) };
+    (feature.swapchain_maintenance1 == vk::TRUE).then_some(name)
 }
 
 /// The device's extensions; none, if they can't be listed.
@@ -662,6 +694,7 @@ mod tests {
             host_copy: HostCopy::Unsupported,
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             memory_budget: false,
+            present_fences: None,
             mesh_shaders: false,
             ray_query: false,
             ray_tracing_pipeline: false,

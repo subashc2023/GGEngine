@@ -7,6 +7,7 @@
 use gg_core::math::DVec3;
 use gg_renderer::{MeshDraw, Scene, Shaders};
 
+use crate::ecs::ComponentId;
 use crate::placed::Placed;
 use crate::skins::Skins;
 use crate::transform::from_origin;
@@ -25,6 +26,10 @@ pub(crate) struct OpaqueMeshes {
     origin: DVec3,
     /// By slot: the entity whose mesh the scene holds there, [`Entity::DEAD`] for none.
     held: Vec<Entity>,
+    /// The slots `held` holds an entity in, in no order, so sweeps cost what's held.
+    holding: Vec<u32>,
+    /// By slot: its index in `holding`, [`NONE`] if not held.
+    at: Vec<u32>,
     /// Entities drawn between ticks last frame.
     ///
     /// Once one isn't drawn between ticks, it is set again where the tick left it.
@@ -71,7 +76,11 @@ impl OpaqueMeshes {
         self.origin = origin;
         if since.is_none() {
             scene.clear();
-            self.held.fill(Entity::DEAD);
+            for &slot in &self.holding {
+                self.held[slot as usize] = Entity::DEAD;
+                self.at[slot as usize] = NONE;
+            }
+            self.holding.clear();
             self.moved.clear();
         }
         let (Some(mesh), Some(transform)) = (
@@ -80,20 +89,23 @@ impl OpaqueMeshes {
         ) else {
             return;
         };
+        let ids = (mesh, transform);
         if since.is_some_and(|(was, _)| was != version) {
-            for (slot, held) in (0..).zip(&mut self.held) {
-                if *held != Entity::DEAD && opaque(world, *held).is_none() {
+            // Backward, so a slot let go moves only slots already looked at.
+            let mut i = self.holding.len();
+            while i > 0 {
+                i -= 1;
+                let slot = self.holding[i];
+                if opaque(world, ids, self.held[slot as usize]).is_none() {
                     scene.remove(slot);
-                    *held = Entity::DEAD;
+                    self.release(slot as usize);
                 }
             }
         }
         if moved_origin && since.is_some() {
-            for slot in 0..self.held.len() {
-                let entity = self.held[slot];
-                if entity != Entity::DEAD
-                    && let Some(draw) = opaque(world, entity)
-                {
+            for i in 0..self.holding.len() {
+                let entity = self.held[self.holding[i] as usize];
+                if let Some(draw) = opaque(world, ids, entity) {
                     self.set(world, placed, drawn, scene, entity, draw, pass);
                 }
             }
@@ -121,7 +133,7 @@ impl OpaqueMeshes {
                     self.set(world, placed, drawn, scene, entity, &meshes[row], pass);
                 } else if self.held[slot] == entity {
                     scene.remove(slot as u32);
-                    self.held[slot] = Entity::DEAD;
+                    self.release(slot);
                 }
             }
         }
@@ -129,7 +141,7 @@ impl OpaqueMeshes {
         let placed_again = placed.changed().iter().chain(placed.moving()).chain(&moved);
         for &entity in placed_again.chain(skins.fresh()) {
             if self.held[entity.slot()] == entity
-                && let Some(draw) = opaque(world, entity)
+                && let Some(draw) = opaque(world, ids, entity)
             {
                 self.set(world, placed, drawn, scene, entity, draw, pass);
             }
@@ -161,6 +173,10 @@ impl OpaqueMeshes {
             return;
         }
         self.set_in[slot] = pass;
+        if self.at[slot] == NONE {
+            self.at[slot] = self.holding.len() as u32;
+            self.holding.push(slot as u32);
+        }
         self.held[slot] = entity;
         let place = placed
             .drawn(world, entity)
@@ -172,12 +188,23 @@ impl OpaqueMeshes {
         scene.set(slot as u32, matrix, &draw, id);
     }
 
+    /// Lets go of `slot`'s entity.
+    fn release(&mut self, slot: usize) {
+        self.held[slot] = Entity::DEAD;
+        let i = std::mem::replace(&mut self.at[slot], NONE);
+        self.holding.swap_remove(i as usize);
+        if let Some(&moved) = self.holding.get(i as usize) {
+            self.at[moved as usize] = i;
+        }
+    }
+
     /// Starts a pass, with room for `world`'s slots; returns its number.
     fn next_pass(&mut self, world: &World) -> u32 {
         let slots = world.slots();
         if self.held.len() < slots {
             self.held.resize(slots, Entity::DEAD);
             self.set_in.resize(slots, 0);
+            self.at.resize(slots, NONE);
         }
         // Passes are numbered from 1, so 0 means none. After 2^32 passes, numbering restarts from 1
         // with no slot counted as set.
@@ -189,12 +216,24 @@ impl OpaqueMeshes {
     }
 }
 
+/// Not held, in [`OpaqueMeshes::at`].
+const NONE: u32 = u32::MAX;
+
 /// `entity`'s mesh, if alive with a transform and a shader that writes depth.
-fn opaque(world: &World, entity: Entity) -> Option<&MeshDraw> {
-    world.get::<Transform>(entity)?;
-    world
-        .get::<MeshDraw>(entity)
-        .filter(|draw| draw.batch().is_some())
+///
+/// It finds them by the component ids `(mesh, transform)`, so it hashes nothing.
+fn opaque(
+    world: &World,
+    (mesh, transform): (ComponentId, ComponentId),
+    entity: Entity,
+) -> Option<&MeshDraw> {
+    let (table, row) = world.table_row(entity)?;
+    let table = &world.tables()[table as usize];
+    if !table.has(transform) {
+        return None;
+    }
+    let draw = table.column::<MeshDraw>(mesh)?.get(row as usize)?;
+    draw.batch().is_some().then_some(draw)
 }
 
 #[cfg(test)]
@@ -434,6 +473,57 @@ mod tests {
         ];
         assert_eq!(drawn(&held), want);
         assert_ne!(want[0], model, "an emitting model draw differs");
+    }
+
+    /// The scene lets go of each held mesh that went, in any order, and keeps the rest.
+    ///
+    /// Each despawn, lost transform or blending draw is found by the sweep over held slots, which
+    /// a slot let go reorders.
+    #[test]
+    fn the_scene_lets_go_of_meshes_that_went_in_any_order() {
+        let mut world = World::default();
+        let meshes: Vec<Entity> = (0..8)
+            .map(|i| world.spawn((at(i as f32), draw(true))))
+            .collect();
+        let mut state = (
+            Placed::default(),
+            OpaqueMeshes::default(),
+            Scene::default(),
+            Shaders::default(),
+        );
+        let mut held = Held::new();
+        let still = (&Past::default(), 1.0, 0);
+        let slots = |entities: &[Entity]| -> Vec<u32> {
+            let mut slots: Vec<u32> = entities.iter().map(|e| e.slot() as u32).collect();
+            slots.sort_unstable();
+            slots
+        };
+        frame(&mut world, &mut state, still, &mut held);
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), slots(&meshes));
+
+        world.despawn(meshes[0]).expect("alive");
+        world.remove::<Transform>(meshes[5]).expect("alive");
+        world.despawn(meshes[7]).expect("alive");
+        world.insert(meshes[3], draw(false)).expect("alive");
+        let gone = [meshes[0], meshes[3], meshes[5], meshes[7]];
+        assert_eq!(
+            frame(&mut world, &mut state, still, &mut held),
+            slots(&gone)
+        );
+        let kept = [meshes[1], meshes[2], meshes[4], meshes[6]];
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), slots(&kept));
+        assert_eq!(state.1.holding.len(), 4);
+
+        let again = world.spawn((at(9.0), draw(true)));
+        world.despawn(meshes[2]).expect("alive");
+        let changed = frame(&mut world, &mut state, still, &mut held);
+        assert_eq!(changed, slots(&[again, meshes[2]]));
+        let kept = [meshes[1], meshes[4], meshes[6], again];
+        assert_eq!(held.keys().copied().collect::<Vec<_>>(), slots(&kept));
+        let opaque = &state.1;
+        for (i, &slot) in opaque.holding.iter().enumerate() {
+            assert_eq!(opaque.at[slot as usize], i as u32);
+        }
     }
 
     /// A moved frame origin has the scene hold every opaque mesh again from that origin.

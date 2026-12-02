@@ -10,11 +10,14 @@
 //! - The tools folder ([`tools_dir`]) holds each release in a folder named by it. One already there
 //!   is kept, so setup runs again cheaply.
 //! - `env.sh` in the tools folder sets the variables that builds and runs find them by. A shell's
-//!   profile sources it. `env.ps1` does the same for PowerShell.
+//!   profile sources it. `env.ps1` does the same for PowerShell. Both are written once slangc and
+//!   the SDK are in, before dx and cargo-about, which builds and runs don't need.
+//! - dx and cargo-about are optional: one that fails is said and skipped, and setup goes on.
 //! - On Linux and Windows the Vulkan loader and driver come with the GPU's driver. The validation
 //!   layer comes from the distribution on Linux and from LunarG's SDK on Windows. Setup says so,
 //!   because installing them takes admin rights.
-//! - On macOS, dx's build needs OpenSSL. Setup installs Homebrew's `openssl@3` if it's missing.
+//! - dx's build needs OpenSSL. On macOS, setup installs Homebrew's `openssl@3` if it's missing. On
+//!   Linux, it skips dx where pkg-config finds no OpenSSL, naming the packages to install.
 
 use std::ffi::OsString;
 use std::fs;
@@ -46,14 +49,14 @@ struct Pinned {
 /// Installs each tool, printing a JSON line for each, then one naming the env files and what to
 /// do next.
 ///
-/// A tool's line has `installed` or `kept`. On Linux and Windows a `vulkan` line says what to
-/// install by hand.
+/// A tool's line has `installed` or `kept`, or for dx and cargo-about `failed` with the failure's
+/// `code` and `why`. On Linux and Windows a `vulkan` line says what to install by hand.
 ///
 /// Fails with:
-/// - `gg.setup`: a tool can't be fetched, checked, unpacked or installed, or the user's folders
-///   can't be found;
-/// - `gg.fetch` and `gg.no_curl`, as `gg fetch` does;
-/// - `gg.no_dx` and `gg.dx_version` if dx still isn't subsecond's release once installed.
+/// - `gg.setup`: slangc or the SDK can't be fetched, checked, unpacked or installed, the user's
+///   folders can't be found, or the env files can't be written. Setup stops there.
+/// - `gg.fetch` and `gg.no_curl`, as `gg fetch` does, for slangc or the SDK.
+/// - `gg.setup`, after the last line, if dx or cargo-about failed. The env files are written.
 pub(crate) fn setup() -> Result<(), Failure> {
     let tools = tools_dir()?;
     fs::create_dir_all(&tools).map_err(|error| {
@@ -68,9 +71,27 @@ pub(crate) fn setup() -> Result<(), Failure> {
     } else {
         crate::print(&vulkan_note().to_string());
     }
-    install_dx(&tools)?;
-    install_cargo_about(&tools)?;
+    // Before the optional tools, so that one failing keeps what builds and runs need.
     let (sh, ps1) = write_env(&tools, &env)?;
+    let optional = [
+        (
+            "dx",
+            subsecond(WORKSPACE).unwrap_or("?"),
+            install_dx(&tools),
+        ),
+        (
+            "cargo_about",
+            ship::CARGO_ABOUT,
+            install_cargo_about(&tools),
+        ),
+    ];
+    let mut skipped = Vec::new();
+    for (tool, release, installed) in optional {
+        if installed.is_err() {
+            skipped.push(tool);
+        }
+        crate::print(&tool_line(tool, release, installed).to_string());
+    }
     let next = if cfg!(windows) {
         format!(
             "add `. \"{}\"` to your PowerShell profile ($PROFILE), then open a new shell",
@@ -83,7 +104,28 @@ pub(crate) fn setup() -> Result<(), Failure> {
         )
     };
     crate::print(&json!({"setup": tools, "env": sh, "env_ps1": ps1, "next": next}).to_string());
-    Ok(())
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    Err(failed(format!(
+        "not installed: {}, as the lines above say. The env files are written, and builds and \
+         runs work without these tools",
+        skipped.join(" and ")
+    )))
+}
+
+/// An optional tool's JSON line: `state` is what `installed` gives, or `failed` with its `code` and
+/// `why`.
+fn tool_line(tool: &str, release: &str, installed: Result<&str, Failure>) -> serde_json::Value {
+    match installed {
+        Ok(state) => json!({tool: release, "state": state}),
+        Err(failure) => json!({
+            tool: release,
+            "state": "failed",
+            "code": failure.code,
+            "why": failure.message,
+        }),
+    }
 }
 
 fn failed(message: String) -> Failure {
@@ -355,19 +397,23 @@ fn vulkan_note() -> serde_json::Value {
     json!({"vulkan": "by hand", "install": install})
 }
 
-/// Installs dx of the workspace's subsecond release, unless it's on the PATH.
+/// Installs dx of the workspace's subsecond release, unless it's on the PATH, returning `kept` or
+/// `installed`.
 ///
 /// It builds in `tools`, outside the workspace, so the workspace's cargo config doesn't apply.
-fn install_dx(tools: &Path) -> Result<(), Failure> {
+///
+/// Fails with `gg.setup` where dx's build can't find OpenSSL or fails, and with `gg.no_dx` and
+/// `gg.dx_version` if dx still isn't subsecond's release once installed.
+fn install_dx(tools: &Path) -> Result<&'static str, Failure> {
     let release = subsecond(WORKSPACE)
         .ok_or_else(|| failed("the workspace's Cargo.toml pins no subsecond release".to_owned()))?;
-    let line = |state: &str| json!({"dx": release, "state": state});
     if dx::check(release).is_ok() {
-        crate::print(&line("kept").to_string());
-        return Ok(());
+        return Ok("kept");
     }
     if cfg!(target_os = "macos") {
         openssl()?;
+    } else if cfg!(target_os = "linux") {
+        linux_openssl()?;
     }
     run(
         build::cargo(Some(tools))
@@ -376,8 +422,27 @@ fn install_dx(tools: &Path) -> Result<(), Failure> {
         "`cargo install dioxus-cli`",
     )?;
     dx::check(release)?;
-    crate::print(&line("installed").to_string());
-    Ok(())
+    Ok("installed")
+}
+
+/// Checks that pkg-config finds OpenSSL, which dx's build links, before a long build that would
+/// fail without it.
+///
+/// Fails with `gg.setup` naming Debian's packages if pkg-config doesn't run or finds none.
+fn linux_openssl() -> Result<(), Failure> {
+    let found = Command::new("pkg-config")
+        .args(["--exists", "openssl"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if found.is_ok_and(|status| status.success()) {
+        return Ok(());
+    }
+    Err(failed(
+        "dx's build needs OpenSSL's headers, which pkg-config doesn't find: on Debian or Ubuntu, \
+         `sudo apt-get install pkgconf libssl-dev`, then run setup again"
+            .to_owned(),
+    ))
 }
 
 /// Installs Homebrew's `openssl@3` unless it's there, because dx's build links OpenSSL.
@@ -403,18 +468,19 @@ fn openssl() -> Result<(), Failure> {
     }
 }
 
-/// Installs cargo-about of [`ship::CARGO_ABOUT`]'s release, unless it's there.
-fn install_cargo_about(tools: &Path) -> Result<(), Failure> {
+/// Installs cargo-about of [`ship::CARGO_ABOUT`]'s release, unless it's there, returning `kept` or
+/// `installed`.
+///
+/// Fails with `gg.setup` if its install fails.
+fn install_cargo_about(tools: &Path) -> Result<&'static str, Failure> {
     let release = ship::CARGO_ABOUT;
-    let line = |state: &str| json!({"cargo_about": release, "state": state});
     let output = build::cargo(Some(tools))
         .args(["about", "--version"])
         .stderr(Stdio::null())
         .output();
     let said = output.map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
     if said.is_ok_and(|said| said.split_whitespace().nth(1) == Some(release)) {
-        crate::print(&line("kept").to_string());
-        return Ok(());
+        return Ok("kept");
     }
     run(
         build::cargo(Some(tools))
@@ -422,8 +488,7 @@ fn install_cargo_about(tools: &Path) -> Result<(), Failure> {
             .arg(format!("cargo-about@{release}")),
         "`cargo install cargo-about`",
     )?;
-    crate::print(&line("installed").to_string());
-    Ok(())
+    Ok("installed")
 }
 
 /// Writes `env.sh` and `env.ps1` into `tools`, setting `env`, and returns their paths.
@@ -559,6 +624,26 @@ mod tests {
         }
         assert_eq!(tools_in("windows", &home), None);
         assert_eq!(tools_in("linux", &local), None);
+    }
+
+    /// An optional tool that fails says so in its line, with the failure's code and why, so setup
+    /// can go on to the next.
+    #[test]
+    fn an_optional_tools_line_says_what_became_of_it() {
+        assert_eq!(
+            tool_line("dx", "0.7.2", Ok("kept")),
+            json!({"dx": "0.7.2", "state": "kept"})
+        );
+        let failure = Failure::new("gg.setup", "Homebrew doesn't run");
+        assert_eq!(
+            tool_line("dx", "0.7.2", Err(failure)),
+            json!({
+                "dx": "0.7.2",
+                "state": "failed",
+                "code": "gg.setup",
+                "why": "Homebrew doesn't run",
+            })
+        );
     }
 
     #[test]

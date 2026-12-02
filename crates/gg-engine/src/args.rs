@@ -69,6 +69,11 @@ pub(crate) struct Args {
     /// The debug overlays on as the run starts, by name. They replace those kept. `none` means
     /// none.
     pub(crate) overlays: Option<Vec<String>>,
+    /// The arguments a build without `dev` ignored, not knowing them: the names of those that start
+    /// with `-`, up to any `=`, and how many others.
+    ///
+    /// Values are left out, because launchers pass tokens such as `-AUTH_PASSWORD=<token>`.
+    pub(crate) ignored: (Vec<String>, usize),
 }
 
 /// A run's end of a networked session: a lockstep host or joiner, or a server or its client.
@@ -199,7 +204,7 @@ Options:
   --validation        Run under Vulkan validation (the default in debug builds)
   --no-validation     Run without it (the default in release builds)
   --vsync             Present at the display's refresh rate, in place of the frame rate limit a
-                      development build's title bar keeps
+                      development build's title bar keeps; a build without `dev` does by default
   --max-fps <N>       In a window, render at most N frames a second, in place of that limit; an
                       embedded run goes at its tool's pace
   --render-scale <S>  Render the view at S of its pixels across and down, 0.25 to 1, upscaled to its
@@ -270,7 +275,8 @@ Environment:
                       process's arguments, but not its environment
 
 Exits 0 on success; 1 on an error, a validation message, a replay that diverges or a tick that
-diverges run again; 2 on bad arguments.
+diverges run again; 2 on bad arguments. A build without `dev` ignores arguments it doesn't know,
+as launchers pass, warning `engine.args`.
 "
     )
 }
@@ -279,17 +285,21 @@ diverges run again; 2 on bad arguments.
 ///
 /// A networked run given no `--code` takes the session's code from `GG_CODE`. Other users can read
 /// arguments in the process list, but they can't read `GG_CODE` there.
+///
+/// A build without `dev` ignores arguments it doesn't know ([`Args::ignored`]), because launchers
+/// and stores pass their own, such as Epic's `-epicapp=<NAME>`. A development build refuses them.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<Args>> {
-    parse_with(args, std::env::var_os(CODE_VAR))
+    parse_with(args, std::env::var_os(CODE_VAR), cfg!(feature = "dev"))
 }
 
 /// The environment variable a session's code may come in.
 pub(crate) const CODE_VAR: &str = "GG_CODE";
 
-/// [`parse`], with `GG_CODE`'s value given.
+/// [`parse`], with `GG_CODE`'s value given, refusing unknown arguments if `strict`.
 fn parse_with(
     args: impl IntoIterator<Item = OsString>,
     code_var: Option<OsString>,
+    strict: bool,
 ) -> Result<Option<Args>> {
     let mut parsed = Args {
         headless: false,
@@ -324,6 +334,7 @@ fn parse_with(
         mods: None,
         package: None,
         overlays: None,
+        ignored: (Vec::new(), 0),
     };
     // The first flag given that a replay refuses.
     let mut not_replayed = None;
@@ -332,9 +343,14 @@ fn parse_with(
     let mut relay = None;
     let mut args = args.into_iter().peekable();
     while let Some(arg) = args.next() {
-        let arg = arg
-            .into_string()
-            .map_err(|arg| bad(format!("{arg:?} isn't valid Unicode")))?;
+        let arg = match arg.into_string() {
+            Ok(arg) => arg,
+            Err(_) if !strict => {
+                parsed.ignored.1 += 1;
+                continue;
+            }
+            Err(arg) => return Err(bad(format!("{arg:?} isn't valid Unicode"))),
+        };
         // `--frames=60` and `--frames 60` both work.
         let (flag, mut value) = match arg.split_once('=') {
             Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
@@ -384,6 +400,13 @@ fn parse_with(
             || development(&mut parsed, flag, &mut value_of)?
             || determinism(&mut parsed, flag, &mut value_of)?
             || networking(&mut parsed, &mut relay, flag, &mut value_of)?;
+        if !taken && !strict {
+            match arg.split_once('=').map_or(arg.as_str(), |(name, _)| name) {
+                name if name.starts_with('-') => parsed.ignored.0.push(name.to_owned()),
+                _ => parsed.ignored.1 += 1,
+            }
+            continue;
+        }
         if !taken {
             return Err(bad(format!("unknown argument `{arg}`")));
         }
@@ -829,7 +852,7 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Result<Option<Args>> {
-        parse_with(args.iter().map(OsString::from), None)
+        parse_with(args.iter().map(OsString::from), None, true)
     }
 
     #[test]
@@ -958,7 +981,11 @@ mod tests {
         // A networked run given no `--code` takes `GG_CODE`'s code. `--code` wins, and a single
         // player's run ignores `GG_CODE`. A bad code isn't echoed.
         let var = |args: &[&str], var: &str| {
-            parse_with(args.iter().map(OsString::from), Some(OsString::from(var)))
+            parse_with(
+                args.iter().map(OsString::from),
+                Some(OsString::from(var)),
+                true,
+            )
         };
         let join = ["--join", "127.0.0.1:7700"];
         let joined = var(&join, "7kq2 9xmb 4tzd p0wh").unwrap().unwrap();
@@ -1125,6 +1152,42 @@ mod tests {
     #[test]
     fn help_stops_parsing() {
         assert_eq!(parse_strs(&["--help", "--bogus"]).unwrap(), None);
+    }
+
+    /// A build without `dev` ignores what it doesn't know, as launchers pass, keeping the names
+    /// alone. It still refuses a known flag's bad value.
+    #[test]
+    fn a_lenient_parse_ignores_unknown_arguments_keeping_no_values() {
+        let lenient = |args: &[&str]| parse_with(args.iter().map(OsString::from), None, false);
+        let args = [
+            "-AUTH_LOGIN=unused",
+            "-AUTH_PASSWORD",
+            "secret",
+            "--frames",
+            "60",
+            "-epicapp=Shards",
+            "-psn_0_12345",
+            "C:\\Games\\save.dat",
+            "--bogus=1",
+        ];
+        let parsed = lenient(&args).unwrap().unwrap();
+        assert_eq!(parsed.frames, Some(60));
+        let names = [
+            "-AUTH_LOGIN",
+            "-AUTH_PASSWORD",
+            "-epicapp",
+            "-psn_0_12345",
+            "--bogus",
+        ];
+        assert_eq!(parsed.ignored, (names.map(str::to_owned).to_vec(), 2));
+        assert_eq!(parse_strs(&[]).unwrap().unwrap().ignored, (Vec::new(), 0));
+        let error = lenient(&["-epicapp=Shards", "--frames", "sixty"]).unwrap_err();
+        assert_eq!(error.code(), "engine.args");
+        assert_eq!(
+            parse_strs(&["-epicapp=Shards"]).unwrap_err().code(),
+            "engine.args",
+            "strict"
+        );
     }
 
     #[test]

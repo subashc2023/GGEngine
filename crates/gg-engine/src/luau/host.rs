@@ -13,8 +13,8 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    cast_box, cast_capsule, cast_ray, cast_sphere, find_path, play, play_sound, print, set_param,
-    tween, unit_axis, written,
+    cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, play, play_sound,
+    print, set_param, tween, unit_axis, written,
 };
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
@@ -29,6 +29,7 @@ use super::{
 #[cfg(doc)]
 use super::{Hosts, Scripts};
 use crate::ecs::{ComponentId, Declared, Gone, Kind, Slot};
+use crate::grant::Capability;
 use crate::reflect::{Ident, Value, list};
 use crate::{Entity, Tick, World};
 
@@ -71,8 +72,10 @@ impl Host {
                 loading: RefCell::new(None),
                 budget: Cell::new(BUDGET),
                 held,
-                names: RefCell::new(Vec::new()),
-                found: RefCell::new(Vec::new()),
+                names: RefCell::default(),
+                names_full: Cell::new(false),
+                index: RefCell::default(),
+                read: RefCell::default(),
                 animating: Cell::new(None),
                 unanimated_warned: Cell::new(false),
                 fresh: RefCell::new(HashSet::new()),
@@ -200,6 +203,7 @@ impl Host {
         gg.raw_set("play", lua.create_function(play)?)?;
         gg.raw_set("set_param", lua.create_function(set_param)?)?;
         gg.raw_set("play_sound", lua.create_function(play_sound)?)?;
+        gg.raw_set("change_scene", lua.create_function(change_scene)?)?;
         contacts::install(&lua, &gg)?;
         events::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
@@ -438,6 +442,10 @@ impl Host {
         // A mod's calls this tick share one budget.
         shared.budget.set(BUDGET);
         shared.fresh.borrow_mut().clear();
+        // Events tell of every entity sent one, with values of any type, so a mod receives them
+        // only with `read` of the whole world.
+        let receives =
+            (shared.held.as_ref()).is_none_or(|held| held.grant.has(&Capability::Read(None)));
         lent(shared, world, || {
             for script in scripts.iter_mut() {
                 let Some(id) = script.id else {
@@ -451,6 +459,15 @@ impl Host {
                             let added = world.add_default(entity, &script.component);
                             added.expect("an entity alive is given a component it hasn't");
                             entities::rides(shared, entity, on, id);
+                        }
+                    }
+                    // The rider follows its host both ways: it leaves an entity that lost `on`,
+                    // so `removed` runs for it below, and no tick reads a host that isn't there.
+                    world.list_with(id, &mut list);
+                    for &entity in &list {
+                        if !world.has(entity, on) {
+                            let taken = world.remove_named(entity, &script.component);
+                            taken.expect("an entity alive loses a component it has");
                         }
                     }
                 }
@@ -468,7 +485,12 @@ impl Host {
                 // doesn't pile up.
                 shared.world.borrow_mut().take_gone(id, gone);
                 if let Some(removed) = removed {
+                    // Where the entity was tells what `read:Transform` does. Asked once something
+                    // left, because a mod's asking allocates.
+                    let mut placed = None;
                     for (entity, then, slots, position) in gone.iter() {
+                        let placed = *placed.get_or_insert_with(|| shared.may("Transform").0);
+                        let position = placed.then_some(position);
                         let last = {
                             let world = shared.world.borrow();
                             last(lua, table, world.declared(id), then, slots, position)
@@ -480,7 +502,7 @@ impl Host {
                     }
                 }
                 // The events sent the tick before, read by place: those sent now go to the next.
-                if let Some(received) = received {
+                if let Some(received) = received.as_ref().filter(|_| receives) {
                     let mut at = 0;
                     loop {
                         let event = {
@@ -623,6 +645,9 @@ impl Host {
         let bytecode = compiled(path, text)?;
         let env = environment(&self.lua).map_err(|error| bad(path, &error))?;
         *self.shared.loading.borrow_mut() = Some(Loading::new(path, before));
+        // Names given before, such as those a reload renamed, go, so they don't fill the VM's.
+        self.shared.names.borrow_mut().clear();
+        self.shared.names_full.set(false);
         let (lua, shared) = (&self.lua, &self.shared);
         let ran = lent(shared, world, || {
             // Only the engine's compiler's bytecode, from the text, is accepted.
@@ -814,14 +839,15 @@ fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: 
 /// handles in `table`, and `position`, where its entity was in the world.
 ///
 /// It leaves out a field the type no longer has (`now`) by that name and kind, because a reload
-/// dropped or changed it.
+/// dropped or changed it. It leaves out `position` where it's `None`: for a mod without
+/// `read:Transform`.
 fn last(
     lua: &Lua,
     table: &Table,
     now: Option<&Declared>,
     then: &Declared,
     slots: &[Slot],
-    position: DVec3,
+    position: Option<DVec3>,
 ) -> mlua::Result<Table> {
     let last = lua.create_table_with_capacity(0, slots.len() + 1)?;
     for ((name, kind), slot) in then.fields.iter().zip(slots) {
@@ -841,7 +867,9 @@ fn last(
         };
         last.raw_set(key, value)?;
     }
-    last.raw_set("position", Lua_::Vector(vector3_of(position.as_vec3())))?;
+    if let Some(position) = position {
+        last.raw_set("position", Lua_::Vector(vector3_of(position.as_vec3())))?;
+    }
     Ok(last)
 }
 

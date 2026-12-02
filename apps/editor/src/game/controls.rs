@@ -3,9 +3,11 @@
 //! The controls are Play, Simulate, Stop and Step, then Render.
 
 use gg_api::{InputEvent, ViewMode};
+use gg_engine::inspector::Play;
 use serde_json::Value;
 
 use crate::overlay::{self, Mode};
+use crate::shortcuts::Does;
 
 use super::{Game, Grab, RunState};
 
@@ -35,7 +37,10 @@ impl Game {
     /// The click runs or steps the game, as [`run`](Self::run) and [`step`](Self::step) say, or
     /// pauses or resumes it. Render sets what the view shows, and that goes to the game with the
     /// viewport. Returns whether the view gets the keys. It gets them for Play, and for Resume in
-    /// Play. Those also grab again what Shift+F1 let go of.
+    /// Play. Those also grab again what Shift+F1 let go of. Play-only edits switch how the
+    /// Inspector's and the handles' edits go while the game plays ([`Play`]).
+    ///
+    /// [`Play`]: gg_engine::inspector::Play
     pub(super) fn click(&mut self, clicked: overlay::Clicked) -> bool {
         let resumes_play = clicked == overlay::Clicked::Resume && self.mode() == Mode::Play;
         let plays = clicked == overlay::Clicked::To(Mode::Play) || resumes_play;
@@ -50,8 +55,39 @@ impl Game {
             overlay::Clicked::Render(traced) => {
                 self.view.toolbar.view_mode = traced.then_some(ViewMode::PathTraced);
             }
+            overlay::Clicked::PlayOnly(on) => self.play_only = on,
         }
         plays
+    }
+
+    /// The click of the title bar's controls that the run's shortcut `does` stands for.
+    ///
+    /// Ctrl+P (Cmd+P) is Play: it plays a stopped game, and pauses or resumes a playing one.
+    /// Shift+F5 is Stop. `None` while no game serves, for Stop while stopped, and for any other
+    /// shortcut.
+    pub(super) fn run_clicked(&self, does: Does) -> Option<overlay::Clicked> {
+        self.talker.as_ref()?;
+        let stopped = self.mode() == Mode::Edit;
+        match does {
+            Does::PlayPause if stopped => Some(overlay::Clicked::To(Mode::Play)),
+            Does::PlayPause if self.paused => Some(overlay::Clicked::Resume),
+            Does::PlayPause => Some(overlay::Clicked::Pause),
+            Does::Stop => (!stopped).then_some(overlay::Clicked::To(Mode::Edit)),
+            _ => None,
+        }
+    }
+
+    /// How the Inspector's and the handles' edits go, as the link says it
+    /// ([`InspectorLink::playing`](gg_engine::inspector::InspectorLink::playing)).
+    ///
+    /// Stopped, they change the world as edited. While the game plays, they change only the copy
+    /// with Play-only edits on, else both.
+    pub(super) fn play_edits(&self) -> Play {
+        match self.mode() {
+            Mode::Edit => Play::Stopped,
+            Mode::Play | Mode::Simulate if self.play_only => Play::CopyOnly,
+            Mode::Play | Mode::Simulate => Play::Kept,
+        }
     }
 
     /// Asks the game `method`, without params, while one serves.

@@ -1,0 +1,64 @@
+//! A macOS app bundle's Vulkan loader searches only the bundle, however the bundle starts.
+//!
+//! `gg ship`'s Info.plist sets `VK_LOADER_SEARCH_ONLY_IN_BUNDLE` through `LSEnvironment`, which
+//! Launch Services applies only to Finder and `open` launches. A bundle's executable run from a
+//! terminal, a script or a launcher would otherwise find the system's drivers and implicit layers
+//! too, such as MoltenVK from the SDK, and run unlike the same bundle opened from Finder.
+
+use std::path::Path;
+
+/// The loader's variable that keeps its search to the bundle.
+const VARIABLE: &str = "VK_LOADER_SEARCH_ONLY_IN_BUNDLE";
+
+/// Sets [`VARIABLE`] to 1 if the executable is in an app bundle and the variable is unset.
+///
+/// Call it first thing in a run, before the run starts any thread.
+pub(crate) fn search_only_in_bundle() {
+    if !cfg!(target_os = "macos") || std::env::var_os(VARIABLE).is_some() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    if in_bundle(&exe) {
+        // SAFETY: setting a variable races only with another thread reading the environment.
+        // This runs as the run starts, before the engine starts a thread, and an app bundle's
+        // `main` runs the engine first.
+        unsafe { std::env::set_var(VARIABLE, "1") };
+    }
+}
+
+/// Whether `exe` is an app bundle's executable: `<NAME>.app/Contents/MacOS/<exe>`.
+fn in_bundle(exe: &Path) -> bool {
+    let mut up = exe.ancestors().skip(1).map(Path::file_name);
+    let named = |name: Option<&std::ffi::OsStr>, wanted: &str| name.is_some_and(|n| n == wanted);
+    let (macos, contents, app) = (
+        up.next().flatten(),
+        up.next().flatten(),
+        up.next().flatten(),
+    );
+    named(macos, "MacOS")
+        && named(contents, "Contents")
+        && app.is_some_and(|app| Path::new(app).extension().is_some_and(|ext| ext == "app"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_app_bundle_s_executable_is_in_a_bundle() {
+        assert!(in_bundle(Path::new(
+            "/Applications/Shards.app/Contents/MacOS/Shards"
+        )));
+        for outside in [
+            "/Users/ada/dev/target/release/shards",
+            "/Applications/Shards.app/Contents/Resources/Shards",
+            "/Applications/Shards/Contents/MacOS/Shards",
+            "Contents/MacOS/Shards",
+            "Shards",
+        ] {
+            assert!(!in_bundle(Path::new(outside)), "{outside}");
+        }
+    }
+}

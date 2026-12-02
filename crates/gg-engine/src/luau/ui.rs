@@ -14,8 +14,49 @@ use mlua::{Lua, LuaString, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::{self, argument};
 use super::{Shared, shared};
+use crate::World;
 use crate::game_ui::UiSet;
 use crate::player_input::Change;
+
+/// The UIs' nodes and the actions a VM's scripts read, each queued once for the run to check
+/// (`World::read_ui`, `World::read_action`).
+///
+/// A check only warns, so it never feeds the world. Past [`READ`] of either, no more are checked.
+#[derive(Default)]
+pub(super) struct Read {
+    nodes: Vec<(Arc<str>, Arc<str>)>,
+    actions: Vec<Arc<str>>,
+}
+
+/// The most UIs' nodes, and the most actions, a VM queues to check.
+const READ: usize = 256;
+
+impl Read {
+    /// Queues node `node` of UI `ui` in `world` for the run to check, unless it was before.
+    ///
+    /// Allocates only as it queues.
+    fn node(&mut self, world: &mut World, ui: &Arc<str>, node: &Arc<str>) {
+        let same = |name: &Arc<str>, other: &Arc<str>| Arc::ptr_eq(name, other) || name == other;
+        let mut nodes = self.nodes.iter();
+        if nodes.any(|(u, n)| same(u, ui) && same(n, node)) || self.nodes.len() >= READ {
+            return;
+        }
+        self.nodes.push((Arc::clone(ui), Arc::clone(node)));
+        world.read_ui(Arc::clone(ui), Arc::clone(node));
+    }
+
+    /// Queues action `action` in `world` for the run to check, unless it was before.
+    ///
+    /// Allocates only as it queues.
+    pub(super) fn action(&mut self, world: &mut World, action: &Arc<str>) {
+        let same = |name: &Arc<str>| Arc::ptr_eq(name, action) || name == action;
+        if self.actions.iter().any(same) || self.actions.len() >= READ {
+            return;
+        }
+        self.actions.push(Arc::clone(action));
+        world.read_action(Arc::clone(action));
+    }
+}
 
 /// Adds `gg.ui` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -105,7 +146,9 @@ const READS: bool = true;
 fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
     shared(|shared| {
         let (ui, node) = names(shared, "pressed", READS, &ui, &node)?;
-        Ok(shared.world.borrow().pressed(&ui, &node))
+        let mut world = shared.world.borrow_mut();
+        shared.read.borrow_mut().node(&mut world, &ui, &node);
+        Ok(world.pressed(&ui, &node))
     })
 }
 
@@ -117,6 +160,10 @@ fn pressed(_: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<Option<u8>> {
 fn changed(lua: &Lua, (ui, node): (Lua_, Lua_)) -> mlua::Result<(Lua_, Option<u8>)> {
     shared(|shared| {
         let (ui, node) = names(shared, "changed", READS, &ui, &node)?;
+        shared
+            .read
+            .borrow_mut()
+            .node(&mut shared.world.borrow_mut(), &ui, &node);
         let world = shared.world.borrow();
         let Some((change, player)) = world.changed(&ui, &node) else {
             return Ok((Lua_::Nil, None));
@@ -261,18 +308,17 @@ mod tests {
             .map(|(node, set)| ("hud", node, set))
             .collect();
         assert_eq!(world.ui_sets(), expected);
-        let names = host.shared.names.borrow();
-        let kept: Vec<&str> = names.iter().map(|(_, name)| &**name).collect();
-        let nodes = [
+        let kept = [
+            "difficulty",
             "gold",
+            "hud",
             "over",
+            "player",
+            "sound",
             "start",
             "volume",
-            "difficulty",
-            "sound",
-            "player",
         ];
-        assert_eq!(kept, [&["hud"][..], &nodes].concat());
+        assert_eq!(host.shared.kept(), kept);
     }
 
     /// A script reads the tick's presses and changes by UI and node, with the player of each.

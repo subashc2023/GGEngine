@@ -40,4 +40,8 @@ pub(super) enum Command {
     Reparent(EntityId, Option<EntityId>),
     /// Sets the entity's [`Name`](crate::Name), or gives it one.
     Rename(EntityId, String),
+    /// Sets each entity's component of the type named to the value, whole, as one edit.
+    ///
+    /// The Inspector's Paste Component Values chooses it, of the component last copied.
+    Paste(Vec<EntityId>, String, Value),
 }

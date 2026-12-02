@@ -10,6 +10,7 @@ use gg_core::{Error, Result};
 
 use crate::buffer::Buffer;
 use crate::device::Retired;
+use crate::frame::graph::Hazard;
 use crate::vma::{Allocation, Memory};
 use crate::{COLOR_RANGE, Device, Format, copy_region, vk_failed};
 
@@ -26,6 +27,9 @@ pub struct ColorImage {
     extent: vk::Extent2D,
     /// The layout the work submitted so far leaves the image in.
     layout: vk::ImageLayout,
+    /// What that work's last uses left for a later frame's first use to wait for, on the
+    /// graphics queue, which alone uses images. [`Hazard::ANYTHING`] before any work.
+    hazard: Hazard,
     /// Its slot in the bindless set, past the placed ones.
     index: u32,
     /// Its debug name; its read-backs and their errors are named after it.
@@ -84,6 +88,7 @@ impl ColorImage {
             allocation: Some(allocation),
             extent: vk::Extent2D { width, height },
             layout: vk::ImageLayout::UNDEFINED,
+            hazard: Hazard::ANYTHING,
             index,
             name: name.to_owned(),
         })
@@ -168,13 +173,15 @@ impl ColorImage {
         self.device.handle()
     }
 
-    pub(crate) fn layout(&self) -> vk::ImageLayout {
-        self.layout
+    /// The layout submitted work leaves the image in, and what its last uses left for the next
+    /// to wait for.
+    pub(crate) fn kept(&self) -> (vk::ImageLayout, Hazard) {
+        (self.layout, self.hazard)
     }
 
-    /// Records the layout that submitted work leaves the image in.
-    pub(crate) fn set_layout(&mut self, layout: vk::ImageLayout) {
-        self.layout = layout;
+    /// Records the layout that submitted work leaves the image in, and what its last uses left.
+    pub(crate) fn keep(&mut self, layout: vk::ImageLayout, hazard: Hazard) {
+        (self.layout, self.hazard) = (layout, hazard);
     }
 
     /// Its slot in the bindless set, which shaders may sample only in a pass that samples it.

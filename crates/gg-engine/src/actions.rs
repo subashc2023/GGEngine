@@ -220,6 +220,10 @@ pub struct Actions<A> {
     described: Vec<(A, String)>,
     /// What [`describe_control`](Self::describe_control) lists.
     others: Vec<(Control, String)>,
+    /// How many bindings had been made when [`event_shared`](Self::event_shared) last told the
+    /// run its actions' names, so a development build checks those scripts read.
+    #[cfg(feature = "dev")]
+    told: u32,
 }
 
 impl<A> Default for Actions<A> {
@@ -231,6 +235,8 @@ impl<A> Default for Actions<A> {
             made: 0,
             described: Vec::new(),
             others: Vec::new(),
+            #[cfg(feature = "dev")]
+            told: 0,
         }
     }
 }
@@ -371,12 +377,24 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// action as `Debug` writes it and the run's player. Recordings and peers carry it, and
     /// scripts read it through `gg.action` (docs/LUAU.md's Actions). Use it for what the game's
     /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
+    ///
+    /// A development build also tells the run the bound actions' names, as they're first bound
+    /// or bound again. It warns `action.unknown` of a name a script reads that none has.
     pub fn event_shared(
         &mut self,
         cx: &mut Context,
         event: &Event<'_>,
         mut changed: impl FnMut(Change<A>),
     ) {
+        #[cfg(feature = "dev")]
+        if self.told != self.made {
+            self.told = self.made;
+            let names = self
+                .actions
+                .iter()
+                .map(|(action, ..)| format!("{action:?}"));
+            cx.dev.actions.share(names);
+        }
         let player = cx.player().unwrap_or(0);
         self.event(event, |change| {
             let (action, value) = match change {

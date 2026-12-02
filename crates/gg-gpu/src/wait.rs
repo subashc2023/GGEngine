@@ -76,17 +76,29 @@ pub(crate) enum Waited {
 /// timed out, unless the deadline has passed.
 pub(crate) fn sliced(
     watch: Watch,
-    mut wait: impl FnMut(u64) -> Result<bool, vk::Result>,
-    mut slow: impl FnMut(Duration),
+    wait: impl FnMut(u64) -> Result<bool, vk::Result>,
+    slow: impl FnMut(Duration),
 ) -> Waited {
     let start = Instant::now();
+    sliced_by(watch, wait, slow, || start.elapsed())
+}
+
+/// [`sliced`], with `elapsed` telling how long the wait has taken so far.
+///
+/// Tests give their own clock, so a slow sleep can't change how many slices pass.
+fn sliced_by(
+    watch: Watch,
+    mut wait: impl FnMut(u64) -> Result<bool, vk::Result>,
+    mut slow: impl FnMut(Duration),
+    mut elapsed: impl FnMut() -> Duration,
+) -> Waited {
     loop {
         match wait(watch.slice_ns()) {
             Ok(true) => return Waited::Done,
             Ok(false) => {}
             Err(result) => return Waited::Failed(result),
         }
-        let waited = start.elapsed();
+        let waited = elapsed();
         if watch.deadline.is_some_and(|deadline| waited >= deadline) {
             return Waited::Hung(waited);
         }
@@ -105,50 +117,74 @@ pub(crate) fn timed_out(result: Result<(), vk::Result>) -> Result<bool, vk::Resu
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
 
-    /// A wait that times out `slices` times, sleeping each timeout, then succeeds.
-    fn after(slices: u32) -> impl FnMut(u64) -> Result<bool, vk::Result> {
+    /// A wait that times out `slices` times, then succeeds. Each timeout moves `clock` on by the
+    /// whole slice, as if it slept exactly that long.
+    fn after(slices: u32, clock: &Cell<Duration>) -> impl FnMut(u64) -> Result<bool, vk::Result> {
         let mut left = slices;
         move |timeout| {
             if left == 0 {
                 return Ok(true);
             }
             left -= 1;
-            std::thread::sleep(Duration::from_nanos(timeout));
+            clock.set(clock.get() + Duration::from_nanos(timeout));
             Ok(false)
         }
     }
 
     #[test]
     fn a_wait_that_ends_warns_after_each_slice_it_took() {
-        let mut slow = Vec::new();
+        let (clock, mut slow) = (Cell::new(Duration::ZERO), Vec::new());
         let watch = Watch::new(MS, Some(Duration::from_secs(10)));
-        assert_eq!(
-            sliced(watch, after(3), |waited| slow.push(waited)),
-            Waited::Done
+        let waited = sliced_by(
+            watch,
+            after(3, &clock),
+            |waited| slow.push(waited),
+            || clock.get(),
         );
-        assert_eq!(slow.len(), 3);
-        assert!(slow.is_sorted() && slow[0] >= MS, "{slow:?}");
+        assert_eq!(waited, Waited::Done);
+        assert_eq!(slow, [MS, 2 * MS, 3 * MS]);
     }
 
     #[test]
     fn a_wait_past_its_deadline_hangs_without_warning_again() {
-        let mut slow = 0;
+        let (clock, mut slow) = (Cell::new(Duration::ZERO), 0);
         let watch = Watch::new(2 * MS, Some(10 * MS));
-        let Waited::Hung(waited) = sliced(watch, after(u32::MAX), |_| slow += 1) else {
+        let waited = sliced_by(
+            watch,
+            after(u32::MAX, &clock),
+            |_| slow += 1,
+            || clock.get(),
+        );
+        // Slices end at 2, 4, 6 and 8 ms, each warning. The fifth ends at the deadline.
+        assert_eq!((waited, slow), (Waited::Hung(10 * MS), 4));
+    }
+
+    /// On the real clock, a wait that sleeps through its slices hangs once past its deadline.
+    #[test]
+    fn a_wait_on_the_real_clock_hangs_past_its_deadline() {
+        let sleeping = |timeout| {
+            std::thread::sleep(Duration::from_nanos(timeout));
+            Ok(false)
+        };
+        let watch = Watch::new(2 * MS, Some(10 * MS));
+        let Waited::Hung(waited) = sliced(watch, sleeping, |_| {}) else {
             panic!("the wait passed its deadline");
         };
         assert!(waited >= 10 * MS, "{waited:?}");
-        assert!((3..=5).contains(&slow), "{slow} warnings");
     }
 
     #[test]
     fn a_wait_without_a_deadline_never_hangs_and_failures_end_it() {
+        let clock = Cell::new(Duration::ZERO);
         let watch = Watch::new(MS, None);
-        assert_eq!(sliced(watch, after(20), |_| {}), Waited::Done);
+        let waited = sliced_by(watch, after(20, &clock), |_| {}, || clock.get());
+        assert_eq!(waited, Waited::Done);
         let lost = |_| Err(vk::Result::ERROR_DEVICE_LOST);
         assert_eq!(
             sliced(watch, lost, |_| {}),

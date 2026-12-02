@@ -1,6 +1,21 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/*", "tools/*", "games/*"]
+# Each game by name, not `games/*`: a game removed with git leaves its directory behind, as its
+# ignored gg.d.luau keeps it, and cargo fails every command on a member without a manifest. `gg new`
+# adds the games it makes here.
+members = [
+    "crates/*",
+    "apps/*",
+    "tools/*",
+    "games/cards",
+    "games/fps",
+    "games/platformer",
+    "games/rts",
+    "games/shards",
+    "games/showcase",
+    "games/topdown",
+    "games/tps",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -8,6 +23,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+# A crate's features here include what every other dependency asks of it, so that a build of one
+# package resolves it as the workspace's build does. Cargo merges features only across the
+# packages a command selects: a feature that only the cooker's ctt asks for would build gg-engine
+# twice, once for `gg run`'s `-p` builds and once for the gates' `--workspace` ones.
 [workspace.dependencies]
 gg-api = { path = "crates/gg-api" }
 gg-core = { path = "crates/gg-core" }
@@ -33,6 +52,10 @@ bcdec_rs = "0.2.1"
 # reference's port, in safe Rust alone, without std, its square roots and arccosines the engine's.
 bevy_mikktspace = { version = "1.0.0", default-features = false }
 bytemuck = "1.25.2"
+# Unused: gg-engine, which every build of parry has, names it so that parry's byteorder, beneath
+# rstar, has std, as the cooker's ddsfile asks, in builds without the cooker too. Otherwise those,
+# such as `gg run`'s, build parry, and so gg-engine, apart from the workspace's.
+byteorder = "1.5.0"
 cc = "1.9.0"
 # The cooker's compression of games' textures, into KTX2 supercompressed with zstd: bc7enc_rdo's
 # encoder for BC7, perceptual for colors, and Intel's ISPC Texture Compressor for normal maps'
@@ -66,11 +89,13 @@ gilrs = "0.11.2"
 # and libm, so that its math gives the same bits on every platform, as the simulation needs:
 # without SIMD, whose SSE2 and NEON paths add in different orders and fuse multiplications with
 # additions only on ARM, and with libm's functions rather than the platform's C library's. Cargo
-# merges features across a build, so drawing's math is scalar too. Pinned, as ARCHITECTURE.md's
-# Determinism says.
-glam = { version = "=0.34.1", features = ["bytemuck", "scalar-math", "libm"] }
-# 16-bit floats, which skies' texels are as a development run decodes them. ctt's version.
-half = { version = "2.7.1", default-features = false }
+# merges features across a build, so drawing's math is scalar too. mint-05, which kira asks for,
+# so that a build without kira, such as gg-renderer's alone, builds glam as the workspace does.
+# Pinned, as ARCHITECTURE.md's Determinism says.
+glam = { version = "=0.34.1", features = ["bytemuck", "scalar-math", "libm", "mint-05"] }
+# 16-bit floats, which skies' texels are as a development run decodes them. ctt's version, with
+# the features ctt asks for, so that builds without the cooker build it alike.
+half = { version = "2.7.1", features = ["bytemuck"] }
 # Shapes games' text. epaint's version, so that the two build once.
 harfrust = "0.12.0"
 # The images fdsm generates fonts' fields into, and its decoder of Radiance's `.hdr`, which skies
@@ -207,9 +232,9 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 ] }
 # serde_derive's version, so that the two build once.
 syn = "3.0.9"
-# Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's:
-# cargo's own parser, without its defaults' writing.
-toml_edit = { version = "0.25.17", default-features = false, features = ["parse"] }
+# Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's,
+# and writes it, as `gg new` adds a game to the root manifest's members: cargo's own parser.
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # Without its default `attributes`, the `#[instrument]` macro, which nothing uses.
 # release_max_level_debug, so that optimized builds, those that ship among them, compile trace
 # events out; debug events stay in every build, as `gg run --release` runs development builds
@@ -239,9 +264,11 @@ tracy-client-sys = { version = "=0.30.1", default-features = false }
 windows-sys = "0.52.0"
 winit = "0.30.13"
 # Decompresses the levels of a game's package's textures, which the cooker supercompresses through
-# ctt, whose version this is; and compresses a server's states for its clients. Without its
-# defaults, zstd's legacy formats and dictionary building, which runs need neither of.
-zstd = { version = "0.14.3", default-features = false }
+# ctt, whose version this is; and compresses a server's states for its clients. With its defaults,
+# zstd's legacy formats and dictionary building, which runs need neither of: ctt asks for them, so
+# without them a build that leaves out the cooker, such as `gg run`'s, builds zstd, and so
+# gg-engine, apart from the workspace's.
+zstd = "0.14.3"
 # JPEGs, as textures and models' images may be: a decoder in Rust alone, the image crate's.
 zune-jpeg = "0.5.15"
 

@@ -28,7 +28,8 @@ png.workspace = true
 rapier2d.workspace = true
 rapier3d.workspace = true
 rayon-core.workspace = true
-rfd = { workspace = true, optional = true }
+# Development builds' file dialogs, and the message box a shipped game shows as it fails.
+rfd.workspace = true
 ron.workspace = true
 scoped-tls.workspace = true
 serde.workspace = true
@@ -42,6 +43,8 @@ winit.workspace = true
 zstd.workspace = true
 zune-jpeg.workspace = true
 # Unused: named so that the root Cargo.toml's pins of the crates beneath mlua and rapier hold.
+# byteorder's is for its features: see the root Cargo.toml.
+byteorder.workspace = true
 glamx.workspace = true
 mlua-sys.workspace = true
 nalgebra.workspace = true
@@ -72,7 +75,7 @@ tracy = ["gg-core/tracy"]
 # input, through egui-winit, the dock, the title bars the UI draws, and the Inspector's and the
 # Performance panel's UI. A build without it keeps egui for its types alone, which `Ui`'s methods
 # name.
-dev = ["dep:gg-api", "dep:egui-winit", "dep:rfd", "dep:subsecond"]
+dev = ["dep:gg-api", "dep:egui-winit", "dep:subsecond"]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [

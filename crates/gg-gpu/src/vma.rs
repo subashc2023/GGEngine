@@ -421,12 +421,18 @@ impl Allocator {
     /// Each heap's usage and budget in bytes, by heap index.
     ///
     /// They are the driver's, where it reports them, else VMA's estimate.
-    pub(crate) fn heap_budgets(&self) -> [(u64, u64); vk::MAX_MEMORY_HEAPS] {
+    pub(crate) fn heap_budgets(&self) -> [(u64, u64, u64); vk::MAX_MEMORY_HEAPS] {
         // SAFETY: zero is valid for every field of this plain-data struct, which VMA fills.
         let mut budgets: [VmaBudget; vk::MAX_MEMORY_HEAPS] = unsafe { std::mem::zeroed() };
         // SAFETY: the allocator is live, and the array has an entry for every heap Vulkan allows.
         unsafe { vmaGetHeapBudgets(self.raw, budgets.as_mut_ptr()) };
-        budgets.map(|budget| (budget.usage, budget.budget))
+        budgets.map(|budget| {
+            (
+                budget.usage,
+                budget.budget,
+                budget.statistics.allocationBytes,
+            )
+        })
     }
 }
 

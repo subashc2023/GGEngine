@@ -509,6 +509,39 @@ fn refused(cx: &mut Context, stack: &mut Stack, edit: Edit) -> String {
     }
 }
 
+/// While a copy plays, an edit the copy takes and the world as edited refuses gives its refusal to
+/// the edit's answer.
+///
+/// An edit of an entity the copy's code spawned is the copy's alone. An edit both worlds take, or
+/// one of only the copy, gives none.
+#[test]
+fn an_edit_the_world_as_edited_refuses_answers_its_refusal() {
+    let dir = Scratch::new("scene-files-through-not-kept");
+    let (mut cx, mut stack, id) = playing(&dir);
+    let spawned = cx.world_mut().spawn(Transform::IDENTITY);
+    let spawned = cx.world().id(spawned).expect("alive");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(id, 2.0)]);
+    assert!(stack.take_not_kept().is_none(), "both worlds took it");
+    apply(&mut cx, &mut stack, "gg", vec![set_x(spawned, 3.0)]);
+    let refused = stack.take_not_kept().expect("refused");
+    assert_eq!(refused.code(), "play.not_kept");
+    assert!(
+        refused.to_string().contains("playing copy's alone"),
+        "{refused:#}"
+    );
+    assert!(stack.take_not_kept().is_none(), "taken once");
+    let alone = Edit::Apply {
+        author: "gg".to_owned(),
+        operations: vec![set_x(spawned, 4.0)],
+    };
+    match stack.offer(&mut cx, alone, true) {
+        Offered::Now(done) => done.unwrap_or_else(|error| panic!("{error:#}")),
+        Offered::Later(_) => panic!("applied now, outside a lockstep session"),
+    };
+    assert!(stack.take_not_kept().is_none(), "the copy's alone");
+    assert_eq!((x(cx.world(), spawned), x(held(&cx), id)), (4.0, 2.0));
+}
+
 /// While a copy plays, an undo over another author's later set is refused and kept in both logs.
 ///
 /// Forced, it goes over theirs in both worlds. Their set of only the copy refuses it in the copy.

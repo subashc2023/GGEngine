@@ -26,6 +26,9 @@ pub struct InstanceDesc<'a> {
     pub window: Option<&'a dyn HasDisplayHandle>,
 }
 
+/// `VK_KHR_surface_maintenance1`'s name, which ash 0.38's headers predate.
+const KHR_SURFACE_MAINTENANCE1_NAME: &CStr = c"VK_KHR_surface_maintenance1";
+
 /// The connection to the Vulkan loader, which devices and surfaces are made from.
 pub struct Instance {
     entry: ash::Entry,
@@ -36,6 +39,9 @@ pub struct Instance {
     validation: Validation,
     /// Done once a device has named the instance and its GPU.
     named: Once,
+    /// Whether surfaces can say more of presents (`VK_KHR_surface_maintenance1`, or its EXT twin),
+    /// which a device's present fences need.
+    surface_maintenance: bool,
 }
 
 /// Counts the validation warnings and errors an instance reports.
@@ -118,7 +124,8 @@ impl Instance {
                 ),
                 None if cfg!(target_os = "macos") => {
                     "can't load the Vulkan loader, by name, from `VULKAN_SDK`'s lib, \
-                     /usr/local/lib or /opt/homebrew/lib; `cargo gg setup` installs it"
+                     /usr/local/lib or /opt/homebrew/lib; `gg setup` (`cargo gg setup` in the \
+                     engine's workspace) installs it"
                         .to_owned()
                 }
                 None => {
@@ -160,7 +167,7 @@ impl Instance {
             warn!(
                 code = "gpu.no_validation_layer",
                 layer = "VK_LAYER_KHRONOS_validation",
-                "Validation is on, but its layer isn't installed, so nothing is validated; install the Vulkan SDK (on macOS, `cargo gg setup`)"
+                "Validation is on, but its layer isn't installed, so nothing is validated; install the Vulkan SDK (on macOS, `gg setup`, or `cargo gg setup` in the engine's workspace)"
             );
         }
         let validating = desc.validation && has_layer;
@@ -189,6 +196,18 @@ impl Instance {
         if layer_settings {
             enabled.push(vk::EXT_LAYER_SETTINGS_NAME);
         }
+        // Present fences (swapchain maintenance) need surface maintenance, which needs surface
+        // capabilities 2. The KHR extensions alias the EXT ones' structures.
+        let surface_maintenance = desc.window.is_some()
+            && has(vk::KHR_GET_SURFACE_CAPABILITIES2_NAME)
+            && [
+                KHR_SURFACE_MAINTENANCE1_NAME,
+                vk::EXT_SURFACE_MAINTENANCE1_NAME,
+            ]
+            .into_iter()
+            .find(|&name| has(name))
+            .inspect(|&name| enabled.extend([vk::KHR_GET_SURFACE_CAPABILITIES2_NAME, name]))
+            .is_some();
         if let Some(window) = desc.window {
             let display = window.display_handle().map_err(|error| {
                 Error::new("gpu.window", "can't get the window's display handle").with_source(error)
@@ -285,6 +304,7 @@ impl Instance {
             messenger: vk::DebugUtilsMessengerEXT::null(),
             validation,
             named: Once::new(),
+            surface_maintenance,
             entry,
             raw,
         };
@@ -327,6 +347,11 @@ impl Instance {
     /// The surface functions, which an instance made for a window has.
     pub(crate) fn surface_fn(&self) -> Option<&khr::surface::Instance> {
         self.surface_fn.as_ref()
+    }
+
+    /// Whether surface maintenance is on, which devices' present fences need.
+    pub(crate) fn surface_maintenance(&self) -> bool {
+        self.surface_maintenance
     }
 
     /// Whether `VK_EXT_debug_utils` is on, for naming objects and labeling commands.

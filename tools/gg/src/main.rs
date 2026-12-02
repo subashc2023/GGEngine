@@ -140,7 +140,9 @@ Events, a JSON line each (the game's and cargo's output go to stderr): `started`
 tool API, with the `ms` since its launch; on macOS, a `hint` once if that was slow), and as it ends
 `exited`, `crashed` or `hung`, with the errors its log holds. `hung` gives
 the file its threads' stacks were sampled into before it was ended, as `stacks`: by `sample` on
-macOS, `gdb` on Linux if it's installed and may attach; `null` where neither could.
+macOS, `gdb` on Linux if it's installed and may attach; `null` where neither could. `gg wait` lists
+each crash and hang in `reloads`, with what followed, and fails once with `gg.crashed` or
+`gg.hung` (`gg help wait`).
 
 As a project's game starts serving, gg writes its Luau definitions to `gg.d.luau` beside the
 project's `project.ron`, as `gg types --luau` does. `luau_failed` says why it couldn't.
@@ -206,7 +208,9 @@ line declares it. Then:
   `restarted` gives `build_ms`, `restart_ms`, `saved_ms` and the game's stages. Peers restart
   before the same tick, which the host picks, each into its own snapshot, keeping the session;
   `restarted` comes once a peer, and the run's outcome once, its `restart_ms` the slower's. Rollback
-  peers rebuild, as either may have run past that tick on predictions. From then on,
+  peers rebuild, as either may have run past that tick on predictions. A game restarts in place
+  only between frames, which pause while its window is minimized: the restart waits until the
+  window shows again (`restart_held`, once, with the `pid`, `files` and `why`). From then on,
   edits are compared with what that restart built, until a new process runs the build again. A
   layer type a restart added, which the build lacks, takes patches on macOS, which map the
   restart's functions by name. Elsewhere, or with `GG_DX_PATCHES=1`, dx builds the patches, which
@@ -319,12 +323,13 @@ default; its project, whose start scene `scenes/main.ron` holds a camera and a s
 module, whose layer moves the square by the arrow keys, WASD or a pad's left stick. Prints a line
 naming its directory, its files and `next`, the command that runs it.
 
-In the engine's workspace, the game is a member in `games/NAME`. Elsewhere it's a workspace of its
-own in `NAME`, built against the engine `--engine` names: a checkout's directory, or
-`<GIT URL>#<REVISION>`. It gets copies of the engine's `.cargo/config.toml` (less its `cargo gg`
-alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.gitattributes`, `.gitignore` and
-`Cargo.lock`, and an AGENTS.md and CLAUDE.md pointing agents at the engine's docs. NAME can't be a
-package in the engine's lock, as `--package NAME` would name both.
+In the engine's workspace, the game is a member in `games/NAME`, which `new` adds to the root
+`Cargo.toml`'s members: they name each game, so a removed game's leftovers break no build. Elsewhere
+it's a workspace of its own in `NAME`, built against the engine `--engine` names: a checkout's
+directory, or `<GIT URL>#<REVISION>`. It gets copies of the engine's `.cargo/config.toml` (less
+its `cargo gg` alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.gitattributes`,
+`.gitignore` and `Cargo.lock`, and an AGENTS.md and CLAUDE.md pointing agents at the engine's docs.
+NAME can't be a package in the engine's lock, as `--package NAME` would name both.
 ",
         }],
     ),
@@ -335,7 +340,11 @@ package in the engine's lock, as `--package NAME` would name both.
                 name: "sessions",
                 usage: "sessions",
                 summary: "List the running games",
-                details: "",
+                details: "\
+gg finds them by their session files, under the target directory cargo builds in from here, and
+under the one gg was built in. With none found, it warns `gg.no_sessions`, naming where it looked:
+a game built with another CARGO_TARGET_DIR is under that directory, which gg then needs too.
+",
             },
             Help {
                 name: "status",
@@ -373,7 +382,15 @@ Each has `at` (ms since the epoch, as `updated`):
   that failed, or a restart in place, which rebuilds;
 - {\"event\":\"tests_broken\",\"error\":{..},\"check_ms\":..,\"at\":..}, the game's test code no
   longer building, as `run`'s check found after the edits listed before it; `tests_fixed` once it
-  builds again.
+  builds again;
+- {\"event\":\"crashed\" or \"hung\",\"pid\":..,\"status\" or \"seconds\":..,\"errors\":[...],
+  \"errors_more\":..,\"log\":..,\"stacks\":..,\"restored\":{\"snapshot\":..,\"ticks\":..,
+  \"lost_ms\":..} or null,\"waits\":..,\"ended\":..,\"at\":..}, a process of the game that crashed
+  (its exit `status`) or hung (its frames stopped for `seconds`, and gg killed it). `errors` are the
+  first 5 its log holds, `errors_more` the rest; `stacks`, a hang's sampled threads. Then one of:
+  `restored`, the snapshot it restarted from, with the play since it was written lost (`lost_ms`),
+  and every edit since the build patched in again; `null`, started afresh; `waits`, why `run`
+  waits for a change to rebuild it; `ended`, true if `run` ended.
 A rebuild's `build_ms` leaves out the time it waited for another game's build, `queued_ms` if it
 waited. The game applies those files itself, as they're saved; `files_looked` is when it last
 looked at them all. `files` has the last event it logged of each file since the last `wait`
@@ -392,14 +409,19 @@ peer that logged it; at most 20, `warnings_more` more. A script's tick runs afte
 `wait` answers, so its error shows in the next.
 Fails with:
 - `gg.build_failed` and rustc's errors, if the edits don't build;
+- `gg.crashed` or `gg.hung`, if a process of the game crashed or hung since the last answer: the
+  latest's first error, the snapshot it restarted from, its log and, for a hang, its stacks;
 - `gg.waiting`, if the game ended and waits for a change;
-- `gg.no_run`, without a `gg run`; `gg.which_run`, with several, which `--pid` tells apart;
+- `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
+  with several, which `--pid` tells apart;
 - `gg.timeout`.
+A wait that fails with `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed
+for, so the next `wait` lists only those after.
 ",
             },
             Help {
                 name: "rebuild",
-                usage: "rebuild [--fresh] [--timeout <SECONDS>]",
+                usage: "rebuild [--fresh] [--discard] [--timeout <SECONDS>]",
                 summary: "Rebuild the game under `gg run` and start it again from a snapshot",
                 details: "\
 For an edit patched in that the game won't run again, as in a function it reaches only through `dyn`
@@ -414,11 +436,15 @@ why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries
 
 `--fresh` starts the game afresh instead, its layers' `attach` building the world again: for an
 edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to it, are lost.
-Peers start afresh together. Fails with:
+So `--fresh` is refused while the open scene has unsaved edits (`scene.unsaved`), unless given
+`--discard`: `gg scene save` writes them first. Peers start afresh together. Fails with:
+- `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
 - `gg.build_failed` and rustc's errors, if the rebuild fails; the game runs on as it was;
+- `gg.crashed` or `gg.hung`, as `gg wait` does;
 - `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;
 - `gg.waiting`, if the game ended as it started again;
-- `gg.no_run`, without a `gg run`; `gg.which_run`, with several, which `--pid` tells apart;
+- `gg.no_run`, without a `gg run`, naming the target directories gg looked in; `gg.which_run`,
+  with several, which `--pid` tells apart;
 - `gg.timeout`.
 ",
             },
@@ -481,12 +507,15 @@ scene.
             },
             Help {
                 name: "capture",
-                usage: "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [PATH]",
+                usage: "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [--rect X,Y,W,H]
+                [--most-side <N>] [PATH]",
                 summary: "Write its view as a PNG, or a part of its shading or an image in place of its light",
                 details: "\
 Writes the view as it's shown, the viewport included, at PATH, or in `captures` beside the game,
 which keeps the newest 32.
   --own              As the game shows it on its own
+  --rect X,Y,W,H     Keep only this rectangle of pixels from the view's top left, as a HUD's corner
+  --most-side N      Scale the PNG down so that its longer side has at most N pixels
   --view-mode NAME   That capture alone shows view mode NAME in place of the view's light, as the
                      viewport's `view_mode` does, each pixel's bytes as gg-api's `ViewMode` says: a
                      part of shading, or else an image's debug name (`--view-mode \"view depth\"`).
@@ -770,23 +799,32 @@ or didn't draw), `ui.no_node`, `ui.ambiguous_node` (give `--ui`), `ui.no_ui`.
             },
             Help {
                 name: "entities",
-                usage: "entities [<COMPONENT>] [--fields <FIELDS>] [--skip <N>] [--take <N>]",
+                usage: "entities [<COMPONENT>] [--roots | --parent <ENTITY>] [--name <TEXT>]
+                [--fields <FIELDS>] [--skip <N>] [--take <N>] [--children <N>]",
                 summary: "List its entities, those with COMPONENT, N at a time (100)",
                 details: "\
-Each one's ID, name, parent, children and components' types. `--with COMPONENT` is COMPONENT too. `--fields` reads fields of each too,
-under its `fields`, FIELDS split by `,`: a component's type for the whole component, or its type,
-`.` and a path as `get` takes it. An entity without the component goes without the field. Every unit's position and
-health in one call:
+Each one's ID, name, parent, its first N children (16; `children_more` counts the rest) and
+components' types. `--with COMPONENT` is COMPONENT too.
+  --roots            Only roots: the level's top, not the nodes a model spawns
+  --parent ENTITY    Only ENTITY's children, in order, ENTITY as `entity` takes it
+  --name TEXT        Only those whose name holds TEXT, in any case
+  --fields FIELDS    Read fields of each too, under its `fields`, FIELDS split by `,`: a
+                     component's type for the whole component, or its type, `.` and a path as
+                     `get` takes it. An entity without the component goes without the field
+Every unit's position and health in one call:
   gg entities Unit --fields Transform.translation,Unit.health
+Pages follow the order queries find entities in. While the game plays, an entity that gains or
+loses a component moves in it, so pages taken apart may skip it or list it twice.
 ",
             },
             Help {
                 name: "entity",
-                usage: "entity <ENTITY>",
+                usage: "entity <ENTITY> [--children <N>]",
                 summary: "An entity and its components' values",
                 details: "\
 ENTITY is an ID, or the name of the one entity with it: its `Name`, which `entities` lists. Prints
-its ID, name, parent, children and components' values, and where they apply:
+its ID, name, parent, its first N children (16; `children_more` counts the rest, and `entities
+--parent` lists them) and components' values, and where they apply:
 - `bounds`, the sphere round what it and those under it draw, and `box`, the box along the world's
   axes round the same, closer round a long wall or a scaled sprite;
 - `touching`, the entities its colliders touched at the last step of physics, each by ID and name
@@ -809,11 +847,14 @@ ENTITY is an ID or a name, as `entity` takes it. PATH follows its component's ty
             },
             Help {
                 name: "types",
-                usage: "types [--luau]",
+                usage: "types [<TYPE>...] [--no-docs] | types --luau",
                 summary: "Its world's component types, their defaults and the types they hold",
                 details: "\
 Each with the value `add` gives it without one, and the descriptions of the types they hold, by
-which values are read and written.
+which values are read and written. Every component's runs to some 100 KB: name the TYPEs to ask
+about, components or the types they hold, and only those come, with the types they hold.
+`--no-docs` leaves the types' and fields' docs out, for their shapes alone.
+  gg types PointLight RigidBody2D
 
 `--luau` writes them as Luau definitions for luau-lsp instead, to `gg.d.luau` beside the project's
 `project.ron`. Then `gg.component(\"Shard\")` returns the handles of `Shard`'s fields, and a
@@ -886,8 +927,9 @@ shows it, a field left out taking its default; `types` describes each type's fie
 - {\"unlink\":{\"id\":ENTITY}} unlinks a prefab's instance into entities of its own;
 - {\"revert\":{\"id\":ENTITY,\"component\":C,\"path\":P}} sets a field of an instance's entity back
   to its prefab's.
-Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note` that
-the world as edited keeps the edit. A kinematic platform:
+Prints the ticks, the IDs its creates and duplicates spawned and, without `--play`, a `note`
+whether the world as edited keeps the edit. It doesn't where it refused what the playing copy took,
+as an edit of an entity the copy's code spawned: `not_kept` then says why. A kinematic platform:
   gg apply '[{\"create\":{\"components\":{\"Name\":\"Lift\",
     \"Transform\":{\"translation\":[5,1,0],\"scale\":[3,0.5,1]},
     \"RigidBody2D\":{\"body_type\":\"Kinematic\"},\"BoxCollider2D\":{}}}}]'
@@ -921,7 +963,9 @@ PATH is a field, such as `translation.x`; without one, VALUE is the whole compon
 component's type and `.`, as `get` takes it, or comes as an argument of its own, empty for the
 whole. VALUE is JSON, or else a string, shaped as `entity` shows values. ENTITY is an ID or a name.
 `--play` changes the playing copy alone, as `apply`'s does: a test's setup, kept out of the world as
-edited and its scene file. Without it, the answer's `note` says the world as edited keeps the edit.
+edited and its scene file. Without it, the answer's `note` says whether the world as edited keeps
+the edit, as `apply`'s does. VALUE that starts as JSON does (`[`, `{`, `\"`, a digit, `-`, `true`,
+`false` or `null`) must be JSON.
   gg set Player Player.speed 9
   gg set Player Transform translation '[0, 2, 0]'
   gg set --play Fight Fight.player_hp 0
@@ -946,21 +990,26 @@ game's ticks changed refuses nothing.
             },
             Help {
                 name: "edits",
-                usage: "edits [--author <NAME>]",
+                usage: "edits [--author <NAME>] [--last <N>]",
                 summary: "Each author's edits, or NAME's: those to undo and those to redo",
-                details: "",
+                details: "\
+The last N (20) of each, those `undo` and `redo` step first; `done_more` and `undone_more` count
+the rest. A log keeps an author's last 1,000 edits.
+",
             },
             Help {
                 name: "logs",
-                usage: "logs [<LEVEL>] [--follow]",
-                summary: "Its log's events at LEVEL (`warn`) and above",
+                usage: "logs [<LEVEL>] [--code <CODE>] [--last <N>] [--follow]",
+                summary: "Its log's last events at LEVEL (`warn`) and above",
                 details: "\
-Prints a line per event, as its JSON log has it, of the last 10,000 the game keeps; with
-`--follow`, then each as it's logged, until the game ends. LEVEL is `error`, `warn`, `info`, `debug`
-or `trace`, given alone or as `--level`. A game's own `info!` lines, such as a goal reached, need
-`gg logs info`. An agent can't hear the game, but it logs each sound or music started, at `debug`:
-`Sound started` or `Music started`, with `silent` where it has no output, as headless. Paused, as
-for the ticks `step` runs, none starts.
+Prints a line per event, as its JSON log has it, of the last N (200) of the 10,000 the game keeps;
+with `--follow`, then each as it's logged, until the game ends. LEVEL is `error`, `warn`, `info`,
+`debug` or `trace`, given alone or as `--level`. `--code` keeps only the events whose code starts
+with CODE: `--code script.` for every script's error, `--code play.not_kept` for one code. A
+game's own `info!` lines, such as a goal reached, need `gg logs info`. An agent can't hear the
+game, but it logs each sound or music started, at `debug`: `Sound started` or `Music started`,
+with `silent` where it has no output, as headless. Paused, as for the ticks `step` runs, none
+starts.
 ",
             },
             Help {
@@ -1024,7 +1073,9 @@ ignores keys.
 A tool for each command that talks to a game but `quit`, `call`, `logs --follow`, and `capture`'s
 and `snapshot`'s PATHs. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
 and `save-prefab`'s paths are from the game's asset root. Each call reaches the game the options
-choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits.
+choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits. Calls
+run side by side, so a long `wait` holds up no other; one the client cancels goes unanswered.
+`wait` and `rebuild` wait 50 s unless given `timeout_s`, under the minute clients give a call.
 ",
         }],
     ),
@@ -1088,18 +1139,12 @@ enum Command {
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
     Sessions(Option<PathBuf>),
-    Logs {
-        pick: Pick,
-        level: String,
-        follow: bool,
-    },
+    Logs(Pick, game::LogsAsked),
     Call {
         pick: Pick,
         method: String,
         params: Value,
-        /// A field `note` the answer gains. An edit kept in the world as edited gains one
-        /// ([`KEPT`]).
-        note: Option<&'static str>,
+        shown: Shown,
     },
     /// Captures of several view modes of one world. `params` are `capture`'s, except `view_mode`.
     Capture {
@@ -1124,8 +1169,14 @@ enum Command {
     /// Sends again the last unanswered call that changes the game, with its key.
     Retry(Pick),
     /// Has the picked `gg run` rebuild the game, and waits at most the time given for it to run.
-    /// With `true`, the game starts afresh.
-    Rebuild(Pick, Duration, bool),
+    /// With `fresh`, the game starts afresh; with `discard`, even though its open scene has
+    /// unsaved edits.
+    Rebuild {
+        pick: Pick,
+        timeout: Duration,
+        fresh: bool,
+        discard: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -1159,20 +1210,28 @@ fn main() -> ExitCode {
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {
             print(&sessions.to_string());
+            // A game built with another CARGO_TARGET_DIR wrote its session file elsewhere.
+            let none = sessions.as_array().is_some_and(Vec::is_empty);
+            if let Ok(targets) = game::targets(project.as_deref())
+                && none
+            {
+                let message = format!(
+                    "gg found no session file under {}; a game built with another \
+                     CARGO_TARGET_DIR is under that directory: set it for gg too",
+                    game::listed(&targets)
+                );
+                warn("gg.no_sessions", &message, &targets[0]);
+            }
             true
         }),
-        Command::Logs {
-            pick,
-            level,
-            follow,
-        } => game::logs(&pick, &level, follow).map(|()| true),
+        Command::Logs(pick, asked) => game::logs(&pick, &asked).map(|()| true),
         Command::Call {
             pick,
             method,
             params,
-            note,
+            shown,
         } => game::call(&pick, &method, params).map(|result| {
-            print(&noted(result.get(), note));
+            print(&shown.of(result.get()));
             true
         }),
         Command::Capture {
@@ -1202,12 +1261,15 @@ fn main() -> ExitCode {
             print(&told.to_string());
             true
         }),
-        Command::Rebuild(pick, timeout, fresh) => {
-            runs::rebuild(&pick, timeout, fresh).map(|told| {
-                print(&told.to_string());
-                true
-            })
-        }
+        Command::Rebuild {
+            pick,
+            timeout,
+            fresh,
+            discard,
+        } => runs::rebuild(&pick, timeout, fresh, discard).map(|told| {
+            print(&told.to_string());
+            true
+        }),
     };
     match done {
         Ok(true) => ExitCode::SUCCESS,
@@ -1263,7 +1325,13 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 28] = [
+const VALUED: [&str; 34] = [
+    "--parent",
+    "--name",
+    "--children",
+    "--last",
+    "--code",
+    "--most-side",
     "--engine",
     "--viewpoints",
     "--rect",
@@ -1492,9 +1560,8 @@ fn command_first(args: &[String]) -> Result<Vec<String>, Failure> {
 ///
 /// Each side adds one method. gg adds `quit`, which MCP has no tool for. MCP adds `snapshot`,
 /// because gg's `snapshot` takes a path.
-const NO_PARAMETERS: [&str; 11] = [
-    "status", "pause", "resume", "play", "stop", "types", "hash", "cells", "ui", "images",
-    "actions",
+const NO_PARAMETERS: [&str; 10] = [
+    "status", "pause", "resume", "play", "stop", "hash", "cells", "ui", "images", "actions",
 ];
 
 /// Parses gg's arguments into a command.
@@ -1537,7 +1604,7 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,
         "types" if parsed.switch("--luau") => {
-            parsed.positional(0, 0, "types [--luau]")?;
+            parsed.positional(0, 0, "types --luau")?;
             let pick = parsed.pick()?;
             let Some(manifest) = pick.project.clone() else {
                 let message = "`types --luau` writes beside a project's `project.ron`: run it in \
@@ -1545,6 +1612,18 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
                 return Err(bad(message.to_owned()));
             };
             Command::LuauTypes { pick, manifest }
+        }
+        "types" => {
+            let names = parsed.positional(0, usize::MAX, "types [<TYPE>...] [--no-docs]")?;
+            let describe = gg_api::Describe {
+                names,
+                docs: !parsed.switch("--no-docs"),
+            };
+            call(
+                &mut parsed,
+                "types",
+                serde_json::to_value(describe).expect("JSON"),
+            )?
         }
         method if NO_PARAMETERS.contains(&method) || method == "quit" => {
             parsed.positional(0, 0, method)?;
@@ -1557,41 +1636,88 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
 }
 
 fn call(parsed: &mut Parsed, method: &str, params: Value) -> Result<Command, Failure> {
+    shown_as(parsed, method, params, Shown::Whole)
+}
+
+fn shown_as(
+    parsed: &mut Parsed,
+    method: &str,
+    params: Value,
+    shown: Shown,
+) -> Result<Command, Failure> {
     Ok(Command::Call {
         pick: parsed.pick()?,
         method: method.to_owned(),
         params,
-        note: None,
+        shown,
     })
 }
 
-/// The note on the answer of `set` or `apply` without `--play`.
+/// How gg prints a call's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// As the game answers it.
+    Whole,
+    /// An `apply`'s that passes through to the world as edited, noted whether that world kept it
+    /// ([`edit_noted`]).
+    Kept,
+    /// An `entities`' with at most this many child IDs an entity ([`game::fewer_children`]).
+    Entities(usize),
+    /// An `entity`'s with at most this many child IDs.
+    Entity(usize),
+}
+
+impl Shown {
+    fn of(self, answer: &str) -> String {
+        match self {
+            Self::Whole => answer.to_owned(),
+            Self::Kept => edit_noted(answer),
+            Self::Entities(most) => game::fewer_children(answer, false, most),
+            Self::Entity(most) => game::fewer_children(answer, true, most),
+        }
+    }
+}
+
+/// The last edits of each list of each author `gg edits` prints without `--last`.
+pub(crate) const MOST_EDITS: usize = 20;
+
+/// The last events `gg logs` prints without `--last`.
+pub(crate) const MOST_LOG_LINES: usize = 200;
+
+/// The note on the answer of `set` or `apply` without `--play`, where the world as edited took the
+/// edit.
 ///
 /// An agent may set a value for a test's setup and forget that a later scene save writes it.
 const KEPT: &str = "the world as edited keeps this edit, and `gg scene save` writes it; `--play` \
                     changes the playing copy alone, as for a test's setup";
 
-/// Adds `note`, if any, to `answer`, a JSON object, as its field `note`.
-fn noted(answer: &str, note: Option<&str>) -> String {
-    match (note, serde_json::from_str::<Value>(answer)) {
-        (Some(note), Ok(Value::Object(mut fields))) => {
-            fields.insert("note".to_owned(), json!(note));
-            Value::Object(fields).to_string()
-        }
-        _ => answer.to_owned(),
-    }
+/// The note on such an answer where the world as edited refused the edit (`not_kept`).
+///
+/// The edit then holds only in the playing copy, as an entity its code spawned does.
+const NOT_KEPT: &str = "the playing copy alone took this edit, and the world as edited refused \
+                        it, as `not_kept` says: `gg stop` drops it, and `gg scene save` leaves it \
+                        out";
+
+/// `answer`, an `apply`'s, with a field `note`: [`KEPT`], or [`NOT_KEPT`] where it has
+/// `not_kept`. An answer that isn't an object stays as it is.
+fn edit_noted(answer: &str) -> String {
+    let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(answer) else {
+        return answer.to_owned();
+    };
+    let kept = fields.get("not_kept").is_none_or(Value::is_null);
+    let note = if kept { KEPT } else { NOT_KEPT };
+    fields.insert("note".to_owned(), json!(note));
+    Value::Object(fields).to_string()
 }
 
-/// An `apply` of `params`, noted [`KEPT`] unless it changes only the playing copy.
+/// An `apply` of `params`, noted whether the world as edited keeps it ([`edit_noted`]), unless it
+/// changes only the playing copy.
 fn edit(parsed: &mut Parsed, params: Value) -> Result<Command, Failure> {
-    let kept = params.get("play").is_none();
-    let mut command = call(parsed, "apply", params)?;
-    if let Command::Call { note, .. } = &mut command
-        && kept
-    {
-        *note = Some(KEPT);
-    }
-    Ok(command)
+    let shown = match params.get("play") {
+        None => Shown::Kept,
+        Some(_) => Shown::Whole,
+    };
+    shown_as(parsed, "apply", params, shown)
 }
 
 fn help_args(parsed: &mut Parsed) -> Result<Command, Failure> {
@@ -1713,10 +1839,16 @@ fn control_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             Command::Wait(parsed.pick()?, timeout)
         }
         "rebuild" => {
-            parsed.positional(0, 0, "rebuild [--fresh] [--timeout <SECONDS>]")?;
+            parsed.positional(0, 0, "rebuild [--fresh] [--discard] [--timeout <SECONDS>]")?;
             let timeout = parsed.seconds("--timeout", 300)?;
             let fresh = parsed.switch("--fresh");
-            Command::Rebuild(parsed.pick()?, timeout, fresh)
+            let discard = parsed.switch("--discard");
+            Command::Rebuild {
+                pick: parsed.pick()?,
+                timeout,
+                fresh,
+                discard,
+            }
         }
         "step" => {
             let ticks = parsed.positional(0, 1, "step [N]")?;
@@ -1790,7 +1922,8 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             call(parsed, "press", serde_json::to_value(press).expect("JSON"))?
         }
         "capture" => {
-            let usage = "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [PATH]";
+            let usage = "capture [--own] [--view-mode <NAME>[,<NAME>...]]... [--rect X,Y,W,H] \
+                         [--most-side <N>] [PATH]";
             let path = parsed.positional(0, 1, usage)?;
             let mut params = json!({});
             if let Some(path) = path.first() {
@@ -1798,6 +1931,15 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             }
             if parsed.switch("--own") {
                 params["own"] = json!(true);
+            }
+            if let Some(rect) = rect(parsed)? {
+                params["rect"] = json!(rect);
+            }
+            if let Some(side) = parsed.value("--most-side") {
+                let side = side.parse::<u32>().ok().filter(|&side| side > 0);
+                params["most_side"] = json!(side.ok_or_else(|| {
+                    bad("`--most-side` takes a whole number of pixels from 1".to_owned())
+                })?);
             }
             let given = parsed.values("--view-mode");
             let view_modes = (given.iter().flat_map(|names| names.split(',')))
@@ -1851,16 +1993,8 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     ))
                 })?;
             }
-            if let Some(rect) = parsed.value("--rect") {
-                let numbers = (rect.split(','))
-                    .map(|number| number.trim().parse::<u32>())
-                    .collect::<Result<Vec<u32>, _>>();
-                let numbers = numbers.ok().filter(|numbers| numbers.len() == 4);
-                params["rect"] = json!(numbers.ok_or_else(|| {
-                    bad(format!(
-                        "`--rect` takes X,Y,WIDTH,HEIGHT, four whole numbers, not `{rect}`"
-                    ))
-                })?);
+            if let Some(rect) = rect(parsed)? {
+                params["rect"] = json!(rect);
             }
             if let Some(name) = parsed.value("--view-mode") {
                 params["view_mode"] =
@@ -2001,6 +2135,26 @@ fn view_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
     Ok(command)
 }
 
+/// The `--rect X,Y,W,H` given, if any.
+///
+/// Fails with `gg.args` for anything but four whole numbers.
+fn rect(parsed: &mut Parsed) -> Result<Option<[u32; 4]>, Failure> {
+    let Some(rect) = parsed.value("--rect") else {
+        return Ok(None);
+    };
+    let numbers = (rect.split(','))
+        .map(|number| number.trim().parse::<u32>())
+        .collect::<Result<Vec<u32>, _>>();
+    let numbers = numbers
+        .ok()
+        .and_then(|numbers| <[u32; 4]>::try_from(numbers).ok());
+    numbers.map(Some).ok_or_else(|| {
+        bad(format!(
+            "`--rect` takes X,Y,WIDTH,HEIGHT, four whole numbers, not `{rect}`"
+        ))
+    })
+}
+
 fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
     let command = match name {
         "sessions" => {
@@ -2008,7 +2162,8 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             Command::Sessions(parsed.scope()?.map(|scope| scope.manifest))
         }
         "logs" => {
-            let given = parsed.positional(0, 1, "logs [<LEVEL>] [--follow]")?;
+            let usage = "logs [<LEVEL>] [--code <CODE>] [--last <N>] [--follow]";
+            let given = parsed.positional(0, 1, usage)?;
             let level = given.into_iter().next().or_else(|| parsed.value("--level"));
             let level = level.unwrap_or_else(|| "warn".to_owned());
             let level = level.to_ascii_lowercase();
@@ -2017,14 +2172,17 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                     "LEVEL is `error`, `warn`, `info`, `debug` or `trace`, not `{level}`"
                 )));
             }
-            Command::Logs {
-                pick: parsed.pick()?,
+            let asked = game::LogsAsked {
                 level,
+                code: parsed.value("--code").filter(|code| !code.is_empty()),
+                last: parsed.number("--last", MOST_LOG_LINES)?,
                 follow: parsed.switch("--follow"),
-            }
+            };
+            Command::Logs(parsed.pick()?, asked)
         }
         "entities" => {
-            let usage = "entities [<COMPONENT>] [--fields <FIELDS>] [--skip <N>] [--take <N>]";
+            let usage = "entities [<COMPONENT>] [--roots | --parent <ENTITY>] [--name <TEXT>] \
+                         [--fields <FIELDS>] [--skip <N>] [--take <N>] [--children <N>]";
             let given = parsed.positional(0, 1, usage)?;
             let with = given.into_iter().next().or_else(|| parsed.value("--with"));
             let skip: usize = parsed.number("--skip", 0)?;
@@ -2034,17 +2192,25 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 .map(|field| field.trim().to_owned())
                 .filter(|field| !field.is_empty())
                 .collect();
+            let roots = parsed.switch("--roots");
+            let parent = parsed.value("--parent");
+            if roots && parent.is_some() {
+                return Err(bad(
+                    "`--roots` lists roots, which have no `--parent`".to_owned()
+                ));
+            }
             let entities = gg_api::Entities {
                 with,
                 skip,
                 take,
                 fields,
+                roots,
+                parent,
+                name: parsed.value("--name"),
             };
-            call(
-                parsed,
-                "entities",
-                serde_json::to_value(entities).expect("JSON"),
-            )?
+            let children = parsed.number("--children", game::MOST_CHILDREN)?;
+            let params = serde_json::to_value(entities).expect("JSON");
+            shown_as(parsed, "entities", params, Shown::Entities(children))?
         }
         "assets" => {
             parsed.positional(0, 0, "assets [--kind <KIND>] [--skip <N>] [--take <N>]")?;
@@ -2059,8 +2225,11 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             )?
         }
         "entity" => {
-            let id = parsed.positional(1, 1, "entity <ENTITY>")?.remove(0);
-            call(parsed, "entity", json!({"id": id}))?
+            let id = parsed
+                .positional(1, 1, "entity <ENTITY> [--children <N>]")?
+                .remove(0);
+            let children = parsed.number("--children", game::MOST_CHILDREN)?;
+            shown_as(parsed, "entity", json!({"id": id}), Shown::Entity(children))?
         }
         "get" => {
             let mut given = parsed.positional(2, 3, "get <ENTITY> <COMPONENT>[.<PATH>]")?;
@@ -2088,6 +2257,34 @@ fn alone(parsed: &mut Parsed, mut params: Value) -> Value {
         params["play"] = json!(true);
     }
     params
+}
+
+/// `set`'s VALUE: JSON, or else a string, unless it starts as JSON does.
+///
+/// A string saves quoting. JSON with a typo mustn't go as a string, or the game's error would blame
+/// its kind.
+///
+/// Fails with `gg.args` for text that starts as JSON does and isn't JSON.
+fn value_of(raw: String) -> Result<Value, Failure> {
+    let error = match serde_json::from_str(&raw) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    let text = raw.trim_start();
+    let word = |word: &str| {
+        (text.strip_prefix(word))
+            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    let json_like = text.starts_with(['[', '{', '"', '-'])
+        || text.starts_with(|c: char| c.is_ascii_digit())
+        || ["true", "false", "null"].into_iter().any(word);
+    if json_like {
+        return Err(bad(format!(
+            "VALUE starts as JSON does, and isn't JSON: {error}; quote a string that starts so, \
+             as '\"2nd\"'"
+        )));
+    }
+    Ok(Value::String(raw))
 }
 
 fn edit_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
@@ -2119,7 +2316,7 @@ fn edit_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             } else {
                 String::new()
             };
-            let value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
+            let value = value_of(raw)?;
             let set = json!({"id": given[0], "component": given[1], "path": path, "value": value});
             let params = alone(parsed, json!({"operations": [{"set": set}]}));
             edit(parsed, params)?
@@ -2135,9 +2332,10 @@ fn edit_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             call(parsed, method, params)?
         }
         "edits" => {
-            parsed.positional(0, 0, "edits [--author <NAME>]")?;
+            parsed.positional(0, 0, "edits [--author <NAME>] [--last <N>]")?;
             let author = parsed.value("--author");
-            call(parsed, "edits", json!({"author": author}))?
+            let last: usize = parsed.number("--last", MOST_EDITS)?;
+            call(parsed, "edits", json!({"author": author, "last": last}))?
         }
         _ => unreachable!("`parse` passes the edit commands alone"),
     };
@@ -2221,20 +2419,39 @@ mod tests {
             panic!("a wait");
         };
         assert_eq!((pick.pid, timeout), (Some(7), Duration::from_secs(5)));
-        let Ok(Command::Rebuild(pick, timeout, fresh)) = parsed(&["rebuild"]) else {
+        let Ok(Command::Rebuild {
+            pick,
+            timeout,
+            fresh,
+            discard,
+        }) = parsed(&["rebuild"])
+        else {
             panic!("a rebuild");
         };
         assert_eq!(
-            (pick.pid, timeout, fresh),
-            (None, Duration::from_secs(300), false)
+            (pick.pid, timeout, fresh, discard),
+            (None, Duration::from_secs(300), false, false)
         );
-        let given = parsed(&["--pid", "7", "rebuild", "--fresh", "--timeout=9"]);
-        let Ok(Command::Rebuild(pick, timeout, fresh)) = given else {
+        let given = parsed(&[
+            "--pid",
+            "7",
+            "rebuild",
+            "--fresh",
+            "--discard",
+            "--timeout=9",
+        ]);
+        let Ok(Command::Rebuild {
+            pick,
+            timeout,
+            fresh,
+            discard,
+        }) = given
+        else {
             panic!("a rebuild");
         };
         assert_eq!(
-            (pick.pid, timeout, fresh),
-            (Some(7), Duration::from_secs(9), true)
+            (pick.pid, timeout, fresh, discard),
+            (Some(7), Duration::from_secs(9), true, true)
         );
     }
 
@@ -2358,6 +2575,11 @@ mod tests {
                 json!("Hero 2"),
             ),
             (
+                &["set", "Hero", "Name", "", "nullable"][..],
+                "",
+                json!("nullable"),
+            ),
+            (
                 &["set", "Hero", "Player", "speed", "9"][..],
                 "speed",
                 json!(9),
@@ -2366,7 +2588,7 @@ mod tests {
             let Ok(Command::Call {
                 method,
                 params,
-                note,
+                shown,
                 ..
             }) = parsed(given)
             else {
@@ -2379,7 +2601,7 @@ mod tests {
                 params.get("play").is_none(),
                 "left out, which older games refuse"
             );
-            assert_eq!(note, Some(KEPT), "noted as kept");
+            assert_eq!(shown, Shown::Kept, "noted as kept");
         }
         // An edit of only the playing copy, by either command.
         let play = [
@@ -2390,14 +2612,14 @@ mod tests {
             let Ok(Command::Call {
                 method,
                 params,
-                note,
+                shown,
                 ..
             }) = parsed(given)
             else {
                 panic!("a call");
             };
             assert_eq!((method.as_str(), &params["play"]), ("apply", &json!(true)));
-            assert_eq!(note, None, "not kept");
+            assert_eq!(shown, Shown::Whole, "not noted");
         }
         // A forced undo or redo. Unforced, `force` is left out, because older games refuse it.
         for (given, force) in [
@@ -2418,11 +2640,17 @@ mod tests {
             "edits take no force"
         );
         // The note joins an answer's fields. An answer that isn't an object stays as it is.
-        let answer: Value =
-            serde_json::from_str(&noted(r#"{"ticks":3}"#, Some(KEPT))).expect("JSON");
+        let answer: Value = serde_json::from_str(&Shown::Kept.of(r#"{"ticks":3}"#)).expect("JSON");
         assert_eq!(answer, json!({"ticks": 3, "note": KEPT}));
-        assert_eq!(noted("null", Some(KEPT)), "null");
-        assert_eq!(noted(r#"{"ticks":3}"#, None), r#"{"ticks":3}"#);
+        assert_eq!(Shown::Kept.of("null"), "null");
+        assert_eq!(Shown::Whole.of(r#"{"ticks":3}"#), r#"{"ticks":3}"#);
+        // An edit the world as edited refused is noted so.
+        let refused = json!({"ticks": 3, "entities": [], "not_kept": {
+            "code": "play.not_kept", "message": "refused"}});
+        let answer: Value =
+            serde_json::from_str(&Shown::Kept.of(&refused.to_string())).expect("JSON");
+        assert_eq!(answer["note"], NOT_KEPT);
+        assert_eq!(answer["not_kept"], refused["not_kept"]);
         let Ok(Command::Call { method, params, .. }) =
             parsed(&["press", "end_turn", "--ui", "fight", "--ticks", "2"])
         else {
@@ -2698,7 +2926,29 @@ mod tests {
                 &["pick", "3", "4", "--within", "00000000000000ff"],
                 json!({"at": [3.0, 4.0], "within": "00000000000000ff"}),
             ),
-            (&["types"], Value::Null),
+            // Unasked options stay out, because an older game's API refuses them.
+            (&["types"], json!({})),
+            (
+                &["types", "PointLight", "Transform", "--no-docs"],
+                json!({"names": ["PointLight", "Transform"], "docs": false}),
+            ),
+            (&["edits"], json!({"author": null, "last": 20})),
+            (
+                &["edits", "--author", "gg", "--last", "3"],
+                json!({"author": "gg", "last": 3}),
+            ),
+            (
+                &["entities", "--roots", "--name", "wall"],
+                json!({"with": null, "skip": 0, "take": 100, "roots": true, "name": "wall"}),
+            ),
+            (
+                &["entities", "--parent", "Level", "--children", "4"],
+                json!({"with": null, "skip": 0, "take": 100, "parent": "Level"}),
+            ),
+            (
+                &["capture", "--rect", "0,0,64,32", "--most-side", "16"],
+                json!({"rect": [0, 0, 64, 32], "most_side": 16}),
+            ),
             (&["cells"], Value::Null),
             (&["images"], Value::Null),
             (
@@ -2806,14 +3056,23 @@ mod tests {
             };
             assert_eq!((at, own), ([3.0, 4.5], want_own), "{args:?}");
         }
-        let Ok(Command::Logs { level, follow, .. }) = parsed(&["logs", "--level", "INFO"]) else {
+        let Ok(Command::Logs(_, asked)) = parsed(&["logs", "--level", "INFO"]) else {
             panic!("logs");
         };
-        assert_eq!((level.as_str(), follow), ("info", false));
-        let Ok(Command::Logs { level, follow, .. }) = parsed(&["logs", "--follow"]) else {
+        assert_eq!(
+            (asked.level.as_str(), asked.follow, asked.last),
+            ("info", false, MOST_LOG_LINES)
+        );
+        assert_eq!(asked.code, None);
+        let Ok(Command::Logs(_, asked)) = parsed(&["logs", "--follow"]) else {
             panic!("logs");
         };
-        assert_eq!((level.as_str(), follow), ("warn", true));
+        assert_eq!((asked.level.as_str(), asked.follow), ("warn", true));
+        let given = parsed(&["logs", "debug", "--code", "script.", "--last", "5"]);
+        let Ok(Command::Logs(_, asked)) = given else {
+            panic!("logs");
+        };
+        assert_eq!((asked.code.as_deref(), asked.last), (Some("script."), 5));
     }
 
     #[test]
@@ -2832,6 +3091,7 @@ mod tests {
             &["rebuild", "now"],
             &["rebuild", "--timeout", "0"],
             &["rebuild", "--fresh=yes"],
+            &["rebuild", "--discard=yes"],
             &["run"],
             &["run", "a", "b"],
             &["run", "a", "--snapshot", "often"],
@@ -2919,7 +3179,8 @@ mod tests {
             &["pixel", "-1", "2"],
             &["pixel", "1", "2", "--view-mode", "normal"],
             &["pixel", "1", "2", "--own=yes"],
-            &["types", "Sprite"],
+            &["types", "--luau", "Sprite"],
+            &["types", "--docs=no"],
             &["input"],
             &["input", "{not json"],
             &["input", r#"{"key":{"key":"KeyW","pressed":true}}"#],
@@ -2932,6 +3193,17 @@ mod tests {
             &["status", "extra"],
             &["step", "many"],
             &["entities", "--take"],
+            &["entities", "--roots", "--parent", "Hero"],
+            &["entities", "--children", "some"],
+            &["entity", "Hero", "--children", "-1"],
+            &["edits", "--last", "few"],
+            &["logs", "--last", "many"],
+            &["capture", "--rect", "1,2,3"],
+            &["capture", "--most-side", "0"],
+            // JSON with a typo isn't sent as a string.
+            &["set", "Player", "Transform", "translation", "[0, 2 0]"],
+            &["set", "Player", "Health", "1e"],
+            &["set", "Player", "Flag", "true e"],
             &["assets", "x"],
             &["ui", "menu"],
             &["cells", "0_0_0"],

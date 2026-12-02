@@ -17,6 +17,11 @@ pub enum Does {
     FlipSpace,
     /// Frames what's picked. The Entities panel asks for this too.
     Frame,
+    /// Plays the game while it's stopped, and pauses or resumes it while it plays, like the title
+    /// bar's Play ([`run_key`]).
+    PlayPause,
+    /// Stops the game while it plays, like the title bar's Stop ([`run_key`]).
+    Stop,
 }
 
 /// A shortcut.
@@ -34,8 +39,9 @@ pub struct Shortcut {
 /// The editor's shortcuts.
 ///
 /// Save As's shortcut comes before Save's, because a File menu shortcut matches with Shift held
-/// too. The view's shortcuts take no command key, which leaves those keys to the menu.
-pub const SHORTCUTS: [Shortcut; 10] = [
+/// too. The view's shortcuts take no command key, which leaves those keys to the menu. Stop's
+/// Shift+F5 is Unreal's, and few games bind it.
+pub const SHORTCUTS: [Shortcut; 12] = [
     file(Key::KeyS, true, Item::SaveAs),
     file(Key::KeyS, false, Item::Save),
     file(Key::KeyN, false, Item::New),
@@ -46,6 +52,18 @@ pub const SHORTCUTS: [Shortcut; 10] = [
     view(Key::KeyR, Does::Tool(Tool::Scale)),
     view(Key::KeyX, Does::FlipSpace),
     view(Key::KeyF, Does::Frame),
+    Shortcut {
+        key: Key::KeyP,
+        command: true,
+        shift: false,
+        does: Does::PlayPause,
+    },
+    Shortcut {
+        key: Key::F5,
+        command: false,
+        shift: true,
+        does: Does::Stop,
+    },
 ];
 
 /// The keys of the Inspector's shortcuts with the command key, by position like [`SHORTCUTS`]'.
@@ -86,6 +104,48 @@ impl Shortcut {
     }
 }
 
+/// The run's shortcut pressed first among `events`, a frame's egui input: Play's or Stop's.
+///
+/// Like the File menu's ([`file::shortcut`]), a key is matched by its position. This takes the
+/// shortcuts' presses and repeats out of `events`, and a repeat chooses nothing. Play's is matched
+/// only while `play`, because in Play the view hands that key to the game. Stop's always is.
+///
+/// [`file::shortcut`]: crate::file::shortcut
+pub fn run_key(events: &mut Vec<egui::Event>, play: bool) -> Option<Does> {
+    let shortcuts = SHORTCUTS.iter().filter(|shortcut| match shortcut.does {
+        Does::PlayPause => play,
+        Does::Stop => true,
+        _ => false,
+    });
+    let mut chosen = None;
+    events.retain(|event| {
+        let &egui::Event::Key {
+            key,
+            physical_key,
+            pressed: true,
+            repeat,
+            modifiers,
+        } = event
+        else {
+            return true;
+        };
+        // egui's winit layer gives the position, unless egui has no key for it.
+        let key = physical_key.unwrap_or(key);
+        let matched = shortcuts.clone().find(|shortcut| {
+            let shortcut = shortcut.egui();
+            key == shortcut.logical_key && modifiers.matches_logically(shortcut.modifiers)
+        });
+        let Some(matched) = matched else {
+            return true;
+        };
+        if !repeat {
+            chosen = chosen.or(Some(matched.does));
+        }
+        false
+    });
+    chosen
+}
+
 /// egui's key at `key`'s position.
 ///
 /// # Panics
@@ -102,6 +162,52 @@ fn egui_key(key: Key) -> egui::Key {
         Key::KeyR => egui::Key::R,
         Key::KeyX => egui::Key::X,
         Key::KeyF => egui::Key::F,
+        Key::KeyP => egui::Key::P,
+        Key::F5 => egui::Key::F5,
         _ => unreachable!("a key of the shortcuts' table, which this names each of"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A press of `key` with `modifiers`, at the position egui's winit layer gives.
+    fn press(key: egui::Key, modifiers: Modifiers, repeat: bool) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    /// Ctrl+P (Cmd+P on macOS) plays or pauses, unless the game has the keys. Shift+F5 stops
+    /// either way. Each takes its presses and repeats out of egui's input, and a repeat does
+    /// nothing. F5 alone, P alone and other keys stay.
+    #[test]
+    fn ctrl_p_plays_or_pauses_and_shift_f5_stops() {
+        let (p, f5) = (egui::Key::P, egui::Key::F5);
+        for play in [true, false] {
+            let mut events = vec![
+                press(p, Modifiers::NONE, false),
+                press(f5, Modifiers::NONE, false),
+                press(egui::Key::S, Modifiers::COMMAND, false),
+            ];
+            let kept = events.clone();
+            assert_eq!(run_key(&mut events, play), None);
+            assert_eq!(events, kept, "not the run's");
+            let mut events = vec![press(p, Modifiers::COMMAND, false)];
+            let chosen = run_key(&mut events, play);
+            assert_eq!(chosen, play.then_some(Does::PlayPause), "play: {play}");
+            assert_eq!(events.is_empty(), play, "taken only while matched");
+            let mut events = vec![press(f5, Modifiers::SHIFT, false)];
+            assert_eq!(run_key(&mut events, play), Some(Does::Stop));
+            assert_eq!(events, []);
+            let mut events = vec![press(f5, Modifiers::SHIFT, true)];
+            assert_eq!(run_key(&mut events, play), None, "a repeat");
+            assert_eq!(events, [], "taken all the same");
+        }
     }
 }

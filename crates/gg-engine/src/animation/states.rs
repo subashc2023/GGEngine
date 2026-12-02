@@ -1087,11 +1087,9 @@ mod tests {
         for still in ["Pose", "Tango"] {
             let mut cx = Context::seeded(1);
             let mut imported = clips();
-            imported.clips.push(Clip {
-                name: "Pose".to_owned(),
-                duration: 0.0,
-                channels: Vec::new(),
-            });
+            imported
+                .clips
+                .push(Clip::new("Pose".to_owned(), 0.0, Vec::new()));
             let (model, _) = added(&mut cx, "m", imported);
             let world = cx.world_mut();
             let root = Model::spawn(model, world, Transform::IDENTITY);

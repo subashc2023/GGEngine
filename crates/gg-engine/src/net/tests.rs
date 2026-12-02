@@ -3815,6 +3815,98 @@ fn a_peer_holds_the_other_s_inputs_to_a_most_in_bytes() {
     assert!(host.next > at, "the host plays on alone");
 }
 
+/// Turns `host` until it loses its joiner, which `line` should make it do.
+fn lost_by(host: &mut Peer, joiner: &mut Peer, line: &str) {
+    joiner.net().send(line.to_owned());
+    let start = Instant::now();
+    while host.net().link.is_some() {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "never dropped by {line:?}"
+        );
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A build without `dev` drops a peer that sends an edit or a scene save, and applies neither.
+///
+/// Only development builds offer them. Both peers would apply a forged one alike, unseen by the
+/// hashes.
+#[cfg(not(feature = "dev"))]
+#[test]
+fn a_build_without_dev_drops_a_peer_that_sends_an_edit_or_a_scene_save() {
+    let _real_time = crate::testing::real_time();
+    for line in [
+        "e {tick} Variant(\"Renew\", [])\n",
+        "s {tick} [\"a\", \"b\"]\n",
+    ] {
+        let logged = crate::testing::logged();
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+        let mut joiner = Peer::joiner(&mut host);
+        join(&mut host, &mut joiner);
+        play(&mut host, &mut joiner, 10);
+        let tick = host.net().whole + 2;
+        lost_by(
+            &mut host,
+            &mut joiner,
+            &line.replace("{tick}", &tick.to_string()),
+        );
+        assert!(
+            host.net()
+                .theirs
+                .values()
+                .all(|inputs| inputs.edits.is_empty())
+        );
+        assert!(logged.codes.try_iter().any(|code| code == "net.lost"));
+    }
+}
+
+/// A hash for a tick far past those near is a bad line, which drops its peer.
+///
+/// Kept, it would pop every hash of the other peer's as unmatched, and no tick would be compared
+/// after.
+#[test]
+fn a_hash_for_a_tick_far_ahead_drops_its_peer() {
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 10);
+    // Past the ticks whose inputs the joiner sent already, which come meanwhile.
+    let far = host.net().whole + 100 * AHEAD;
+    lost_by(&mut host, &mut joiner, &format!("h {far} 0 0\n"));
+}
+
+/// A peer keeps at most [`MOST_WORLDS`](super::desync::MOST_WORLDS) copies of its world for ticks
+/// the other hasn't hashed.
+///
+/// It drops a peer that sends no hash for [`MOST_UNCOMPARED`](super::desync::MOST_UNCOMPARED)
+/// ticks, warning `net.flooded`.
+#[test]
+fn a_peer_that_withholds_its_hashes_is_dropped_keeping_few_worlds_meanwhile() {
+    use super::desync::{MOST_UNCOMPARED, MOST_WORLDS};
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let world = World::default();
+    // Ticks past any the joiner has hashed.
+    let first = host.next + 1000;
+    let uncompared = host.net().hashes[0].len();
+    let last = first + (MOST_UNCOMPARED - uncompared) as u64;
+    for tick in first..last {
+        host.net().finish(tick, &world);
+        assert!(host.net().worlds.len() <= MOST_WORLDS);
+    }
+    assert!(host.net().link.is_some(), "kept to the most");
+    host.net().finish(last, &world);
+    assert!(host.net().link.is_none(), "dropped past the most");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.iter().any(|code| code == "net.flooded"), "{codes:?}");
+}
+
 /// A link through a relay stays direct while the joiner restores the world its host sent.
 ///
 /// The joiner sends no packets while it restores. Its host doesn't count that as the way going

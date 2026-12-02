@@ -118,18 +118,23 @@ impl Past {
                     && !table.joined().since(tick)
             });
             if let Some(tick) = same {
-                let marks = [
-                    table.changed(transform),
-                    parent.and_then(|id| table.changed(id)),
-                ];
-                for marks in marks
-                    .into_iter()
-                    .flatten()
-                    .filter(|marks| marks.since(tick))
-                {
-                    for row in (0..entities.len()).filter(|&row| marks.row(row) > tick) {
+                // A column a query changed whole is copied whole; else only its changed rows.
+                let moved = table.changed(transform).expect("it has transforms");
+                if moved.all_since(tick) {
+                    copy.transforms.copy_from_slice(transforms);
+                } else if moved.since(tick) {
+                    for row in (0..entities.len()).filter(|&row| moved.row(row) > tick) {
                         copy.transforms[row] = transforms[row];
-                        copy.parents[row] = parents.map_or(Entity::DEAD, |parents| parents[row].0);
+                    }
+                }
+                let parented = parent.and_then(|id| table.changed(id));
+                if let (Some(parents), Some(marks)) = (parents, parented) {
+                    let all = marks.all_since(tick);
+                    if all || marks.since(tick) {
+                        let rows = (0..entities.len()).filter(|&row| all || marks.row(row) > tick);
+                        for row in rows {
+                            copy.parents[row] = parents[row].0;
+                        }
                     }
                 }
                 continue;
@@ -143,6 +148,18 @@ impl Past {
                 None => (copy.parents).extend(iter::repeat_n(Entity::DEAD, entities.len())),
             }
         }
+        world.advance();
+    }
+
+    /// Moves `world`'s change tick on as a tick starts, copying nothing, like [`capture`] does.
+    ///
+    /// It's for a run whose frames draw only whole ticks, at alpha 1. Those never draw from the
+    /// copy, so they draw as if no tick had been copied.
+    ///
+    /// [`capture`]: Self::capture
+    pub(crate) fn pass(&mut self, world: &mut World) {
+        self.copied = None;
+        self.resolved = false;
         world.advance();
     }
 
@@ -647,8 +664,8 @@ mod tests {
 
     /// A kept past, copying only changes, draws each row bit for bit like a past copied afresh.
     ///
-    /// The fresh past is copied each tick. The ticks move entities, change a parent, reset, change
-    /// table, spawn, despawn, and change nothing.
+    /// The fresh past is copied each tick. The ticks move entities, move all through a query,
+    /// change a parent, reset, change table, spawn, despawn, and change nothing.
     #[test]
     fn a_kept_past_draws_from_what_a_fresh_one_does() {
         let mut world = World::default();
@@ -661,9 +678,14 @@ mod tests {
             .expect("no cycle");
         let mut kept = Past::default();
         type Tick = fn(&mut World, &[Entity], Entity);
-        let ticks: [(&str, Tick); 7] = [
+        let ticks: [(&str, Tick); 8] = [
             ("some moved", |world, entities, _| {
                 moved(world, entities[2], at(9.0, 0.0))
+            }),
+            ("all moved", |world, _, _| {
+                for transform in world.query_mut::<&mut Transform>() {
+                    transform.translation.y += 1.0;
+                }
             }),
             ("nothing", |_, _, _| {}),
             ("a parent changed", |world, entities, pivot| {
@@ -702,5 +724,29 @@ mod tests {
                 assert_eq!(bits(&kept), bits(&fresh), "after {what}, table {index}");
             }
         }
+    }
+
+    /// A tick passed without a copy, as a lockstep run's ticks are, draws nothing between ticks.
+    /// The next copy is taken afresh.
+    #[test]
+    fn a_tick_passed_without_a_copy_draws_where_it_left_the_world() {
+        let mut world = World::default();
+        let entity = world.spawn((at(0.0, 0.0), sprite(0.0)));
+        let mut past = Past::default();
+        past.capture(&mut world);
+        let tick = world.change_tick();
+        past.pass(&mut world);
+        assert!(world.change_tick() > tick, "the change tick moves on");
+        moved(&mut world, entity, at(4.0, 0.0));
+        past.resolve(&world);
+        for index in 0..world.tables().len() {
+            assert!(past.from(&world, index).is_none(), "table {index}");
+        }
+        past.capture(&mut world);
+        moved(&mut world, entity, at(8.0, 0.0));
+        past.resolve(&world);
+        let (table, row) = world.table_row(entity).expect("alive");
+        let from = past.from(&world, table as usize).expect("copied");
+        assert_eq!(from[row as usize], at(4.0, 0.0));
     }
 }

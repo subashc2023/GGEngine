@@ -332,7 +332,7 @@ fn waits_for_room(
     copying: bool,
     warned: &mut bool,
 ) -> bool {
-    let MemoryBudget { usage, budget } = device.memory_budget();
+    let MemoryBudget { usage, budget, .. } = device.memory_budget();
     if !exceeds(usage, budget, bytes) {
         return false;
     }

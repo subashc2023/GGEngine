@@ -142,10 +142,10 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             joints: vec![0, 1],
             inverse_binds: vec![Mat4::IDENTITY, Mat4::from_rotation_x(0.5)],
         }],
-        clips: vec![Clip {
-            name: "Wave".to_owned(),
-            duration: 2.0,
-            channels: vec![
+        clips: vec![Clip::new(
+            "Wave".to_owned(),
+            2.0,
+            vec![
                 Channel {
                     part: 1,
                     path: Moved::Rotation,
@@ -163,7 +163,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
                     values: vec![2.0, 2.0, 2.0],
                 },
             ],
-        }],
+        )],
     };
     (imported, vec![colors, normals])
 }

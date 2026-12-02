@@ -62,10 +62,39 @@ pub enum BodyType {
 /// body turned, so what turns it otherwise stays. A 3D body's translation and rotation are
 /// whole. A world gets a [`Physics2D`] or [`Physics3D`] the first time it steps with a body of
 /// its kind and has no such resource.
+///
+/// A world that holds bodies or characters that no layer steps warns `physics.unstepped`, once.
 pub fn step_physics(world: &mut World) {
     let _zone = gg_core::zone!();
+    if world.resource::<Stepped>().is_none() {
+        world.insert_resource(Stepped);
+    }
     dim2::step(world);
     dim3::step(world);
+}
+
+/// Marks a world whose physics a layer has stepped, so the engine warns of bodies where none does
+/// ([`unstepped`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stepped;
+
+/// What in `world` only physics moves, while no layer has stepped its physics: a component's
+/// name, or `None` once a layer has, or while the world holds none.
+///
+/// Casts and contacts find nothing in such a world either.
+pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
+    if world.resource::<Stepped>().is_some() {
+        return None;
+    }
+    if world.query::<&RigidBody2D>().next().is_some() {
+        Some("RigidBody2D")
+    } else if world.query::<&RigidBody3D>().next().is_some() {
+        Some("RigidBody3D")
+    } else if world.query::<&CharacterController3D>().next().is_some() {
+        Some("CharacterController3D")
+    } else {
+        None
+    }
 }
 
 /// rapier's speed cap, in units per second: [`Physics2D::max_speed`]'s and

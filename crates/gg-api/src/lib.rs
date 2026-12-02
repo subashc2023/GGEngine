@@ -92,7 +92,7 @@
 //! | `entities` | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | [`Entity`] | see notes | `read` |
 //! | `get` | [`Field`] | a value | `read` |
-//! | `types` | - | [`Types`] | `read` |
+//! | `types` | [`Describe`] | [`Types`] | `read` |
 //! | `hash` | - | [`struct@Hash`] | `read` |
 //! | `cells` | - | [`CellList`] | `read` |
 //! | `assets` | [`Assets`] | [`AssetList`] | `read` |
@@ -168,8 +168,9 @@
 //!   - `api.no_scene`: a lockstep peer, and `open` and `new` in a recorded run;
 //!   - and the codes loading or saving a scene fails with, such as `scene.file` or
 //!     `scene.outside`.
-//! - `capture`: writes the view as a PNG once a frame renders it. Fails with `api.bad_params` for
-//!   an image name that `viewport` refuses.
+//! - `capture`: writes the view as a PNG once a frame renders it, or its `rect`, scaled down to
+//!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
+//!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
 //!   - `api.bad_params`: what `capture` and `viewport` would refuse for its `view_mode` and
@@ -240,7 +241,8 @@
 //!   there are none after the view's passes.
 //! - `entities`: with `fields`, answers each entity's values of them, as `get` reads one. Fails
 //!   with `reflect.unknown_type` for a field's type that no component has. Fails as `get` does for
-//!   a path that a listed entity's component lacks.
+//!   a path that a listed entity's component lacks, and as `entity` does for a `parent` it can't
+//!   find.
 //! - `entity` answers an object with `id`, `name`, `parent`, `children`, `components`
 //!   (`{"Transform":{...},...}`), `space` (`{"matrix":[...],"rotation":[...]}`) and `touching`.
 //!   It also has `bounds`, `box` and `instance` where they apply:
@@ -264,7 +266,8 @@
 //!   read and written by these descriptions, and a client draws and checks values by them, like
 //!   the Inspector does. A description changes when a script declaring it reloads with other
 //!   fields, or when a rebuilt game describes it otherwise. The revision changes with each, so a
-//!   client reads the types again when `entities`' revision moves on.
+//!   client reads the types again when `entities`' revision moves on. [`Describe`] narrows it to
+//!   some types, or leaves the docs out.
 //! - `cells`: in a world whose `Cells` cut it into scene files that come in around its streaming
 //!   sources (gg-engine's `cells` module), it answers:
 //!   - which cells are in, coming, kept, refused or filed;
@@ -325,7 +328,8 @@
 //!   waiting on frames or input as it restarts are answered `api.restarted`.
 //! - `apply`: applies an edit as the frame starts, between ticks. An edit is [`Operation`]s that
 //!   undo and redo together. All or none: it fails with the code of the first operation refused,
-//!   such as `ecs.no_entity`, which names it.
+//!   such as `ecs.no_entity`, which names it. An edit the playing copy took but the world as edited
+//!   refused answers [`Applied::not_kept`].
 //! - `save_prefab`: saves an entity and its descendants as a new prefab, and links the entity to
 //!   it as the client's edit.
 //!
@@ -366,7 +370,7 @@
 //! - `logs`: answers events of the game's JSON log, of the last it keeps: at most 10,000 events and
 //!   8 MiB of lines. A `from` given with another run's `run` reads from the oldest kept, so it
 //!   misses nothing it can still have. A client following the logs across a restart gives such a
-//!   `from`.
+//!   `from`. `code` keeps only the events of a code, by its start, such as `script.`.
 //! - `note`: has the game log an event the client gives. Those following its logs learn what the
 //!   client knows, as when `gg run` tells of a failed patch or rebuild. Fails with
 //!   `api.bad_params` for a code that isn't a stable code's shape (a dotted name such as
@@ -492,6 +496,53 @@ pub const MOST_IN_FLIGHT: usize = 16;
 /// left for the client's name and the component types a grant names.
 pub const MAX_HELLO: usize = 4 << 10;
 
+/// The methods a game serves, as the [table](crate#methods) lists them.
+///
+/// `api.unknown_method` lists them. gg's commands and MCP tools check theirs against it.
+pub const METHODS: [&str; 41] = [
+    "hello",
+    "prove",
+    "ping",
+    "status",
+    "pause",
+    "resume",
+    "play",
+    "stop",
+    "step",
+    "scene",
+    "capture",
+    "frames",
+    "view",
+    "input",
+    "press",
+    "actions",
+    "viewport",
+    "overlays",
+    "pick",
+    "cast",
+    "world_to_screen",
+    "images",
+    "entities",
+    "entity",
+    "get",
+    "types",
+    "hash",
+    "cells",
+    "assets",
+    "ui",
+    "snapshot",
+    "patch",
+    "apply",
+    "save_prefab",
+    "undo",
+    "redo",
+    "edits",
+    "logs",
+    "note",
+    "debug",
+    "quit",
+];
+
 /// The revision of what `gg` and a game's engine rely on of each other.
 ///
 /// The session file names it ([`Session::protocol`]). `gg` warns of a game whose revision isn't its
@@ -506,7 +557,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// - a change to the flags `gg` starts a game with, or to the snapshot files it reads.
 ///
 /// Adding a method or an optional field needs no bump.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 
 /// A running game's session file: where it serves the API.
 ///
@@ -1098,12 +1149,27 @@ pub struct Capture {
     /// viewport's, unless `own`. Captures in a row while paused show one world.
     #[serde(default)]
     pub view_mode: Option<ViewMode>,
+    /// The part of the view the PNG keeps, `[x, y, width, height]` in pixels from its top left,
+    /// like [`Frames::rect`].
+    ///
+    /// `at` stays a pixel of the whole view. A rect of no area is refused with `api.bad_params`,
+    /// and one with none of the view fails with `api.no_view`. Left out when `None`, so an engine
+    /// older than it takes the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rect: Option<[u32; 4]>,
+    /// The most pixels the PNG's longer side has: a larger view, or `rect`, is scaled down to it,
+    /// keeping its shape, each pixel the mean of those it covers.
+    ///
+    /// 0 is refused with `api.bad_params`. Left out when `None`, like `rect`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most_side: Option<u32>,
 }
 
 /// What `capture` answers: the PNG's `path`, its size, and the pixel asked for.
 ///
 /// - `path`: `None` if not written.
-/// - The size: the view's, in pixels.
+/// - The size: the PNG's, in pixels. That is the view's, or its [`Capture::rect`]'s, scaled to
+///   [`Capture::most_side`].
 /// - `pixel`: the bytes of the pixel asked for, if any.
 /// - `ticks`: those the simulation had run in the frame it shows. While paused, that frame shows
 ///   the world as the last tick left it.
@@ -2075,8 +2141,19 @@ pub enum ImageKind {
 /// It lists those with component `with`, or all, in the order queries find them. It skips `skip`
 /// and takes at most `take`, 100 by default.
 ///
+/// - `roots`: only roots, in the order the world keeps them.
+/// - `parent`: only the children of this entity, an ID or a name ([Entities](crate#entities)), in
+///   their order. Refused with `api.bad_params` beside `roots`.
+/// - `name`: only those whose name, as [`Listed`] has it, holds this text, in any case.
+///
+/// The filters apply together. An entity that gains or loses a component while the game plays
+/// moves in the order queries find them, so pages taken apart may skip it or list it twice.
+///
 /// A field is a component's type, for the whole component, or its type, `.` and a path as `get`
 /// takes it: `Transform`, `Transform.translation`, `Sprite.rect[1]`.
+///
+/// Each part after `take` is left out when it's the default, so an engine older than it takes the
+/// request.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entities {
@@ -2086,9 +2163,14 @@ pub struct Entities {
     pub skip: usize,
     #[serde(default = "page")]
     pub take: usize,
-    /// Left out when empty, so an engine older than fields takes the request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub roots: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 fn page() -> usize {
@@ -2221,6 +2303,37 @@ pub struct Field {
     pub component: String,
     #[serde(default)]
     pub path: String,
+}
+
+/// What `types` takes: which types to describe, and whether with their docs.
+///
+/// - `names`: component types or named types. Without any, every component type is described.
+///   With some, only those, and the named types they hold, through every field and variant. A name
+///   that no component or named type has is refused with `reflect.unknown_type`.
+/// - `docs`: whether types and fields carry their docs, true by default. Without them the answer
+///   holds only the types' shapes, a fraction of its size.
+///
+/// Each part is left out when it's the default, so an engine older than it takes the request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Describe {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+    pub docs: bool,
+}
+
+impl Default for Describe {
+    fn default() -> Self {
+        Self {
+            names: Vec::new(),
+            docs: true,
+        }
+    }
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What `types` answers: the component types, the named types they hold, and their revision.
@@ -2841,10 +2954,16 @@ pub struct Apply {
 /// spawned, in order.
 ///
 /// The next tick is the first after the edit.
+///
+/// `not_kept` is there only where a copy plays and the world as edited refused the edit the copy
+/// took. It's the refusal, `play.not_kept`, naming the reason: a stop brings that world back
+/// without the edit, and a scene save leaves it out. An edit of the copy alone (`play`) has none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Applied {
     pub ticks: u64,
     pub entities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<Failure>,
 }
 
 /// What `undo` and `redo` take: whose last edit, and whether to force it.
@@ -2868,12 +2987,19 @@ pub struct Edit {
     pub operations: Vec<String>,
 }
 
-/// What `edits` takes: whose edits, by author name. Without one, every author's.
+/// What `edits` takes: whose edits, by author name, and how many of each log's last.
+///
+/// - `author`: without one, every author's.
+/// - `last`: the most edits of each list, `done` and `undone`, to answer, those `undo` and `redo`
+///   would step first. Without it, all. Left out when `None`, so an engine older than it takes the
+///   request.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Edits {
     #[serde(default)]
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<usize>,
 }
 
 /// What `edits` answers: each author's log.
@@ -2891,11 +3017,23 @@ pub struct History {
 /// - `done`: each edit `undo` steps back through, the first applied first, so `undo` undoes the
 ///   last.
 /// - `undone`: each edit `redo` steps through, the last undone last.
+/// - `done_more`, `undone_more`: how many earlier edits of each list [`Edits::last`] left out.
+///
+/// A log keeps an author's last 1,000 edits done. Older ones are dropped, so `undo` can't reach
+/// them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Authored {
     pub author: String,
     pub done: Vec<Vec<String>>,
     pub undone: Vec<Vec<String>>,
+    #[serde(default, skip_serializing_if = "is_no_count")]
+    pub done_more: usize,
+    #[serde(default, skip_serializing_if = "is_no_count")]
+    pub undone_more: usize,
+}
+
+fn is_no_count(count: &usize) -> bool {
+    *count == 0
 }
 
 /// The names `logs`' `level` takes, the most severe first.
@@ -2907,6 +3045,8 @@ pub const LEVELS: [&str; 5] = ["error", "warn", "info", "debug", "trace"];
 ///   `last` events, or else all, from the oldest kept.
 /// - `level`: the least severe to read, one of [`LEVELS`]. Without it, all the game's filter let
 ///   through.
+/// - `code`: only events whose `code` starts with this, as `script.` or `play.not_kept`. `last`
+///   then counts only those. Left out when `None`, so an engine older than it takes the request.
 /// - `wait_ms`: how long to wait for an event if none is there, in milliseconds, 0 by default and
 ///   at most 10,000.
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -2920,6 +3060,8 @@ pub struct Logs {
     pub last: Option<usize>,
     #[serde(default)]
     pub level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
     #[serde(default)]
     pub wait_ms: u64,
 }

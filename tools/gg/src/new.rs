@@ -1,7 +1,7 @@
 //! `gg new`: makes a new game, as ARCHITECTURE.md's Game code describes.
 //!
-//! In the engine's workspace, the game is a member at `games/<NAME>`. Elsewhere it's a workspace of
-//! its own at `<NAME>`. That workspace builds against the `--engine` and has copies of the engine's
+//! In the engine's workspace, the game is a member at `games/<NAME>`, which `gg new` adds to the
+//! root manifest's members ([`joined`]). Elsewhere it's a workspace of its own at `<NAME>`. That workspace builds against the `--engine` and has copies of the engine's
 //! settings.
 
 use std::fmt::Write as _;
@@ -18,7 +18,7 @@ const MANIFEST: &str = r#"[package]
 name = "{name}"
 version.workspace = true
 edition.workspace = true
-publish.workspace = true
+{license}publish.workspace = true
 
 # GPU drivers apply per-game profiles by executable name: engine executables get a `gg-` prefix to
 # stay clear of such matches.
@@ -198,8 +198,12 @@ impl Layer for Game {
             at.translation += by.extend(0.0).as_dvec3();
         }
         self.scripts.run(world);
-        // After the scripts, so a tween or clip they start moves in the tick it starts.
+        // After the scripts, so what they start moves in the tick it starts: tweens and clips,
+        // then agents' paths, then bodies, which take in where animation and agents put them.
+        // Each returns at once in a world without what it steps.
         step_animation(world);
+        step_navigation(world);
+        step_physics(world);
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
@@ -315,12 +319,24 @@ const LUAURC: &str = include_str!("../../../games/showcase/.luaurc");
 /// VS Code's settings for luau-lsp: standard Luau, typed by the game's definitions.
 const VSCODE: &str = include_str!("../../../games/showcase/.vscode/settings.json");
 
-/// The AGENTS.md of a game outside the engine's workspace; `{engine}` and `{install}` come from
-/// [`Source`].
+/// The AGENTS.md of a game outside the engine's workspace; `{engine}`, `{docs}` and `{install}`
+/// come from [`Source`], and `{edits}` is the engine's [`edit_table`].
 const AGENTS: &str = r#"# {name}
 
 A game made with GGEngine. It is a workspace of its own, and it builds against
 {engine}.
+
+## Set up
+
+A machine builds the game once `gg setup` has installed slangc, the shader compiler, and on macOS
+the Vulkan SDK. Install `gg` first, as `gg` below says. Then:
+
+```sh
+gg setup
+```
+
+Add the line it prints, which sources its `env.sh` (or `env.ps1`), to your shell's profile, and
+open a new shell. A build that panics naming `gg setup` means this step was skipped.
 
 ## What `gg new` made
 
@@ -328,7 +344,10 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
   component.
 - `actions.ron` binds the arrow keys, WASD and a pad's left stick to the action `Steer`.
 - `src/main.rs` registers `Player`. At each tick it moves the square by the commands `Steer`
-  queues, runs the scripts, then steps animation (`step_animation`), which moves scripts' tweens and clips.
+  queues and runs the scripts. Then it steps animation, navigation and physics (`step_animation`,
+  `step_navigation`, `step_physics`), so scripts' tweens and clips, `NavAgent`s, bodies and
+  characters move, and casts and contacts find what's there. A world that holds bodies or agents
+  that no layer steps warns `physics.unstepped` or `navigation.unstepped`.
 - `scripts/` holds the game's Luau scripts, `ui/` its UI files and `sounds/` its sounds. `gg new`
   makes none of the three folders. A missing folder holds nothing, so save the first file at its
   path, folder and all, and it loads as it's saved.
@@ -345,7 +364,7 @@ A game made with GGEngine. It is a workspace of its own, and it builds against
 
 ## What to read
 
-The engine's rules hold here as in its own games. Read these in the engine:
+The engine's rules hold here as in its own games. Read these in {docs}:
 
 | File | What it holds |
 |---|---|
@@ -367,8 +386,7 @@ The engine's games, in its `games/`, show how:
   `src`: navigation, sounds and music, particles, prefabs, tweens and models' clips.
 
 Scenes name the engine's shapes as models, such as `ModelRoot("gg:cube")`, and code spawns a model
-by `Model::spawn`. Navigation moves only at ticks where a layer runs `step_navigation`, which this
-game's doesn't yet.
+by `Model::spawn`.
 
 ## Scripts, UI files and prefabs
 
@@ -387,6 +405,24 @@ game's doesn't yet.
 - An editor with luau-lsp types the scripts by `gg.d.luau`, which `gg run` writes as the game
   starts. `.luaurc` makes them strict, so a misspelt field is an error, and
   `.vscode/settings.json` sets VS Code up. `docs/LUAU.md`'s Editors says more.
+
+## Working on the running game
+
+Run the game under `gg run`, in the background. It serves the tool API and applies each edit as
+it's saved:
+
+{edits}
+
+- After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings`: a
+  failed build or a script's error is there.
+- `gg set`, `gg apply` and scene files' saves change both the copy of the world that plays and the
+  world as edited. `gg scene save` writes the world as edited, not what play did.
+- `--play` on `gg set` or `gg apply` changes only the copy, for a test's setup, such as a health of
+  0 to see an end screen.
+- While the game runs, call `gg`, not `cargo`: cargo would wait on the build's lock while `gg run`
+  rebuilds the game.
+- `gg mcp` serves the tool API over MCP. `.mcp.json` registers it with agents that read that file,
+  as Claude Code does.
 
 ## `gg`
 
@@ -446,6 +482,19 @@ const ENGINE_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 const ENGINE_IGNORE: &str = include_str!("../../../.gitignore");
 const ENGINE_CLAUDE: &str = include_str!("../../../CLAUDE.md");
 const ENGINE_LOCK: &str = include_str!("../../../Cargo.lock");
+/// The engine's AGENTS.md, the home of the table of what each edit to a running game does.
+const ENGINE_AGENTS: &str = include_str!("../../../AGENTS.md");
+
+/// The `.mcp.json` of a game outside the engine's workspace: the installed `gg mcp`.
+const MCP: &str = r#"{
+  "mcpServers": {
+    "gg": {
+      "command": "gg",
+      "args": ["mcp"]
+    }
+  }
+}
+"#;
 
 /// The project of new game `name`.
 pub(crate) fn project(name: &str) -> Project {
@@ -510,6 +559,12 @@ impl Engine {
                 Ok(Source {
                     dependencies: format!("gg-engine = {git}\ngg-api = {git}"),
                     engine: format!("the engine's repository, `{url}`, at revision `{rev}`"),
+                    docs: format!(
+                        "the engine's repository at revision `{rev}`. Cargo keeps a copy of it \
+                         once the game builds: `cargo metadata --format-version 1` names \
+                         gg-engine's `manifest_path` there, at `crates/gg-engine/Cargo.toml` \
+                         below the engine's root"
+                    ),
                     install: format!("cargo install --locked --git \"{url}\" --rev \"{rev}\" gg"),
                 })
             }
@@ -564,6 +619,7 @@ fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
             path("gg-api")
         ),
         engine: format!("the engine's checkout at `{at}`"),
+        docs: format!("the engine's checkout, `{at}`"),
         install: format!("cargo install --locked --path \"{at}/tools/gg\""),
     })
 }
@@ -573,6 +629,8 @@ struct Source {
     dependencies: String,
     /// Where AGENTS.md says the engine is.
     engine: String,
+    /// Where AGENTS.md says the engine's docs are, ending its sentence.
+    docs: String,
     /// AGENTS.md's command to install gg.
     install: String,
 }
@@ -618,10 +676,11 @@ pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
             })?;
             let dir = Path::new(root).join("games").join(name);
             let files = write_files(&dir, &files(name))?;
+            join(&Path::new(root).join("Cargo.toml"), name)?;
             if !has(&build::metadata(false, None)?, name) {
                 return Err(failed(format!(
-                    "{} doesn't join the workspace, whose members leave out `games/*`; its files \
-                     are kept",
+                    "{} doesn't join the workspace, whose members leave out `games/{name}`; its \
+                     files are kept",
                     dir.display()
                 )));
             }
@@ -658,6 +717,53 @@ pub(crate) fn new(name: &str, engine: Option<&Engine>) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Adds `games/<name>` to the members of the workspace whose root manifest is `manifest`
+/// ([`joined`]).
+///
+/// Fails with `gg.new` if the manifest doesn't read, parse or write.
+fn join(manifest: &Path, name: &str) -> Result<(), Failure> {
+    let failed = |what: String| Failure::new("gg.new", what);
+    let text = fs::read_to_string(manifest)
+        .map_err(|error| failed(format!("can't read {}: {error}", manifest.display())))?;
+    let Some(joined) = joined(&text, name) else {
+        let message = format!("{} has no `[workspace]` with `members`", manifest.display());
+        return Err(failed(message));
+    };
+    if joined != text {
+        fs::write(manifest, joined)
+            .map_err(|error| failed(format!("can't write {}: {error}", manifest.display())))?;
+    }
+    Ok(())
+}
+
+/// The root manifest `text` with `games/<name>` last among its workspace's members, its layout
+/// kept. `text` as it is if a member names the game already. `None` if `text` doesn't parse or
+/// has no `workspace.members` array.
+///
+/// The members name each game rather than `games/*`. A game removed with git leaves its directory
+/// behind, as its ignored `gg.d.luau` keeps it, and cargo fails every command on a member that
+/// has no manifest.
+fn joined(text: &str, name: &str) -> Option<String> {
+    let mut manifest: toml_edit::DocumentMut = text.parse().ok()?;
+    let members = manifest.get_mut("workspace")?.get_mut("members")?;
+    let members = members.as_array_mut()?;
+    let member = format!("games/{name}");
+    if members
+        .iter()
+        .any(|given| given.as_str() == Some(member.as_str()))
+    {
+        return Some(text.to_owned());
+    }
+    // A member on a line of its own puts the game on one too.
+    let prefix = (members.iter().last())
+        .and_then(|last| last.decor().prefix())
+        .and_then(|prefix| prefix.as_str())
+        .filter(|prefix| prefix.contains('\n'))
+        .map_or(" ".to_owned(), str::to_owned);
+    members.push_formatted(toml_edit::Value::from(member).decorated(prefix, ""));
+    Some(manifest.to_string())
+}
+
 fn has(metadata: &Value, name: &str) -> bool {
     let packages = metadata["packages"].as_array();
     packages.is_some_and(|packages| packages.iter().any(|package| package["name"] == name))
@@ -674,9 +780,11 @@ fn locked(name: &str) -> bool {
 }
 
 /// New game `name`'s files in the engine's workspace, by `/`-separated path from its directory.
+///
+/// The manifest takes the workspace's license, so `gg ship` can list it in the game's notices.
 fn files(name: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("Cargo.toml", MANIFEST.replace("{name}", name)),
+        ("Cargo.toml", manifest(name, "license.workspace = true\n")),
         ("build.rs", BUILD.to_owned()),
         (Project::FILE, project(name).text()),
         ("actions.ron", ACTIONS.to_owned()),
@@ -695,16 +803,21 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 ///   workspace;
 /// - `Cargo.lock`, so the crates resolve as the engine's tests ran them;
 /// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md.
+///
+/// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
+/// It also has `.mcp.json`, which registers the installed `gg mcp`.
 fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
     let workspace = WORKSPACE.replace("{engine}", &source.dependencies);
     let mut files: Vec<(&str, String)> = (files(name).into_iter())
         .map(|(file, text)| match file {
-            "Cargo.toml" => (file, workspace.clone() + &text),
+            "Cargo.toml" => (file, workspace.clone() + &manifest(name, "")),
             _ => (file, text),
         })
         .collect();
     let agents = (AGENTS.replace("{name}", name))
         .replace("{engine}", &source.engine)
+        .replace("{docs}", &source.docs)
+        .replace("{edits}", &edit_table(ENGINE_AGENTS))
         .replace("{install}", &source.install);
     files.extend([
         (".cargo/config.toml", config().to_owned()),
@@ -716,8 +829,36 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
         (".gitignore", ENGINE_IGNORE.to_owned()),
         ("AGENTS.md", agents),
         ("CLAUDE.md", ENGINE_CLAUDE.to_owned()),
+        (".mcp.json", MCP.to_owned()),
     ]);
     files
+}
+
+/// Game `name`'s manifest, with `license`, a line or nothing.
+fn manifest(name: &str, license: &str) -> String {
+    MANIFEST
+        .replace("{name}", name)
+        .replace("{license}", license)
+}
+
+/// The table of what each edit to a running game does, from `agents`, the engine's AGENTS.md: the
+/// first table under its "Working on a running game".
+///
+/// # Panics
+///
+/// - `agents` has no such table, which gg's tests check of the engine's.
+fn edit_table(agents: &str) -> String {
+    let section = agents
+        .split_once("### Working on a running game\n")
+        .map(|(_, section)| section)
+        .expect("the engine's AGENTS.md has its running-game section, as gg's tests check");
+    let mut lines = section.lines().skip_while(|line| !line.starts_with('|'));
+    let table: Vec<&str> = lines
+        .by_ref()
+        .take_while(|line| line.starts_with('|'))
+        .collect();
+    assert!(table.len() > 2, "the running-game section has a table");
+    table.join("\n")
 }
 
 /// The engine's config without its first paragraph, the `cargo gg` alias.
@@ -727,7 +868,8 @@ fn config() -> &'static str {
     rest
 }
 
-fn toml_string(text: &str) -> String {
+/// `text` as a TOML basic string.
+pub(crate) fn toml_string(text: &str) -> String {
     let mut quoted = String::from('"');
     for c in text.chars() {
         match c {
@@ -771,6 +913,38 @@ fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Fai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new game joins the workspace's members by name, on a line of its own where they each
+    /// have one. A game named already, or a manifest without members, is left alone.
+    #[test]
+    fn a_new_game_joins_the_members_by_name() {
+        let lines =
+            "[workspace]\n# Each game.\nmembers = [\n    \"crates/*\",\n    \"games/cards\",\n]\n";
+        assert_eq!(
+            joined(lines, "probe").as_deref(),
+            Some(
+                "[workspace]\n# Each game.\nmembers = [\n    \"crates/*\",\n    \"games/cards\",\n    \
+                 \"games/probe\",\n]\n"
+            )
+        );
+        let one = "[workspace]\nmembers = [\"crates/*\"]\n";
+        assert_eq!(
+            joined(one, "probe").as_deref(),
+            Some("[workspace]\nmembers = [\"crates/*\", \"games/probe\"]\n")
+        );
+        assert_eq!(joined(lines, "cards").as_deref(), Some(lines));
+        assert_eq!(joined("[package]\nname = \"x\"\n", "probe"), None);
+        // The engine's own lists each game by name, and no glob of `games`.
+        let engine = include_str!("../../../Cargo.toml");
+        let manifest: toml_edit::DocumentMut = engine.parse().expect("the engine's manifest");
+        let members = manifest["workspace"]["members"]
+            .as_array()
+            .expect("members");
+        let games: Vec<&str> = (members.iter().filter_map(toml_edit::Value::as_str))
+            .filter(|member| member.starts_with("games/"))
+            .collect();
+        assert!(!games.is_empty() && !games.iter().any(|game| game.contains('*')));
+    }
 
     fn root() -> &'static Path {
         let gg = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -817,6 +991,11 @@ mod tests {
         assert!(editor[1].contains("\"strict\""), "{}", editor[1]);
         assert!(editor[2].contains("\"gg\": \"gg.d.luau\""), "{}", editor[2]);
         assert!(manifest.contains("name = \"gg-probe\""), "{manifest}");
+        // The workspace's license, which `gg ship`'s notices need.
+        assert!(
+            manifest.contains("\nlicense.workspace = true\n"),
+            "{manifest}"
+        );
         // Sessions name the build by its source, which the build script digests.
         assert!(
             manifest.contains("[build-dependencies]\n# Digests") && build.contains("emit()"),
@@ -825,6 +1004,14 @@ mod tests {
         assert_eq!(scene, SCENE);
         assert!(main.contains("App::new(\"probe\")"), "{main}");
         assert!(main.contains(".source(env!(\"GG_SOURCE\"))"), "{main}");
+        // Bodies, characters and agents that scenes, scripts or `gg add` give it move.
+        for step in [
+            "step_animation(world);",
+            "step_navigation(world);",
+            "step_physics(world);",
+        ] {
+            assert!(main.contains(step), "{step}");
+        }
         // A start scene that fails to load ends the run with its error, not a panic.
         assert!(
             main.contains("cx.fail(error)") && !main.contains("panic!"),
@@ -860,6 +1047,7 @@ mod tests {
             ".gitignore",
             "AGENTS.md",
             "CLAUDE.md",
+            ".mcp.json",
         ];
         let [
             manifest,
@@ -872,14 +1060,17 @@ mod tests {
             ignore,
             agents,
             claude,
+            mcp,
         ] = files.map(read);
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 18);
+        assert_eq!(written.expect("an engine").expect("written").len(), 19);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
-        assert!(manifest.ends_with(&MANIFEST.replace("{name}", "probe")));
+        // The game's license is its own to name.
+        assert!(manifest.ends_with(&super::manifest("probe", "")));
+        assert!(!manifest.contains("license"), "{manifest}");
         assert!(
             manifest.contains(concat!(
                 "gg-engine = { path = \"../engine/crates/gg-engine\" }\n",
@@ -917,7 +1108,30 @@ mod tests {
             assert_eq!(copy, &engine(file), "{file}");
         }
         assert!(claude.contains("@AGENTS.md"), "{claude}");
+        // The banned methods' reasons name the path a game reaches.
+        assert!(!clippy.contains("use gg_core::"), "{clippy}");
+        assert!(
+            clippy.contains("use gg_engine::math::libm::sinf"),
+            "{clippy}"
+        );
+        let mcp: Value = serde_json::from_str(&mcp).expect("JSON");
+        assert_eq!(
+            mcp["mcpServers"]["gg"],
+            json!({"command": "gg", "args": ["mcp"]})
+        );
         assert!(agents.starts_with("# probe\n"), "{agents}");
+        // The running-game workflow, with the engine's own table of what edits do.
+        let table = edit_table(&engine("AGENTS.md"));
+        assert!(table.contains("`gg rebuild --fresh`"), "{table}");
+        assert!(agents.contains(&format!("\n{table}\n")), "{agents}");
+        for said in ["\ngg setup\n", "`gg wait`", "`--play`", "not `cargo`"] {
+            assert!(agents.contains(said), "{said}");
+        }
+        assert!(
+            agents.contains("Read these in the engine's checkout, `../engine`:"),
+            "{agents}"
+        );
+        assert!(!agents.contains('{'), "a placeholder left: {agents}");
         assert!(
             agents.contains("\nthe engine's checkout at `../engine`.\n"),
             "{agents}"
@@ -966,6 +1180,9 @@ mod tests {
             source.install,
             "cargo install --locked --git \"https://example.com/engine.git\" --rev \"4f2a91c\" gg"
         );
+        // The docs are in cargo's copy of that revision, which `cargo metadata` names.
+        assert!(source.docs.contains("`4f2a91c`"), "{}", source.docs);
+        assert!(source.docs.contains("cargo metadata"), "{}", source.docs);
 
         let here = std::env::temp_dir().join(format!("gg-new-engines-{}", std::process::id()));
         let _ = fs::remove_dir_all(&here);

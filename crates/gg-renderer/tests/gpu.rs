@@ -182,6 +182,7 @@ fn main() -> ExitCode {
         antialiasing_steadies_what_is_thinner_than_a_pixel,
         antialiasing_settles_without_a_jump_once_the_view_stops,
         antialiasing_forgets_its_history_at_a_cut,
+        a_view_that_stops_antialiasing_lets_its_history_go,
         antialiasing_keeps_still_dark_colors_as_drawn,
         antialiasing_leaves_no_trail_behind_dark_specks,
         antialiasing_steadies_what_is_thinner_than_a_pixel_as_the_view_moves,
@@ -14608,6 +14609,49 @@ fn antialiasing_forgets_its_history_at_a_cut() {
         seen(true, false, true) == seen(false, false, true),
         "the viewport's cut forgets the history"
     );
+}
+
+/// A view that stops antialiasing gives back TAA's six RGBA16F images, 48 bytes a pixel.
+///
+/// The images retire once the GPU is done with their frames, which VMA's count of the engine's
+/// allocations shows. The process's usage may not fall, because VMA keeps the blocks.
+fn a_view_that_stops_antialiasing_lets_its_history_go() {
+    const SIZE: u32 = 512;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let flat = (stores.shaders)
+        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
+        .expect("a shader");
+    let square = square(&mut stores.meshes);
+    let mut draws = Draws::default();
+    draws.push(
+        square,
+        flat,
+        Mat4::IDENTITY,
+        Vec4::new(0.85, 0.85, 0.95, 1.0),
+    );
+    stores.lights = vec![front_light()];
+    let (viewport, viewpoint) = (filling([SIZE, SIZE]), seeing_from(Vec3::ZERO));
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut frames = |renderer: &mut Renderer, antialiasing, count| {
+        for _ in 0..count {
+            let data = RenderData {
+                antialiasing,
+                ..stores.data(viewport, viewpoint, &draws)
+            };
+            render_without_ui(renderer, data);
+        }
+        frame_pixels(renderer);
+        renderer.memory_budget().allocated
+    };
+    let antialiased = frames(&mut renderer, Antialiasing::Taa, 4);
+    let after = frames(&mut renderer, Antialiasing::None, 4);
+    let history = 6 * 8 * u64::from(SIZE * SIZE);
+    assert!(
+        antialiased.saturating_sub(after) >= history,
+        "allocations went from {antialiased} to {after} bytes, not down by TAA's {history}"
+    );
+    shut_down(renderer);
 }
 
 /// [`thin_bars`] as the view pans and stops: each pixel settles on the offsets' mean gradually.

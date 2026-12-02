@@ -18,49 +18,7 @@ use super::world::Subject;
 use crate::Key;
 
 /// Listed by `api.unknown_method`.
-pub(super) const METHODS: [&str; 41] = [
-    "hello",
-    "prove",
-    "ping",
-    "status",
-    "pause",
-    "resume",
-    "play",
-    "stop",
-    "step",
-    "scene",
-    "capture",
-    "frames",
-    "view",
-    "input",
-    "press",
-    "actions",
-    "viewport",
-    "overlays",
-    "pick",
-    "cast",
-    "world_to_screen",
-    "images",
-    "entities",
-    "entity",
-    "get",
-    "types",
-    "hash",
-    "cells",
-    "assets",
-    "ui",
-    "snapshot",
-    "patch",
-    "apply",
-    "save_prefab",
-    "undo",
-    "redo",
-    "edits",
-    "logs",
-    "note",
-    "debug",
-    "quit",
-];
+pub(super) use gg_api::METHODS;
 
 /// The most ticks a `step` runs.
 pub(super) const MOST_STEPS: u64 = 10_000;
@@ -86,6 +44,9 @@ pub(super) enum Call {
         at: Option<[f64; 2]>,
         own: bool,
         view_mode: Option<gg_api::ViewMode>,
+        /// The part kept (nonzero area), and the most pixels of the longer side (from 1).
+        rect: Option<[u32; 4]>,
+        most_side: Option<u32>,
     },
     /// Consecutive frames.
     ///
@@ -133,6 +94,10 @@ pub(super) enum Call {
         take: usize,
         /// Each field's component type and path, split at the first `.`.
         fields: Vec<(String, String)>,
+        /// Roots only, or the children of this entity only, never both.
+        from: Among,
+        /// Text the names hold, lowercase.
+        name: Option<String>,
     },
     Entity(Subject),
     Get {
@@ -140,7 +105,7 @@ pub(super) enum Call {
         component: String,
         path: String,
     },
-    Types,
+    Types(gg_api::Describe),
     Hash,
     Cells,
     Assets {
@@ -172,8 +137,17 @@ pub(super) enum Call {
         redo: bool,
         force: bool,
     },
-    Edits(Option<String>),
+    /// Whose edits, or every author's, and how many of each list's last.
+    Edits(Option<String>, Option<usize>),
     Quit,
+}
+
+/// Which entities `entities` lists, before its other filters.
+#[derive(Debug, PartialEq)]
+pub(super) enum Among {
+    All,
+    Roots,
+    Children(Subject),
 }
 
 /// What `world_to_screen` finds in the view.
@@ -320,7 +294,8 @@ pub(super) fn held_name(release: &InputEvent) -> String {
 ///   a `hold` or wait of 0, or the two past [`MOST_STEPS`] ticks together.
 /// - `api.bad_params`: a `press` of 0 or past [`MOST_STEPS`] ticks.
 /// - `api.bad_params`: a `world_to_screen` of neither or both of an entity and a finite point.
-/// - `api.bad_params`: an `entities` field without a type.
+/// - `api.bad_params`: an `entities` field without a type, or both `roots` and a `parent`.
+/// - `api.bad_params`: a `capture` `rect` of no area, or a `most_side` of 0.
 /// - `api.bad_params`: a `scene` path missing, unwanted or not `.ron`, or `discard` given to
 ///   `save`.
 /// - `api.bad_params`: a `save_prefab` path not `.prefab`.
@@ -336,7 +311,7 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         "resume" => none(method, params).map(|()| Call::Resume)?,
         "play" => none(method, params).map(|()| Call::Play)?,
         "stop" => none(method, params).map(|()| Call::Stop)?,
-        "types" => none(method, params).map(|()| Call::Types)?,
+        "types" => Call::Types(take(method, params)?),
         "hash" => none(method, params).map(|()| Call::Hash)?,
         "cells" => none(method, params).map(|()| Call::Cells)?,
         "ui" => none(method, params).map(|()| Call::Ui)?,
@@ -436,7 +411,10 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 force: undo.force,
             }
         }
-        "edits" => Call::Edits(take::<gg_api::Edits>(method, params)?.author),
+        "edits" => {
+            let gg_api::Edits { author, last } = take(method, params)?;
+            Call::Edits(author, last)
+        }
         "scene" => {
             let scene: Scene = take(method, params)?;
             let what = match (scene.action, &scene.path) {
@@ -476,6 +454,8 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 at,
                 own,
                 view_mode,
+                rect,
+                most_side,
             } = take(method, params)?;
             if path.as_deref().is_some_and(|path| !path.is_absolute()) {
                 let what = "takes an absolute path, since the game's working directory may not be \
@@ -489,11 +469,21 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
             if let Some(view_mode) = &view_mode {
                 checked_view_mode(method, view_mode)?;
             }
+            if let Some([.., width, height]) = rect
+                && (width == 0 || height == 0)
+            {
+                return Err(bad_params(method, "takes a `rect` with an area"));
+            }
+            if most_side == Some(0) {
+                return Err(bad_params(method, "takes a `most_side` of 1 pixel or more"));
+            }
             Call::Capture {
                 path,
                 at,
                 own,
                 view_mode,
+                rect,
+                most_side,
             }
         }
         "frames" => {
@@ -644,7 +634,18 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 skip,
                 take,
                 fields,
+                roots,
+                parent,
+                name,
             } = self::take(method, params)?;
+            let from = match (roots, parent) {
+                (false, None) => Among::All,
+                (true, None) => Among::Roots,
+                (false, Some(parent)) => Among::Children(Subject::of(&parent)),
+                (true, Some(_)) => {
+                    return Err(bad_params(method, "takes `roots` or a `parent`, not both"));
+                }
+            };
             if take > MOST_LISTED {
                 let what = format!("lists at most {MOST_LISTED} entities a page, not {take}");
                 return Err(bad_params(method, what));
@@ -666,6 +667,8 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 skip,
                 take,
                 fields,
+                from,
+                name: name.map(|name| name.to_lowercase()),
             }
         }
         "entity" => {

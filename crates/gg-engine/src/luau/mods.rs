@@ -295,10 +295,31 @@ fn inside(path: &str) -> bool {
             .is_some_and(|extension| extension == "luau")
 }
 
+/// The most bytes of a mod's manifest.
+const MOST_MANIFEST: u64 = 1 << 20;
+
+/// The most bytes of each of a mod's scripts.
+const MOST_SCRIPT: u64 = 16 << 20;
+
+/// The UTF-8 text of the regular file at `path`, of at most `most` bytes.
+///
+/// A mod comes from a stranger, and its files are read before its VM's memory limit applies. So a
+/// link to a FIFO or a device such as /dev/zero can neither hang the read nor fill memory.
+fn read_text(path: &Path, most: u64) -> std::io::Result<String> {
+    use std::io::{Error, ErrorKind};
+    let bytes = crate::dirs::read_file(path, most + 1)?;
+    if bytes.len() as u64 > most {
+        let why = format!("it's past the most a mod's file may have, {most} bytes");
+        return Err(Error::new(ErrorKind::InvalidData, why));
+    }
+    String::from_utf8(bytes).map_err(|_| Error::new(ErrorKind::InvalidData, "it isn't UTF-8"))
+}
+
 /// The mods installed in `dir`, one folder each, in folder-name order. None if `dir` isn't there.
 ///
-/// Warns `mod.unreadable` of a mod whose files can't be read, and `mod.bad` of one whose manifest
-/// doesn't read or names a script outside its folder.
+/// Warns `mod.unreadable` of a mod whose files can't be read, aren't regular files, aren't UTF-8
+/// or are past [`MOST_MANIFEST`] or [`MOST_SCRIPT`] bytes. Warns `mod.bad` of one whose manifest
+/// doesn't read or names a script outside its folder, as a link out of it does.
 fn installed(dir: &Path) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -313,22 +334,26 @@ fn installed(dir: &Path) -> Vec<ModText> {
             Error::new("mod.unreadable", what).with_source(error)
         };
         let at = folder.join("mod.ron");
-        let text = fs::read_to_string(&at).map_err(|error| unreadable(&at, error))?;
+        let text = read_text(&at, MOST_MANIFEST).map_err(|error| unreadable(&at, error))?;
         let listed = manifest(&text).map_err(|error| {
             let message = format!("{}: {error}", at.display());
             error.with_message(message)
         })?;
+        let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
         let mut scripts = Vec::new();
         for path in listed.scripts {
-            if !inside(&path) {
+            let file = folder.join(&path);
+            // A link may lead out of the folder, though the path stays inside.
+            let resolved = fs::canonicalize(&file).ok();
+            let out = resolved.is_some_and(|resolved| !resolved.starts_with(&within));
+            if !inside(&path) || out {
                 let what = format!(
                     "{}: its script `{path}` isn't a `.luau` file's path inside its folder",
                     at.display()
                 );
                 return Err(Error::new("mod.bad", what));
             }
-            let file = folder.join(&path);
-            let script = fs::read_to_string(&file).map_err(|error| unreadable(&file, error))?;
+            let script = read_text(&file, MOST_SCRIPT).map_err(|error| unreadable(&file, error))?;
             scripts.push((path, script));
         }
         Ok(ModText {
@@ -702,5 +727,47 @@ mod tests {
         assert_eq!(tweened, ["Tweener"]);
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(codes.iter().any(|code| code == "script.error"), "{codes:?}");
+    }
+
+    /// A mod's files are read only as regular UTF-8 files inside its folder, within the most bytes.
+    ///
+    /// A script past the most, a script that isn't UTF-8, a FIFO and a link out of the folder are
+    /// each refused, and the game runs without that mod.
+    #[test]
+    fn a_mod_s_files_are_read_only_as_regular_text_within_its_folder_and_size() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-files");
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "a-counting", "Modded", both, COUNTING);
+        install(&dir.0, "b-long", "Modded", both, "");
+        let long = dir.0.join("b-long/b-long.luau");
+        fs::write(&long, vec![b' '; MOST_SCRIPT as usize + 1]).expect("written");
+        install(&dir.0, "c-binary", "Modded", both, "");
+        fs::write(dir.0.join("c-binary/c-binary.luau"), [0xff, 0xfe]).expect("written");
+        let mut refused = vec!["mod.unreadable"; 2];
+        #[cfg(unix)]
+        {
+            install(&dir.0, "d-fifo", "Modded", both, "");
+            let fifo = dir.0.join("d-fifo/d-fifo.luau");
+            fs::remove_file(&fifo).expect("removed");
+            let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+            assert!(made.expect("mkfifo runs").success());
+            install(&dir.0, "e-linked", "Modded", both, "");
+            fs::write(dir.0.join("outside.luau"), COUNTING).expect("written");
+            let link = dir.0.join("e-linked/e-linked.luau");
+            fs::remove_file(&link).expect("removed");
+            std::os::unix::fs::symlink(dir.0.join("outside.luau"), &link).expect("linked");
+            refused.extend(["mod.unreadable", "mod.bad"]);
+        }
+        let (mut cx, _) = modded(&dir.0, 1);
+        let limits = Grant::parse(["read", "write:Counter"]).expect("a grant");
+        let _mods = Mods::load(&mut cx, limits);
+        assert_eq!(names(&cx), ["a-counting"]);
+        let codes: Vec<String> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code.starts_with("mod."))
+            .collect();
+        assert_eq!(codes, refused);
     }
 }

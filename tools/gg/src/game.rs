@@ -35,11 +35,54 @@ pub(crate) struct Pick {
 }
 
 fn session_files(project: Option<&Path>) -> Result<Vec<(PathBuf, Session)>, Failure> {
-    let sessions = sessions_in(&build::target_dir(project.and_then(Path::parent))?);
+    let targets = targets(project)?;
+    let sessions = targets
+        .iter()
+        .flat_map(|target| sessions_in(target))
+        .collect();
     Ok(match project {
         Some(manifest) => scoped(sessions, manifest),
         None => sessions,
     })
+}
+
+/// The target directories gg looks for session files in.
+///
+/// The first is where cargo would build from the project's directory, or else from the current
+/// one. The second is the one gg itself was built in, if it's another. A shell that lacks the
+/// `CARGO_TARGET_DIR` a `gg run` had resolves another directory, and gg then still finds the games
+/// of its own build.
+///
+/// Fails with `gg.cargo` if cargo can't say where it builds.
+pub(crate) fn targets(project: Option<&Path>) -> Result<Vec<PathBuf>, Failure> {
+    let mut targets = vec![build::target_dir(project.and_then(Path::parent))?];
+    let exe = std::env::current_exe().ok();
+    if let Some(own) = exe.as_deref().and_then(own_target) {
+        let same = |target: &PathBuf| fs::canonicalize(target).is_ok_and(|target| target == own);
+        if !targets.iter().any(same) {
+            targets.push(own);
+        }
+    }
+    Ok(targets)
+}
+
+/// The target directory of the cargo build `exe` is in, canonical: `<target>` for
+/// `<target>/debug/gg`. `None` for an executable outside a cargo profile, as an installed one.
+fn own_target(exe: &Path) -> Option<PathBuf> {
+    let profile = exe.parent()?;
+    // A cargo profile holds the dependencies' builds. A test's executable is in `deps` itself.
+    if !profile.join("deps").is_dir() {
+        return None;
+    }
+    fs::canonicalize(profile.parent()?).ok()
+}
+
+/// `targets` as a message lists them.
+pub(crate) fn listed(targets: &[PathBuf]) -> String {
+    let listed: Vec<String> = (targets.iter())
+        .map(|target| target.display().to_string())
+        .collect();
+    listed.join(" and ")
 }
 
 /// The sessions naming the project manifest at `manifest`, compared by canonical path.
@@ -185,8 +228,13 @@ pub(crate) fn connect(pick: &Pick) -> Result<Client, Failure> {
                 Some(_) => "`gg run` runs its game",
                 None => "`gg run <PACKAGE>` runs one",
             };
+            let looked = targets(pick.project.as_deref())
+                .map(|targets| format!(", looking for session files under {}", listed(&targets)))
+                .unwrap_or_default();
             let message = format!(
-                "no game{of}{that} is running; {run}, and `gg sessions` lists those running"
+                "no game{of}{that} is running{looked}; {run}, and `gg sessions` lists those \
+                 running. A game built with another CARGO_TARGET_DIR is under that directory: \
+                 set it for gg too"
             );
             return Err(Failure::new("gg.no_game", message));
         }
@@ -523,15 +571,43 @@ pub(crate) fn sessions(project: Option<&Path>) -> Result<Value, Failure> {
     Ok(Value::Array(games))
 }
 
-/// Prints the game's events at `level` and above, as JSON log lines.
+/// Which of a game's events `gg logs` reads: at `level` and above, of a `code` by its start if
+/// given, the `last` of those kept, and whether it then follows.
+pub(crate) struct LogsAsked {
+    pub(crate) level: String,
+    pub(crate) code: Option<String>,
+    pub(crate) last: usize,
+    pub(crate) follow: bool,
+}
+
+/// The parameters of `logs` for `asked`, from `from` of run `run` if given.
+///
+/// `code` is left out unless given, because an older game's API refuses it.
+fn logs_params(asked: &LogsAsked, from: Option<(u64, u64)>) -> Value {
+    let mut params = json!({"level": asked.level});
+    match from {
+        Some((from, run)) => {
+            params["from"] = json!(from);
+            params["run"] = json!(run);
+        }
+        None => params["last"] = json!(asked.last),
+    }
+    if let Some(code) = &asked.code {
+        params["code"] = json!(code);
+    }
+    params
+}
+
+/// Prints the game's events `asked` asks for, as JSON log lines.
 ///
 /// It prints oldest first, up to the last event logged at the first answer. With `follow`, it then
 /// prints each event as it's logged, until the game ends or stdout ends, as with `head`.
 ///
 /// Fails like [`connect`] and the calls, except for the game ending while it follows.
-pub(crate) fn logs(pick: &Pick, level: &str, follow: bool) -> Result<(), Failure> {
+pub(crate) fn logs(pick: &Pick, asked: &LogsAsked) -> Result<(), Failure> {
+    let follow = asked.follow;
     let mut client = connect(pick)?;
-    let mut read: LogEvents = client.call_as("logs", json!({"level": level}))?;
+    let mut read: LogEvents = client.call_as("logs", logs_params(asked, None))?;
     let end = read.end;
     let mut caught_up = false;
     loop {
@@ -545,9 +621,8 @@ pub(crate) fn logs(pick: &Pick, level: &str, follow: bool) -> Result<(), Failure
             caught_up = true;
             client.set_timeout(Some(Duration::from_millis(FOLLOWING_MS) + pick.timeout))?;
         }
-        let wait_ms = if caught_up { FOLLOWING_MS } else { 0 };
-        let params =
-            json!({"from": read.next, "run": read.run, "level": level, "wait_ms": wait_ms});
+        let mut params = logs_params(asked, Some((read.next, read.run)));
+        params["wait_ms"] = json!(if caught_up { FOLLOWING_MS } else { 0 });
         read = match client.call_as("logs", params) {
             Ok(read) => read,
             Err(failure)
@@ -558,6 +633,93 @@ pub(crate) fn logs(pick: &Pick, level: &str, follow: bool) -> Result<(), Failure
             Err(failure) => return Err(failure),
         };
     }
+}
+
+/// The most child IDs each entity of an `entities` or `entity` answer gives, unless asked for more.
+///
+/// A model's root or a tile map's parent may have thousands, at 19 bytes an ID.
+pub(crate) const MOST_CHILDREN: usize = 16;
+
+/// An entity's keys in the order the game writes them. Others follow, by name.
+const ENTITY_KEYS: [&str; 12] = [
+    "id",
+    "name",
+    "parent",
+    "children",
+    "children_more",
+    "components",
+    "fields",
+    "space",
+    "bounds",
+    "box",
+    "touching",
+    "instance",
+];
+
+/// A JSON object whose values are kept as written, so a component's fields keep their order.
+type Object = std::collections::BTreeMap<String, Box<RawValue>>;
+
+/// `answer`, of `entities`, or of `entity` if `one`, with each entity's `children` cut to its first
+/// `most`, and `children_more` counting those cut.
+///
+/// An answer nothing is cut from, or that doesn't read as one, is given back as it is.
+pub(crate) fn fewer_children(answer: &str, one: bool, most: usize) -> String {
+    let raw = |text: String| RawValue::from_string(text).expect("JSON");
+    let cut = |entity: &mut Object| {
+        let children = entity.get("children").map(|children| children.get());
+        let ids = children.and_then(|ids| serde_json::from_str::<Vec<Box<RawValue>>>(ids).ok());
+        let Some(ids) = ids.filter(|ids| ids.len() > most) else {
+            return false;
+        };
+        let kept: Vec<&str> = ids[..most].iter().map(|id| id.get()).collect();
+        entity.insert("children".to_owned(), raw(format!("[{}]", kept.join(","))));
+        let more = (ids.len() - most).to_string();
+        entity.insert("children_more".to_owned(), raw(more));
+        true
+    };
+    if one {
+        let Ok(mut entity) = serde_json::from_str::<Object>(answer) else {
+            return answer.to_owned();
+        };
+        return if cut(&mut entity) {
+            written(&entity, &ENTITY_KEYS)
+        } else {
+            answer.to_owned()
+        };
+    }
+    let Ok(mut list) = serde_json::from_str::<Object>(answer) else {
+        return answer.to_owned();
+    };
+    let entities = list.get("entities").map(|entities| entities.get());
+    let Some(mut entities) = entities.and_then(|of| serde_json::from_str::<Vec<Object>>(of).ok())
+    else {
+        return answer.to_owned();
+    };
+    let mut any = false;
+    for entity in &mut entities {
+        any |= cut(entity);
+    }
+    if !any {
+        return answer.to_owned();
+    }
+    let entities: Vec<String> = (entities.iter())
+        .map(|entity| written(entity, &ENTITY_KEYS))
+        .collect();
+    list.insert(
+        "entities".to_owned(),
+        raw(format!("[{}]", entities.join(","))),
+    );
+    written(&list, &["total", "entities", "types"])
+}
+
+/// `object` as JSON, the keys `order` names first, in that order.
+fn written(object: &Object, order: &[&str]) -> String {
+    let first = order.iter().filter_map(|&key| object.get_key_value(key));
+    let rest = (object.iter()).filter(|(key, _)| !order.contains(&key.as_str()));
+    let fields: Vec<String> = (first.chain(rest))
+        .map(|(key, value)| format!("{}:{}", json!(key), value.get()))
+        .collect();
+    format!("{{{}}}", fields.join(","))
 }
 
 /// Prints `read`'s events, and returns whether stdout took them. Stdout doesn't after a `head`
@@ -703,6 +865,71 @@ mod tests {
             .collect();
         pids.sort();
         pids
+    }
+
+    /// gg's own build's target is searched too: an executable in a cargo profile has one, and an
+    /// installed one or a test's doesn't.
+    #[test]
+    fn gg_finds_the_target_it_was_built_in() {
+        let target = std::env::temp_dir().join(format!("gg-own-target-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&target);
+        let profile = target.join("debug");
+        fs::create_dir_all(profile.join("deps")).expect("a profile");
+        let built = own_target(&profile.join("gg"));
+        let tested = own_target(&profile.join("deps").join("gg-0123"));
+        let installed = own_target(&target.join("bin").join("gg"));
+        let canonical = fs::canonicalize(&target).ok();
+        let _ = fs::remove_dir_all(&target);
+        assert_eq!(built, canonical);
+        assert_eq!((tested, installed), (None, None));
+        let listed = listed(&[PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(listed, "a and b");
+    }
+
+    /// Each entity's child IDs are cut to the most asked, `children_more` counting the rest, with
+    /// the entity's keys in the game's order and its components' in theirs.
+    #[test]
+    fn an_entitys_children_are_cut_to_the_most_asked() {
+        let ids: Vec<String> = (0..5).map(|n| format!("{n:016x}")).collect();
+        let entity =
+            json!({"id": ids[0], "name": "Level", "parent": null, "children": ids}).to_string();
+        // A component's fields stay in their order, which a `Value` would sort.
+        let entity = entity.replace('}', r#","components":{"Z":{"b":1,"a":2}},"touching":[]}"#);
+        let cut = fewer_children(&entity, true, 2);
+        let want = format!(
+            r#"{{"id":"{}","name":"Level","parent":null,"children":["{}","{}"],"children_more":3,"components":{{"Z":{{"b":1,"a":2}}}},"touching":[]}}"#,
+            ids[0], ids[0], ids[1]
+        );
+        assert_eq!(cut, want);
+        assert_eq!(fewer_children(&entity, true, 5), entity, "none cut");
+        let list = format!(r#"{{"total":2,"entities":[{entity},{entity}],"types":3}}"#);
+        let cut: Value = serde_json::from_str(&fewer_children(&list, false, 4)).expect("JSON");
+        assert_eq!(
+            (cut["total"].clone(), cut["types"].clone()),
+            (json!(2), json!(3))
+        );
+        for listed in cut["entities"].as_array().expect("entities") {
+            assert_eq!(listed["children"].as_array().map(Vec::len), Some(4));
+            assert_eq!(listed["children_more"], 1);
+        }
+        assert_eq!(fewer_children("not JSON", false, 1), "not JSON");
+    }
+
+    #[test]
+    fn logs_ask_for_a_code_only_when_given() {
+        let mut asked = LogsAsked {
+            level: "info".to_owned(),
+            code: None,
+            last: 200,
+            follow: false,
+        };
+        assert_eq!(
+            logs_params(&asked, None),
+            json!({"level": "info", "last": 200})
+        );
+        asked.code = Some("script.".to_owned());
+        let on = json!({"level": "info", "from": 9, "run": 4, "code": "script."});
+        assert_eq!(logs_params(&asked, Some((9, 4))), on);
     }
 
     /// Games cargo built, and one dx built for its target, are all found.

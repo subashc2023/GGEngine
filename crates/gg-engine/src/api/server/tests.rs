@@ -22,7 +22,7 @@ use super::connection::{
     Answer, HELLO_TIMEOUT, InFlight, Keyed, MOST_SAYING_HELLO, granted, needs, note, read_hello,
 };
 use super::files::{engine_named, prune};
-use super::parse::{METHODS, MOST_STEPS, parse};
+use super::parse::{Among, METHODS, MOST_STEPS, parse};
 use super::view::{CAPTURE_WAIT, TRACE_WAIT};
 use super::world::{Subject, listed};
 use crate::api::Waiting;
@@ -375,6 +375,193 @@ fn a_client_pauses_and_steps_the_simulation_and_reads_the_world() {
         "reflect.no_field",
     ];
     assert_eq!(read.refused, codes);
+}
+
+/// `entities` lists only roots, or a parent's children in order, or those whose name holds a
+/// text in any case, beside `with`.
+#[test]
+fn entities_are_listed_among_roots_children_and_names() {
+    let mut world = crate::World::default();
+    let named = |name: &str| (Transform::IDENTITY, Name(name.to_owned()));
+    let level = world.spawn(named("Level"));
+    let walls = ["North Wall", "Door", "south wall"].map(|name| world.spawn(named(name)));
+    for wall in walls {
+        world.set_parent(wall, Some(level)).expect("alive");
+    }
+    let lamp = world.spawn((
+        Transform::IDENTITY,
+        Sprite::default(),
+        Name("Lamp".to_owned()),
+    ));
+    let id = |entity| world.id(entity).expect("alive").to_string();
+    let listed = |from: &Among, name: Option<&str>, with: Option<&str>| {
+        let which = Which { with, from, name };
+        let page = list(&world, &which, 0, 100, &[]).map_err(|failure| failure.code)?;
+        let page: EntityList = serde_json::from_str(&page).expect("a page");
+        let ids: Vec<String> = page.entities.into_iter().map(|listed| listed.id).collect();
+        assert_eq!(page.total, ids.len());
+        Ok::<_, String>(ids)
+    };
+    assert_eq!(
+        listed(&Among::Roots, None, None),
+        Ok(vec![id(level), id(lamp)])
+    );
+    assert_eq!(
+        listed(&Among::Roots, None, Some("Sprite")),
+        Ok(vec![id(lamp)])
+    );
+    let children = Among::Children(Subject::Name("Level".to_owned()));
+    assert_eq!(listed(&children, None, None), Ok(walls.map(id).to_vec()));
+    let walled = Ok(vec![id(walls[0]), id(walls[2])]);
+    assert_eq!(listed(&children, Some("wall"), None), walled);
+    assert_eq!(listed(&Among::All, Some("wall"), None), walled);
+    assert_eq!(listed(&Among::All, None, None).map(|ids| ids.len()), Ok(5));
+    let nobody = Among::Children(Subject::Name("Nobody".to_owned()));
+    assert_eq!(listed(&nobody, None, None), Err("ecs.no_entity".to_owned()));
+    assert_eq!(
+        listed(&Among::Roots, None, Some("Nope")),
+        Err("reflect.unknown_type".to_owned())
+    );
+}
+
+/// `types` with names describes only those components, and the named types they hold through
+/// their fields; without docs, it leaves every doc out.
+#[test]
+fn types_are_narrowed_to_those_named_and_what_they_hold() {
+    let cx = Context::seeded(1);
+    let world = cx.world();
+    let all = json::describe(world, &gg_api::Describe::default()).expect("described");
+    let info = |types: &gg_api::Types, name: &str| {
+        let found = types.types.iter().find(|info| info.name == name);
+        found.cloned()
+    };
+    // A component whose own type holds another named type, as a field's.
+    let held = |info: &gg_api::TypeInfo| match &info.shape {
+        gg_api::Shape::Struct { fields, .. } => fields.iter().find_map(|field| match &field.ty {
+            gg_api::Type::Named(name) if *name != info.name => Some(name.clone()),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let (component, holds) = (all.components.iter())
+        .find_map(|component| {
+            let holds = held(&info(&all, &component.name)?)?;
+            Some((component.name.clone(), holds))
+        })
+        .expect("a component holding a named type");
+    let asked = gg_api::Describe {
+        names: vec![component.clone()],
+        docs: false,
+    };
+    let some = json::describe(world, &asked).expect("described");
+    let names: Vec<&str> = some.components.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, [component.as_str()]);
+    assert!(info(&some, &component).is_some(), "{component}'s own type");
+    assert!(info(&some, &holds).is_some(), "{component} holds {holds}");
+    assert!(some.types.len() < all.types.len());
+    assert_eq!(some.revision, all.revision);
+    let no_docs = |info: &gg_api::TypeInfo| {
+        let fields: Vec<&gg_api::FieldInfo> = match &info.shape {
+            gg_api::Shape::Struct { fields, .. } => fields.iter().collect(),
+            gg_api::Shape::Enum(variants) => variants.iter().flat_map(|v| &v.fields).collect(),
+            gg_api::Shape::Opaque => Vec::new(),
+        };
+        info.doc.is_empty() && fields.iter().all(|field| field.doc.is_empty())
+    };
+    assert!(some.types.iter().all(no_docs));
+    assert!(!all.types.iter().all(no_docs), "docs by default");
+    let unknown = gg_api::Describe {
+        names: vec!["Nope".to_owned()],
+        docs: true,
+    };
+    let refused = json::describe(world, &unknown)
+        .err()
+        .map(|error| error.code().to_owned());
+    assert_eq!(refused.as_deref(), Some("reflect.unknown_type"));
+}
+
+/// `edits` with `last` answers each list's last edits, those undo and redo step first, and counts
+/// the rest.
+#[test]
+fn edits_answer_the_last_of_each_list_and_count_the_rest() {
+    let (mut api, session) = started("Api Edits Last");
+    let mut cx = Context::seeded(3);
+    let hero = cx.world_mut().spawn(Transform::IDENTITY);
+    let hero_id = cx.world().id(hero).expect("alive").to_string();
+    let mut stepper = Stepper::default();
+    stepper.pause();
+    let client = move |mut client: Client| {
+        for x in [1, 2, 3, 4] {
+            let set = json!({"id": hero_id, "component": "Transform", "path": "translation.x", "value": x});
+            let apply = json!({"operations": [{"set": set}]});
+            client.call_as::<Applied>("apply", apply).expect("set");
+        }
+        for _ in 0..2 {
+            client
+                .call_as::<Option<gg_api::Edit>>("undo", ())
+                .expect("undone");
+        }
+        let last: History = client
+            .call_as("edits", json!({"last": 1}))
+            .expect("the edits");
+        let all: History = client.call_as("edits", ()).expect("the edits");
+        (last, all)
+    };
+    let (last, all) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut stepper,
+        session,
+        client,
+        |_, _, _| {},
+    );
+    let [last] = &last.authors[..] else {
+        panic!("one author: {last:?}");
+    };
+    let [all] = &all.authors[..] else {
+        panic!("one author: {all:?}");
+    };
+    assert_eq!((all.done.len(), all.undone.len()), (2, 2));
+    assert_eq!((all.done_more, all.undone_more), (0, 0));
+    assert_eq!(
+        (&last.done[..], &last.undone[..]),
+        (&all.done[1..], &all.undone[1..])
+    );
+    assert_eq!((last.done_more, last.undone_more), (1, 1));
+}
+
+/// A capture's view scales down to its most side, each pixel the mean of those it covers, and
+/// keeps its shape.
+#[test]
+fn a_scaled_capture_keeps_its_shape_and_means_its_pixels() {
+    // 4x2: a white column, a black one, then two gray.
+    let row = [
+        [255u8; 4],
+        [0, 0, 0, 255],
+        [100, 100, 100, 255],
+        [100, 100, 100, 255],
+    ];
+    let pixels: Vec<u8> = [row, row].iter().flatten().flatten().copied().collect();
+    let shot = Arc::new(Shot {
+        size: [4, 2],
+        pixels,
+    });
+    let half = view::scaled(&shot, 2);
+    assert_eq!(half.size, [2, 1]);
+    let means = [128, 128, 128, 255, 100, 100, 100, 255];
+    assert_eq!(half.pixels, means);
+    assert!(
+        Arc::ptr_eq(&view::scaled(&shot, 4), &shot),
+        "a shot that fits is as it is"
+    );
+    // A side never shrinks past a pixel.
+    let thin = view::scaled(&shot, 1);
+    assert_eq!(thin.size, [1, 1]);
+    // A rect keeps its part; one outside the shot keeps nothing.
+    let cropped = view::crop(&shot, Some([1, 0, 2, 9])).expect("overlaps");
+    assert_eq!(cropped.size, [2, 2]);
+    assert!(view::crop(&shot, Some([4, 0, 1, 1])).is_none());
 }
 
 /// A request that takes an entity's ID also takes the name of the one entity with that name.
@@ -1596,6 +1783,8 @@ fn clients_apply_edits_and_each_undoes_its_own() {
             words(&[&format!("create {kid}")]),
         ],
         undone: Vec::new(),
+        done_more: 0,
+        undone_more: 0,
     };
     assert_eq!(edited.history.authors, [expected]);
     let create = gg_api::Edit {
@@ -4184,6 +4373,8 @@ fn captures_ride_with_frames_of_their_kind_and_bare_ones_go_unpublished() {
             at: None,
             own,
             view_mode,
+            rect: None,
+            most_side: None,
             since: Instant::now(),
         });
     }
@@ -4275,6 +4466,8 @@ fn a_capture_waits_within_its_bound_for_assets_to_stream() {
             at: None,
             own: false,
             view_mode: None,
+            rect: None,
+            most_side: None,
             since,
         });
     }
@@ -4337,6 +4530,8 @@ fn a_capture_of_paths_traced_waits_for_their_samples() {
             at: None,
             own: false,
             view_mode: Some(ViewMode::PathTraced),
+            rect: None,
+            most_side: None,
             since,
         });
     }
@@ -4426,19 +4621,32 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
     fs::create_dir_all(&dir.0).expect("a directory");
     let (to, answers) = mpsc::channel();
     let written = dir.0.join("both.png");
+    let (part, small) = (dir.0.join("part.png"), dir.0.join("small.png"));
+    // Each path, pixel, rect and most side.
     let asks = [
-        (None, [1.5, 0.0]),
-        (None, [2.0, 0.0]),
-        (None, [0.0, 1.0]),
-        (Some(written.clone()), [1.0, 1.0]),
+        (None, [1.5, 0.0], None, None),
+        (None, [2.0, 0.0], None, None),
+        (None, [0.0, 1.0], None, None),
+        (Some(written.clone()), [1.0, 1.0], None, None),
+        // `at` stays a pixel of the whole view.
+        (Some(part.clone()), [1.0, 1.0], Some([1, 0, 5, 2]), None),
+        (Some(small.clone()), [0.0, 0.0], None, Some(1)),
+        (
+            Some(dir.0.join("none.png")),
+            [0.0, 0.0],
+            Some([2, 0, 1, 1]),
+            None,
+        ),
     ];
-    for (id, (path, at)) in asks.into_iter().enumerate() {
+    for (id, (path, at, rect, most_side)) in asks.into_iter().enumerate() {
         api.asked.push(Capturing {
             reply: reply(id as u64, &to),
             path,
             at: Some(at),
             own: false,
             view_mode: None,
+            rect,
+            most_side,
             since: Instant::now(),
         });
     }
@@ -4451,14 +4659,23 @@ fn a_capture_with_a_pixel_answers_its_bytes_and_writes_nothing() {
         pixels: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
     }));
     api.frame_back(&mut frame, &cx, &stepper);
-    let mut answered = [const { None }; 4];
-    for _ in 0..4 {
+    let mut answered = [const { None }; 7];
+    for _ in 0..7 {
         let (line, _) = answers.recv_timeout(DEADLINE).expect("an answer");
         let answer: Value = serde_json::from_str(&line).expect("an answer's JSON");
         let id = answer["id"].as_u64().expect("its ID") as usize;
-        answered[id] = Some(answer["result"].clone());
+        let result = answer.get("result").unwrap_or(&answer["error"]);
+        answered[id] = Some(result.clone());
     }
-    let [a, b, c, d] = answered.map(|answer| answer.expect("answered"));
+    let [a, b, c, d, e, f, g] = answered.map(|answer| answer.expect("answered"));
+    let size = |answer: &Value| [answer["width"].clone(), answer["height"].clone()];
+    assert_eq!(
+        (size(&e), &e["pixel"]),
+        ([json!(1), json!(2)], &json!([13, 14, 15, 16]))
+    );
+    assert!(part.is_file() && small.is_file());
+    assert_eq!(size(&f), [json!(1), json!(1)], "scaled to its most side");
+    assert_eq!(g["code"], "api.no_view", "a rect with none of the view");
     assert_eq!(a["pixel"], json!([5, 6, 7, 8]), "the pixel 1.5 falls in");
     assert_eq!(b["pixel"], Value::Null, "outside the view");
     assert_eq!(c["pixel"], json!([9, 10, 11, 12]), "the bottom row");
@@ -4927,9 +5144,30 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         skip: 0,
         take: 100,
         fields: Vec::new(),
+        from: Among::All,
+        name: None,
     };
     let given = json!({"with": "Sprite"});
     assert_eq!(parse(&request("entities", given)), Ok(entities));
+    // Roots or a parent's children, never both; a name's text matched in any case.
+    let given = json!({"roots": true, "name": "Wall"});
+    let Ok(Call::Entities { from, name, .. }) = parse(&request("entities", given)) else {
+        panic!("roots parse");
+    };
+    assert_eq!((from, name.as_deref()), (Among::Roots, Some("wall")));
+    let given = json!({"parent": "Level"});
+    let Ok(Call::Entities { from, .. }) = parse(&request("entities", given)) else {
+        panic!("a parent parses");
+    };
+    assert_eq!(from, Among::Children(Subject::Name("Level".to_owned())));
+    let both = parse(&request(
+        "entities",
+        json!({"roots": true, "parent": "Level"}),
+    ));
+    assert_eq!(
+        both.err().map(|failure| failure.code),
+        Some("api.bad_params".to_owned())
+    );
     let given = json!({"fields": ["Transform", "Sprite.rect[1]", "A.b.c"]});
     let Ok(Call::Entities { fields, .. }) = parse(&request("entities", given)) else {
         panic!("fields parse");
@@ -4992,6 +5230,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         at: None,
         own: true,
         view_mode: None,
+        rect: None,
+        most_side: None,
     };
     assert_eq!(parse(&request("capture", json!({"own": true}))), Ok(own));
     let shown = Call::Capture {
@@ -4999,6 +5239,8 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         at: None,
         own: false,
         view_mode: Some(gg_api::ViewMode::Image("view depth".to_owned())),
+        rect: None,
+        most_side: None,
     };
     let given = json!({"view_mode": {"image": "view depth"}});
     assert_eq!(parse(&request("capture", given)), Ok(shown));
@@ -5007,10 +5249,39 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         at: Some([3.0, 4.5]),
         own: false,
         view_mode: None,
+        rect: None,
+        most_side: None,
     };
     assert_eq!(
         parse(&request("capture", json!({"at": [3, 4.5]}))),
         Ok(probed)
+    );
+    let given = json!({"rect": [1, 2, 30, 40], "most_side": 16});
+    let Ok(Call::Capture {
+        rect, most_side, ..
+    }) = parse(&request("capture", given))
+    else {
+        panic!("a rect parses");
+    };
+    assert_eq!((rect, most_side), (Some([1, 2, 30, 40]), Some(16)));
+    for given in [json!({"rect": [1, 2, 0, 40]}), json!({"most_side": 0})] {
+        let refused = parse(&request("capture", given.clone())).err();
+        assert_eq!(
+            refused.map(|failure| failure.code).as_deref(),
+            Some("api.bad_params"),
+            "{given}"
+        );
+    }
+    // `types` takes names and whether docs come, or nothing.
+    let types = parse(&request("types", Value::Null));
+    assert_eq!(types, Ok(Call::Types(gg_api::Describe::default())));
+    let given = json!({"names": ["Transform"], "docs": false});
+    let Ok(Call::Types(asked)) = parse(&request("types", given)) else {
+        panic!("types parse");
+    };
+    assert_eq!(
+        (asked.names, asked.docs),
+        (vec!["Transform".to_owned()], false)
     );
     let pick = parse(&request("pick", json!({"at": [3, 4.5]})));
     assert_eq!(pick, Ok(Call::Pick([3.0, 4.5], None)));

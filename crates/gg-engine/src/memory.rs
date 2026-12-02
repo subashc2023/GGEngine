@@ -1,19 +1,22 @@
-//! The process's resident memory as the OS counts it, now and at its peak. A run logs it once
-//! loaded and as it ends.
+//! The process's memory as the OS counts it, now and at its peak. A run logs it once loaded and
+//! as it ends.
 
-/// The process's resident memory now and at its peak, in bytes. Each is `None` where the OS
-/// doesn't say, because its call fails or this OS isn't read.
+/// The process's memory now and at its peak, in bytes, as [`resident`] reads it. Each is `None`
+/// where the OS doesn't say, because its call fails or this OS isn't read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Resident {
     pub(crate) now: Option<u64>,
     pub(crate) peak: Option<u64>,
 }
 
-/// The process's resident memory, read from the OS.
+/// The process's memory, read from the OS.
 ///
 /// - Windows: the working set and peak (`K32GetProcessMemoryInfo`).
 /// - Linux: `/proc/self/status`'s `VmRSS` and `VmHWM`.
-/// - macOS: `proc_pid_rusage`'s resident size and `getrusage`'s maximum.
+/// - macOS: `proc_pid_rusage`'s physical footprint and its lifetime maximum. Memory is unified
+///   there, so the footprint counts what the GPU and its driver hold too: the GPU's memory that
+///   `engine.perf` logs beside it, and driver regions no other figure shows. Resident size leaves
+///   both out.
 ///
 /// It asks the OS, so read it once loaded and at the end, never each frame.
 pub(crate) fn resident() -> Resident {
@@ -77,24 +80,23 @@ fn status(text: &str) -> Resident {
     }
 }
 
-/// The resident size from `proc_pid_rusage` and its peak from `getrusage`, which counts bytes on
-/// macOS (kibibytes on Linux).
+/// The physical footprint and its lifetime maximum from `proc_pid_rusage`, as macOS's `footprint`
+/// tool and Activity Monitor count memory.
 #[cfg(target_os = "macos")]
 fn rusage() -> Resident {
     // SAFETY: the usage is integers; zeros are valid.
-    let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
-    // SAFETY: for this process and `RUSAGE_INFO_V2`, the call writes a `rusage_info_v2` where its
+    let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: for this process and `RUSAGE_INFO_V4`, the call writes a `rusage_info_v4` where its
     // buffer points; the C API's `rusage_info_t *` is cast from it.
-    let now = unsafe {
-        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, (&raw mut info).cast())
+    let read = unsafe {
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut info).cast())
     };
-    // SAFETY: the usage is integers and times (integers too); zeros are valid.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: the call writes this process's usage into `usage`, a `rusage`.
-    let peak = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    if read != 0 {
+        return Resident::default();
+    }
     Resident {
-        now: (now == 0).then_some(info.ri_resident_size),
-        peak: u64::try_from(usage.ru_maxrss).ok().filter(|_| peak == 0),
+        now: Some(info.ri_phys_footprint),
+        peak: Some(info.ri_lifetime_max_phys_footprint),
     }
 }
 

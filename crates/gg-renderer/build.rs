@@ -1,4 +1,4 @@
-//! Compiles `shaders/` to SPIR-V with `slangc`.
+//! Compiles `shaders/` to SPIR-V with `slangc`, running as many compiles at once as cargo runs jobs.
 //!
 //! The `slangc` is `SLANGC` if set, else the Vulkan SDK's under `VULKAN_SDK`, else the first on the
 //! path. The crate gets the same one as `GG_SLANGC` and compiles games' shaders with it.
@@ -6,6 +6,8 @@
 use std::env;
 use std::path::{self, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 /// Shaders that draw, each a vertex and a fragment shader.
 const SHADERS: [&str; 15] = [
@@ -128,25 +130,26 @@ fn main() {
     check_release(&slangc);
     // The whole directory, so a change to an included file recompiles too.
     println!("cargo::rerun-if-changed=shaders");
+    let mut jobs = Jobs::default();
     let drawing: &[(&str, &str)] = &[("vertex_main", "vertex"), ("fragment_main", "fragment")];
     for shader in SHADERS {
-        compile(&slangc, &out, shader, shader, drawing);
+        jobs.add(shader, shader, drawing);
     }
     // The atmosphere's drawn sky, compiled apart from its tables' compute shaders.
-    compile(&slangc, &out, "atmosphere", "atmosphere_sky", drawing);
+    jobs.add("atmosphere", "atmosphere_sky", drawing);
     // The masked model shader's cut-out shadows, compiled apart from it. So the masked model shader
     // keeps to games' shaders' contract of two entry points.
     let shadow = &[("vertex_main", "vertex"), ("shadow_main", "fragment")];
-    compile(&slangc, &out, "model_masked", "model_masked_shadow", shadow);
+    jobs.add("model_masked", "model_masked_shadow", shadow);
     // The opaque and masked model shaders' meshlets, through vertex shaders or a mesh shader. Each
     // compiles apart, so a device without mesh shaders takes no mesh shader's SPIR-V. The mesh
     // shader compiles only by itself: gg-gpu's `GraphicsDesc::mesh` says why.
     let meshlets = ("meshlet_vertex_main", "vertex");
     for name in ["model_opaque", "model_masked"] {
         let entries = &[meshlets, ("fragment_main", "fragment")];
-        compile(&slangc, &out, name, &format!("{name}_meshlets"), entries);
+        jobs.add(name, &format!("{name}_meshlets"), entries);
         let mesh = &[("mesh_main", "mesh")];
-        compile(&slangc, &out, name, &format!("{name}_mesh"), mesh);
+        jobs.add(name, &format!("{name}_mesh"), mesh);
         // Their meshlets into the visibility buffer compile the same way, with the mesh shader by
         // itself. Its fragment shader is by itself too, because it reads its primitive's ID. Only
         // devices drawing through mesh shaders enable that capability.
@@ -154,45 +157,97 @@ fn main() {
             ("meshlet_visibility_main", "vertex"),
             ("visibility_main", "fragment"),
         ];
-        compile(&slangc, &out, name, &format!("{name}_visibility"), entries);
+        jobs.add(name, &format!("{name}_visibility"), entries);
         let mesh = &[("mesh_visibility_main", "mesh")];
-        compile(
-            &slangc,
-            &out,
-            name,
-            &format!("{name}_visibility_mesh"),
-            mesh,
-        );
+        jobs.add(name, &format!("{name}_visibility_mesh"), mesh);
         let fragment = &[("visibility_primitive_main", "fragment")];
         let spirv = format!("{name}_visibility_primitive");
-        compile(&slangc, &out, name, &spirv, fragment);
+        jobs.add(name, &spirv, fragment);
         // Their normals, for the view's reflections, compile apart like the masked one's shadows.
         // There are two: by index, and by meshlets through vertex shaders. Mesh shader pipelines
         // take the first's fragment shader.
         let normals = &[("vertex_main", "vertex"), ("normal_main", "fragment")];
-        compile(&slangc, &out, name, &format!("{name}_normals"), normals);
+        jobs.add(name, &format!("{name}_normals"), normals);
         let normals = &[meshlets, ("normal_main", "fragment")];
-        compile(
-            &slangc,
-            &out,
-            name,
-            &format!("{name}_meshlets_normals"),
-            normals,
-        );
+        jobs.add(name, &format!("{name}_meshlets_normals"), normals);
     }
     let shadow = &[meshlets, ("shadow_main", "fragment")];
     let spirv = "model_masked_meshlets_shadow";
-    compile(&slangc, &out, "model_masked", spirv, shadow);
+    jobs.add("model_masked", spirv, shadow);
     for (shader, entries) in COMPUTE {
         let entries: Vec<_> = (entries.iter()).map(|&entry| (entry, "compute")).collect();
-        compile(&slangc, &out, shader, shader, &entries);
+        jobs.add(shader, shader, &entries);
+    }
+    jobs.run(&slangc, &out);
+}
+
+/// The compiles `main` queues, which [`Jobs::run`] runs at once.
+#[derive(Default)]
+struct Jobs(Vec<Job>);
+
+/// Entry points of `shaders/<shader>.slang`, each with its stage, compiled into `<spirv>.spv`.
+struct Job {
+    shader: String,
+    spirv: String,
+    entries: Vec<(String, String)>,
+}
+
+impl Jobs {
+    fn add(&mut self, shader: &str, spirv: &str, entries: &[(&str, &str)]) {
+        let entries = entries.iter();
+        let entries = entries.map(|&(entry, stage)| (entry.to_owned(), stage.to_owned()));
+        self.0.push(Job {
+            shader: shader.to_owned(),
+            spirv: spirv.to_owned(),
+            entries: entries.collect(),
+        });
+    }
+
+    /// Runs every compile, as many at once as cargo runs jobs, and panics with the first failure.
+    ///
+    /// Each edit under `shaders/` reruns every compile. One at a time, they took about 7 s.
+    fn run(self, slangc: &Path, out: &Path) {
+        let jobs = self.0;
+        // Cargo's `-j`, which build scripts get as `NUM_JOBS`.
+        let workers = env::var("NUM_JOBS")
+            .ok()
+            .and_then(|jobs| jobs.parse().ok())
+            .or_else(|| thread::available_parallelism().ok().map(usize::from))
+            .unwrap_or(1)
+            .clamp(1, jobs.len().max(1));
+        let next = AtomicUsize::new(0);
+        let mut failures: Vec<(usize, String)> = thread::scope(|scope| {
+            let workers: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut failures = Vec::new();
+                        loop {
+                            let index = next.fetch_add(1, Ordering::Relaxed);
+                            let Some(job) = jobs.get(index) else {
+                                return failures;
+                            };
+                            if let Err(failure) = compile(slangc, out, job) {
+                                failures.push((index, failure));
+                            }
+                        }
+                    })
+                })
+                .collect();
+            let workers = workers.into_iter();
+            let failures = workers.flat_map(|worker| worker.join().expect("a compile panicked"));
+            failures.collect()
+        });
+        // The first in `main`'s order, so a broken shader reports the same failure every build.
+        failures.sort_by_key(|&(index, _)| index);
+        if let Some((_, failure)) = failures.into_iter().next() {
+            panic!("{failure}");
+        }
     }
 }
 
-/// Compiles `entries` of `shaders/<shader>.slang`, each an entry point and stage, into
-/// `<spirv>.spv` in `out`.
-fn compile(slangc: &Path, out: &Path, shader: &str, spirv: &str, entries: &[(&str, &str)]) {
-    let source = format!("shaders/{shader}.slang");
+/// Compiles `job` with `slangc` into `out`, or says why it couldn't.
+fn compile(slangc: &Path, out: &Path, job: &Job) -> Result<(), String> {
+    let source = format!("shaders/{}.slang", job.shader);
     let mut command = Command::new(slangc);
     command
         .arg(&source)
@@ -202,26 +257,28 @@ fn compile(slangc: &Path, out: &Path, shader: &str, spirv: &str, entries: &[(&st
         .arg("-matrix-layout-column-major")
         .args(["-warnings-as-errors", "38006"])
         .args(["-warnings-disable", "39001"]);
-    for (entry, stage) in entries {
+    for (entry, stage) in &job.entries {
         command.args(["-entry", entry, "-stage", stage]);
     }
     let output = command
         .arg("-o")
-        .arg(out.join(format!("{spirv}.spv")))
+        .arg(out.join(format!("{}.spv", job.spirv)))
         .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "can't run {}: {error}; run `cargo gg setup`, or set SLANGC to slangc's path",
+        .map_err(|error| {
+            format!(
+                "can't run {}: {error}; run `gg setup` (`cargo gg setup` in the engine's workspace), \
+                 or set SLANGC to slangc's path",
                 slangc.display()
             )
-        });
+        })?;
     if !output.status.success() {
-        panic!(
+        return Err(format!(
             "slangc failed on {source}:\n{}{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
-        );
+        ));
     }
+    Ok(())
 }
 
 /// Warns if `slangc` isn't the release CI pins, its action's `SLANG`.

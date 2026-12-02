@@ -2,10 +2,16 @@
 //!
 //! Images are made from the kinds and sizes the passes declare. Each image sits at the start of a
 //! block of memory, shared by images whose uses in a frame don't overlap. Images are kept for later
-//! frames that declare them alike, while uses within a block still don't overlap. An image no frame
-//! has declared for [`UNDECLARED_FRAMES`] frames in a row is retired, with every other, and the
-//! frame's images are made anew. So turning a pass off frees its images, and toggling it doesn't
-//! remake them each time.
+//! frames that declare them alike, while uses within a block still don't overlap. Only what changed
+//! is made again:
+//!
+//! - An image declared anew goes in a block it fits whose images it doesn't overlap, or else in a
+//!   new block.
+//! - An image declared at another size replaces the one made, at once.
+//! - An image no frame has declared for [`UNDECLARED_FRAMES`] frames in a row is retired. So turning
+//!   a pass off frees its images, and toggling it doesn't remake them each time.
+//! - Of two kept images whose uses now overlap in a block, the later declared is made again.
+//! - A block left without images is retired.
 //!
 //! A block remembers what the last use of any image in it left. The first use of another image, in
 //! the frame or the next, waits for that. Each image also remembers what its own last use left,
@@ -112,10 +118,21 @@ pub(crate) struct Made {
 struct Block {
     /// Taken when the block is retired.
     allocation: Option<Allocation>,
-    /// Its bytes.
-    size: u64,
+    /// What it was allocated for: its bytes, its alignment, and the memory types any of which it
+    /// may be in. An image fits it if it needs no more and takes each of those types.
+    requirements: vk::MemoryRequirements,
     /// What the last use of any image in it left.
     hazard: Hazard,
+}
+
+impl Block {
+    /// Whether an image of `need` can sit at its start.
+    fn fits(&self, need: &vk::MemoryRequirements) -> bool {
+        let held = &self.requirements;
+        held.size >= need.size
+            && held.alignment >= need.alignment
+            && held.memory_type_bits & need.memory_type_bits == held.memory_type_bits
+    }
 }
 
 impl Transients {
@@ -174,7 +191,7 @@ impl Transients {
             }
         }
         if !matched || stale || self.overlap() {
-            self.make(graph)?;
+            self.remake(graph)?;
         }
         for made in &mut self.made {
             made.layout = vk::ImageLayout::UNDEFINED;
@@ -237,20 +254,42 @@ impl Transients {
         })
     }
 
-    /// Makes the images for `graph`'s own and their blocks, retiring those made before.
-    fn make(&mut self, graph: &Graph) -> Result<()> {
+    /// Makes what changed of the images for `graph`'s own, as the [module](self) says.
+    ///
+    /// It retires the images that went stale or were replaced, and the later of two kept images
+    /// whose uses overlap in a block. Then it places each image not made yet: in the smallest kept
+    /// block it fits whose images' uses it doesn't overlap, else with the rest in new blocks.
+    /// Blocks left empty retire.
+    fn remake(&mut self, graph: &Graph) -> Result<()> {
         // Sizes are checked before anything retires, so a refused graph leaves the images made
         // before.
-        for decl in &graph.images {
-            if let &ImageDecl::Transient { name, kind, size } = decl {
+        for (decl, of) in graph.images.iter().zip(&self.of) {
+            if let (&ImageDecl::Transient { name, kind, size }, None) = (decl, of) {
                 check_size(&self.device, size, kind.usage(), name)?;
             }
         }
-        self.retire();
+        let mut i = 0;
+        while i < self.made.len() {
+            let made = &self.made[i];
+            let replaced = || {
+                (graph.images.iter().zip(&self.of)).any(|(decl, of)| {
+                    matches!(*decl, ImageDecl::Transient { name, .. } if name == made.name)
+                        && of.is_none()
+                })
+            };
+            if !self.taken[i] && (made.undeclared >= UNDECLARED_FRAMES || replaced()) {
+                self.remove_made(i);
+            } else {
+                i += 1;
+            }
+        }
+        while let Some(later) = self.overlapping() {
+            self.remove_made(later);
+        }
         let raw = self.device.raw();
         let mut wanted = Vec::new();
         for (i, decl) in graph.images.iter().enumerate() {
-            if let &ImageDecl::Transient { kind, size, .. } = decl {
+            if let (&ImageDecl::Transient { kind, size, .. }, None) = (decl, self.of[i]) {
                 let info = image_info(size, kind.format(), kind.usage());
                 let query = vk::DeviceImageMemoryRequirements::default().create_info(&info);
                 let mut requirements = vk::MemoryRequirements2::default();
@@ -259,108 +298,198 @@ impl Transients {
                 wanted.push((i, requirements.memory_requirements, self.lifetimes[i]));
             }
         }
-        let shares: Vec<_> = wanted.iter().map(|&(_, need, life)| (need, life)).collect();
+        wanted.sort_by_key(|&(_, _, lifetime)| lifetime.map(|(first, _)| first));
+        // Each image placed in a kept block, then those placed in new blocks.
+        let mut placed: Vec<(usize, usize)> = Vec::new();
+        let mut homeless = Vec::new();
+        for &(i, need, lifetime) in &wanted {
+            let overlaps = |block: usize| {
+                let kept = (self.of.iter().zip(&self.lifetimes))
+                    .filter_map(|(&made, &life)| Some((self.made[made?].block, life?)));
+                let new =
+                    (placed.iter()).filter_map(|&(i, block)| Some((block, self.lifetimes[i]?)));
+                let (Some((first, last)), mut users) = (lifetime, kept.chain(new)) else {
+                    return false;
+                };
+                users.any(|(of, (other_first, other_last))| {
+                    of == block && first <= other_last && other_first <= last
+                })
+            };
+            let block = (self.blocks.iter().enumerate())
+                .filter(|&(block, held)| held.fits(&need) && !overlaps(block))
+                .min_by_key(|(_, held)| held.requirements.size)
+                .map(|(block, _)| block);
+            match block {
+                Some(block) => placed.push((i, block)),
+                None => homeless.push((i, need, lifetime)),
+            }
+        }
+        let shares: Vec<_> = homeless
+            .iter()
+            .map(|&(_, need, life)| (need, life))
+            .collect();
         let (blocks, block_of) = assign(&shares);
+        let first = self.blocks.len();
         for (i, requirements) in blocks.iter().enumerate() {
-            let name = format!("transient block {i}");
+            let name = format!("transient block {}", first + i);
             let allocation = self
                 .device
                 .allocator()
                 .allocate_memory(requirements, &name)?;
             self.blocks.push(Block {
                 allocation: Some(allocation),
-                size: requirements.size,
+                requirements: *requirements,
                 hazard: Hazard::default(),
             });
         }
-        for (&(i, _, _), block) in wanted.iter().zip(block_of) {
-            let ImageDecl::Transient { name, kind, size } = graph.images[i] else {
-                unreachable!("only the graph's own were wanted");
-            };
-            let info = image_info(size, kind.format(), kind.usage());
-            let allocation = (self.blocks[block].allocation.as_ref())
-                .expect("a block is retired only with its images");
-            // SAFETY: the block meets the requirements of every image assigned to it.
-            let image = unsafe {
-                (self.device.allocator()).create_aliasing_image(allocation, &info, name)
-            }?;
-            let (format, range) = (kind.format(), kind.range());
-            let flat = vk::ImageViewType::TYPE_2D;
-            let view = match image_view(&self.device, image, flat, format, range, name) {
-                Ok(view) => view,
-                Err(error) => {
-                    self.device
-                        .retire(Retired::Alias(image, vk::ImageView::null(), None));
-                    return Err(error);
-                }
-            };
-            let index = if kind.sampled() {
-                // SAFETY: the view is of a live sampled image of the device, which shaders sample
-                // only through a pass that samples it, once its barrier has put it in the
-                // shader-read-only layout.
-                match unsafe { self.device.bindless().add(raw, view, None, name) } {
-                    Ok(index) => Some(index),
-                    Err(error) => {
-                        self.device.retire(Retired::Alias(image, view, None));
-                        return Err(error);
-                    }
-                }
+        let homed = (homeless.iter().zip(block_of)).map(|(&(i, ..), block)| (i, first + block));
+        placed.extend(homed);
+        for (i, block) in placed {
+            self.make(graph, i, block)?;
+        }
+        let mut block = 0;
+        while block < self.blocks.len() {
+            if self.made.iter().any(|made| made.block == block) {
+                block += 1;
             } else {
-                None
-            };
-            let storage = if kind.storage() {
-                let layers = vk::ImageViewType::TYPE_2D_ARRAY;
-                let made = image_view(&self.device, image, layers, format, range, name).and_then(
-                    |storage| {
-                        // SAFETY: the view is of a live storage image of the device, which shaders
-                        // write only through a pass that writes it, once its barrier has put it in
-                        // the general layout; the slot is free as it's taken.
-                        let slot =
-                            unsafe { self.device.bindless().add_storage(raw, storage, name) };
-                        slot.map(|slot| (storage, slot)).inspect_err(|_| {
-                            // SAFETY: nothing has used the view, which no slot holds.
-                            unsafe { raw.destroy_image_view(storage, None) };
-                        })
-                    },
-                );
-                match made {
-                    Ok(storage) => Some(storage),
-                    Err(error) => {
-                        self.device.retire(Retired::Alias(image, view, index));
-                        return Err(error);
-                    }
-                }
-            } else {
-                None
-            };
-            self.made.push(Made {
-                name,
-                kind,
-                size,
-                raw: image,
-                view,
-                index,
-                storage,
-                block,
-                layout: vk::ImageLayout::UNDEFINED,
-                hazard: Hazard::default(),
-                undeclared: 0,
-            });
-            self.of[i] = Some(self.made.len() - 1);
+                self.remove_block(block);
+            }
         }
         let (images, blocks, bytes) = (self.made.len(), self.blocks.len(), self.bytes());
         trace!(images, blocks, bytes, "Transient images made");
         Ok(())
     }
 
+    /// The made image of the later declared of two of the graph's images whose uses overlap in a
+    /// block they share, if two do.
+    fn overlapping(&self) -> Option<usize> {
+        let used = (self.of.iter().zip(&self.lifetimes))
+            .filter_map(|(&made, &lifetime)| Some((made?, lifetime?)));
+        used.clone()
+            .enumerate()
+            .find_map(|(i, (made, (first, last)))| {
+                let block = self.made[made].block;
+                let mut earlier = used.clone().take(i);
+                earlier
+                    .any(|(other, (other_first, other_last))| {
+                        self.made[other].block == block
+                            && first <= other_last
+                            && other_first <= last
+                    })
+                    .then_some(made)
+            })
+    }
+
+    /// Makes the image for the graph's image `i`, a transient, at the start of block `block`.
+    fn make(&mut self, graph: &Graph, i: usize, block: usize) -> Result<()> {
+        let ImageDecl::Transient { name, kind, size } = graph.images[i] else {
+            unreachable!("only the graph's own are made");
+        };
+        let raw = self.device.raw();
+        let info = image_info(size, kind.format(), kind.usage());
+        let allocation = (self.blocks[block].allocation.as_ref())
+            .expect("a block is retired only with its images");
+        // SAFETY: the block meets the requirements of every image assigned to it.
+        let image =
+            unsafe { (self.device.allocator()).create_aliasing_image(allocation, &info, name) }?;
+        let (format, range) = (kind.format(), kind.range());
+        let flat = vk::ImageViewType::TYPE_2D;
+        let view = match image_view(&self.device, image, flat, format, range, name) {
+            Ok(view) => view,
+            Err(error) => {
+                self.device
+                    .retire(Retired::Alias(image, vk::ImageView::null(), None));
+                return Err(error);
+            }
+        };
+        let index = if kind.sampled() {
+            // SAFETY: the view is of a live sampled image of the device, which shaders sample
+            // only through a pass that samples it, once its barrier has put it in the
+            // shader-read-only layout.
+            match unsafe { self.device.bindless().add(raw, view, None, name) } {
+                Ok(index) => Some(index),
+                Err(error) => {
+                    self.device.retire(Retired::Alias(image, view, None));
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        let storage = if kind.storage() {
+            let layers = vk::ImageViewType::TYPE_2D_ARRAY;
+            let made =
+                image_view(&self.device, image, layers, format, range, name).and_then(|storage| {
+                    // SAFETY: the view is of a live storage image of the device, which shaders
+                    // write only through a pass that writes it, once its barrier has put it in
+                    // the general layout; the slot is free as it's taken.
+                    let slot = unsafe { self.device.bindless().add_storage(raw, storage, name) };
+                    slot.map(|slot| (storage, slot)).inspect_err(|_| {
+                        // SAFETY: nothing has used the view, which no slot holds.
+                        unsafe { raw.destroy_image_view(storage, None) };
+                    })
+                });
+            match made {
+                Ok(storage) => Some(storage),
+                Err(error) => {
+                    self.device.retire(Retired::Alias(image, view, index));
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
+        self.made.push(Made {
+            name,
+            kind,
+            size,
+            raw: image,
+            view,
+            index,
+            storage,
+            block,
+            layout: vk::ImageLayout::UNDEFINED,
+            hazard: Hazard::default(),
+            undeclared: 0,
+        });
+        self.taken.push(true);
+        self.of[i] = Some(self.made.len() - 1);
+        Ok(())
+    }
+
+    /// Retires made image `i` until the frames using it have finished. The last made image takes
+    /// its index.
+    fn remove_made(&mut self, i: usize) {
+        let made = self.made.swap_remove(i);
+        self.taken.swap_remove(i);
+        retire_made(&self.device, made);
+        let moved = self.made.len();
+        for of in &mut self.of {
+            if *of == Some(i) {
+                *of = None;
+            } else if *of == Some(moved) {
+                *of = Some(i);
+            }
+        }
+    }
+
+    /// Retires block `block`, which holds no image, until the frames using it have finished. The
+    /// last block takes its index.
+    fn remove_block(&mut self, block: usize) {
+        let gone = self.blocks.swap_remove(block);
+        if let Some(allocation) = gone.allocation {
+            self.device.retire(Retired::Memory(allocation));
+        }
+        let moved = self.blocks.len();
+        for made in self.made.iter_mut().filter(|made| made.block == moved) {
+            made.block = block;
+        }
+    }
+
     /// Retires every image and block until the frames using them have finished.
     fn retire(&mut self) {
         for made in self.made.drain(..) {
-            // The storage view retires before the image it views.
-            if let Some((view, slot)) = made.storage {
-                self.device.retire(Retired::StorageView(view, slot));
-            }
-            (self.device).retire(Retired::Alias(made.raw, made.view, made.index));
+            retire_made(&self.device, made);
         }
         for block in self.blocks.drain(..) {
             if let Some(allocation) = block.allocation {
@@ -457,7 +586,7 @@ impl Transients {
         let buffers = self.buffers.iter().map(|made| made.buffer.size());
         self.blocks
             .iter()
-            .map(|block| block.size)
+            .map(|block| block.requirements.size)
             .chain(buffers)
             .sum()
     }
@@ -477,6 +606,15 @@ impl Drop for Transients {
     fn drop(&mut self) {
         self.retire();
     }
+}
+
+/// Retires `made`'s image and views until the frames using them have finished.
+fn retire_made(device: &Device, made: Made) {
+    // The storage view retires before the image it views.
+    if let Some((view, slot)) = made.storage {
+        device.retire(Retired::StorageView(view, slot));
+    }
+    device.retire(Retired::Alias(made.raw, made.view, made.index));
 }
 
 /// The blocks of memory that images of these requirements go in, and the block each image goes in.

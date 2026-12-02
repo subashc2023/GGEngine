@@ -1,0 +1,19 @@
+# Pull requests that keep the dependencies current. The workflows' actions, pinned by SHA, never
+# update on their own: a weekly pull request moves each pin, before GitHub retires the Node runtime
+# an old release runs on. Crates update by hand, as Cargo.toml pins those the simulation's bits
+# depend on: Dependabot opens only its security updates, for RustSec's advisories, which the
+# repository's settings turn on, and which `open-pull-requests-limit` doesn't hold back.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

@@ -70,7 +70,7 @@ use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
 use files::{Taken, Writing, write_pngs, write_snapshots};
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
-use world::{Listing, Subject, assets, entity, field, list};
+use world::{Listing, Subject, Which, assets, entity, field, list};
 
 /// An `input` with waits or a hold, or a `press` given ticks, waiting for the simulation to reach
 /// `until`.
@@ -712,12 +712,12 @@ impl Api {
                 Call::Entities { .. }
                 | Call::Entity(_)
                 | Call::Get { .. }
-                | Call::Types
+                | Call::Types(_)
                 | Call::Hash
                 | Call::Assets { .. }
                 | Call::Ui
                 | Call::Cells
-                | Call::Edits(_) => self.answer_read(cx, stack, stepper, call, paused, reply),
+                | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
                 Call::Snapshot { .. } => {
                     quit = self.answer_snapshot(cx, stack, stepper, call, reply);
                 }
@@ -897,12 +897,16 @@ impl Api {
                 at,
                 own,
                 view_mode,
+                rect,
+                most_side,
             } => self.asked.push(Capturing {
                 reply,
                 path,
                 at,
                 own,
                 view_mode: view_mode.as_ref().map(ViewMode::of),
+                rect,
+                most_side,
                 since: Instant::now(),
             }),
             Call::Frames {
@@ -1035,7 +1039,16 @@ impl Api {
                 skip,
                 take,
                 fields,
-            } => reply.send(list(world, with.as_deref(), skip, take, &fields)),
+                from,
+                name,
+            } => {
+                let which = Which {
+                    with: with.as_deref(),
+                    from: &from,
+                    name: name.as_deref(),
+                };
+                reply.send(list(world, &which, skip, take, &fields));
+            }
             Call::Entity(id) => reply.send(match id.resolve(world) {
                 Ok(id) => entity(world, cx.meshes(), id),
                 Err(error) => Err(failure(&error)),
@@ -1048,7 +1061,10 @@ impl Api {
                 Ok(id) => field(world, id, &component, &path),
                 Err(error) => Err(failure(&error)),
             }),
-            Call::Types => reply.result(&json::describe(world)),
+            Call::Types(asked) => match json::describe(world, &asked) {
+                Ok(types) => reply.result(&types),
+                Err(error) => reply.send(Err(failure(&error))),
+            },
             Call::Hash => {
                 let hash = world.hash();
                 reply.result(&Hash {
@@ -1079,13 +1095,21 @@ impl Api {
             }
             Call::Ui => reply.result(&cx.ui_list()),
             Call::Cells => reply.result(&cx.cells_read(stepper.stopped(), stepper.ticks)),
-            Call::Edits(author) => {
+            Call::Edits(author, last) => {
                 let logs = cx.authors.logs(world);
                 let logs = logs.filter(|(name, _)| author.as_deref().is_none_or(|a| a == *name));
-                let authors = logs.map(|(name, log)| Authored {
-                    author: name.to_owned(),
-                    done: log.edits().map(words).collect(),
-                    undone: log.undone().map(words).collect(),
+                // `undo` steps the last of `done` first, and `redo` the last of `undone`.
+                let tail = |len: usize| len.saturating_sub(last.unwrap_or(len));
+                let authors = logs.map(|(name, log)| {
+                    let (done_more, undone_more) =
+                        (tail(log.edits().len()), tail(log.undone().len()));
+                    Authored {
+                        author: name.to_owned(),
+                        done: log.edits().skip(done_more).map(words).collect(),
+                        undone: log.undone().skip(undone_more).map(words).collect(),
+                        done_more,
+                        undone_more,
+                    }
                 });
                 reply.result(&History {
                     authors: authors.collect(),
@@ -1372,7 +1396,9 @@ impl Api {
                             None => Edit::Apply { author, operations },
                         };
                         let offered = stack.offer(cx, edit, play);
-                        self.answer_offered(reply, offered, Offer::Apply, stepper.ticks);
+                        let not_kept = stack.take_not_kept().map(|error| failure(&error));
+                        let offer = Offer::Apply(not_kept);
+                        self.answer_offered(reply, offered, offer, stepper.ticks);
                     }
                     Err(failure) => reply.send(Err(failure)),
                 }

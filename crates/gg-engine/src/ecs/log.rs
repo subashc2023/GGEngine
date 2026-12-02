@@ -12,6 +12,12 @@ use super::authored::{self, Field, Mark, Reach};
 use super::ops::{self, Inverse, Operation};
 use crate::reflect::Value;
 
+/// The most entries done a log keeps.
+///
+/// Past it, the oldest goes with what it kept, as other editors' undo stacks drop theirs. So a long
+/// session's log, and the entities its entries keep, don't grow without bound.
+pub(crate) const MOST_DONE: usize = 1_000;
+
 /// The edits applied to a world, in order, each with its operations and what undoes them.
 ///
 /// An edit's operations undo and redo together. A gesture's sets of one field (a drag) merge into
@@ -23,6 +29,7 @@ use crate::reflect::Value;
 ///
 /// - an edit applied after an undo (drops what was undone);
 /// - an undo or redo the world refuses;
+/// - an edit applied past the last 1,000 done (drops the oldest done);
 /// - [`clear`](Self::clear).
 ///
 /// A log dropped without `clear` leaves those slots unused for good, so whoever keeps a log clears
@@ -67,6 +74,8 @@ pub struct Log {
     id: u64,
     /// How refusals name it, if it has a name.
     name: Option<Arc<str>>,
+    /// How many entries done went for [`MOST_DONE`], the oldest first ([`first`](Self::first)).
+    dropped: usize,
 }
 
 impl Default for Log {
@@ -78,6 +87,7 @@ impl Default for Log {
             open: false,
             id: authored::next_log(),
             name: None,
+            dropped: 0,
         }
     }
 }
@@ -120,6 +130,7 @@ impl Log {
             open: false,
             id: self.id,
             name: self.name.clone(),
+            dropped: 0,
         }
     }
 
@@ -237,15 +248,18 @@ impl Log {
         }
         let since = world.author_step();
         let fields = self.mark(world, fields, since);
-        self.push_done(Entry {
-            operations,
-            inverses,
-            of,
-            scenes: world.scene_changes(),
-            since,
-            ticks: world.ticks_begun(),
-            fields,
-        });
+        self.push_done(
+            world,
+            Entry {
+                operations,
+                inverses,
+                of,
+                scenes: world.scene_changes(),
+                since,
+                ticks: world.ticks_begun(),
+                fields,
+            },
+        );
         self.open = false;
         Ok(())
     }
@@ -482,6 +496,14 @@ impl Log {
         self.undone.last().map(|entry| entry.operations.as_slice())
     }
 
+    /// The place of the oldest entry done it keeps, counted from the first it ever did.
+    ///
+    /// It's 0 until an entry goes past the last 1,000 done. An entry's place, `first` plus its
+    /// index in [`edits`](Self::edits), holds as older entries go.
+    pub fn first(&self) -> usize {
+        self.dropped
+    }
+
     /// The operations of each edit applied and not undone, the first applied first.
     pub fn edits(&self) -> impl ExactSizeIterator<Item = &[Operation]> {
         self.done.iter().map(|entry| entry.operations.as_slice())
@@ -518,6 +540,7 @@ impl Log {
             open: self.open,
             id: self.id,
             name: self.name.clone(),
+            dropped: self.dropped,
         }
     }
 
@@ -659,7 +682,7 @@ impl Log {
                 entry.inverses.iter_mut().for_each(Inverse::settle);
                 self.undone.push(entry);
             }
-            Step::Redo => self.push_done(entry),
+            Step::Redo => self.push_done(world, entry),
         }
         Ok(true)
     }
@@ -695,11 +718,17 @@ impl Log {
 
     /// Pushes `entry` as the last done, which keeps its roll-back data. The entry before lets its
     /// own data go, because no append rolls it back.
-    fn push_done(&mut self, entry: Entry) {
+    ///
+    /// Past [`MOST_DONE`], the oldest entry done goes, and what it kept is released from `world`.
+    fn push_done(&mut self, world: &mut World, entry: Entry) {
         if let Some(before) = self.done.last_mut() {
             before.inverses.iter_mut().for_each(Inverse::settle);
         }
         self.done.push(entry);
+        if self.done.len() > MOST_DONE {
+            release(world, self.done.remove(0));
+            self.dropped += 1;
+        }
     }
 }
 
@@ -1476,6 +1505,38 @@ pub(super) mod tests {
         log.clear(&mut x.world);
         assert_eq!((log.kept(), vacated(&x.world)), (0, 0));
         assert_eq!((log.undoable(), log.redoable()), (None, None));
+    }
+
+    /// Past `MOST_DONE` entries done, the oldest goes and frees what it kept. Places count on from
+    /// the first ever done.
+    #[test]
+    fn a_log_keeps_its_last_entries_done_and_frees_the_oldest() {
+        let mut world = World::default();
+        let mut log = Log::default();
+        let deleted = world.spawn(Transform::IDENTITY);
+        let delete = Operation::Delete {
+            entity: world.id(deleted).expect("alive"),
+        };
+        log.apply(&mut world, delete).expect("deleted");
+        let kept = log.kept();
+        assert!(kept > 0, "a delete keeps its entity");
+        let entity = world.spawn(Transform::IDENTITY);
+        let id = world.id(entity).expect("alive");
+        for x in 0..MOST_DONE {
+            let set = Operation::Set {
+                entity: id,
+                component: "Transform".into(),
+                path: "translation.x".to_owned(),
+                value: Value::F64(x as f64),
+            };
+            log.apply(&mut world, set).expect("set");
+        }
+        assert_eq!((log.edits().len(), log.first()), (MOST_DONE, 1));
+        assert_eq!(log.kept(), 0, "the delete went, and what it kept with it");
+        assert_eq!(vacated(&world), 0);
+        // The oldest kept is the first set, and undo still steps back from the last.
+        assert!(log.undo(&mut world).expect("undone"));
+        assert_eq!(log.edits().len() + log.undone().len(), MOST_DONE);
     }
 
     /// The scene of every entity of `world`. `None` if one refers to an entity that isn't alive,

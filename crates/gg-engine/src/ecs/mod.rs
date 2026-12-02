@@ -19,6 +19,7 @@ mod events;
 mod file;
 mod gone;
 mod hash;
+pub(crate) mod hasher;
 mod hierarchy;
 mod id;
 mod log;
@@ -52,6 +53,7 @@ pub(crate) use events::Events;
 pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};
+use hasher::Keyed;
 use hierarchy::Links;
 pub use hierarchy::{GlobalTransform, Parent};
 pub use id::EntityId;
@@ -283,16 +285,16 @@ pub struct World {
     resets: Vec<u64>,
     /// How many interpolation resets there have been. It numbers each reset.
     reset_count: u64,
-    /// Each living entity by ID, looked up and never iterated. It uses SipHash with a random key,
-    /// so IDs from files can't be chosen to collide.
-    by_id: HashMap<EntityId, Entity>,
+    /// Each living entity by ID, looked up and never iterated. Its hasher is keyed at random, so
+    /// IDs from files can't be chosen to collide.
+    by_id: HashMap<EntityId, Entity, Keyed>,
     /// The room `by_id` got when it last grew. Removals' leftover entries hide it from `capacity`.
     /// [`find_by_id`](Self::find_by_id) keeps it at most half full.
     id_room: usize,
     /// How many vacant slots keep each ID. These are IDs of entities a delete took. No draw gives
     /// them to another entity while an undo can give them back. Looked up, never iterated, hashed
     /// like `by_id`.
-    kept: HashMap<EntityId, u32>,
+    kept: HashMap<EntityId, u32, Keyed>,
     stream: IdStream,
     /// Which world this is among the process's worlds.
     ///
@@ -389,9 +391,9 @@ impl World {
             entity_ids: Vec::new(),
             resets: Vec::new(),
             reset_count: 0,
-            by_id: HashMap::new(),
+            by_id: HashMap::default(),
             id_room: 0,
-            kept: HashMap::new(),
+            kept: HashMap::default(),
             stream: IdStream::new(seed),
             serial: next_serial(),
             version: 0,
@@ -829,6 +831,11 @@ impl World {
         self.resets[entity.slot()] > count
     }
 
+    /// Component type `id`'s name, as scenes name it.
+    pub(crate) fn component_name(&self, id: ComponentId) -> &str {
+        self.components.name(id)
+    }
+
     /// How many slots, free or not. Every entity's [`slot`](Entity::slot) is below it.
     pub(crate) fn slots(&self) -> usize {
         self.meta.len()
@@ -996,9 +1003,9 @@ impl World {
             entity_ids: vec![None; slots],
             resets: vec![0; slots],
             reset_count: self.reset_count,
-            by_id: HashMap::new(),
+            by_id: HashMap::default(),
             id_room: 0,
-            kept: HashMap::new(),
+            kept: HashMap::default(),
             stream: self.stream,
             serial: next_serial(),
             // Its rows changed, as the serial says too.

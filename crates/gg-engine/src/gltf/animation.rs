@@ -189,11 +189,9 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
                 });
             }
             self.memory.hold(channels.len() * size_of::<Channel>())?;
-            self.imported.clips.push(Clip {
-                name,
-                duration,
-                channels,
-            });
+            self.imported
+                .clips
+                .push(Clip::new(name, duration, channels));
         }
         Ok(())
     }

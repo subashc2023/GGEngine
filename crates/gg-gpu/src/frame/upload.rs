@@ -969,6 +969,10 @@ pub(super) struct Arena {
     taken: u64,
     /// The most `taken` has been.
     peak: u64,
+    /// The most `taken` has been in the current window of [`WINDOW`](Self::WINDOW) resets, and
+    /// the resets in it so far.
+    recent: u64,
+    resets: u32,
 }
 
 impl Arena {
@@ -977,6 +981,10 @@ impl Arena {
     /// It covers index buffers, texture copies (BC7's 16-byte blocks among them), a transfer
     /// queue's copies and the data types shaders read.
     const ALIGNMENT: u64 = 16;
+
+    /// Resets over which the arena keeps room for the most a use took: 1,024, some 34 s of frames
+    /// at 60 fps for a frame's arena. A window that took less than half its room shrinks it.
+    const WINDOW: u32 = 1024;
 
     /// The arena of slot `slot`'s frames, whose first buffer holds 1 MiB.
     pub(super) fn frame(slot: u64) -> Self {
@@ -1015,19 +1023,42 @@ impl Arena {
             used: 0,
             taken: 0,
             peak: 0,
+            recent: 0,
+            resets: 0,
         }
     }
 
     /// Empties the arena, once the GPU has finished the frame that last used it.
+    ///
+    /// An arena that grew past one buffer merges into one with [`room`](Self::room) for the most
+    /// its window's uses took. So it holds about a quarter more than its uses take, not the sum of
+    /// its doublings. At the end of a window, an arena holding more than twice that room shrinks
+    /// to it. The buffers let go retire until the GPU has finished what used them.
     pub(super) fn reset(&mut self, device: &Arc<Device>) -> Result<()> {
+        self.recent = self.recent.max(self.taken);
+        self.resets += 1;
+        let room = self.room(self.recent);
         if self.buffers.len() > 1 {
-            let total = self.held();
             self.buffers.clear();
-            self.grow(device, total)?;
+            self.grow(device, room)?;
+        } else if self.resets >= Self::WINDOW {
+            if self.held() > 2 * room {
+                self.buffers.clear();
+                self.grow(device, room)?;
+            }
+            (self.recent, self.resets) = (0, 0);
         }
         self.used = 0;
         self.taken = 0;
         Ok(())
+    }
+
+    /// The room an arena keeps for uses that took `taken`: a quarter more, in whole 64 KiB, and
+    /// at least its least buffer.
+    fn room(&self, taken: u64) -> u64 {
+        (taken + taken / 4)
+            .next_multiple_of(64 << 10)
+            .max(self.least)
     }
 
     /// Empties the arena and drops its buffers.
@@ -1140,6 +1171,17 @@ mod tests {
         );
         let sampled = (TEXTURE_READERS, Access::SHADER_SAMPLED_READ);
         assert_eq!(sides(&acquire), (none, sampled));
+    }
+
+    /// An arena keeps a quarter more than its uses took, in whole 64 KiB, and no less than its
+    /// least buffer.
+    #[test]
+    fn an_arena_keeps_a_quarter_more_than_its_uses_took() {
+        let arena = Arena::frame(0);
+        assert_eq!(arena.room(0), 1 << 20);
+        assert_eq!(arena.room(12_260_880), 15_335_424);
+        assert_eq!(arena.room(8 << 20), 10 << 20);
+        assert!(arena.room(12_260_880) >= 12_260_880 * 5 / 4);
     }
 
     /// A buffer's parts are at least 16 bytes, in multiples of 16 within the budget.

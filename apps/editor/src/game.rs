@@ -27,7 +27,9 @@
 //!   each frame of the view, which catches other clients' changes. A `status` every quarter second
 //!   catches the open scene's changes, and a wait at a script's stop.
 //! - The title bar's middle holds Play, Simulate, Stop and Step, then Render. Render path traces
-//!   the view ([`overlay::show_run`]).
+//!   the view ([`overlay::show_run`]). While the game plays, the Play-only edits switch follows.
+//! - Ctrl+P (Cmd+P) is Play, Pause and Resume, and Shift+F5 is Stop, as in the
+//!   [`SHORTCUTS`](crate::shortcuts::SHORTCUTS).
 //!
 //! # The hub
 //!
@@ -53,6 +55,9 @@
 //!   Pause. While paused, it is Resume.
 //! - Step runs a tick while paused. While stopped, Step first plays the game paused, through the
 //!   camera the view shows.
+//! - What's edited while the game plays changes the world as edited too, so Stop keeps it. With
+//!   Play-only edits on, it changes only the copy, like `gg set --play`, and Stop drops it. The
+//!   Inspector says which.
 //! - Stop ends the input at once and brings back the world as edited with its edits' history, like
 //!   `stop`. The view goes to the editor's camera. The same happens at any client's `stop` with no
 //!   Play clicked since.
@@ -68,6 +73,9 @@
 //! - Shift+F1 lets go, as in Unreal, because a game may not let go itself. The game never gets
 //!   F1's press. Escape is the game's, for example for its menu. A press in the view grabs again.
 //!   Simulate and Stop let go.
+//! - In Play, while the view has the keys, the game gets every key but Shift+F1 and Shift+F5. The
+//!   File menu's and the Inspector's shortcuts and Ctrl+P act again once a panel has the keys, as
+//!   after Shift+F1 and a click on it.
 //! - Play, and Resume in Play, give the view the keys their click took. They also grab again what
 //!   Shift+F1 let go of. A game that doesn't ask keeps a free cursor, for example for a menu it
 //!   clicks.
@@ -85,7 +93,10 @@
 //! - Through the editor's camera, the [handles](crate::handles) at the entity picked last act on
 //!   all those picked. They move, turn and scale each about its own origin. An entity under another
 //!   picked one is carried by that one's drag. Move's and Rotate's handles go along the toolbar's
-//!   space. Scale's go along the entity's own axes.
+//!   space. Scale's go along the entity's own axes. With the toolbar's pivot at Group, the others
+//!   picked turn and scale about the active pick's origin as one.
+//! - Outside Play, while the view has the keys, Delete or Backspace deletes what's picked.
+//! - The Entities panel's creates put a new root at the editor's camera's pivot.
 //! - A drag is one edit, through the Inspector's link, and the Inspector's Edit menu undoes it. No
 //!   handles show while an entity they'd move is a model's node, because the game refuses to change
 //!   one.
@@ -171,6 +182,7 @@ use crate::handles::Sight;
 use crate::hub::{self, Hub};
 use crate::overlay::{self, Toolbar};
 use crate::scenes::{self, Scenes};
+use crate::shortcuts;
 use crate::view::{self, ViewTools};
 use crate::viewport::{Part, ViewportSync};
 use frames::{Measures, Wants, wants};
@@ -354,6 +366,9 @@ struct Game {
     ///
     /// It is what the settings' game render scale last said, or what another client set.
     render_scale: Option<f32>,
+    /// Whether edits made while the game plays change only the copy that plays (Play-only
+    /// edits). It lasts across plays.
+    play_only: bool,
 }
 
 /// The cursor's grab for the game, in Play.
@@ -444,6 +459,7 @@ impl Game {
             measures: Measures::default(),
             max_fps: None,
             render_scale: None,
+            play_only: false,
         }
     }
 }
@@ -517,6 +533,8 @@ impl Layer for Game {
         cx.set_cursor_grabbed(games || self.view.camera.grabs());
         let picked = picked(&self.view.link);
         self.view.hold(picked.as_ref());
+        self.view.link.playing(self.play_edits());
+        self.view.link.create_at(Some(self.view.camera.pivot()));
         self.tell(cx.input().cursor(), cx.view());
         self.wants = wants(&self.view);
         if let Some(talker) = &self.talker {
@@ -632,12 +650,17 @@ impl Layer for Game {
             }
             self.hub.save(cx);
         }
-        // The shortcuts work whichever panel has the keys. What's chosen is done once the menu is
-        // drawn, because Open and Save As show a dialog. The dialog takes the context and blocks
-        // the frame.
-        let pressed = ui
-            .egui()
-            .input_mut(|input| file::shortcut(&mut input.events));
+        // The shortcuts work whichever panel has the keys, except while the game has them in Play.
+        // The Inspector, an overlay, draws after this and leaves them too. What's chosen is done
+        // once the menu is drawn, because Open and Save As show a dialog. The dialog takes the
+        // context and blocks the frame.
+        self.view.keys = ui.view_focused();
+        let keys = self.editor_keys(self.view.keys);
+        self.view.link.leave_keys(!keys);
+        let pressed = keys
+            .then(|| (ui.egui()).input_mut(|input| file::shortcut(&mut input.events)))
+            .flatten();
+        let run_key = (ui.egui()).input_mut(|input| shortcuts::run_key(&mut input.events, keys));
         let chosen = clicked.or(pressed.filter(|_| files));
         if let Some(item) = self.due.take().or(chosen) {
             self.choose(cx, item);
@@ -655,7 +678,7 @@ impl Layer for Game {
             };
             (scene, tip)
         });
-        let (paused, serves) = (self.paused, self.talker.is_some());
+        let (paused, serves, play_only) = (self.paused, self.talker.is_some(), self.play_only);
         let traced = self.view.toolbar.view_mode == Some(gg_api::ViewMode::PathTraced);
         // None of this shows over the hub, where the bar shows the title.
         let bar = !self.hub_shows();
@@ -664,13 +687,14 @@ impl Layer for Game {
                 ui.label(scene).on_hover_text(tip);
             }
             ui.label(label);
-            let run = |ui: &mut egui::Ui| overlay::show_run(ui, mode, paused, traced);
+            let run = |ui: &mut egui::Ui| overlay::show_run(ui, mode, paused, traced, play_only);
             let clicked = ui.add_enabled_ui(serves, run);
             clicked.inner
         };
-        let clicked = bar.then(|| ui.title_bar(title_bar)).flatten();
+        let clicked = bar.then(|| ui.title_bar(title_bar)).flatten().flatten();
+        let keyed = || run_key.and_then(|does| self.run_clicked(does));
         // The click's press, off the view, took the keys Play gives the view.
-        if let Some(clicked) = clicked.flatten()
+        if let Some(clicked) = clicked.or_else(keyed)
             && self.click(clicked)
         {
             ui.focus_view();

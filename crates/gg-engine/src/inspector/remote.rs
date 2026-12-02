@@ -43,7 +43,7 @@ mod imp {
 
     use super::super::commands::Command;
     use super::super::inspected::{Inspected, Pending};
-    use super::super::link::{Linking, Picking};
+    use super::super::link::{Linking, Picking, Play};
     use super::super::{Edit, Gesture, Inspector, Pass, Placed, Step, forcing};
     use crate::api::json::{self, Remote as Names};
     use crate::ecs::GlobalTransform;
@@ -140,6 +140,8 @@ mod imp {
         /// The assets' paths by ID, as the link last named them
         /// ([`InspectorLink::name_assets`](super::super::InspectorLink::name_assets)).
         paths: HashMap<String, String>,
+        /// Whether edits change only the copy that plays, as the link said at the last pass.
+        play: bool,
     }
 
     /// The connection to the game: the requests going to its thread, and what the thread hears.
@@ -196,9 +198,13 @@ mod imp {
         ///
         /// A set is queued singly. It is sent in one apply with the sets queued just after it of
         /// the same field of other entities in the gesture (a drag of several handles).
+        ///
+        /// `play`, here and in an operation, marks an edit of only the copy that plays
+        /// ([`Play::CopyOnly`]).
         Set {
             sets: Vec<Made>,
             gesture: u64,
+            play: bool,
         },
         /// An operation the menus chose.
         ///
@@ -209,6 +215,7 @@ mod imp {
             picked: Option<EntityId>,
             parent: Option<EntityId>,
             number: u64,
+            play: bool,
         },
         Step(Step),
     }
@@ -324,6 +331,7 @@ mod imp {
                 redo: None,
                 generation: 0,
                 paths: HashMap::new(),
+                play: false,
             }
         }
 
@@ -531,6 +539,7 @@ mod imp {
                     picked,
                     parent,
                     number,
+                    play: _,
                 } => match answer.and_then(|json| read::<gg_api::Applied>(&json)) {
                     Ok(applied) => {
                         inspector.not_done = None;
@@ -581,6 +590,9 @@ mod imp {
                             &Command::Unlink(id) => ("unlink", Some(id), None),
                             &Command::Reparent(id, _) => ("reparent", Some(id), None),
                             &Command::Rename(id, _) => ("rename", Some(id), None),
+                            Command::Paste(ids, component, _) => {
+                                ("paste", ids.first().copied(), Some(component))
+                            }
                         };
                         let (entity, parent) = (entity.map(display), parent.map(display));
                         warn!(
@@ -906,7 +918,16 @@ mod imp {
                 saves,
                 cues,
                 chosen,
+                copied,
             } = pass;
+            if copied.is_some() {
+                inspector.copied = copied;
+            }
+            // A change of how edits go ends the edit going on, so no apply mixes the two.
+            let play = inspector.link.borrow().play == Play::CopyOnly;
+            if play != mem::replace(&mut self.play, play) {
+                self.open = None;
+            }
             let mut linked = mem::take(&mut inspector.link.borrow_mut().pending);
             for linking in linked.drain(..) {
                 match linking {
@@ -915,6 +936,12 @@ mod imp {
                         let parent = None;
                         let create = Command::Create { parent, components };
                         self.operation(create, inspector.picked);
+                    }
+                    Linking::Delete => {
+                        let uppermost = inspector.uppermost(self);
+                        if !uppermost.is_empty() {
+                            self.operation(Command::Delete(uppermost), inspector.picked);
+                        }
                     }
                     Linking::Seal => self.end(Gesture::Link),
                 }
@@ -969,7 +996,7 @@ mod imp {
             };
             // Sets are queued one at a time, like `ask_next` sends them.
             let same = self.queued.iter().position(|ask| {
-                matches!(ask, Ask::Set { sets, gesture }
+                matches!(ask, Ask::Set { sets, gesture, .. }
                     if *gesture == number && sets.iter().any(|set| set.id == id
                         && set.edit.component == edit.component && set.edit.path == edit.path))
             });
@@ -992,6 +1019,7 @@ mod imp {
             self.queued.push_back(Ask::Set {
                 sets: vec![made],
                 gesture: number,
+                play: self.play,
             });
         }
 
@@ -1000,12 +1028,13 @@ mod imp {
         /// A set takes with it, in one apply, the sets queued just after it of the same field of
         /// other entities in the same gesture.
         fn with_its_gesture(&mut self, mut ask: Ask) -> Ask {
-            let Ask::Set { sets, gesture } = &mut ask else {
+            let Ask::Set { sets, gesture, .. } = &mut ask else {
                 return ask;
             };
             while let Some(Ask::Set {
                 sets: next,
                 gesture: of,
+                ..
             }) = self.queued.front()
             {
                 let first = &sets[0].edit;
@@ -1056,6 +1085,7 @@ mod imp {
                 picked,
                 parent,
                 number: self.made,
+                play: self.play,
             });
         }
 
@@ -1118,11 +1148,11 @@ mod imp {
                 json::write(&mut out, value, &names);
                 serde_json::from_str::<JsonValue>(&out).ok()
             };
-            let apply = |operations: Vec<gg_api::Operation>, gesture: Option<u64>| {
+            let apply = |operations: Vec<gg_api::Operation>, gesture: Option<u64>, play: bool| {
                 let apply = gg_api::Apply {
                     operations,
                     gesture,
-                    play: false,
+                    play,
                 };
                 let params = serde_json::to_value(apply).expect("an apply serializes");
                 Some(("apply".to_owned(), params))
@@ -1136,7 +1166,11 @@ mod imp {
                 }
                 Ask::Entity(of) => Some(("entity".to_owned(), json!({"id": id(of)}))),
                 Ask::Edits => Some(("edits".to_owned(), json!({"author": self.client}))),
-                Ask::Set { sets, gesture } => {
+                &Ask::Set {
+                    ref sets,
+                    gesture,
+                    play,
+                } => {
                     let sets = sets.iter().map(|Made { id: of, edit, .. }| {
                         Some(gg_api::Operation::Set {
                             id: id(of),
@@ -1145,29 +1179,47 @@ mod imp {
                             value: value(&edit.value)?,
                         })
                     });
-                    apply(sets.collect::<Option<_>>()?, Some(*gesture))
+                    apply(sets.collect::<Option<_>>()?, Some(gesture), play)
                 }
                 // Of several entities, as one edit.
-                Ask::Operation {
-                    command: Command::Delete(ids),
+                &Ask::Operation {
+                    command: Command::Delete(ref ids),
+                    play,
                     ..
                 } => {
                     let deletes = ids
                         .iter()
                         .map(|of| gg_api::Operation::Delete { id: id(of) });
-                    apply(deletes.collect(), None)
+                    apply(deletes.collect(), None, play)
                 }
-                Ask::Operation {
-                    command: Command::Duplicate(ids),
+                &Ask::Operation {
+                    command: Command::Duplicate(ref ids),
+                    play,
                     ..
                 } => {
                     let duplicates = ids.iter().map(|of| gg_api::Operation::Duplicate {
                         id: id(of),
                         copies: Vec::new(),
                     });
-                    apply(duplicates.collect(), None)
+                    apply(duplicates.collect(), None, play)
                 }
-                Ask::Operation { command, .. } => {
+                &Ask::Operation {
+                    command: Command::Paste(ref ids, ref component, ref pasted),
+                    play,
+                    ..
+                } => {
+                    let pasted = value(pasted)?;
+                    let sets = ids.iter().map(|of| gg_api::Operation::Set {
+                        id: id(of),
+                        component: component.clone(),
+                        path: String::new(),
+                        value: pasted.clone(),
+                    });
+                    apply(sets.collect(), None, play)
+                }
+                &Ask::Operation {
+                    ref command, play, ..
+                } => {
                     let operation = match command {
                         Command::Create { parent, components } => gg_api::Operation::Create {
                             id: None,
@@ -1212,11 +1264,11 @@ mod imp {
                                 value: Some(value(&Name(name.clone()).to_value())?),
                             },
                         },
-                        Command::Delete(_) | Command::Duplicate(_) => {
+                        Command::Delete(_) | Command::Duplicate(_) | Command::Paste(..) => {
                             unreachable!("matched above")
                         }
                     };
-                    apply(vec![operation], None)
+                    apply(vec![operation], None, play)
                 }
                 Ask::Step(Step::Undo) => Some(("undo".to_owned(), JsonValue::Null)),
                 Ask::Step(Step::Redo) => Some(("redo".to_owned(), JsonValue::Null)),
@@ -1880,6 +1932,7 @@ mod imp {
                     picked: Some(b),
                     parent: None,
                     number: 1,
+                    play: false,
                 };
                 let (method, params) = remote.request(&operation).expect("a request");
                 let operations = params["operations"].as_array().expect("operations");
@@ -1931,6 +1984,7 @@ mod imp {
                 picked: Some(a),
                 parent: None,
                 number: 1,
+                play: false,
             };
             let unlink = ask(&operation(Command::Unlink(a)));
             let operations = json!({"operations": [{"unlink": {"id": a.to_string()}}]});
@@ -1954,6 +2008,7 @@ mod imp {
                     picked: Some(a),
                     parent: None,
                     number: 1,
+                    play: false,
                 };
                 remote.request(&operation).expect("a request")
             };
@@ -2032,6 +2087,47 @@ mod imp {
                 assert_eq!(inspector.forcible, offered, "{code}");
                 assert_eq!(inspector.not_done.as_deref(), Some("refused"));
             }
+        }
+
+        /// While the link says edits change only the copy that plays, the link's sets and the
+        /// panels' operations go as `apply`s with `play`. A switch of how edits go ends the
+        /// gesture, so no apply mixes the two. A paste goes as one apply of whole-component sets.
+        #[test]
+        fn edits_of_only_the_copy_go_with_play_and_a_paste_as_whole_sets() {
+            let mut remote = Remote::new("editor");
+            let mut inspector = Inspector::default();
+            let link = inspector.link();
+            let (a, b) = (id(1), id(2));
+            link.playing(Play::CopyOnly);
+            link.set(a, "Transform", "translation.x", Value::F64(1.0));
+            let named = Name("Lamp".to_owned()).to_value();
+            let paste = Command::Paste(vec![a, b], "Name".to_owned(), named);
+            let pass = Pass {
+                operations: vec![paste],
+                ..Pass::default()
+            };
+            remote.send(pass, &mut inspector);
+            link.set(a, "Transform", "translation.y", Value::F64(2.0));
+            remote.send(Pass::default(), &mut inspector);
+            link.playing(Play::Kept);
+            link.set(a, "Transform", "translation.z", Value::F64(3.0));
+            remote.send(Pass::default(), &mut inspector);
+            let queued: Vec<Ask> = remote.queued.drain(..).collect();
+            let sent: Vec<JsonValue> = (queued.iter())
+                .map(|ask| remote.request(ask).expect("a request").1)
+                .collect();
+            let plays: Vec<bool> = (sent.iter())
+                .map(|apply| apply["play"].as_bool().unwrap_or(false))
+                .collect();
+            assert_eq!(plays, [true, true, true, false], "{sent:?}");
+            let gestures: Vec<&JsonValue> = sent.iter().map(|apply| &apply["gesture"]).collect();
+            assert_ne!(gestures[2], gestures[3], "ended by the switch");
+            let pasted = json!({"0": "Lamp"});
+            let set = |of: EntityId| {
+                json!({"set": {"id": of.to_string(), "component": "Name", "path": "",
+                    "value": pasted}})
+            };
+            assert_eq!(sent[1]["operations"], json!([set(a), set(b)]));
         }
 
         /// The link is idle once the game has answered every edit, operations like sets.

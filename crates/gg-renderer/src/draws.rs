@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use bytemuck::NoUninit;
-use gg_core::math::{Mat3, Mat4, Vec2, Vec4};
+use gg_core::math::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Faces;
 
 use crate::{
@@ -403,6 +403,18 @@ impl Draws {
     /// How many draws there are: one per mesh drawn.
     pub fn len(&self) -> usize {
         self.transforms.len()
+    }
+
+    /// Moves draws `draws`, counted from the first, `by` in the space they're in. Clips stay.
+    ///
+    /// # Panics
+    ///
+    /// - If `draws` reaches past them.
+    pub fn translate(&mut self, draws: Range<usize>, by: Vec3) {
+        let along = Mat4::from_translation(by);
+        for at in &mut self.transforms[draws] {
+            *at = along * *at;
+        }
     }
 
     /// Places draws `draws`, counted from the first, in the space `transform` takes theirs to.

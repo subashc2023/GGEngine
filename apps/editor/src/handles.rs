@@ -5,7 +5,8 @@
 //! says. They keep their size on screen.
 //!
 //! The left button drags them to move, turn or scale the entity and the others picked with it, by
-//! the same change. A drag is one Inspector edit. A press off them asks for a pick.
+//! the same change. A turn or scale is about each one's own origin, or about the active one's for
+//! the group ([`Pivot`]). A drag is one Inspector edit. A press off them asks for a pick.
 
 use std::f32::consts::{FRAC_PI_4, PI, TAU};
 
@@ -110,6 +111,29 @@ pub struct Picked {
     pub moves: bool,
 }
 
+/// What Rotate and Scale turn and scale the others picked about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pivot {
+    /// Each about its own origin.
+    #[default]
+    Individual,
+    /// The group about the active pick's origin, where the handles are, as one.
+    ///
+    /// Each other entity moves about that origin as the active one's axes change in the world, as
+    /// well as turning or scaling like Individual.
+    Group,
+}
+
+impl Pivot {
+    /// The other one.
+    pub fn flipped(self) -> Self {
+        match self {
+            Self::Individual => Self::Group,
+            Self::Group => Self::Individual,
+        }
+    }
+}
+
 /// Another picked entity, as the link places it.
 ///
 /// A drag changes it with the active one, by the same change.
@@ -142,6 +166,7 @@ pub struct Reading {
 pub struct Aim<'a> {
     pub tool: Tool,
     pub space: Space,
+    pub pivot: Pivot,
     pub viewpoint: Option<Viewpoint>,
     pub picked: Option<Picked>,
     pub along: &'a [Along],
@@ -336,6 +361,7 @@ impl Handles {
         self.drag = Drag::start(grabbed, &picked, start, reading.command);
         if let Some(drag) = &mut self.drag {
             drag.along = aim.along.to_vec();
+            drag.group = aim.pivot == Pivot::Group;
         }
         Reply::Take
     }
@@ -364,6 +390,9 @@ impl Handles {
     /// - by the same move in the world, under a parent whose 3x3 has an inverse;
     /// - by the same [`Change::Turn`] about its own origin;
     /// - or by the same factors along its own axes.
+    ///
+    /// For the group ([`Pivot::Group`]), a turn or scale also sets each other's translation. Its
+    /// origin moves about the pick's as the pick's axes change in the world.
     pub fn sets(&self) -> Vec<(EntityId, Field)> {
         let Some(drag) = &self.drag else {
             return Vec::new();
@@ -372,9 +401,15 @@ impl Handles {
         let Some(change) = drag.change else {
             return own.into_iter().collect();
         };
-        let along = drag.along.iter().filter_map(|along| {
-            let field = change.of(along)?;
-            field.takes().then_some((along.entity, field))
+        let around = drag.around();
+        let along = drag.along.iter().flat_map(|along| {
+            let field = change.of(along).filter(|field| field.takes());
+            let carried = around.and_then(|(pivot, by)| carried_about(along, pivot, by));
+            let carried = carried.filter(|field| field.takes());
+            [field, carried]
+                .into_iter()
+                .flatten()
+                .map(|field| (along.entity, field))
         });
         own.into_iter().chain(along).collect()
     }
@@ -596,6 +631,8 @@ struct Drag {
     /// Whether the drag moves the pick, and the others it moves, as at its start.
     moves: bool,
     along: Vec<Along>,
+    /// Whether the others turn and scale about the pick's origin ([`Pivot::Group`]).
+    group: bool,
 }
 
 /// A drag's change from its start, made to each entity it moves.
@@ -737,7 +774,26 @@ impl Drag {
             change: None,
             moves: picked.moves,
             along: Vec::new(),
+            group: false,
         })
+    }
+
+    /// The pick's origin in the world, and how the drag changed the pick's axes in the world.
+    ///
+    /// The change is the pick's world 3x3 now times its inverse at the start. `None` unless the
+    /// group turns or scales with the pick, and for a change that isn't finite.
+    fn around(&self) -> Option<(DVec3, DMat3)> {
+        let turns = matches!(self.change?, Change::Turn { .. } | Change::Scale(_));
+        if !(self.group && self.moves && turns) {
+            return None;
+        }
+        let axes = |transform: &Transform| {
+            let own = Mat3::from_quat(transform.rotation) * Mat3::from_diagonal(transform.scale);
+            self.parent.matrix.matrix3 * own.as_dmat3()
+        };
+        let by = axes(&self.last.set(self.start)) * axes(&self.start).inverse();
+        let pivot = self.parent.matrix.transform_point3(self.start.translation);
+        by.is_finite().then_some((pivot, by))
     }
 
     /// The field's value and the change that gives it, with the cursor at `cursor`, in pixels.
@@ -842,6 +898,17 @@ impl Drag {
             _ => None,
         }
     }
+}
+
+/// The translation that carries `along`'s origin about `pivot` by `by`, a change in the world.
+///
+/// `None` under a parent whose 3x3 has no inverse.
+fn carried_about(along: &Along, pivot: DVec3, by: DMat3) -> Option<Field> {
+    let parent = &along.parent.matrix;
+    let origin = parent.transform_point3(along.local.translation);
+    let to = pivot + by * (origin - pivot);
+    let into = carried(&along.parent)?.inverse();
+    Some(Field::Translation(into * (to - parent.translation)))
 }
 
 fn stepped(x: f32, step: f32) -> f32 {
@@ -1559,6 +1626,7 @@ mod tests {
         Aim {
             tool,
             space: Space::Local,
+            pivot: Pivot::Individual,
             viewpoint: Some(viewpoint),
             picked: Some(picked),
             along: &[],
@@ -2753,6 +2821,104 @@ mod tests {
         assert!(mine.abs_diff_eq(Vec3::new(1.95, 1.0, 1.0), 1e-2), "{mine}");
         let expected = other.local.scale * mine;
         assert!(its.abs_diff_eq(expected, 1e-4), "{its}, not {expected}");
+    }
+
+    /// With the group's pivot, a turn or a scale also carries each other picked entity's origin
+    /// about the active pick's, as the active one's axes change in the world. Each turns or scales
+    /// as with Individual's. A move sets only the same move, as Individual's does.
+    #[test]
+    fn the_group_turns_and_scales_about_the_active_picks_origin() {
+        let parent = carrying(Transform {
+            translation: DVec3::new(1.0, 2.0, 0.5),
+            rotation: Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.3),
+            scale: Vec3::splat(2.0),
+        });
+        let theirs = carrying(Transform {
+            translation: DVec3::new(-3.0, 0.0, 1.0),
+            rotation: Quat::from_rotation_y(1.1),
+            scale: Vec3::splat(0.5),
+        });
+        let other = Along {
+            entity: "00000000000000ff".parse().expect("an ID"),
+            local: turned(),
+            parent: theirs,
+        };
+        let local = Transform::IDENTITY;
+        let pivot = parent.matrix.transform_point3(local.translation);
+        let viewpoint = camera(pivot.as_vec3(), [0.5, -0.9, 0.0], 40.0, false);
+        let sight = sight(viewpoint);
+        let origin = (pivot - sight.eye).as_vec3();
+        let at = |point: Vec3| sight.project(point).expect("in view");
+        // The active one's field and the other's sets, as a drag from `from` reaches `to`.
+        let dragged = |tool, space, from, to| {
+            let aim = Aim {
+                space,
+                pivot: Pivot::Group,
+                along: &[other],
+                ..aim(tool, viewpoint, picked(local, parent))
+            };
+            let mut handles = Handles::default();
+            handles.event(&moved(from), &reading(from), &aim);
+            assert_eq!(
+                handles.event(&left(true), &reading(from), &aim),
+                Reply::Take
+            );
+            let reply = handles.event(&moved(to), &reading(to), &aim);
+            let Reply::Set(_, own) = reply else {
+                panic!("{reply:?}");
+            };
+            let sets = handles.sets().into_iter();
+            let theirs = sets.filter(|(entity, _)| *entity == other.entity);
+            (own, theirs.map(|(_, field)| field).collect::<Vec<_>>())
+        };
+        let before = theirs.matrix.transform_point3(other.local.translation);
+        // Where the other's translation `field` puts its origin in the world.
+        let carried_to = |field: &Field| match *field {
+            Field::Translation(translation) => theirs.matrix.transform_point3(translation),
+            _ => panic!("{field:?}"),
+        };
+        // About the world's Z by 0.6: the other's origin turns about the pivot alike.
+        let placed = |space| place(&sight, space, &parent, &local).expect("in view");
+        let shown = placed(Space::World);
+        let grabbed = facing(shown.axes[2], shown.toward) * shown.length;
+        let turn = Quat::from_rotation_z(0.6);
+        let (_, sets) = dragged(
+            Tool::Rotate,
+            Space::World,
+            at(origin + grabbed),
+            at(origin + turn * grabbed),
+        );
+        assert!(
+            matches!(sets[..], [Field::Rotation(_), Field::Translation(_)]),
+            "{sets:?}"
+        );
+        let expected = pivot + turn.as_dquat() * (before - pivot);
+        let now = carried_to(&sets[1]);
+        assert!(now.abs_diff_eq(expected, 1e-2), "{now}, not {expected}");
+        // Along the active one's X, about twice as long: the other's origin goes as far again
+        // from the pivot along that axis.
+        let shown = placed(Space::Local);
+        let along = |by: f32| origin + shown.axes[0] * shown.length * by;
+        let (own, sets) = dragged(Tool::Scale, Space::Local, at(along(0.95)), at(along(1.9)));
+        let Field::Scale(mine) = own else {
+            panic!("{own:?}");
+        };
+        assert!(
+            matches!(sets[..], [Field::Scale(_), Field::Translation(_)]),
+            "{sets:?}"
+        );
+        let axes = parent.matrix.matrix3;
+        let by = axes * DMat3::from_diagonal(mine.as_dvec3()) * axes.inverse();
+        let expected = pivot + by * (before - pivot);
+        let now = carried_to(&sets[1]);
+        assert!(now.abs_diff_eq(expected, 1e-6), "{now}, not {expected}");
+        // A move is the same move for every pick.
+        let shown = placed(Space::World);
+        let grabbed = origin + Vec3::X * shown.length * 0.6;
+        let (_, sets) = dragged(Tool::Move, Space::World, at(grabbed), at(grabbed + Vec3::X));
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        let moved_by = carried_to(&sets[0]) - before;
+        assert!(moved_by.abs_diff_eq(DVec3::X, 1e-3), "{moved_by}");
     }
 
     /// Scale shows and drags the entity's own axes in the world's space too.

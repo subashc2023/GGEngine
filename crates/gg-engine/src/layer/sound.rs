@@ -30,7 +30,8 @@ impl Context {
     ///
     /// Windowed and embedded runs play sound (ARCHITECTURE.md's Audio). The first sound loaded
     /// opens the default output device, so a game without sounds opens none. A run that can't
-    /// open one plays none, warning `audio.no_output`. Headless runs, replays and tests play none.
+    /// open one plays none, warning `audio.no_output`, and tries again every 5 s. Headless runs,
+    /// replays and tests play none.
     /// The tool API's `pause` holds what plays, and `stop` stops it.
     ///
     /// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is over

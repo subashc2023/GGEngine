@@ -38,6 +38,10 @@ pub struct Swapchain {
     /// semaphore when the next frame starts. Acquiring the image again shows the wait is over
     /// (<https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html>).
     rendered: Vec<vk::Semaphore>,
+    /// By image index: the fence its last present signals once done with its semaphore, and
+    /// whether that present may be pending. Empty on a device without present fences
+    /// ([`Device::present_fences`]). The semaphores are destroyed only once every present is done.
+    presents: Vec<(vk::Fence, bool)>,
     /// Set when the swapchain no longer matches the window and must be rebuilt.
     stale: bool,
     /// Set when the window's surface was lost. The next acquire makes another surface, and the
@@ -118,6 +122,7 @@ impl Swapchain {
             images: Vec::new(),
             views: Vec::new(),
             rendered: Vec::new(),
+            presents: Vec::new(),
             stale: true,
             surface_lost: false,
             lost: false,
@@ -401,13 +406,71 @@ impl Swapchain {
         Ok(image)
     }
 
-    /// Notes how presenting an image went.
+    /// The fence the present of image `image` signals once done with the image's semaphore, made
+    /// unsignaled. `None` on a device without present fences, or if the image's last present
+    /// isn't done within a second.
+    ///
+    /// The last present is done in practice: acquiring the image again shows its semaphore wait
+    /// is over. A fence is made for each image the first time it presents.
+    pub(crate) fn present_fence(&mut self, image: u32) -> Option<vk::Fence> {
+        if !self.device.present_fences() {
+            return None;
+        }
+        let image = image as usize;
+        let raw = self.device.raw();
+        let name = self.surface.name();
+        while self.presents.len() <= image {
+            let i = self.presents.len();
+            // SAFETY: the device is live.
+            let fence = unsafe { raw.create_fence(&vk::FenceCreateInfo::default(), None) };
+            let fence = (fence.map_err(vk_failed(
+                "vkCreateFence",
+                format_args!("fence \"{name} swapchain present {i}\""),
+            )))
+            .inspect_err(|error| debug!(code = error.code(), "{error:#}"))
+            .ok()?;
+            // SAFETY: the fence is live.
+            unsafe { (self.device).set_name(fence, &format!("{name} swapchain present {i}")) };
+            self.presents.push((fence, false));
+        }
+        let (fence, pending) = self.presents[image];
+        if pending {
+            // SAFETY: the fence is live, and only presents signal it.
+            let done = unsafe { raw.wait_for_fences(&[fence], true, 1_000_000_000) };
+            if let Err(e) = done {
+                let subject = format_args!("fence \"{name} swapchain present {image}\"");
+                let error = vk_error("vkWaitForFences", subject, e);
+                debug!(code = error.code(), "{error:#}");
+                return None;
+            }
+        }
+        // SAFETY: the fence is live, and signaled or never submitted, so nothing waits to signal
+        // it.
+        let reset = unsafe { raw.reset_fences(&[fence]) };
+        self.presents[image].1 = false;
+        reset.ok().map(|()| fence)
+    }
+
+    /// Notes how presenting image `image` went, and whether its present fence (`fenced`) is
+    /// pending.
     ///
     /// - Suboptimal, out of date, or out of memory: the swapchain is rebuilt, with its semaphores,
     ///   before the next frame. Out of memory left its image acquired and its semaphore signaled.
     /// - A lost surface: the surface is made again at the next acquire.
     /// - Any other failure except the device's loss: the swapchain is lost ([`Swapchain::lost`]).
-    pub(crate) fn presented(&mut self, result: vk::Result) -> Result<()> {
+    ///
+    /// A present enqueued signals its fence. One is enqueued unless it failed for want of memory
+    /// or the device's loss.
+    pub(crate) fn presented(&mut self, image: u32, fenced: bool, result: vk::Result) -> Result<()> {
+        let enqueued = !matches!(
+            result,
+            vk::Result::ERROR_OUT_OF_HOST_MEMORY
+                | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+                | vk::Result::ERROR_DEVICE_LOST
+        );
+        if fenced && let Some(present) = self.presents.get_mut(image as usize) {
+            present.1 = enqueued;
+        }
         let presented = self.present_result(result);
         if let Err(error) = &presented {
             self.note(error);
@@ -496,8 +559,8 @@ impl Swapchain {
             return Ok(false);
         }
         // Frames in flight may still use the old swapchain's images and semaphores. Waiting for
-        // the device doesn't cover presents, whose semaphore waits could in theory still be
-        // pending. VK_KHR_swapchain_maintenance1's present fences would close that gap.
+        // the device doesn't cover presents, whose semaphore waits may still be pending. Their
+        // fences do, where the device has them: destroying the semaphores waits for those.
         device.wait_idle()?;
 
         let max_images = match capabilities.max_image_count {
@@ -611,18 +674,54 @@ impl Swapchain {
         Ok(true)
     }
 
+    /// Waits for each present that may be pending, a second at most for all. Returns whether
+    /// every one is done. Without present fences, it knows of none.
+    fn wait_presents(&mut self) -> bool {
+        let raw = self.device.raw();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        for (fence, pending) in &mut self.presents {
+            if !*pending {
+                continue;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            let timeout = u64::try_from(left.as_nanos()).unwrap_or(u64::MAX);
+            // SAFETY: the fence is live, and only presents signal it.
+            if unsafe { raw.wait_for_fences(&[*fence], true, timeout) }.is_err() {
+                return false;
+            }
+            *pending = false;
+        }
+        true
+    }
+
+    /// Destroys the views, and the semaphores once every present is done with them.
+    ///
+    /// A present not done within a second, or one that never signals its fence, leaves the
+    /// semaphores undestroyed: a leak beats destroying a semaphore a present waits on.
+    ///
     /// # Safety
     ///
     /// The device must be idle.
     unsafe fn destroy_views_and_semaphores(&mut self) {
+        let presented = self.wait_presents();
         let raw = self.device.raw();
-        // SAFETY: the caller guarantees the GPU is done with them.
+        // SAFETY: the caller guarantees the GPU is done with the views, and the presents are done
+        // with the semaphores.
         unsafe {
             for view in self.views.drain(..) {
                 raw.destroy_image_view(view, None);
             }
-            for semaphore in self.rendered.drain(..) {
-                raw.destroy_semaphore(semaphore, None);
+            if presented {
+                for semaphore in self.rendered.drain(..) {
+                    raw.destroy_semaphore(semaphore, None);
+                }
+            } else if !self.rendered.is_empty() {
+                warn!(
+                    code = "gpu.semaphores_leaked",
+                    swapchain = self.surface.name(),
+                    "A present never finished, so the swapchain's semaphores are left undestroyed"
+                );
+                self.rendered.clear();
             }
         }
     }
@@ -659,6 +758,12 @@ impl Drop for Swapchain {
             self.swapchain_fn().destroy_swapchain(self.raw, None);
             if fence_done {
                 self.device.raw().destroy_fence(self.available, None);
+            }
+            // A pending present's fence is left undestroyed, like its semaphore.
+            for &(fence, pending) in &self.presents {
+                if !pending {
+                    self.device.raw().destroy_fence(fence, None);
+                }
             }
         }
     }

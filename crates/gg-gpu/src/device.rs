@@ -132,6 +132,9 @@ pub enum UploadPath {
 pub struct MemoryBudget {
     pub usage: u64,
     pub budget: u64,
+    /// The bytes the engine's own allocations take, as VMA counts them. It leaves out what VMA's
+    /// blocks hold free, so it falls as soon as a resource is destroyed.
+    pub allocated: u64,
 }
 
 impl UploadPath {
@@ -178,6 +181,8 @@ pub struct Device {
     hung: AtomicBool,
     debug_utils: Option<ext::debug_utils::Device>,
     swapchain_fn: Option<khr::swapchain::Device>,
+    /// Whether presents signal fences once done with their semaphores (swapchain maintenance).
+    present_fences: bool,
     graphics: Queue,
     /// The queue uploads are copied on, for a device that uploads through a transfer queue.
     transfer: Option<Queue>,
@@ -334,8 +339,12 @@ impl Device {
         if let Some(calibrated) = calibrated {
             extensions.push(calibrated.as_ptr());
         }
+        let present_fences = chosen.present_fences.filter(|_| surface.is_some());
         if surface.is_some() {
             extensions.push(vk::KHR_SWAPCHAIN_NAME.as_ptr());
+        }
+        if let Some(name) = present_fences {
+            extensions.push(name.as_ptr());
         }
         if uploads == UploadPath::HostImageCopy {
             extensions.push(vk::EXT_HOST_IMAGE_COPY_NAME.as_ptr());
@@ -380,6 +389,9 @@ impl Device {
                 .acceleration_structure(true);
         let mut ray_query_features =
             vk::PhysicalDeviceRayQueryFeaturesKHR::default().ray_query(true);
+        let mut swapchain_maintenance =
+            vk::PhysicalDeviceSwapchainMaintenance1FeaturesEXT::default()
+                .swapchain_maintenance1(true);
         // The features below are for, in order: models' textures, which recede from the camera.
         // Passes that render IDs beside colors, whose targets blend apart because integers don't
         // blend. Games' cooked textures, compressed as BC7. Compute shaders that pick storage
@@ -412,6 +424,9 @@ impl Device {
             create_info = create_info
                 .push_next(&mut acceleration_structure)
                 .push_next(&mut ray_query_features);
+        }
+        if present_fences.is_some() {
+            create_info = create_info.push_next(&mut swapchain_maintenance);
         }
         // SAFETY: the physical device came from this instance. Every Vulkan 1.4 device has these
         // features, except some that `Candidate::new` checked: the bindless ones, BC texture
@@ -514,6 +529,7 @@ impl Device {
             },
             debug_utils,
             swapchain_fn: surface.map(|_| khr::swapchain::Device::new(instance.raw(), &raw)),
+            present_fences: present_fences.is_some(),
             instance: instance.clone(),
             physical,
             name: chosen.name.clone(),
@@ -554,6 +570,7 @@ impl Device {
             mesh_shaders,
             ray_query,
             memory_budget = chosen.memory_budget,
+            present_fences = present_fences.is_some(),
             "GPU selected"
         );
         debug!(graphics, transfer, compute, "Queue families");
@@ -613,10 +630,11 @@ impl Device {
     pub fn memory_budget(&self) -> MemoryBudget {
         let heaps = self.allocator.heap_budgets();
         let mut total = MemoryBudget::default();
-        for (i, (usage, budget)) in heaps.into_iter().enumerate() {
+        for (i, (usage, budget, allocated)) in heaps.into_iter().enumerate() {
             if self.device_local_heaps & 1 << i != 0 {
                 total.usage += usage;
                 total.budget += budget;
+                total.allocated += allocated;
             }
         }
         total
@@ -1235,6 +1253,12 @@ impl Device {
     /// The swapchain functions. Only a device opened for a surface has them.
     pub(crate) fn swapchain_fn(&self) -> Option<&khr::swapchain::Device> {
         self.swapchain_fn.as_ref()
+    }
+
+    /// Whether presents can signal fences once done with their semaphores
+    /// (`VkSwapchainPresentFenceInfoEXT`), so a swapchain knows when it may destroy them.
+    pub(crate) fn present_fences(&self) -> bool {
+        self.present_fences
     }
 
     /// Submits work to the graphics queue. Its errors call the work `work`.

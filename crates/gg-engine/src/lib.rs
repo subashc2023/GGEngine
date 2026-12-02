@@ -109,6 +109,9 @@ mod assets;
 mod audio;
 #[cfg(feature = "dev")]
 mod bounds;
+// Setting an environment variable needs unsafe code, allowed only in this module.
+#[allow(unsafe_code)]
+mod bundle;
 mod camera;
 mod canvas;
 mod cells;
@@ -138,6 +141,7 @@ pub mod ecs;
 mod edits;
 mod environment;
 mod event;
+mod fatal;
 mod font;
 mod frame_rate;
 #[cfg(feature = "dev")]
@@ -191,6 +195,7 @@ mod perf;
 mod physics;
 mod pipeline_cache;
 mod placed;
+mod placement;
 mod prefab;
 // For tests, which replay recordings.
 #[doc(hidden)]
@@ -237,6 +242,7 @@ mod windows_private;
 mod windows_wait;
 
 use std::ffi::OsString;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -244,6 +250,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, error, info, warn};
 
+use args::Args;
 use package::{Files, Package};
 
 pub use actions::{
@@ -304,7 +311,9 @@ pub use input::Input;
 #[doc(inline)]
 pub use inspector::Inspector;
 use layer::Stack;
-pub use layer::{Commands, Context, Layer, Loading, Pick, Tick, UiFolder, Window};
+pub use layer::{
+    Commands, Context, Layer, Loading, Monitor, Pick, Tick, UiFolder, Window, WindowMode,
+};
 pub use lens::{DepthOfField, Lens, MotionBlur};
 pub use light::{Light, LightKind};
 pub use luau::{Mods, Scripts};
@@ -374,6 +383,8 @@ pub struct App {
     docked: Vec<(&'static str, dock::Docked)>,
     /// In points.
     window_size: [u32; 2],
+    /// Whether the window first opens filling its monitor ([`App::fullscreen`]).
+    fullscreen: bool,
     /// A PNG's bytes.
     icon: Option<&'static [u8]>,
     /// Seeds the world's IDs; `None` draws a random seed.
@@ -422,6 +433,7 @@ impl App {
             #[cfg(feature = "dev")]
             docked: Vec::new(),
             window_size: [1280, 720],
+            fullscreen: false,
             icon: None,
             seed: None,
             headless_step: None,
@@ -767,11 +779,27 @@ impl App {
     }
 
     /// Opens the window `width` by `height` points inside its frame (default 1280 by 720), capped
-    /// at its monitor's size. Headless and embedded runs ignore it.
+    /// at its monitor's size less room for the taskbar and title bar. Headless and embedded runs
+    /// ignore it.
+    ///
+    /// A build without `dev` opens the window as the player left it in the last run: its size,
+    /// place, maximized state and fullscreen monitor ([`Window::set_mode`]).
     #[must_use]
     pub fn window_size(self, width: u32, height: u32) -> Self {
         Self {
             window_size: [width, height],
+            ..self
+        }
+    }
+
+    /// Opens the window filling its monitor, borderless, until the player leaves fullscreen.
+    ///
+    /// Alt+Enter (Ctrl+Cmd+F on macOS) and [`Window::set_mode`] switch it. A build without `dev`
+    /// then opens as the player left it.
+    #[must_use]
+    pub fn fullscreen(self) -> Self {
+        Self {
+            fullscreen: true,
             ..self
         }
     }
@@ -897,6 +925,9 @@ impl App {
 /// Runs `app` until its window closes or `--frames` runs out, or replays a recording
 /// (`--replay`). Parses the flags every app shares (`--help`) and starts logging.
 ///
+/// A windowed run of a build without `dev` has no console. So a run that ends in an error or a
+/// panic shows a message box naming the error's code and the log's path.
+///
 /// Exit codes:
 ///
 /// - 0 on success.
@@ -924,12 +955,16 @@ pub fn run_with(app: App, args: impl IntoIterator<Item = impl Into<OsString>>) -
 }
 
 /// The body of [`run`] and [`run_with`].
+///
+/// A run that ends in an error or a panic shows it in a message box where [`fatal::shown`] says.
 fn run_args(
-    mut app: App,
+    app: App,
     started: Instant,
     program: &str,
     args: impl IntoIterator<Item = OsString>,
 ) -> ExitCode {
+    // Before any thread starts.
+    bundle::search_only_in_bundle();
     let args = match args::parse(args) {
         Ok(Some(args)) => args,
         Ok(None) => {
@@ -942,6 +977,11 @@ fn run_args(
                 error.code(),
                 args::usage(program)
             );
+            // A build without `dev` has no console, so the log keeps the refusal.
+            if !cfg!(feature = "dev") {
+                let _log = gg_core::log::init(app.name, Some(&log_dir(app.name)), true);
+                error!(code = error.code(), "{error:#}");
+            }
             return ExitCode::from(2);
         }
     };
@@ -949,6 +989,40 @@ fn run_args(
     // An embedded run's tool reads events through the tool API's `logs`, so stderr would show each
     // event twice.
     let log = gg_core::log::init(app.name, Some(&log_dir(app.name)), !args.embedded);
+    let name = app.name;
+    let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+        run_logged(app, started, &args, log.as_deref())
+    }));
+    match ran {
+        Ok(code) => {
+            if code != ExitCode::SUCCESS && fatal::shown(&args) {
+                fatal::show(name, log.as_deref());
+            }
+            code
+        }
+        // The panic hook logged it.
+        Err(panic) => {
+            if fatal::shown(&args) {
+                fatal::show(name, log.as_deref());
+            }
+            panic::resume_unwind(panic)
+        }
+    }
+}
+
+/// [`run_args`] once the flags are parsed and the log, at `log`, has started.
+fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -> ExitCode {
+    if args.ignored != (Vec::new(), 0) {
+        let (names, others) = &args.ignored;
+        warn!(
+            code = "engine.args",
+            names = names.join(" "),
+            others,
+            "Ignored the arguments this game doesn't take, as a launcher passes: {}, and {others} \
+             other(s), whose values aren't logged",
+            names.join(" ")
+        );
+    }
     info!(
         version = env!("CARGO_PKG_VERSION"),
         app = app.name,
@@ -1039,7 +1113,7 @@ fn run_args(
             if args.supervised {
                 interrupt::watch_stdin(|| {});
             }
-            return main_loop::run_server(&mut app, &args, snapshot);
+            return main_loop::run_server(&mut app, args, snapshot);
         }
         // Inter bakes while the renderer starts and the layers attach.
         font::bake_inter_ahead();
@@ -1051,8 +1125,8 @@ fn run_args(
         });
         let api = match api::start(
             app.name,
-            app.restarts_in_place(&args),
-            log.as_deref(),
+            app.restarts_in_place(args),
+            log,
             player,
             app.manifest().map(|manifest| manifest.path.as_path()),
             args.api,
@@ -1077,13 +1151,13 @@ fn run_args(
             if args.supervised {
                 interrupt::watch_stdin(|| {});
             }
-            run_headless(&mut app, &args, api, snapshot)
+            run_headless(&mut app, args, api, snapshot)
         } else {
-            window::run(&mut app, &args, api, snapshot)
+            window::run(&mut app, args, api, snapshot)
         }
     });
     match ran {
-        Ok(ran) => ran.report(started, &args, app.stack.failed()),
+        Ok(ran) => ran.report(started, args, app.stack.failed()),
         Err(error) => {
             error!(code = error.code(), "{error:#}");
             ExitCode::FAILURE

@@ -17,7 +17,7 @@ use gg_core::{Error, Result};
 use gg_renderer::{Renderer, Settings, Viewport};
 use tracing::{debug, info, trace, warn};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalSize};
+use winit::dpi::PhysicalSize;
 #[cfg(feature = "dev")]
 use winit::dpi::{PhysicalPosition, Position};
 #[cfg(feature = "dev")]
@@ -28,19 +28,18 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 #[cfg(feature = "dev")]
 use winit::monitor::MonitorHandle;
-use winit::window::{Icon, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 use crate::api::{self, Api, Waited, Waiting};
 use crate::args::Args;
 #[cfg(feature = "dev")]
 use crate::chrome::{self, Chrome};
+use crate::dirs;
 #[cfg(feature = "dev")]
 use crate::dock::{self, Dock, Under};
 #[cfg(feature = "dev")]
 use crate::egui_context;
-#[cfg(feature = "dev")]
-use crate::frame_rate;
-use crate::frame_rate::Limiter;
+use crate::frame_rate::{self, Limiter};
 use crate::input::Modifiers;
 use crate::interrupt;
 use crate::layer::Stack;
@@ -51,6 +50,7 @@ use crate::main_loop::{
 use crate::main_loop::{keeps_egui, tessellate};
 use crate::pads::Gamepads;
 use crate::pipeline_cache;
+use crate::placement::{self, Placement};
 use crate::render_thread::RenderThread;
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
@@ -99,6 +99,16 @@ pub(crate) fn run(
     let pipelines = pipeline_cache::path(app.name, std::env::consts::OS, |name| {
         std::env::var_os(name)
     });
+    // A development build opens at the app's size each run, as tools expect.
+    let placement = (!cfg!(feature = "dev"))
+        .then(|| {
+            let os = std::env::consts::OS;
+            dirs::dir(app.name, dirs::Kind::State, os, |name| {
+                std::env::var_os(name)
+            })
+        })
+        .flatten()
+        .map(|dir| dir.join(placement::FILE));
     #[cfg(feature = "dev")]
     let chrome = Chrome::new(app.custom_title_bar);
     #[cfg(feature = "dev")]
@@ -113,6 +123,8 @@ pub(crate) fn run(
             &app.docked,
         ),
         pipelines,
+        placement,
+        windowed: app.window_size,
         app,
         args,
         snapshot,
@@ -145,6 +157,9 @@ pub(crate) fn run(
         api,
         frames: 0,
         minimized: false,
+        focused: false,
+        covered: false,
+        shown: false,
         grabbed: false,
         waiting: None,
         error: None,
@@ -187,6 +202,12 @@ struct Handler<'a> {
     render: Option<RenderThread>,
     /// The pipeline cache's file. It is loaded as the renderer starts and saved as it ends.
     pipelines: Option<PathBuf>,
+    /// The window's placement's file, in a build without `dev` ([`placement`]). It is read as the
+    /// window opens and written as the run ends.
+    placement: Option<PathBuf>,
+    /// The window's windowed size in logical pixels, as it opened, kept while maximized or
+    /// fullscreen.
+    windowed: [u32; 2],
     /// The main window's size since the renderer was last told. The renderer is told once back
     /// from rendering.
     resized: Option<PhysicalSize<u32>>,
@@ -223,6 +244,12 @@ struct Handler<'a> {
     frames: u64,
     /// Set while the window has no area to render into.
     minimized: bool,
+    /// Whether the window has the keyboard's focus, and whether other windows cover it whole, as
+    /// the system last said. They cap frames without the tool API ([`frame_rate::cap`]).
+    focused: bool,
+    covered: bool,
+    /// Whether the window has shown, once the layers loaded. It opens hidden.
+    shown: bool,
     /// Whether the cursor is grabbed, as [`hold_cursor`](Self::hold_cursor) last left it.
     grabbed: bool,
     /// Tells `ping` that frames have paused while minimized.
@@ -238,20 +265,42 @@ struct Handler<'a> {
 impl Handler<'_> {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let _zone = gg_core::zone!();
-        // The app's size, or the primary monitor's if smaller.
-        let [mut width, mut height] = self.app.window_size.map(f64::from);
-        if let Some(monitor) = event_loop.primary_monitor() {
-            let most: LogicalSize<f64> = monitor.size().to_logical(monitor.scale_factor());
-            (width, height) = (width.min(most.width), height.min(most.height));
-        }
+        // As the player left it, else the app's size on the primary monitor, fitting the monitor.
+        let kept = self.placement.as_deref().and_then(Placement::read);
+        let monitors: Vec<_> = event_loop.available_monitors().collect();
+        let monitor = (kept.as_ref())
+            .and_then(|kept| placement::named(&monitors, kept.monitor.as_deref()))
+            .or_else(|| event_loop.primary_monitor());
+        self.windowed = kept.as_ref().map_or(self.app.window_size, |kept| kept.size);
+        let size = placement::fit(self.windowed, monitor.as_ref());
         let icon = self.app.icon.and_then(|png| {
             window_icon(png)
                 .inspect_err(|error| warn!(code = error.code(), "{error:#}"))
                 .ok()
         });
+        // Hidden until the layers have loaded, so the player doesn't watch an empty window that
+        // can't be moved or closed meanwhile. Wayland shows a window at its first frame anyway.
         let attributes = Window::default_attributes()
             .with_title(self.app.name)
-            .with_inner_size(LogicalSize::new(width, height));
+            .with_inner_size(size)
+            .with_visible(false);
+        let attributes = match &kept {
+            Some(kept) => {
+                let rects = monitors
+                    .iter()
+                    .map(|monitor| (monitor.position(), monitor.size()));
+                let at = kept.position.and_then(|at| placement::on_screen(at, rects));
+                let attributes = attributes.with_maximized(kept.maximized);
+                match at {
+                    Some(at) => attributes.with_position(at),
+                    None => attributes,
+                }
+            }
+            None => attributes,
+        };
+        let fullscreen = kept
+            .as_ref()
+            .map_or(self.app.fullscreen, |kept| kept.fullscreen);
         // The taskbar and Alt+Tab show the big icon. winit sets it apart from the title bar's.
         #[cfg(target_os = "windows")]
         let attributes = {
@@ -301,6 +350,15 @@ impl Handler<'_> {
             self.args.paused,
             self.api.is_some(),
         )?;
+        // Fullscreen once shown: macOS gives a fullscreen window a space of its own.
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+            self.shown = true;
+            self.focused = window.has_focus();
+            if fullscreen {
+                window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
+            }
+        }
         Ok(())
     }
 
@@ -321,17 +379,18 @@ impl Handler<'_> {
         let window = (self.window.clone()).expect("the context starts once the window opened");
         self.cx = Context::of_run(Some(crate::Window::new(window.clone())), self.app, true);
         // Vsync and a cap: what the settings kept, else the app's default. Flags override them for
-        // the run.
+        // the run. A build without `dev` presents at the display's rate, so a menu doesn't render
+        // thousands of frames a second.
         #[cfg(feature = "dev")]
         let kept = {
             self.monitor = window.current_monitor();
-            let rate = frame_rate::refresh_rate(self.monitor.as_ref());
+            let rate = crate::layer::refresh_rate(self.monitor.as_ref());
             frame_rate::set_refresh_rate(&mut self.cx, rate);
             crate::game_scale::start(&mut self.cx);
             frame_rate::start(&mut self.cx)
         };
         #[cfg(not(feature = "dev"))]
-        let kept = (self.app.embeds_game, None);
+        let kept = (true, None);
         let (vsync, max) = match (self.args.vsync, self.args.max_fps) {
             (false, None) => kept,
             flags => flags,
@@ -404,7 +463,9 @@ impl Handler<'_> {
         // Waits before the frame starts. So the last frame counts the wait, and this frame takes
         // the pad reads and tool requests that came meanwhile. Window events reach the layers
         // after the frame.
-        let waited = self.limiter.wait(self.cx.max_fps());
+        let serves = self.api.is_some();
+        let max = frame_rate::cap(self.cx.max_fps(), serves, self.focused, self.covered);
+        let waited = self.limiter.wait(max);
         self.cx.perf.limited(waited);
         let _zone = gg_core::zone!();
         // Before the frame's ticks, which apply what the pads did.
@@ -729,7 +790,7 @@ impl Handler<'_> {
         };
         let monitor = window.current_monitor();
         if monitor != self.monitor {
-            let rate = frame_rate::refresh_rate(monitor.as_ref());
+            let rate = crate::layer::refresh_rate(monitor.as_ref());
             frame_rate::set_refresh_rate(&mut self.cx, rate);
             self.monitor = monitor;
         }
@@ -1023,13 +1084,15 @@ impl ApplicationHandler for Handler<'_> {
                 // restart them while the user drags an edge.
                 self.request_frame(event_loop);
             }
-            // macOS keeps a minimized window's area and says only that it's hidden. A window
-            // covered by other windows is hidden too, but its frames go on, because an agent's
-            // capture needs them.
-            #[cfg(target_os = "macos")]
-            WindowEvent::Occluded(_) => {
-                let window = self.window.as_ref();
-                if let Some(minimized) = window.and_then(|window| window.is_minimized()) {
+            // A window covered by other windows renders fewer frames, but as many while tools
+            // watch, because an agent's capture needs them ([`frame_rate::cap`]). macOS keeps a
+            // minimized window's area and says only that it's hidden.
+            WindowEvent::Occluded(occluded) => {
+                self.covered = occluded;
+                #[cfg(target_os = "macos")]
+                if let Some(minimized) =
+                    (self.window.as_ref()).and_then(|window| window.is_minimized())
+                {
                     self.set_minimized(minimized);
                 }
             }
@@ -1059,6 +1122,9 @@ impl ApplicationHandler for Handler<'_> {
                     Event::Focused(false) => self.modifiers = Modifiers::default(),
                     _ => {}
                 }
+                if let Event::Focused(focused) = event {
+                    self.focused = focused;
+                }
                 #[cfg(feature = "dev")]
                 match self.view_reach(&event, consumed) {
                     Reach::Nothing => {
@@ -1081,7 +1147,24 @@ impl ApplicationHandler for Handler<'_> {
                         let _ = dispatch(&mut app.stack, cx, &event);
                     });
                 }
-                let _ = self.dispatch(&event);
+                let handled = self.dispatch(&event).is_break();
+                // Alt+Enter, or Ctrl+Cmd+F on macOS, toggles fullscreen unless a layer took it.
+                if let Event::Key {
+                    key,
+                    pressed: true,
+                    repeat,
+                } = event
+                    && !handled
+                    && crate::layer::toggles_mode(
+                        key,
+                        repeat,
+                        self.cx.input(),
+                        cfg!(target_os = "macos"),
+                    )
+                    && let Some(window) = self.cx.window()
+                {
+                    window.toggle_mode();
+                }
                 // What's on the clipboard, after the key that pasted it.
                 if let Event::Key {
                     key: crate::Key::KeyV,
@@ -1171,6 +1254,10 @@ impl ApplicationHandler for Handler<'_> {
         let _zone = gg_core::zone!("shutdown");
         #[cfg(feature = "dev")]
         self.dock.save();
+        // Unless the window never showed, because the run failed as it started.
+        if let (Some(path), Some(window), true) = (&self.placement, &self.window, self.shown) {
+            Placement::of(window, self.windowed).save(path);
+        }
         if let Some((renderer, last)) = stopped {
             match last.map(|last| last.presented) {
                 Some(Ok(true)) => self.frames += 1,

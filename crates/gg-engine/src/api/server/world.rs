@@ -8,6 +8,7 @@ use gg_renderer::Meshes;
 
 use super::connection::Reply;
 use super::failure;
+use super::parse::Among;
 use crate::api::json;
 use crate::ecs::GlobalTransform;
 use crate::{Context, Entity, EntityId, Name, PrefabRoot, World};
@@ -69,29 +70,66 @@ impl Subject {
     }
 }
 
+/// Which entities `entities` lists, before its page.
+pub(super) struct Which<'a> {
+    /// Only those with this component.
+    pub(super) with: Option<&'a str>,
+    pub(super) from: &'a Among,
+    /// Only those whose name holds this text, lowercase.
+    pub(super) name: Option<&'a str>,
+}
+
 /// Lists the page of `world`'s entities that `entities` asks for.
 ///
 /// Each entity carries its values of `fields`. Each field is a component type and a path.
 ///
 /// Fails with `reflect.unknown_type` for a type that no component has, `with`'s or a field's.
-/// Fails like [`World::get_field`] for a field's path, except for a component an entity lacks:
-/// that leaves the field out.
+/// Fails like [`Subject::resolve`] for a parent, and with `ecs.no_entity` for a parent that isn't
+/// alive. Fails like [`World::get_field`] for a field's path, except for a component an entity
+/// lacks: that leaves the field out.
 pub(super) fn list(
     world: &World,
-    with: Option<&str>,
+    which: &Which,
     skip: usize,
     take: usize,
     fields: &[(String, String)],
 ) -> Result<String, Failure> {
     let about = |error: Error| failure(&error);
-    let mut listing = world.entities(with).map_err(about)?;
+    let listing = world.entities(which.with).map_err(about)?;
     // Checked before the page, because the page may hold no entity with the type.
     for (component, _) in fields {
         world.entities(Some(component)).map_err(about)?;
     }
-    let total = listing.len();
-    let page = listing.by_ref().skip(skip).take(take);
-    let entities = page.map(|entity| {
+    let with = |entity: &Entity| {
+        let components = world.components_of(*entity);
+        (which.with).is_none_or(|with| components.is_ok_and(|mut of| of.any(|c| c == with)))
+    };
+    let named = |entity: &Entity| {
+        let name = world.name(*entity).map(str::to_lowercase);
+        (which.name).is_none_or(|text| name.is_some_and(|name| name.contains(text)))
+    };
+    let (total, page): (usize, Vec<Entity>) = match which.from {
+        // Skipping a query skips whole tables.
+        Among::All if which.name.is_none() => {
+            let mut listing = listing;
+            let total = listing.len();
+            (total, listing.by_ref().skip(skip).take(take).collect())
+        }
+        among => {
+            let among: Vec<Entity> = match among {
+                Among::All => listing.filter(named).collect(),
+                Among::Roots => world.roots().filter(with).filter(named).collect(),
+                Among::Children(parent) => {
+                    let parent = found(world, parent.resolve(world).map_err(about)?)?;
+                    let children = world.children(parent).map_err(about)?;
+                    children.filter(with).filter(named).collect()
+                }
+            };
+            let total = among.len();
+            (total, among.into_iter().skip(skip).take(take).collect())
+        }
+    };
+    let entities = page.into_iter().map(|entity| {
         let mut listed = listed(world, entity);
         for (component, path) in fields {
             let value = match world.get_field(entity, component, path) {

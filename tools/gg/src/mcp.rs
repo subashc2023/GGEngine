@@ -3,9 +3,14 @@
 //! Each tool is an API method, or `gg`'s `sessions`. Each tool answers JSON text, and a capture
 //! also answers its PNG if inlined. Each call connects afresh, so a restarted `gg run` is reached.
 //! Edits are authored as the client that `initialize` names, else as `mcp`.
+//!
+//! Each tool call runs on a thread of its own, so a long `wait` holds up no other call. A call the
+//! client cancels (`notifications/cancelled`) runs on, unanswered.
 
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufRead, Write as _};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gg_api::{Failure, LogEvents};
@@ -21,8 +26,15 @@ use crate::{pixel, runs};
 /// agree on the three methods served. 2025-03-26 isn't served, because its servers take batches.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
-/// The last events `logs` gives without `from`.
-const MOST_LOG_LINES: usize = 200;
+/// The seconds `wait` and `rebuild` wait without `timeout_s`.
+///
+/// Many MCP clients give a call 60 s. An agent calls `wait` again on `gg.timeout`.
+const TIMEOUT_S: u64 = 50;
+
+/// The most pixels the longer side of an inlined capture's PNG has, unless `most_side` says.
+///
+/// Models scale larger images down to about this, and some clients refuse much larger ones.
+const INLINED_SIDE: u32 = 1_568;
 
 /// The tools' `view_mode`, as gg-api's `ViewMode` says.
 const VIEW_MODE: &str = "\
@@ -103,23 +115,89 @@ game started again from a snapshot: `wait` waits until the game runs it, or says
 with rustc's errors; while it rebuilds, the other tools fail with `gg.rebuilding`, and once a build \
 has failed and the game has ended, with `gg.build_failed`.";
 
-/// Serves until stdin ends. Fails with `gg.io` if stdin or stdout breaks.
+/// Serves until stdin ends, then until each call under way is answered.
+///
+/// Fails with `gg.io` if stdin or stdout breaks.
 pub(crate) fn serve(mut pick: Pick) -> Result<(), Failure> {
     let io = |error: io::Error| Failure::new("gg.io", format!("stdin or stdout broke: {error}"));
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        let line = line.map_err(io)?;
-        if line.trim().is_empty() {
-            continue;
+    let written = |answer: &Value| {
+        let mut out = io::stdout().lock();
+        writeln!(out, "{answer}").and_then(|()| out.flush())
+    };
+    // The IDs of the calls under way, as JSON. A cancel takes its call's out.
+    let running = Mutex::new(HashSet::new());
+    let running = &running;
+    let lock = || running.lock().unwrap_or_else(PoisonError::into_inner);
+    std::thread::scope(|threads| {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            let line = line.map_err(io)?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match served(&line) {
+                Served::Call(id, params) => {
+                    let key = id.to_string();
+                    lock().insert(key.clone());
+                    let pick = pick.clone();
+                    threads.spawn(move || {
+                        let answer = called(&pick, id, &params);
+                        // A broken stdout ends the loop as it next writes or reads.
+                        if lock().remove(&key) {
+                            let _ = written(&answer);
+                        }
+                    });
+                }
+                Served::Cancel(id) => {
+                    lock().remove(&id.to_string());
+                }
+                Served::Other => {
+                    if let Some(answer) = answer(&mut pick, &line) {
+                        written(&answer).map_err(io)?;
+                    }
+                }
+            }
         }
-        if let Some(answer) = answer(&mut pick, &line) {
-            let mut out = io::stdout().lock();
-            writeln!(out, "{answer}")
-                .and_then(|()| out.flush())
-                .map_err(io)?;
+        Ok(())
+    })
+}
+
+/// How [`serve`] serves a line.
+enum Served {
+    /// A `tools/call` with its ID and params, which runs on a thread of its own.
+    Call(Value, Value),
+    /// A `notifications/cancelled` of the request with this ID.
+    Cancel(Value),
+    /// Anything else, which [`answer`] answers.
+    Other,
+}
+
+fn served(line: &str) -> Served {
+    let Ok(message) = serde_json::from_str::<Value>(line) else {
+        return Served::Other;
+    };
+    match (
+        message.get("method").and_then(Value::as_str),
+        message.get("id"),
+    ) {
+        (Some("tools/call"), Some(id)) => {
+            let params = message.get("params").cloned().unwrap_or(Value::Null);
+            Served::Call(id.clone(), params)
         }
+        (Some("notifications/cancelled"), None) => match message.pointer("/params/requestId") {
+            Some(id) => Served::Cancel(id.clone()),
+            None => Served::Other,
+        },
+        _ => Served::Other,
     }
-    Ok(())
+}
+
+/// The answer to `tools/call` request `id` of `params`.
+fn called(pick: &Pick, id: Value, params: &Value) -> Value {
+    match call_tool(pick, params) {
+        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Err(message) => rpc_error(id, -32602, &message),
+    }
 }
 
 /// Answers `line`, or returns `None` for a notification or a response.
@@ -147,10 +225,7 @@ fn answer(pick: &mut Pick, line: &str) -> Option<Value> {
         "initialize" => initialize(pick, &params),
         "ping" => json!({}),
         "tools/list" => json!({ "tools": tools() }),
-        "tools/call" => match call_tool(pick, &params) {
-            Ok(result) => result,
-            Err(message) => return Some(rpc_error(id, -32602, &message)),
-        },
+        "tools/call" => return Some(called(pick, id, &params)),
         other => return Some(rpc_error(id, -32601, &format!("no method `{other}`"))),
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
@@ -227,7 +302,13 @@ const TOOLS: &[Tool] = &[
                       again), or a failed one (`patch_failed`, `restart_failed`, \
                       `rebuild_failed`, with its `error`), or the run's check of the game's test \
                       code, which builds leave out, finding it broken (`tests_broken`, with its \
-                      `error`) or building again (`tests_fixed`), with `at`, ms since the epoch; \
+                      `error`) or building again (`tests_fixed`), or a process of the game that \
+                      crashed or hung (`crashed`, `hung`, with its `pid`, its exit `status` or the \
+                      `seconds` its frames stopped, its first 5 `errors` and `errors_more`, its \
+                      `log`, a hang's sampled `stacks`, and what followed: `restored` (`snapshot`, \
+                      `ticks`, and `lost_ms`, the play lost since it was written, every edit since \
+                      the build patched in again) or null for a fresh start, `waits` for a \
+                      rebuild, or `ended`), with `at`, ms since the epoch; \
                       `reload` is the latest patch or \
                       rebuild. `files_looked` is when the game last looked at its scene, script \
                       and asset files, and `files` the last event it logged of each scene, script \
@@ -245,11 +326,17 @@ const TOOLS: &[Tool] = &[
                       tick runs after the reload a `wait` answers, so its error shows in the \
                       next. Fails with \
                       `gg.build_failed` and rustc's errors if the edits don't build (the game runs \
-                      its old code), `gg.waiting` if the game ended and waits for a change, or \
-                      `gg.timeout`.",
+                      its old code); `gg.crashed` or `gg.hung` if a process of the game crashed \
+                      or hung since the last answer, with the latest's first error, the snapshot \
+                      it restarted from and its log; `gg.waiting` if the game ended and waits for \
+                      a change; `gg.no_run`, naming the target directories looked in; or \
+                      `gg.timeout`, after which a `wait` again waits on. A `wait` that fails with \
+                      `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed \
+                      for, so the next lists only those after.",
         properties: || {
-            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": 300,
-                                 "description": "How long to wait, in seconds"}})
+            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
+                                 "description": "How long to wait, in seconds: kept under the \
+                                                 time the client gives a call"}})
         },
         required: &[],
     },
@@ -282,12 +369,18 @@ const TOOLS: &[Tool] = &[
                       `gg.waiting` if the game ended as it started again, or `gg.timeout`. With \
                       `fresh`, the game starts afresh instead, its layers' `attach` building the \
                       world again: for an edit in `attach` (`gg.attach_changed`). The world's \
-                      state is lost.",
+                      state is lost, so `fresh` fails with `scene.unsaved` while the open scene \
+                      has unsaved edits, unless `discard`: the `scene` tool's `save` writes them \
+                      first.",
         properties: || {
-            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": 300,
-                                 "description": "How long to wait, in seconds"},
+            json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
+                                 "description": "How long to wait, in seconds; on \
+                                                 `gg.timeout`, `wait` waits on for the build"},
                    "fresh": {"type": "boolean", "default": false,
-                             "description": "Start the game afresh, not from a snapshot"}})
+                             "description": "Start the game afresh, not from a snapshot"},
+                   "discard": {"type": "boolean", "default": false,
+                               "description": "With `fresh`: start afresh even though the open \
+                                               scene has unsaved edits, losing them"}})
         },
         required: &[],
     },
@@ -373,8 +466,9 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "capture",
         description: "Writes the game's view as a PNG once a frame renders it, as it's shown, the \
-                      viewport included, without the game's UI; and answers its `path`, which a \
-                      tool that reads images opens. The game keeps its newest 32 captures.",
+                      viewport and the game's `.ui` menus and HUDs included, without egui's stats \
+                      and panels; and answers its `path`, which a tool that reads images opens, \
+                      and its size. The game keeps its newest 32 captures.",
         properties: || {
             json!({
                 "own": {"type": "boolean", "default": false,
@@ -388,9 +482,23 @@ const TOOLS: &[Tool] = &[
                                             one world, the game paused for it if it plays, and \
                                             answers an array of captures. {VIEW_MODE}"),
                 },
+                "rect": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0},
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "The part of the view to keep, [x, y, width, height] in pixels \
+                                    from its top left, as a HUD's corner",
+                },
+                "most_side": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": format!("The most pixels the PNG's longer side has, scaled \
+                                            down to it; {INLINED_SIDE} by default with `inline`"),
+                },
                 "inline": {"type": "boolean", "default": false,
-                           "description": "Whether the answer holds each PNG too, which a large \
-                                           view makes large"},
+                           "description": "Whether the answer holds each PNG too, scaled down as \
+                                           `most_side` says; `path` has that PNG"},
             })
         },
         required: &[],
@@ -506,6 +614,20 @@ const TOOLS: &[Tool] = &[
                                     would draw without it, the game itself unchanged, and a \
                                     capture with `own` showing it as it is. `[]` or null gives \
                                     them back",
+                },
+                "max_fps": {
+                    "type": ["integer", "null"],
+                    "minimum": 1,
+                    "description": "The most frames a second an embedded run renders, as a \
+                                    window's frame rate limit: at 2 to 10 the view changes frame \
+                                    by frame. A run on its own takes its `--max-fps`",
+                },
+                "render_scale": {
+                    "type": ["number", "null"],
+                    "minimum": 0.25,
+                    "maximum": 1,
+                    "description": "The share of the view's pixels rendered across and down, in \
+                                    place of the game's own, as its graphics settings set it",
                 },
             })
         },
@@ -750,12 +872,26 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "entities",
-        description: "A page of the world's entities: each one's ID, name, parent, children and \
-                      components' types, and with `fields`, each one's values of them, as `get` \
-                      reads them: many entities' positions or health in one call.",
+        description: "A page of the world's entities: each one's ID, name, parent, first \
+                      `children` (`children_more` counts the rest) and components' types, and with \
+                      `fields`, each one's values of them, as `get` reads them: many entities' \
+                      positions or health in one call. Pages follow the order queries find \
+                      entities in, which shifts while the game plays, as an entity gains or loses \
+                      a component.",
         properties: || {
             json!({
                 "with": {"type": "string", "description": "Only those with this component"},
+                "roots": {"type": "boolean", "default": false,
+                          "description": "Only roots: the level's top, not the nodes a model \
+                                          spawns"},
+                "parent": {
+                    "type": "string",
+                    "description": "Only this entity's children, in order, by ID or name, as \
+                                    `entity` takes it; not with `roots`",
+                },
+                "name": {"type": "string",
+                         "description": "Only those whose name holds this text, in any case"},
+                "children": children(),
                 "skip": {"type": "integer", "minimum": 0, "default": 0},
                 "take": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 100},
                 "fields": {
@@ -773,7 +909,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "entity",
-        description: "An entity: its ID, name, parent, children and components' values; \
+        description: "An entity: its ID, name, parent, first `children` (`children_more` counts \
+                      the rest, which `entities` with `parent` lists) and components' values; \
                       `bounds`, the sphere round what it and those under it draw, and `box`, the \
                       box along the world's axes round the same, `{\"min\", \"max\"}`; and \
                       `touching`, the entities its colliders touched at the last step of physics \
@@ -785,7 +922,7 @@ const TOOLS: &[Tool] = &[
                       instance's root; `overrides`, each component differing from its prefab with \
                       the fields that differ (`\"\"` for the whole), as `revert` takes them; and \
                       `added`, the components its prefab doesn't give.",
-        properties: || json!({"id": entity()}),
+        properties: || json!({"id": entity(), "children": children()}),
         required: &["id"],
     },
     Tool {
@@ -807,8 +944,21 @@ const TOOLS: &[Tool] = &[
         description: "The world's component types in registration order, each with the value an \
                       `add` without one gives it, or why there's none; and the descriptions of the \
                       types they hold, by which values are read and written: fields and variants, \
-                      with their types, bounds, defaults and docs.",
-        properties: || json!({}),
+                      with their types, bounds, defaults and docs. All of them run to some 100 KB: \
+                      name the types to ask about in `names`.",
+        properties: || {
+            json!({
+                "names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Only these types, components or the types they hold, such as \
+                                    `PointLight`, and the types they hold; refused with \
+                                    `reflect.unknown_type` for a name no type has",
+                },
+                "docs": {"type": "boolean", "default": true,
+                         "description": "Whether types and fields carry their docs"},
+            })
+        },
         required: &[],
     },
     Tool {
@@ -878,7 +1028,10 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "apply",
         description: "Applies operations in order as one edit, all or none, which `undo` takes \
-                      back, and answers the IDs of the entities it made.",
+                      back, and answers the IDs of the entities it made. While a copy plays, \
+                      `not_kept` says the world as edited refused what the copy took, as an edit \
+                      of an entity the copy's code spawned: a stop drops it, and a scene save \
+                      leaves it out.",
         properties: || {
             json!({"operations": {
                 "type": "array",
@@ -926,7 +1079,8 @@ const TOOLS: &[Tool] = &[
         name: "set",
         description: "Sets a component's field at a path, such as `translation.x`, or the whole \
                       component for an empty path, as an edit `undo` takes back. The path may \
-                      instead follow the component's type and `.`, as `Transform.translation.x`.",
+                      instead follow the component's type and `.`, as `Transform.translation.x`. \
+                      Answers as `apply` does, `not_kept` included.",
         properties: || {
             json!({
                 "id": entity(),
@@ -955,9 +1109,17 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "edits",
-        description: "Each author's edits, or one author's: those undo steps back through, and \
-                      those redo does.",
-        properties: || json!({"author": author()}),
+        description: "Each author's edits, or one author's: the last of those undo steps back \
+                      through, and of those redo does, with `done_more` and `undone_more` counting \
+                      the rest. A log keeps an author's last 1,000 edits.",
+        properties: || {
+            json!({
+                "author": author(),
+                "last": {"type": "integer", "minimum": 0, "default": crate::MOST_EDITS,
+                         "description": "The most edits of each list, those undo and redo step \
+                                         first"},
+            })
+        },
         required: &[],
     },
     Tool {
@@ -1001,7 +1163,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "logs",
         description: "The game's log's events at `level` or above, each its JSON log's line: the \
-                      last 200 it keeps, or those since `from`. Answers them with `next` and \
+                      `last` it keeps, or those since `from`. Answers them with `next` and \
                       `run`, for the next call, and how many it `missed`, dropped before they were \
                       read.",
         properties: || {
@@ -1022,6 +1184,17 @@ const TOOLS: &[Tool] = &[
                     "minimum": 0,
                     "description": "The earlier answer's `run`, so that after the game restarts, \
                                     its events are read from the oldest kept",
+                },
+                "last": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": crate::MOST_LOG_LINES,
+                    "description": "How many of the last events, without `from`",
+                },
+                "code": {
+                    "type": "string",
+                    "description": "Only events whose `code` starts with this, as `script.` for \
+                                    every script's error",
                 },
             })
         },
@@ -1049,6 +1222,16 @@ fn entity() -> Value {
     json!({"type": "string",
            "description": "An entity's ID, 16 hex digits, or else the `Name` of the one entity \
                            with it"})
+}
+
+/// The schema of how many child IDs an entity gives.
+fn children() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 0,
+        "default": game::MOST_CHILDREN,
+        "description": "The most child IDs each entity gives",
+    })
 }
 
 fn id() -> Value {
@@ -1372,9 +1555,31 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         }
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
-        "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "entities"
-        | "entity" | "get" | "apply" | "save_prefab" | "undo" | "redo" | "edits" | "assets"
-        | "debug" | "overlays" => call(name, Value::Object(arguments)),
+        "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
+        | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types" => {
+            call(name, Value::Object(arguments))
+        }
+        "entities" | "entity" => {
+            let most = match arguments.remove("children") {
+                None | Some(Value::Null) => game::MOST_CHILDREN,
+                Some(given) => given
+                    .as_u64()
+                    .and_then(|most| usize::try_from(most).ok())
+                    .ok_or_else(|| {
+                        let message = format!("`children` is a whole number, not {given}");
+                        Failure::new("gg.args", message)
+                    })?,
+            };
+            let answer = game::call(pick, name, Value::Object(arguments))?;
+            let answer = game::fewer_children(answer.get(), name == "entity", most);
+            Ok(Ran::Json(answer))
+        }
+        "edits" => {
+            arguments
+                .entry("last")
+                .or_insert_with(|| json!(crate::MOST_EDITS));
+            call(name, Value::Object(arguments))
+        }
         "viewport" | "frames" => {
             // A name that isn't a variant's names an image, like in `capture`.
             if let Some(view_mode) = arguments.get_mut("view_mode")
@@ -1403,10 +1608,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     return Err(Failure::new("gg.args", message));
                 }
             };
-            let params = match arguments.remove("own") {
-                None | Some(Value::Null) => json!({}),
-                Some(own) => json!({"own": own}),
-            };
+            let params = capture_params(&mut arguments, inline);
             // An array of view modes answers an array, even of one.
             let (view_modes, listed) = match arguments.remove("view_mode") {
                 None | Some(Value::Null) => (Vec::new(), false),
@@ -1439,7 +1641,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         }
         "wait" | "rebuild" => {
             let timeout = match arguments.get("timeout_s") {
-                None | Some(Value::Null) => 300,
+                None | Some(Value::Null) => TIMEOUT_S,
                 Some(given) => given
                     .as_u64()
                     .filter(|&seconds| seconds > 0)
@@ -1453,15 +1655,15 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             let told = match name {
                 "wait" => runs::wait(pick, timeout)?,
                 _ => {
-                    let fresh = match arguments.get("fresh") {
-                        None | Some(Value::Null) => false,
-                        Some(Value::Bool(fresh)) => *fresh,
+                    let switch = |name: &str| match arguments.get(name) {
+                        None | Some(Value::Null) => Ok(false),
+                        Some(Value::Bool(on)) => Ok(*on),
                         Some(given) => {
-                            let message = format!("`fresh` is true or false, not {given}");
-                            return Err(Failure::new("gg.args", message));
+                            let message = format!("`{name}` is true or false, not {given}");
+                            Err(Failure::new("gg.args", message))
                         }
                     };
-                    runs::rebuild(pick, timeout, fresh)?
+                    runs::rebuild(pick, timeout, switch("fresh")?, switch("discard")?)?
                 }
             };
             Ok(Ran::Json(told.to_string()))
@@ -1482,15 +1684,25 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
                     Failure::new("gg.args", message)
                 }),
             };
-            let params = match (number("from")?, number("run")?) {
+            let last = number("last")?.unwrap_or(crate::MOST_LOG_LINES as u64);
+            let mut params = match (number("from")?, number("run")?) {
                 // A cursor numbers one run's events, and a restart starts the numbers again.
                 (Some(_), None) => {
                     let message = "takes `from` with the `run` of the answer it came from";
                     return Err(Failure::new("gg.args", message));
                 }
                 (Some(from), run) => json!({"level": level, "from": from, "run": run}),
-                (None, _) => json!({"level": level, "last": MOST_LOG_LINES}),
+                (None, _) => json!({"level": level, "last": last}),
             };
+            // Left out unless given, because an older game's API refuses it.
+            match arguments.get("code") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(code)) => params["code"] = json!(code),
+                Some(given) => {
+                    let message = format!("`code` is a code's start, as `script.`, not {given}");
+                    return Err(Failure::new("gg.args", message));
+                }
+            }
             let read: LogEvents = game::connect(pick)?.call_as("logs", params)?;
             let events: Vec<&str> = read.events.iter().map(|event| event.get()).collect();
             Ok(Ran::Json(format!(
@@ -1506,6 +1718,24 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
             format!("there's no tool `{other}`"),
         )),
     }
+}
+
+/// `capture`'s params of a tool's `arguments`, but its view modes.
+///
+/// An inlined PNG is scaled down to what a model reads ([`INLINED_SIDE`]), unless `most_side`
+/// says otherwise. Parts not given are left out, because an older game's API refuses some.
+fn capture_params(arguments: &mut Map<String, Value>, inline: bool) -> Value {
+    let mut params = json!({});
+    for part in ["own", "rect", "most_side"] {
+        match arguments.remove(part) {
+            None | Some(Value::Null) => {}
+            Some(given) => params[part] = given,
+        }
+    }
+    if inline && params.get("most_side").is_none() {
+        params["most_side"] = json!(INLINED_SIDE);
+    }
+    params
 }
 
 /// Fails with `gg.args` for a view mode that isn't a name or an image's.
@@ -1694,6 +1924,239 @@ mod tests {
         assert_eq!(skip["items"]["enum"], json!(names));
     }
 
+    /// A field no request takes, so that its refusal lists the fields it takes.
+    const NO_FIELD: &str = "\u{1}";
+
+    /// The fields gg-api's request type `$ty` takes, as its refusal of an unknown field lists them.
+    ///
+    /// Every request type denies unknown fields. A macro names the type without naming serde's
+    /// traits, which gg doesn't depend on.
+    macro_rules! fields {
+        ($ty:ty) => {{
+            let unknown = Value::Object(Map::from_iter([(NO_FIELD.to_owned(), Value::Null)]));
+            fields_listed(
+                stringify!($ty),
+                serde_json::from_value::<$ty>(unknown).err(),
+            )
+        }};
+    }
+
+    /// The fields serde's refusal of [`NO_FIELD`] lists: "unknown field `..`, expected one of `a`,
+    /// `b`", "expected `a`", or "there are no fields".
+    fn fields_listed(of: &str, refused: Option<serde_json::Error>) -> Vec<String> {
+        let refused = refused.unwrap_or_else(|| panic!("{of} refuses unknown fields"));
+        let refused = refused.to_string();
+        let expected = (refused.strip_prefix("unknown field `\u{1}`, "))
+            .unwrap_or_else(|| panic!("{of} refuses an unknown field so: {refused}"));
+        if expected.starts_with("there are no fields") {
+            return Vec::new();
+        }
+        let fields = expected.split('`').skip(1).step_by(2);
+        fields.map(str::to_owned).collect()
+    }
+
+    /// Each tool's properties are its request's fields, as gg-api has them, so neither falls
+    /// behind the other.
+    ///
+    /// A field a tool leaves out, or a property only gg reads, is listed with the reason. A tool
+    /// gg answers itself is listed too, so that a new tool can't go unchecked.
+    #[test]
+    fn each_tools_properties_are_its_requests_fields() {
+        let none = Vec::new;
+        let mapped: Vec<Mapped> = vec![
+            ("status", "status", none(), &[], &[]),
+            ("pause", "pause", none(), &[], &[]),
+            ("resume", "resume", none(), &[], &[]),
+            ("play", "play", none(), &[], &[]),
+            ("stop", "stop", none(), &[], &[]),
+            ("hash", "hash", none(), &[], &[]),
+            ("cells", "cells", none(), &[], &[]),
+            ("ui", "ui", none(), &[], &[]),
+            ("images", "images", none(), &[], &[]),
+            ("actions", "actions", none(), &[], &[]),
+            ("step", "step", fields!(gg_api::Step), &[], &[]),
+            ("scene", "scene", fields!(gg_api::Scene), &[], &[]),
+            // The game names the PNG's path; `pixel` reads a pixel. gg reads the PNG to inline it.
+            (
+                "capture",
+                "capture",
+                fields!(gg_api::Capture),
+                &["path", "at"],
+                &["inline"],
+            ),
+            ("frames", "frames", fields!(gg_api::Frames), &[], &[]),
+            (
+                "viewport",
+                "viewport",
+                fields!(gg_api::ViewportSettings),
+                &[],
+                &[],
+            ),
+            ("overlays", "overlays", fields!(gg_api::Overlays), &[], &[]),
+            ("pick", "pick", fields!(gg_api::Pick), &[], &[]),
+            ("cast", "cast", fields!(gg_api::Cast), &[], &[]),
+            (
+                "world_to_screen",
+                "world_to_screen",
+                fields!(gg_api::WorldToScreen),
+                &[],
+                &[],
+            ),
+            ("input", "input", fields!(gg_api::Input), &[], &[]),
+            ("press", "press", fields!(gg_api::Press), &[], &[]),
+            // gg cuts each entity's child IDs to `children`.
+            (
+                "entities",
+                "entities",
+                fields!(gg_api::Entities),
+                &[],
+                &["children"],
+            ),
+            (
+                "entity",
+                "entity",
+                fields!(gg_api::Entity),
+                &[],
+                &["children"],
+            ),
+            ("get", "get", fields!(gg_api::Field), &[], &[]),
+            ("types", "types", fields!(gg_api::Describe), &[], &[]),
+            ("assets", "assets", fields!(gg_api::Assets), &[], &[]),
+            // The game names the snapshot's file, and no tool ends the game.
+            (
+                "snapshot",
+                "snapshot",
+                fields!(gg_api::Snapshot),
+                &["path", "quit"],
+                &[],
+            ),
+            // A gesture is an editor's drag.
+            ("apply", "apply", fields!(gg_api::Apply), &["gesture"], &[]),
+            (
+                "save_prefab",
+                "save_prefab",
+                fields!(gg_api::SavePrefab),
+                &[],
+                &[],
+            ),
+            // `set` is an `apply` of one `set` operation, and `play` is the apply's.
+            ("set", "apply", set_fields(), &[], &["play"]),
+            ("undo", "undo", fields!(gg_api::Undo), &[], &[]),
+            ("redo", "redo", fields!(gg_api::Undo), &[], &[]),
+            ("edits", "edits", fields!(gg_api::Edits), &[], &[]),
+            ("debug", "debug", fields!(gg_api::Debug), &[], &[]),
+            // A wait would hold the call; `from` reads on from an answer.
+            ("logs", "logs", fields!(gg_api::Logs), &["wait_ms"], &[]),
+        ];
+        // Answered by gg itself, not by one of the game's methods.
+        let gg_alone = ["sessions", "wait", "retry", "rebuild", "pixel"];
+        let listed = tools();
+        let listed = listed.as_array().expect("tools");
+        let names: Vec<&str> = (listed.iter())
+            .map(|tool| tool["name"].as_str().expect("a name"))
+            .collect();
+        let checked: Vec<&str> = (mapped.iter().map(|&(tool, ..)| tool))
+            .chain(gg_alone)
+            .collect();
+        let mut sorted = (names.clone(), checked.clone());
+        sorted.0.sort_unstable();
+        sorted.1.sort_unstable();
+        assert_eq!(sorted.0, sorted.1, "each tool is checked once");
+        for (tool, method, fields, left_out, added) in mapped {
+            assert!(gg_api::METHODS.contains(&method), "{tool}: `{method}`");
+            for field in left_out {
+                assert!(fields.iter().any(|given| given == field), "{tool}: {field}");
+            }
+            for field in added {
+                assert!(
+                    !fields.iter().any(|given| given == field),
+                    "{tool}: {field}"
+                );
+            }
+            let mut want: Vec<&str> = (fields.iter().map(String::as_str))
+                .filter(|field| !left_out.contains(field))
+                .chain(added.iter().copied())
+                .collect();
+            want.sort_unstable();
+            let at = names.iter().position(|&name| name == tool).expect("listed");
+            let schema = &listed[at]["inputSchema"];
+            let properties = schema["properties"].as_object().expect("properties");
+            let mut properties: Vec<&str> = properties.keys().map(String::as_str).collect();
+            properties.sort_unstable();
+            assert_eq!(properties, want, "{tool}'s properties");
+            for required in schema["required"].as_array().expect("required") {
+                let required = required.as_str().expect("a name");
+                assert!(properties.contains(&required), "{tool}: {required}");
+            }
+        }
+        // Each command gg calls with no parameters is a method.
+        for method in crate::NO_PARAMETERS {
+            assert!(gg_api::METHODS.contains(&method), "{method}");
+        }
+    }
+
+    /// A tool, its method, the request's fields, those the tool leaves out, those gg adds.
+    type Mapped = (
+        &'static str,
+        &'static str,
+        Vec<String>,
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+
+    /// The fields of `apply`'s `set` operation.
+    fn set_fields() -> Vec<String> {
+        let unknown = Map::from_iter([(NO_FIELD.to_owned(), Value::Null)]);
+        let set = json!({"set": unknown});
+        let refused = serde_json::from_value::<gg_api::Operation>(set).err();
+        fields_listed("`set`", refused)
+    }
+
+    #[test]
+    fn fields_are_listed_as_serde_refuses_an_unknown_one() {
+        assert_eq!(fields!(gg_api::Step), ["ticks"]);
+        assert_eq!(fields!(gg_api::Entity), ["id"]);
+        assert_eq!(set_fields(), ["id", "component", "path", "value"]);
+    }
+
+    #[test]
+    fn an_inlined_capture_is_scaled_down_unless_asked_otherwise() {
+        let given = |arguments: Value| match arguments {
+            Value::Object(arguments) => arguments,
+            _ => panic!("an object"),
+        };
+        let params = capture_params(&mut given(json!({"own": true})), false);
+        assert_eq!(params, json!({"own": true}));
+        let params = capture_params(&mut given(json!({"rect": [0, 0, 8, 8]})), true);
+        let want = json!({"rect": [0, 0, 8, 8], "most_side": INLINED_SIDE});
+        assert_eq!(params, want);
+        let params = capture_params(&mut given(json!({"most_side": 4000})), true);
+        assert_eq!(params, json!({"most_side": 4000}));
+    }
+
+    /// A tool call runs on a thread of its own; a cancel names its request. Anything else is
+    /// answered in turn.
+    #[test]
+    fn calls_and_cancels_are_told_apart() {
+        let call = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"status"}}"#;
+        let Served::Call(id, params) = served(call) else {
+            panic!("a call");
+        };
+        assert_eq!((id, &params["name"]), (json!(7), &json!("status")));
+        let cancel =
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#;
+        assert!(matches!(served(cancel), Served::Cancel(id) if id == json!(7)));
+        for other in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{}}"#,
+            // A call with no ID is a notification, which gets no answer.
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"status"}}"#,
+            "{",
+        ] {
+            assert!(matches!(served(other), Served::Other), "{other}");
+        }
+    }
+
     #[test]
     fn base64_is_rfc_4648s() {
         let cases = [
@@ -1837,7 +2300,7 @@ mod tests {
             tool.unwrap_or_else(|| panic!("a `{name}` tool"))["inputSchema"].clone()
         };
         let nothing = json!({"type": "object", "properties": {}, "required": []});
-        assert_eq!(schema("types"), nothing);
+        assert_eq!(schema("hash"), nothing);
         assert_eq!(schema("cells"), nothing);
         let input = schema("input");
         assert_eq!(input["required"], json!(["events"]));

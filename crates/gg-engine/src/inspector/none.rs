@@ -59,6 +59,8 @@ impl InspectorLink {
 
     pub fn create(&self, _: Vec<(Ident, Value)>) {}
 
+    pub fn delete(&self) {}
+
     pub fn seal(&self) {}
 
     pub fn waiting(&self) -> bool {
@@ -93,5 +95,10 @@ impl InspectorLink {
     #[doc(hidden)]
     pub fn creates(&self) -> Vec<Vec<(Ident, Value)>> {
         Vec::new()
+    }
+
+    #[doc(hidden)]
+    pub fn deletes(&self) -> usize {
+        0
     }
 }

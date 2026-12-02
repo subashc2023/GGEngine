@@ -9,6 +9,7 @@ use std::rc::Rc;
 use super::fields::AXES;
 use super::{Edit, Placed};
 use crate::EntityId;
+use crate::math::DVec3;
 use crate::reflect::{Ident, Shape, Type, Types, Value};
 
 /// A link to an [`Inspector`], from [`Inspector::link`].
@@ -16,8 +17,10 @@ use crate::reflect::{Ident, Shape, Type, Types, Value};
 /// Another layer, such as a tool's handles in the game's view, picks and edits through it like
 /// the panels do.
 ///
-/// - Its sets and creates are the Inspector's edits. The run applies them between ticks, and a
-///   recording keeps them. The Edit menu undoes and redoes them.
+/// - Its sets, creates and deletes are the Inspector's edits. The run applies them between ticks,
+///   and a recording keeps them. The Edit menu undoes and redoes them.
+/// - A layer tells the Inspector of the app's state: whether it has the Inspector's keys, where
+///   new roots go, and whether a copy plays.
 /// - A gesture is the link's sets from the first to its [seal](Self::seal), of any fields and
 ///   entities. It is one edit.
 ///
@@ -69,6 +72,30 @@ pub(super) struct Linked {
     pub(super) frame: Option<EntityId>,
     /// Whether a layer has taken the panels' frames. If so, the panels offer to frame.
     pub(super) frames: bool,
+    /// Whether another layer has the Inspector's keys, as it last said
+    /// ([`InspectorLink::leave_keys`]).
+    pub(super) keys_left: bool,
+    /// Where the panels' creates put a new root, as a layer last said
+    /// ([`InspectorLink::create_at`]). `None` is the origin.
+    pub(super) create_at: Option<DVec3>,
+    /// How edits go while a copy plays, as a layer last said ([`InspectorLink::playing`]).
+    pub(super) play: Play,
+}
+
+/// How the Inspector's edits go while a copy of the world plays in its place
+/// ([`InspectorLink::playing`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Play {
+    /// No copy plays, or no layer said one does.
+    #[default]
+    Stopped,
+    /// A copy plays, and edits pass through to the world as edited, so a stop keeps them.
+    Kept,
+    /// A copy plays, and edits change only the copy, like the tool API's `apply` with `play`. A
+    /// stop drops them.
+    ///
+    /// Only a remote Inspector's edits go so. A game's own Inspector's edits are kept.
+    CopyOnly,
 }
 
 /// A pick asked for through a link.
@@ -85,6 +112,8 @@ pub(super) enum Linking {
     Set(EntityId, Edit),
     /// Creates a root with these components, each a type's name and its whole value.
     Create(Vec<(Ident, Value)>),
+    /// Deletes the picked entities, as the Entity menu's Delete does.
+    Delete,
     /// Ends the link's gesture.
     Seal,
 }
@@ -203,6 +232,42 @@ impl InspectorLink {
     pub fn create(&self, components: Vec<(Ident, Value)>) {
         let pending = &mut self.0.borrow_mut().pending;
         pending.push(Linking::Create(components));
+    }
+
+    /// Deletes the picked entities and their descendants as one edit, like the Entity menu's
+    /// Delete.
+    ///
+    /// The delete applies when the run next applies the Inspector's edits, after the link's
+    /// earlier sets and seals. It acts on the entities picked as the Inspector's next pass starts.
+    /// It ends the link's gesture and is one undo. With nothing picked alive, it does nothing.
+    pub fn delete(&self) {
+        self.0.borrow_mut().pending.push(Linking::Delete);
+    }
+
+    /// Has the Inspector leave its keys to another layer while `left`, as a frame's UI starts.
+    ///
+    /// While left, its Undo, Redo and Duplicate keys do nothing, in any panel. An editor leaves
+    /// them while its view hands the keys to a game in Play, so a game's Ctrl+D stays the game's.
+    /// The Inspector's menus still work. It holds until called again.
+    pub fn leave_keys(&self, left: bool) {
+        self.0.borrow_mut().keys_left = left;
+    }
+
+    /// Has the panels' creates put a new root at `at`, in the world, from their next pass.
+    ///
+    /// An editor gives where its camera looks, so a new entity shows in its view. `None` puts new
+    /// roots at the origin. A child goes where its parent is, either way. It holds until called
+    /// again.
+    pub fn create_at(&self, at: Option<DVec3>) {
+        self.0.borrow_mut().create_at = at;
+    }
+
+    /// Tells the Inspector whether a copy plays and how edits go meanwhile, from its next pass.
+    ///
+    /// The Inspector panel says how edits go while a copy plays. A remote Inspector sends its
+    /// edits as `play` says. It holds until called again.
+    pub fn playing(&self, play: Play) {
+        self.0.borrow_mut().play = play;
     }
 
     /// Has a remote Inspector ([`Inspector::remote`](super::Inspector::remote)) show the world of
@@ -327,7 +392,8 @@ impl InspectorLink {
 
     /// The sets (ID, component, path, value) and seals (`None`) since the last pass, in order.
     ///
-    /// [`creates`](Self::creates) gives the creates. For tests.
+    /// [`creates`](Self::creates) gives the creates, [`deletes`](Self::deletes) the deletes. For
+    /// tests.
     #[doc(hidden)]
     pub fn pending(&self) -> Vec<Option<(EntityId, String, String, Value)>> {
         let linked = self.0.borrow();
@@ -338,10 +404,20 @@ impl InspectorLink {
                 edit.path.clone(),
                 edit.value.clone(),
             ))),
-            Linking::Create(_) => None,
+            Linking::Create(_) | Linking::Delete => None,
             Linking::Seal => Some(None),
         });
         pending.collect()
+    }
+
+    /// How many deletes were asked since the last pass. For tests.
+    #[doc(hidden)]
+    pub fn deletes(&self) -> usize {
+        let linked = self.0.borrow();
+        let deletes = linked.pending.iter();
+        deletes
+            .filter(|linking| matches!(linking, Linking::Delete))
+            .count()
     }
 
     /// The creates since the last pass, in order, each as its components. For tests.

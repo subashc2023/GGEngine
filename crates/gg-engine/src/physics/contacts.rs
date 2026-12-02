@@ -70,6 +70,14 @@ impl Pair {
     }
 }
 
+/// One entity's side of a pair, so its contacts are found without a look at every pair.
+///
+/// It is the entity's bits, the other's ID, whether either collider is a sensor, and the pair's
+/// place in its list. Sorted, an entity's sides are together, in the order its pairs have in the
+/// list: by the other's ID, then the sensor flag. That order holds because an entity's ID is
+/// above each lower first ID and below each higher second one.
+type Side = (u64, u64, bool, u32);
+
 /// A physics resource's contacts and the last step's events. Snapshots copy both, so a restored
 /// world steps on to the events its original had.
 #[derive(Default)]
@@ -78,6 +86,9 @@ pub(super) struct Contacts {
     touching: Vec<Pair>,
     /// Each pair, sorted by key, and whether it started.
     events: Vec<(Pair, bool)>,
+    /// Both sides of each pair of `touching`, and of `events`, sorted.
+    touching_sides: Vec<Side>,
+    event_sides: Vec<Side>,
     /// The pairs a step finds. Its memory is kept between steps.
     found: Vec<Pair>,
 }
@@ -88,6 +99,8 @@ impl Clone for Contacts {
         Self {
             touching: self.touching.clone(),
             events: self.events.clone(),
+            touching_sides: self.touching_sides.clone(),
+            event_sides: self.event_sides.clone(),
             found: Vec::new(),
         }
     }
@@ -96,7 +109,29 @@ impl Clone for Contacts {
     fn clone_from(&mut self, source: &Self) {
         self.touching.clone_from(&source.touching);
         self.events.clone_from(&source.events);
+        self.touching_sides.clone_from(&source.touching_sides);
+        self.event_sides.clone_from(&source.event_sides);
     }
+}
+
+/// Fills `sides` with both sides of each of `pairs`, sorted.
+fn sides<'p>(pairs: impl Iterator<Item = &'p Pair>, sides: &mut Vec<Side>) {
+    sides.clear();
+    for (at, pair) in (0..).zip(pairs) {
+        let [a, b] = pair.entities;
+        let [id_a, id_b] = pair.ids;
+        sides.push((a.to_bits(), id_b, pair.sensor, at));
+        sides.push((b.to_bits(), id_a, pair.sensor, at));
+    }
+    sides.sort_unstable();
+}
+
+/// The places in their list of `entity`'s pairs, in the list's order.
+fn places(sides: &[Side], entity: Entity) -> impl Iterator<Item = usize> + '_ {
+    let bits = entity.to_bits();
+    let from = sides.partition_point(|side| side.0 < bits);
+    let to = from + sides[from..].partition_point(|side| side.0 == bits);
+    sides[from..to].iter().map(|side| side.3 as usize)
 }
 
 impl Contacts {
@@ -158,6 +193,16 @@ impl Contacts {
             self.events.push(event);
         }
         self.found = mem::replace(&mut self.touching, now);
+        self.sort_sides();
+    }
+
+    /// Makes the sides of the contacts and events again.
+    fn sort_sides(&mut self) {
+        sides(self.touching.iter(), &mut self.touching_sides);
+        sides(
+            self.events.iter().map(|(pair, _)| pair),
+            &mut self.event_sides,
+        );
     }
 
     pub(super) fn touching(&self) -> impl Iterator<Item = Contact> + '_ {
@@ -168,6 +213,22 @@ impl Contacts {
         (self.events.iter()).map(|(pair, started)| ContactEvent {
             contact: pair.contact(),
             started: *started,
+        })
+    }
+
+    /// `entity`'s contacts, in [`touching`](Self::touching)'s order.
+    fn touching_of(&self, entity: Entity) -> impl Iterator<Item = Contact> + '_ {
+        places(&self.touching_sides, entity).map(|at| self.touching[at].contact())
+    }
+
+    /// `entity`'s events, in [`events`](Self::events)' order.
+    fn events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_ {
+        places(&self.event_sides, entity).map(|at| {
+            let (pair, started) = &self.events[at];
+            ContactEvent {
+                contact: pair.contact(),
+                started: *started,
+            }
         })
     }
 
@@ -207,11 +268,15 @@ impl Contacts {
         let events = (saved.events.into_iter())
             .map(|(ids, sensor, started)| (pair(ids, sensor), started))
             .collect();
-        Self {
+        let mut contacts = Self {
             touching,
             events,
+            touching_sides: Vec::new(),
+            event_sides: Vec::new(),
             found: Vec::new(),
-        }
+        };
+        contacts.sort_sides();
+        contacts
     }
 }
 
@@ -245,6 +310,22 @@ impl World {
     /// collider is made again, but its contacts go on.
     pub fn contact_events(&self) -> impl Iterator<Item = ContactEvent> + '_ {
         self.physics_contacts().flat_map(Contacts::events)
+    }
+
+    /// The [`contacts`](Self::contacts) of `entity`, in their order.
+    ///
+    /// It finds them by binary search, without a look at every contact. So a system or script
+    /// asking for each of many entities costs each entity's contacts, not the world's.
+    pub fn contacts_of(&self, entity: Entity) -> impl Iterator<Item = Contact> + '_ {
+        (self.physics_contacts()).flat_map(move |contacts| contacts.touching_of(entity))
+    }
+
+    /// The [`contact_events`](Self::contact_events) of `entity`, in their order, found like
+    /// [`contacts_of`](Self::contacts_of) finds its contacts.
+    ///
+    /// An entity gone since the step is in the events of its contacts stopping.
+    pub fn contact_events_of(&self, entity: Entity) -> impl Iterator<Item = ContactEvent> + '_ {
+        (self.physics_contacts()).flat_map(move |contacts| contacts.events_of(entity))
     }
 
     /// 2D's contacts, then 3D's, for the physics resources the world has.
@@ -326,5 +407,47 @@ mod tests {
         let loaded = Contacts::load(contacts.save(), &world);
         assert!(loaded.touching().eq(contacts.touching()));
         assert!(loaded.events().eq(contacts.events()));
+        for contacts in [&contacts, &loaded, &contacts.clone()] {
+            for entity in [a, b, c, gone] {
+                let touching = contacts
+                    .touching()
+                    .filter(|contact| contact.other(entity).is_some());
+                assert!(contacts.touching_of(entity).eq(touching));
+                let events =
+                    (contacts.events()).filter(|event| event.contact.other(entity).is_some());
+                assert!(contacts.events_of(entity).eq(events));
+            }
+        }
+    }
+
+    /// An entity's contacts and events, found by binary search, are those a look at every pair
+    /// finds, in the same order: by the other's ID, then the sensor flag.
+    #[test]
+    fn an_entity_s_contacts_are_found_in_the_order_of_all_contacts() {
+        let mut world = World::seeded(9);
+        let entities: Vec<Entity> = (0..12).map(|_| world.spawn(())).collect();
+        let mut contacts = Contacts::default();
+        for step in 0..4_usize {
+            let found = (0..entities.len()).flat_map(|i| {
+                let entities = &entities;
+                (0..entities.len()).filter_map(move |j| {
+                    let touches = (i * 7 + j * 3 + step) % 5 == 0 && i != j;
+                    touches.then(|| (entities[i], entities[j], (i + j + step) % 3 == 0))
+                })
+            });
+            contacts.take(&world, found);
+            for &entity in &entities {
+                let touching = contacts
+                    .touching()
+                    .filter(|contact| contact.other(entity).is_some());
+                let of: Vec<Contact> = contacts.touching_of(entity).collect();
+                assert_eq!(of, touching.collect::<Vec<_>>(), "step {step}");
+                let events =
+                    (contacts.events()).filter(|event| event.contact.other(entity).is_some());
+                let of: Vec<ContactEvent> = contacts.events_of(entity).collect();
+                assert_eq!(of, events.collect::<Vec<_>>(), "step {step}");
+            }
+        }
+        assert!(contacts.touching().next().is_some(), "some touch");
     }
 }

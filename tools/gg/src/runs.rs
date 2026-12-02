@@ -13,7 +13,6 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_api::{Failure, LogEvents, Status};
 use serde_json::{Value, json};
 
-use crate::build;
 use crate::game::{self, Pick};
 
 /// How often the file is written when what it tells hasn't changed, to refresh its `updated`.
@@ -123,7 +122,9 @@ pub(crate) struct State {
     /// An outcome is one of:
     /// - [`reload`](Self::reload)'s kind;
     /// - `patch_failed`, `restart_failed` and `rebuild_failed`, with their `error`;
-    /// - [`TestCode`](crate::test_code::TestCode)'s `tests_broken` and `tests_fixed`.
+    /// - [`TestCode`](crate::test_code::TestCode)'s `tests_broken` and `tests_fixed`;
+    /// - `crashed` and `hung`, a process that ended so, with its first errors and what followed
+    ///   (`ended_outcome` in run.rs). The next `wait` fails with it ([`crashed_since`]).
     ///
     /// A rebuild's outcome has `warnings` once its processes ended, restarting for the next.
     pub(crate) reloads: Vec<Value>,
@@ -450,17 +451,26 @@ fn runs_in(target: &Path, project: Option<&Path>) -> Vec<Value> {
 ///
 /// Fails with `gg.cargo` if cargo can't name the target directory.
 fn picked(pick: &Pick) -> Result<Option<(PathBuf, Value)>, Failure> {
-    let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
-    let mut runs = runs_in(&target, pick.project.as_deref());
-    if let Some(pid) = pick.pid {
-        runs.retain(|told| {
-            (told["pids"].as_array()).is_some_and(|pids| pids.contains(&json!(pid)))
-        });
-    }
+    let targets = game::targets(pick.project.as_deref())?;
+    let mut runs = runs_of(&targets, pick);
     Ok(match runs.len() {
-        1 => runs.pop().map(|told| (target, told)),
+        1 => runs.pop(),
         _ => None,
     })
+}
+
+/// The runs in each of `targets` of `pick`'s project and `--pid`, each with its target directory.
+fn runs_of(targets: &[PathBuf], pick: &Pick) -> Vec<(PathBuf, Value)> {
+    let runs = targets.iter().flat_map(|target| {
+        let runs = runs_in(target, pick.project.as_deref()).into_iter();
+        runs.map(move |told| (target.clone(), told))
+    });
+    let picked = runs.filter(|(_, told)| {
+        pick.pid.is_none_or(|pid| {
+            (told["pids"].as_array()).is_some_and(|pids| pids.contains(&json!(pid)))
+        })
+    });
+    picked.collect()
 }
 
 /// Why no game answers `pick`, if its `gg run` says:
@@ -566,7 +576,12 @@ fn down_as(told: &Value) -> Failure {
 ///
 /// - `gg.build_failed`: an edit's patch or rebuild failed, with rustc's errors. The game runs its
 ///   old code, or none.
+/// - `gg.crashed` or `gg.hung`: a process of the game crashed or hung since the last answer, with
+///   its first error and the play its restart lost ([`crashed_since`]).
 /// - `gg.waiting`: the game ended and waits for a change to rebuild it.
+///
+/// A wait that fails with `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it
+/// failed for ([`answer_failed`]), so the next wait doesn't list them again.
 /// - `gg.no_run`: there is no run. No file appeared within [`GRACE`] of the call, or the file is
 ///   gone since.
 /// - `gg.which_run`: several runs do. `--pid` tells them apart.
@@ -574,20 +589,36 @@ fn down_as(told: &Value) -> Failure {
 ///   files since.
 /// - `gg.cargo`: cargo can't name the target directory.
 pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
-    let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
+    let targets = game::targets(pick.project.as_deref())?;
     // A look within this millisecond may have started before the call, missing a save just before
     // it. A look in the next millisecond started after: the run times its looks as they start.
     let (asked, start) = (now_ms().saturating_add(1), Instant::now());
     loop {
-        let told = found(&target, pick, start, timeout)?;
+        let (target, told) = found(&targets, pick, start, timeout)?;
         if let Some(waited) = waited(&told, asked) {
-            return looked(pick, &target, waited?, asked, start, timeout);
+            let at = path(&target, told["package"].as_str().unwrap_or_default());
+            let gg = told["gg"].as_u64().unwrap_or(0);
+            let (until, logs) = answered(&at, gg);
+            let waited = match crashed_since(&told, until) {
+                Some(crash) => Err(crash),
+                None => waited,
+            };
+            return match waited {
+                Ok(waited) => looked(pick, &target, waited, asked, start, timeout),
+                Err(failure) => {
+                    if ANSWERING.contains(&failure.code.as_str()) {
+                        answer_failed(pick, &at, gg, &told, until, logs);
+                    }
+                    Err(failure)
+                }
+            };
         }
         if start.elapsed() >= timeout {
             let phase = told["state"].as_str().unwrap_or_default();
+            let why = (told["why"].as_str()).map_or(String::new(), |why| format!(" ({why})"));
             let message = format!(
                 "the game didn't run the code of the edits saved before `wait` within {} s; the \
-                 run's state is `{phase}`",
+                 run's state is `{phase}`{why}",
                 timeout.as_secs()
             );
             return Err(Failure::new("gg.timeout", message));
@@ -596,27 +627,32 @@ pub(crate) fn wait(pick: &Pick, timeout: Duration) -> Result<Value, Failure> {
     }
 }
 
-/// The file of the one run in `target` of `pick`'s project and `--pid`.
+/// The file of the one run in `targets` ([`game::targets`]) of `pick`'s project and `--pid`, with
+/// the target directory it's in.
 ///
 /// It waits for a just-started run's file, within [`GRACE`] and `timeout` of `start`.
 ///
 /// # Errors
 ///
-/// - `gg.no_run`: no run, past the grace.
+/// - `gg.no_run`: no run, past the grace. The message names the directories looked in.
 /// - `gg.which_run`: several runs.
-fn found(target: &Path, pick: &Pick, start: Instant, timeout: Duration) -> Result<Value, Failure> {
+fn found(
+    targets: &[PathBuf],
+    pick: &Pick,
+    start: Instant,
+    timeout: Duration,
+) -> Result<(PathBuf, Value), Failure> {
     loop {
-        let mut runs = runs_in(target, pick.project.as_deref());
-        if let Some(pid) = pick.pid {
-            runs.retain(|told| {
-                (told["pids"].as_array()).is_some_and(|pids| pids.contains(&json!(pid)))
-            });
-        }
+        let mut runs = runs_of(targets, pick);
         match runs.len() {
             0 if start.elapsed() < GRACE.min(timeout) => thread::sleep(READ),
             0 => {
-                let message = "no `gg run` runs the game, as its file in the target directory \
-                               says; `gg run` runs it, watching its sources";
+                let message = format!(
+                    "no `gg run` runs the game, looking for its file under {}; `gg run` runs it, \
+                     watching its sources. A run built with another CARGO_TARGET_DIR is under \
+                     that directory: set it for gg too",
+                    game::listed(targets)
+                );
                 return Err(Failure::new("gg.no_run", message));
             }
             1 => return Ok(runs.remove(0)),
@@ -645,11 +681,27 @@ fn found(target: &Path, pick: &Pick, start: Instant, timeout: Duration) -> Resul
 /// - `gg.build_failed`: the rebuild failed, with rustc's errors. The game runs on as it was.
 /// - `gg.timeout`: the run didn't rebuild, or the game didn't serve again, within `timeout`.
 /// - `gg.run`: the request can't be written.
+/// - `scene.unsaved`: asked `fresh` without `discard` while the open scene has unsaved edits
+///   ([`unsaved`]).
 /// - Like [`wait`]: `gg.no_run`, `gg.which_run`, `gg.waiting`, `gg.cargo`.
-pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Value, Failure> {
-    let target = build::target_dir(pick.project.as_deref().and_then(Path::parent))?;
+pub(crate) fn rebuild(
+    pick: &Pick,
+    timeout: Duration,
+    fresh: bool,
+    discard: bool,
+) -> Result<Value, Failure> {
+    let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
-    let told = found(&target, pick, start, timeout)?;
+    let (target, told) = found(&targets, pick, start, timeout)?;
+    // A game that doesn't answer, as while it rebuilds, has no edits to lose.
+    if fresh
+        && !discard
+        && let Ok(mut client) = game::connect(pick)
+        && let Ok(status) = client.call_as::<Status>("status", Value::Null)
+        && let Some(refused) = unsaved(&status)
+    {
+        return Err(refused);
+    }
     let (gg, package) = (&told["gg"], told["package"].as_str().unwrap_or_default());
     if told["rebuilds"] != true {
         let message = format!(
@@ -669,7 +721,7 @@ pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Val
         Failure::new("gg.run", message)
     })?;
     loop {
-        let told = found(&target, pick, start, timeout)?;
+        let (_, told) = found(&targets, pick, start, timeout)?;
         let answer = &told["rebuild"];
         let taken = answer["asked"].as_u64().is_some_and(|taken| taken >= asked);
         if taken && (!fresh || answer["fresh"] == true) {
@@ -692,6 +744,23 @@ pub(crate) fn rebuild(pick: &Pick, timeout: Duration, fresh: bool) -> Result<Val
         }
         thread::sleep(READ);
     }
+}
+
+/// The refusal of a fresh start for a game whose `status` says its open scene has unsaved edits.
+///
+/// A fresh start runs the layers' `attach` again, which builds the world anew, so the edits made
+/// through `gg set`, `gg apply` or the Inspector would be lost. `scene open` refuses alike.
+fn unsaved(status: &Status) -> Option<Failure> {
+    if !status.unsaved {
+        return None;
+    }
+    let scene = (status.scene.as_deref()).map_or(String::new(), |scene| format!(" to {scene}"));
+    let message = format!(
+        "the open scene has unsaved edits, which a fresh start would lose, as the layers' `attach` \
+         builds the world anew: `gg scene save` writes them{scene} first; `gg rebuild --fresh \
+         --discard` drops them"
+    );
+    Some(Failure::new("scene.unsaved", message))
 }
 
 /// The time a [`rebuild`] asks at (ms since the epoch): the next millisecond, returned once it
@@ -717,7 +786,8 @@ fn asking() -> u64 {
 ///   `reload` stays the latest.
 /// - `warnings` and `warnings_more` ([`about_warnings`]): what the games restarted by those
 ///   rebuilds warned of. They also hold what the game warned of since the last `wait` answered,
-///   or among its latest [`FILE_EVENTS_READ`] events if none has.
+///   or among its latest [`FILE_EVENTS_READ`] events if none has. They leave out gg's notes of
+///   its failed outcomes ([`OUTCOME_NOTES`]).
 /// - `files`: the last event the game logged for each scene, script, UI and prefab file
 ///   ([`about_files`]). The events are those since the last `wait` answered, or among the latest
 ///   [`FILE_EVENTS_READ`] if none has. So a save the game applied before this wait began is
@@ -778,6 +848,7 @@ fn looked(
         tally_events(&mut tally, &events, pid);
     }
     tally_since(&mut tally, &events, pid);
+    without_outcome_notes(&mut tally);
     let (warnings, more) = told_warnings(tally, MOST_WARNINGS);
     if !warnings.is_empty() {
         told["warnings"] = Value::Array(warnings);
@@ -937,6 +1008,11 @@ fn tally_since(listed: &mut Tally, events: &[Box<serde_json::value::RawValue>], 
     }
 }
 
+/// Takes gg's notes of its failed outcomes ([`OUTCOME_NOTES`]) out of `listed`.
+fn without_outcome_notes(listed: &mut Tally) {
+    listed.retain(|(code, ..)| !(code.as_str()).is_some_and(|code| OUTCOME_NOTES.contains(&code)));
+}
+
 /// Adds `count` of the warning with `code` and `message`, of the peer `pid` if given, to `listed`,
 /// as a new one if it has none.
 fn tally_add(listed: &mut Tally, code: Value, message: Value, pid: Option<u64>, count: u64) {
@@ -1035,11 +1111,104 @@ fn waited(told: &Value, asked: u64) -> Option<Result<Value, Failure>> {
     }
 }
 
+/// The codes of the failures a wait answers the run's outcomes with ([`answer_failed`]).
+const ANSWERING: [&str; 3] = ["gg.build_failed", "gg.crashed", "gg.hung"];
+
+/// The codes of the warnings gg has the game log for a failed patch, restart in place or rebuild.
+///
+/// A wait leaves them out of `warnings`: the outcome it lists in `reloads`, or an earlier wait's
+/// failure, tells the same failure.
+const OUTCOME_NOTES: [&str; 3] = ["gg.patch_failed", "gg.restart_failed", "gg.rebuild_failed"];
+
+/// The failure for the crashes and hangs among `told`'s outcomes after `answered` (ms since the
+/// epoch), or `None` if there are none.
+///
+/// The code is `gg.crashed` or `gg.hung`, as the latest was. The message tells the latest: its
+/// first error, then the snapshot its restart started from and the play lost since, or why the
+/// run waits for a rebuild.
+fn crashed_since(told: &Value, answered: u64) -> Option<Failure> {
+    let reloads = told["reloads"].as_array()?;
+    let ended = reloads.iter().filter(|outcome| {
+        outcome["at"].as_u64().unwrap_or(0) > answered
+            && matches!(outcome["event"].as_str(), Some("crashed" | "hung"))
+    });
+    let ended: Vec<&Value> = ended.collect();
+    let last = *ended.last()?;
+    let pid = &last["pid"];
+    let hung = last["event"] == "hung";
+    let mut message = if hung {
+        let seconds = &last["seconds"];
+        format!(
+            "the game's process {pid} hung, its frames stopped for {seconds} s, and gg killed it"
+        )
+    } else {
+        let status = (last["status"].as_i64()).map_or("no status".to_owned(), |s| s.to_string());
+        format!("the game's process {pid} crashed ({status})")
+    };
+    if let Some(error) = last["errors"].as_array().and_then(|errors| errors.first()) {
+        let code = error["code"].as_str().unwrap_or("error");
+        let said = error["message"].as_str().unwrap_or_default();
+        message.push_str(&format!(": {code}: {said}"));
+        if let Some(location) = error["location"].as_str() {
+            message.push_str(&format!(", at {location}"));
+        }
+    }
+    match (last.get("restored"), last["waits"].as_str()) {
+        (Some(Value::Object(restored)), _) => {
+            let ticks = &restored["ticks"];
+            let lost = (restored["lost_ms"].as_u64())
+                .map_or(String::new(), |lost| format!(", written {lost} ms before"));
+            message.push_str(&format!(
+                "; it restarted from its snapshot at tick {ticks}{lost}, so play and edits to its \
+                 world since are lost, and gg patched in every edit since its build again"
+            ));
+        }
+        (Some(_), _) => message.push_str("; it started afresh"),
+        (None, Some(why)) => {
+            message.push_str(&format!("; gg waits for a change to rebuild it, as {why}"));
+        }
+        (None, None) => {}
+    }
+    if let Some(stacks) = last["stacks"].as_str() {
+        message.push_str(&format!("; its threads' stacks are in {stacks}"));
+    }
+    if let Some(log) = last["log"].as_str() {
+        message.push_str(&format!("; its log is {log}"));
+    }
+    if ended.len() > 1 {
+        message.push_str(&format!(
+            "; that is the latest of {} crashes and hangs since the last answer",
+            ended.len()
+        ));
+    }
+    let code = if hung { "gg.hung" } else { "gg.crashed" };
+    Some(Failure::new(code, message))
+}
+
+/// Records that a wait that failed, as [`ANSWERING`] says, answered run `gg`'s outcomes in `told`.
+///
+/// The failure told the agent of them, so the next wait lists only those after. It also moves the
+/// read of the game's log to its end, if the game answers, so the next wait's warnings leave out
+/// what the game logged of the failure. `until` and `logs` are what was answered before.
+fn answer_failed(pick: &Pick, at: &Path, gg: u64, told: &Value, until: u64, logs: Option<Value>) {
+    let outcomes = told["reloads"].as_array().into_iter().flatten();
+    let latest = outcomes.filter_map(|outcome| outcome["at"].as_u64()).max();
+    let read = game::connect(pick).ok().and_then(|mut client| {
+        let read = client
+            .call_as::<LogEvents>("logs", json!({"last": 0}))
+            .ok()?;
+        Some(json!({"run": read.run, "from": read.next}))
+    });
+    let until = latest.unwrap_or(until).max(until);
+    answer(at, gg, until, read.as_ref().or(logs.as_ref()));
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
+    use crate::build;
 
     /// A turn's look by itself doesn't write the file at once. Anything else the turn tells does.
     #[test]
@@ -1057,14 +1226,33 @@ mod tests {
         assert!(fill(&mut told, &State::new("changed"), 5));
     }
 
+    /// How long a test waits for what a run's thread does, such as its file's next write.
+    ///
+    /// The tests poll until it happens, so this bounds only a run that never does it.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
     fn pick(project: Option<PathBuf>) -> Pick {
         Pick {
             pid: None,
             app: None,
-            timeout: Duration::from_secs(1),
+            timeout: PATIENCE,
             client: "gg".to_owned(),
             grant: None,
             project,
+        }
+    }
+
+    /// Waits until the file of `project`'s run in `target` says `phase`, failing past
+    /// [`PATIENCE`]. Returns the file.
+    fn until_told(target: &Path, project: &Path, phase: &str) -> Value {
+        let start = Instant::now();
+        loop {
+            let told = runs_in(target, Some(project)).into_iter();
+            if let Some(told) = told.into_iter().find(|told| told["state"] == phase) {
+                return told;
+            }
+            assert!(start.elapsed() < PATIENCE, "never told `{phase}`");
+            thread::sleep(READ);
         }
     }
 
@@ -1146,7 +1334,7 @@ mod tests {
         let patched = json!({"event": "patched", "files": ["src/main.rs"], "at": 1200});
         state.reload = Some(patched.clone());
         told.tell(&state, 1234);
-        thread::sleep(WRITE * 3);
+        until_told(&dir, &manifest, "running");
         let read = runs_in(&dir, Some(&manifest));
         let other = runs_in(&dir, Some(&dir.join("other.ron")));
         drop(told);
@@ -1484,14 +1672,14 @@ mod tests {
         let down = || Failure::new("gg.build_failed", "its last build failed");
         // Running: not asked.
         told.tell(&State::new("running"), now_ms());
-        thread::sleep(WRITE * 2);
+        until_told(&target, &project, "running");
         let running = quit(&pick(Some(project.clone())), down()).map_err(|failure| failure.code);
         told.tell(&waiting, now_ms());
-        thread::sleep(WRITE * 2);
+        until_told(&target, &project, "waiting");
         // The run's side: its wait polls for the request, then ends.
         let run = thread::spawn(move || {
             let start = Instant::now();
-            while !told.asked_to_quit() && start.elapsed() < Duration::from_secs(5) {
+            while !told.asked_to_quit() && start.elapsed() < PATIENCE {
                 thread::sleep(Duration::from_millis(100));
             }
         });
@@ -1509,8 +1697,11 @@ mod tests {
     }
 
     /// `rebuild` asks a run that builds the game, through a request the run takes only if it's the
-    /// run's own. A failed rebuild answers with its errors, and one that succeeded waits for the
-    /// game.
+    /// run's own. A failed rebuild answers with its errors, and one that succeeded goes on to wait
+    /// like [`wait`].
+    ///
+    /// Each ask waits at most [`PATIENCE`], and ends as soon as the run's file says how. After a
+    /// rebuild that succeeded, the run here waits without a game, so the wait ends at once.
     #[test]
     fn rebuild_asks_the_run_and_waits_for_its_answer() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1523,15 +1714,15 @@ mod tests {
             current: Some(true),
             ..State::new("running")
         };
-        let ask = |timeout, fresh| {
+        let waiting = State::new("waiting");
+        let ask = |fresh| {
             let pick = pick(Some(project.clone()));
-            let asked = rebuild(&pick, Duration::from_secs(timeout), fresh);
+            let asked = rebuild(&pick, PATIENCE, fresh, false);
             asked.map_err(|failure| (failure.code, failure.message))
         };
         // A run that doesn't build the game itself.
         let told = Told::start(at.clone(), 4242, &package, Some(&project), false, &running);
-        thread::sleep(WRITE * 2);
-        let refused = ask(1, false).map_err(|(code, _)| code);
+        let refused = ask(false).map_err(|(code, _)| code);
         drop(told);
         let told = Told::start(at.clone(), 4242, &package, Some(&project), true, &running);
         // Another run's request is left alone.
@@ -1566,15 +1757,15 @@ mod tests {
                     }
                     taken.push(asked.fresh);
                 }
-                told.tell(&running, now_ms());
+                told.tell(&waiting, now_ms());
                 thread::sleep(Duration::from_millis(50));
             }
             taken
         });
-        let failed = ask(5, false);
-        // Once answered and the run serves, the wait goes on to the game, which never answers here.
-        let rebuilt = ask(2, false);
-        let fresh = ask(3, true);
+        let failed = ask(false);
+        // Once answered, the wait goes on, here to a run without a game.
+        let rebuilt = ask(false);
+        let fresh = ask(true);
         asking.store(false, Ordering::Relaxed);
         let taken = run.join().expect("no panic");
         let left = [
@@ -1594,13 +1785,12 @@ mod tests {
             code == "gg.build_failed" && message.contains("E0308"),
             "{message}"
         );
-        let past = "the game runs the code of the edits saved before `wait`";
         for rebuilt in [rebuilt, fresh] {
             let Err((code, message)) = rebuilt else {
                 panic!("no game answers here, but {rebuilt:?}");
             };
             assert!(
-                code == "gg.timeout" && message.starts_with(past),
+                code == "gg.waiting" && message.starts_with("no game answers"),
                 "{message}"
             );
         }
@@ -1654,6 +1844,44 @@ mod tests {
         );
         // A pick outside any run's project finds none.
         assert!(down(&pick(Some(PathBuf::from("/nowhere/project.ron")))).is_none());
+    }
+
+    /// A run is found in any of the target directories gg looks in. Without one, `gg.no_run` names
+    /// them all.
+    #[test]
+    fn a_run_is_found_in_any_target_directory() {
+        let dir = std::env::temp_dir().join(format!("gg-targets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let targets = [dir.join("resolved"), dir.join("own")];
+        for target in &targets {
+            fs::create_dir_all(target).expect("a directory");
+        }
+        let manifest = dir.join("project.ron");
+        fs::write(&manifest, "()").expect("written");
+        let find = |pid: Option<u32>| {
+            let pick = Pick {
+                pid,
+                ..pick(Some(manifest.clone()))
+            };
+            found(&targets, &pick, Instant::now(), READ)
+        };
+        let none = find(None).map(|(target, _)| target);
+        let told = json!({"gg": 8, "state": "running", "pids": [42], "updated": now_ms(),
+                          "project": manifest});
+        fs::write(path(&targets[1], "shards"), told.to_string()).expect("written");
+        let one = find(None).map(|(target, told)| (target, told["gg"].clone()));
+        let other = find(Some(43)).map(|(target, _)| target);
+        let _ = fs::remove_dir_all(&dir);
+        let none = none.expect_err("no run");
+        assert_eq!(none.code, "gg.no_run");
+        let named =
+            (targets.iter()).all(|target| none.message.contains(&*target.to_string_lossy()));
+        assert!(named, "{}", none.message);
+        assert_eq!(one.ok(), Some((targets[1].clone(), json!(8))));
+        assert_eq!(
+            other.map_err(|failure| failure.code).err().as_deref(),
+            Some("gg.no_run")
+        );
     }
 
     /// A wait for a missing file gives it a moment, then fails with `gg.no_run`.
@@ -1710,6 +1938,97 @@ mod tests {
         assert_eq!(
             at(told("waiting", 100, Some(false), Value::Null)),
             Some(Err("gg.waiting".to_owned()))
+        );
+    }
+
+    /// A crash since the last answer fails the next wait with its first error and what its
+    /// restart lost. A wait that fails so answers it, so the wait after lists it no more.
+    #[test]
+    fn a_crash_fails_the_next_wait_once() {
+        let panic = json!({"level": "ERROR", "code": "log.panic", "message": "boost 6 is too high",
+                           "location": "src/main.rs:133:13"});
+        let crashed = json!({
+            "event": "crashed", "pid": 42, "status": 101, "log": "logs/game-42.jsonl",
+            "errors": [panic],
+            "restored": {"snapshot": "game-1.snapshot", "ticks": 300, "lost_ms": 2400},
+            "at": 20,
+        });
+        let patched = json!({"event": "patched", "files": ["src/main.rs"], "at": 10});
+        let told = json!({"gg": 7, "package": "crashes", "reloads": [patched, crashed]});
+        let Some(failure) = crashed_since(&told, 0) else {
+            panic!("a crash");
+        };
+        assert_eq!(failure.code, "gg.crashed");
+        for said in [
+            "process 42 crashed (101)",
+            "log.panic: boost 6 is too high, at src/main.rs:133:13",
+            "snapshot at tick 300, written 2400 ms before",
+            "logs/game-42.jsonl",
+        ] {
+            assert!(failure.message.contains(said), "{}", failure.message);
+        }
+        assert!(crashed_since(&told, 20).is_none(), "answered");
+        // Answered by the failing wait, up to the latest outcome.
+        let dir = std::env::temp_dir().join(format!("gg-crashes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("a directory");
+        let at = path(&dir, "crashes");
+        let nowhere = Path::new(env!("CARGO_MANIFEST_DIR")).join("project.ron");
+        answer_failed(&pick(Some(nowhere)), &at, 7, &told, 0, None);
+        let (until, _) = answered(&at, 7);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(until, 20);
+        // A hang tells where its stacks went, and a run that waits says why.
+        let hung = json!({"event": "hung", "pid": 42, "seconds": 10, "errors": [],
+                          "stacks": "hung-42.txt", "waits": "it ended before its first snapshot",
+                          "at": 30});
+        let told = json!({"reloads": [hung]});
+        let failure = crashed_since(&told, 20).expect("a hang");
+        assert_eq!(failure.code, "gg.hung");
+        for said in [
+            "stopped for 10 s",
+            "hung-42.txt",
+            "before its first snapshot",
+        ] {
+            assert!(failure.message.contains(said), "{}", failure.message);
+        }
+    }
+
+    /// gg's notes of its failed patches, restarts and rebuilds leave a wait's warnings, because
+    /// its outcomes tell them. The game's own warnings stay.
+    #[test]
+    fn a_wait_leaves_out_ggs_notes_of_its_failures() {
+        let mut tally = Tally::new();
+        for code in [
+            "gg.patch_failed",
+            "script.error",
+            "gg.rebuild_failed",
+            "gg.attach_changed",
+        ] {
+            tally_add(&mut tally, json!(code), json!("said"), None, 1);
+        }
+        without_outcome_notes(&mut tally);
+        let codes: Vec<&Value> = tally.iter().map(|(code, ..)| code).collect();
+        assert_eq!(codes, [&json!("script.error"), &json!("gg.attach_changed")]);
+    }
+
+    /// A fresh start is refused while the open scene has unsaved edits, naming the scene.
+    #[test]
+    fn a_fresh_start_is_refused_while_the_scene_is_unsaved() {
+        let status = |unsaved: bool| -> Status {
+            let status = json!({"ticks": 9, "paused": false, "frames": 9, "entities": 3,
+                                "view": null, "scene": "scenes/arena.ron", "unsaved": unsaved});
+            serde_json::from_value(status).expect("a status")
+        };
+        assert!(unsaved(&status(false)).is_none());
+        let refused = unsaved(&status(true)).expect("refused");
+        assert_eq!(refused.code, "scene.unsaved");
+        assert!(
+            refused
+                .message
+                .contains("`gg scene save` writes them to scenes/arena.ron"),
+            "{}",
+            refused.message
         );
     }
 }

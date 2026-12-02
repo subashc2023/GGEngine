@@ -259,6 +259,59 @@ fn text_lays_out_in_aligned_lines_kerned() {
     assert!((b.x - centered.x).abs() < 1e-5, "{b} {centered}");
 }
 
+/// Text kept shaped draws bit for bit as text shaped afresh, at any style, while texts come and
+/// go, leave unused, and are compacted.
+///
+/// The fresh fonts forget each text by ending more frames than a text is kept.
+#[test]
+fn text_kept_shaped_draws_as_text_shaped_afresh() {
+    let (baked, _) = inter();
+    let (more, _) = inter();
+    let mut kept = Fonts::new(&mut Textures::default());
+    let mut fresh = Fonts::new(&mut Textures::default());
+    let font = kept.push(Texture::WHITE, Some(baked));
+    fresh.push(Texture::WHITE, Some(more));
+    let aligns = [
+        [Align::Start; 2],
+        [Align::Center; 2],
+        [Align::End, Align::Start],
+    ];
+    let drawn = |fonts: &mut Fonts, text: &str, size: f32, align| -> String {
+        let style = TextStyle {
+            font: Some(font),
+            size,
+            color: Vec4::new(1.0, 0.5, 0.25, 1.0),
+            align,
+        };
+        let at = Mat4::from_translation(gg_core::math::Vec3::new(3.0, -2.0, 0.5));
+        format!(
+            "{:?}",
+            fonts.lay_out(at, text, &style, 7).collect::<Vec<_>>()
+        )
+    };
+    let mut textures = Textures::default();
+    let texts = ["AV", "A V\nWWW", "", "\n\nx", "Kept", "Ünïcode ½"];
+    for frame in 0..200_u32 {
+        // A text of its own each frame, so texts leave unused and the arenas compact.
+        let own = format!("frame {frame} draws this line\nand this");
+        for (i, text) in texts.iter().copied().chain([own.as_str()]).enumerate() {
+            let align = aligns[(i + frame as usize) % aligns.len()];
+            let size = 1.0 + (frame % 3) as f32;
+            let got = drawn(&mut kept, text, size, align);
+            let want = drawn(&mut fresh, text, size, align);
+            assert_eq!(got, want, "{text:?} in frame {frame}");
+            for _ in 0..=KEPT_FRAMES {
+                fresh.place(&mut textures);
+            }
+        }
+        kept.place(&mut textures);
+    }
+    let shapes = &kept.shapes;
+    let in_use = shapes.entries.iter().filter(|shape| shape.used.is_some());
+    assert!(in_use.count() <= texts.len() + KEPT_FRAMES as usize + 1);
+    assert!(shapes.glyphs.len() <= 2 * shapes.live.max(256), "compacted");
+}
+
 /// Text measures as it lays out.
 ///
 /// Across, it measures its widest line's kerned advance. Down, it measures its box, a line more

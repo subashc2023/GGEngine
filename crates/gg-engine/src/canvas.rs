@@ -4,6 +4,7 @@
 //! edges and scaled with the view. The engine draws it over the world.
 
 use std::mem;
+use std::ops::Range;
 
 use gg_core::math::{Mat4, Vec2, Vec3};
 use gg_renderer::{Draws, Shaders, Sprite, Viewport};
@@ -18,12 +19,14 @@ pub const CANVAS_HEIGHT: f32 = 1080.0;
 /// This frame's canvas draws until they're handed off.
 ///
 /// It holds the draws, each in canvas units from its anchor; where each anchor's run starts; and
-/// the clip of later draws.
+/// the clip of later draws. It also holds each text's draws, with its first baseline's start in
+/// canvas units from the anchor.
 #[derive(Default)]
 pub(crate) struct Drawn {
     draws: Draws,
     anchors: Vec<(usize, [Align; 2])>,
     clip: Option<[Vec2; 2]>,
+    texts: Vec<(Range<usize>, Vec2)>,
 }
 
 impl Drawn {
@@ -42,14 +45,24 @@ impl Drawn {
 
     /// Places this frame's draws in the pixels of a view `size`, from its bottom left.
     ///
+    /// Each text then moves less than half a pixel each way, so its first baseline starts on a
+    /// pixel's corner. Its stems then fall across pixel rows as they would at the view's origin.
     /// It then swaps them into `into`. It forgets `into`'s old draws but keeps their memory for the
     /// next frame.
     pub(crate) fn place(&mut self, size: [u32; 2], into: &mut Draws) {
         let len = self.draws.len();
+        let mut texts = self.texts.iter().peekable();
         for (i, &(start, anchor)) in self.anchors.iter().enumerate() {
             let end = self.anchors.get(i + 1).map_or(len, |&(next, _)| next);
-            self.draws.place(start..end, from_anchor(anchor, size));
+            let placed = from_anchor(anchor, size);
+            self.draws.place(start..end, placed);
+            while let Some((glyphs, baseline)) = texts.next_if(|(glyphs, _)| glyphs.start < end) {
+                let at = placed.transform_point3(baseline.extend(0.0)).truncate();
+                self.draws
+                    .translate(glyphs.clone(), (at.round() - at).extend(0.0));
+            }
         }
+        self.texts.clear();
         self.anchors.clear();
         self.clip = None;
         mem::swap(into, &mut self.draws);
@@ -145,8 +158,15 @@ impl<'a> Canvas<'a> {
     /// If `style.font` is another context's.
     pub fn draw_text(&mut self, transform: Mat4, text: &str, style: &TextStyle) {
         self.drawn.anchor(self.anchor, self.clip);
+        let start = self.drawn.draws.len();
         let glyphs = self.fonts.lay_out(transform, text, style, 0);
         self.drawn.draws.extend_glyphs(self.shaders, glyphs);
+        let baseline = Vec3::new(0.0, self.fonts.baseline(), 0.0);
+        let baseline = transform.transform_point3(baseline).truncate();
+        let glyphs = start..self.drawn.draws.len();
+        if !glyphs.is_empty() {
+            self.drawn.texts.push((glyphs, baseline));
+        }
     }
 
     /// The cursor in canvas units from the anchor, +Y up, over the view as the last frame handed
@@ -242,6 +262,46 @@ mod tests {
         Canvas::new(&mut drawn, &mut fonts, &mut shaders, middle, None, None)
             .draw_sprite(at, Sprite::default());
         assert_eq!(drawn.anchors, [(0, top_right), (3, middle)]);
+    }
+
+    /// Text is placed so its first baseline starts on a pixel's corner, at a view size whose
+    /// canvas unit is a fraction of a pixel.
+    #[test]
+    fn text_is_placed_with_its_baseline_on_whole_pixels() {
+        let mut textures = Textures::default();
+        let mut fonts = Fonts::new(&mut textures);
+        let mut shaders = Shaders::default();
+        let mut drawn = Drawn::default();
+        let style = TextStyle {
+            font: None,
+            size: 27.0,
+            color: Vec4::ONE,
+            align: [Align::Start; 2],
+        };
+        let anchor = [Align::Center, Align::Start];
+        let at = Mat4::from_translation(Vec3::new(10.3, -20.7, 0.0));
+        Canvas::new(&mut drawn, &mut fonts, &mut shaders, anchor, None, None)
+            .draw_text(at, "Hi", &style);
+        let size = [1280, 720];
+        let mut handed = Draws::default();
+        drawn.place(size, &mut handed);
+
+        let placed = from_anchor(anchor, size);
+        let baseline = at.transform_point3(Vec3::new(0.0, fonts.baseline(), 0.0));
+        let exact = placed.transform_point3(baseline).truncate();
+        let moved = exact.round() - exact;
+        assert!(
+            moved != Vec2::ZERO,
+            "{exact} needs no move, so the test tests nothing"
+        );
+        let glyphs = fonts.lay_out(at, "Hi", &style, 0);
+        let glyphs: Vec<_> = glyphs
+            .map(|(t, glyph, id)| (placed * t, glyph, id))
+            .collect();
+        let mut want = Draws::default();
+        want.extend_glyphs(&mut shaders, glyphs.into_iter());
+        want.translate(0..want.len(), moved.extend(0.0));
+        assert_eq!(handed, want);
     }
 
     /// A clip is placed with its draws. One rectangle from two anchors is two clips, each placed

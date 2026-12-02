@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use super::commands::Command;
 use super::inspected::Inspected;
-use super::{DELETE, DUPLICATE, FRAME, Inspector, Pass, RENAME, Renaming, empty};
+use super::{DELETE, DUPLICATE, FRAME, Inspector, Pass, RENAME, Renaming};
 use crate::EntityId;
 
 /// An entity's row dragged, as egui's drag and drop holds it.
@@ -84,7 +84,7 @@ impl Inspector {
     /// Operations from its menus, keys and drags go in `pass`. So does what its window's input says
     /// of edits.
     pub(super) fn entities(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, pass: &mut Pass) {
-        pass.cues.read(ui.ctx());
+        pass.cues.read(ui.ctx(), self.has_keys());
         let (operations, saves) = (&mut pass.operations, &mut pass.saves);
         self.take_keys(world, ui, operations);
         // Leaves the rename of an entity no longer picked, like Escape does.
@@ -165,9 +165,7 @@ impl Inspector {
         self.drop_on(world, ui, &below, None, operations);
         let menu = egui::Popup::context_menu(&below).style(crate::menu_style);
         menu.show(|ui| {
-            if ui.button("Create Empty Entity").clicked() {
-                operations.push(empty(None));
-            }
+            self.create_items(world, ui, "Create Empty Entity", None, true, operations);
         });
     }
 
@@ -221,20 +219,17 @@ impl Inspector {
 
     /// Draws the header's right end.
     ///
-    /// It holds the + menu and, for the tree, Collapse All. The + menu creates an empty root, or an
-    /// empty child of the live picked entity. Creates go in `operations`.
+    /// It holds the + menu and, for the tree, Collapse All. The + menu creates a root, or a child
+    /// of the live picked entity, empty or a preset ([`create_items`](Self::create_items)). Creates
+    /// go in `operations`.
     fn header(&mut self, world: &dyn Inspected, ui: &mut egui::Ui, operations: &mut Vec<Command>) {
         let live = self.picked.filter(|&id| world.alive(id) == Some(true));
         let config = egui::menu::MenuConfig::new().style(crate::menu_style);
         let create = egui::menu::MenuButton::new("+").config(config);
         let (create, _) = create.ui(ui, |ui| {
-            if ui.button("Create Empty Entity").clicked() {
-                operations.push(empty(None));
-            }
-            let child = ui.add_enabled(live.is_some(), egui::Button::new("Create Empty Child"));
-            if let Some(id) = live.filter(|_| child.clicked()) {
-                operations.push(empty(Some(id)));
-            }
+            self.create_items(world, ui, "Create Empty Entity", None, true, operations);
+            let child = live.is_some();
+            self.create_items(world, ui, "Create Empty Child", live, child, operations);
         });
         create.on_hover_text("Creates an entity");
         if self.with.is_none() {
@@ -333,16 +328,14 @@ impl Inspector {
                         ui.ctx().copy_text(id.to_string());
                     }
                     ui.separator();
-                    if ui.button("Create Empty Child").clicked() {
-                        operations.push(empty(Some(id)));
-                    }
+                    self.create_items(world, ui, "Create Empty Child", Some(id), true, operations);
                     if item(ui, "Duplicate Entity", &DUPLICATE).clicked() {
                         operations.push(Command::Duplicate(self.acted(world, id)));
                     }
                     if world.parent(id).is_some() && ui.button("Move to Root").clicked() {
                         operations.push(Command::Reparent(id, None));
                     }
-                    if item(ui, "Delete Entity", &DELETE).clicked() {
+                    if item(ui, "Delete Entity", &DELETE[0]).clicked() {
                         operations.push(Command::Delete(self.acted(world, id)));
                     }
                     if world.saves_prefabs() {
@@ -426,7 +419,7 @@ impl Inspector {
     ///
     /// - F frames the picked entities.
     /// - F2 renames the active one.
-    /// - Delete deletes the picked entities (into `operations`).
+    /// - Delete or Backspace deletes the picked entities (into `operations`).
     fn take_keys(&mut self, world: &dyn Inspected, ui: &egui::Ui, operations: &mut Vec<Command>) {
         // A tap's release in the same frame forgets where it pressed.
         let pressed = ui.input(|input| {
@@ -441,8 +434,11 @@ impl Inspector {
         let Some(id) = live.filter(|_| free) else {
             return;
         };
-        let [frame, rename, delete] =
-            ui.input_mut(|input| [FRAME, RENAME, DELETE].map(|key| input.consume_shortcut(&key)));
+        let [frame, rename, delete, backspace] = ui.input_mut(|input| {
+            let [delete, backspace] = DELETE;
+            [FRAME, RENAME, delete, backspace].map(|key| input.consume_shortcut(&key))
+        });
+        let delete = delete || backspace;
         if frame {
             self.frame(id);
         }

@@ -29,15 +29,108 @@ pub(crate) struct Ship {
 
 /// Cargo's flags for a build as it ships. The `shipping` profile is in `.cargo/config.toml`.
 ///
-/// On macOS rustc packs the debug info as it links, while the C and C++ objects the debug map names
-/// still exist. A dsymutil run afterwards can't open those objects. Elsewhere the profile's setting
-/// stands.
-fn shipping() -> Vec<&'static str> {
-    let mut args = vec!["--no-default-features", "--profile", "shipping"];
+/// - `--locked`, so the build takes `Cargo.lock` as it is.
+/// - Each of `remaps`, a folder and the name it gets, as rustc's `--remap-path-prefix`, so the
+///   executable and its symbols don't name the build machine's folders ([`remaps`]). A
+///   `RUSTFLAGS` set in the environment takes their place, as cargo's config documents.
+/// - With `forced`, Luau's C++ flags ([`luau_flags`]) as the `value` of the `LUAU_CXXFLAGS` that a
+///   config forces. Cargo can't merge another form of value into that config's table. Unforced,
+///   [`ship`] sets them in cargo's environment, which a config's `[env]` gives way to.
+/// - On macOS rustc packs the debug info as it links, while the C and C++ objects the debug map
+///   names still exist. A dsymutil run afterwards can't open those objects. Elsewhere the
+///   profile's setting stands.
+fn shipping(remaps: &[(PathBuf, &str)], forced: Option<&str>) -> Vec<String> {
+    let mut args: Vec<String> = ["--no-default-features", "--profile", "shipping", "--locked"]
+        .map(str::to_owned)
+        .into();
+    if !remaps.is_empty() {
+        let flags: Vec<String> = (remaps.iter())
+            .map(|(from, to)| {
+                crate::new::toml_string(&format!("--remap-path-prefix={}={to}", from.display()))
+            })
+            .collect();
+        args.push("--config".to_owned());
+        args.push(format!("build.rustflags=[{}]", flags.join(",")));
+    }
+    if let Some(forced) = forced {
+        args.push("--config".to_owned());
+        let value = crate::new::toml_string(forced);
+        args.push(format!("env.LUAU_CXXFLAGS.value={value}"));
+    }
     if cfg!(target_os = "macos") {
-        args.extend(["--config", "profile.shipping.split-debuginfo=\"packed\""]);
+        args.push("--config".to_owned());
+        args.push("profile.shipping.split-debuginfo=\"packed\"".to_owned());
     }
     args
+}
+
+/// Luau's C++ flags for a build as it ships: `base`, the flags the build takes otherwise, then:
+///
+/// - `-DNDEBUG`, which turns Luau's asserts off. Luau asserts unless `NDEBUG` is defined, and
+///   neither cc nor luau0-src defines it, so development and release builds assert.
+/// - Except for MSVC (`msvc`), which has no such flag, `-ffile-prefix-map` for each of `remaps`,
+///   so the asserts' and other `__FILE__`s name none of the build machine's folders. luau0-src
+///   splits the flags at whitespace, so a folder with whitespace in its path is left out.
+///
+/// The flags go in `LUAU_CXXFLAGS`, the one variable whose change builds Luau again (gg-api's
+/// `build::check_cxx_contract`). Shipping builds have a target directory of their own, so Luau
+/// builds again there once, and development builds keep theirs.
+fn luau_flags(base: &str, remaps: &[(PathBuf, &str)], msvc: bool) -> String {
+    let mut flags: Vec<String> = base.split_whitespace().map(str::to_owned).collect();
+    flags.push("-DNDEBUG".to_owned());
+    if !msvc {
+        let maps = remaps.iter().filter_map(|(from, to)| {
+            let from = from.to_str()?;
+            let whole = !from.chars().any(char::is_whitespace);
+            whole.then(|| format!("-ffile-prefix-map={from}={to}"))
+        });
+        flags.extend(maps);
+    }
+    flags.join(" ")
+}
+
+/// The folders a shipping build remaps, in the order rustc takes them: the last that matches a
+/// path wins.
+///
+/// - Cargo's home, `/cargo`, which holds the registry's crates and git dependencies.
+/// - The workspace's `root`, `/src`.
+/// - The `engine`'s checkout, `/engine`, where it's outside the root.
+///
+/// `var` reads the environment. Cargo's home is `CARGO_HOME`, else `.cargo` in `HOME` or
+/// `USERPROFILE`, and is left out where none is set.
+fn remaps(
+    root: &Path,
+    engine: Option<&Path>,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Vec<(PathBuf, &'static str)> {
+    let home = match var("CARGO_HOME") {
+        Some(home) => Some(root.join(home)),
+        None => {
+            (var("HOME").or_else(|| var("USERPROFILE"))).map(|home| Path::new(&home).join(".cargo"))
+        }
+    };
+    let mut remaps: Vec<(PathBuf, &str)> = home.map(|home| (home, "/cargo")).into_iter().collect();
+    remaps.push((root.to_owned(), "/src"));
+    if let Some(engine) = engine.filter(|&engine| engine != root) {
+        remaps.push((engine.to_owned(), "/engine"));
+    }
+    remaps
+}
+
+/// Checks that the package at `manifest` names a license, `licensed`, which its notices list.
+///
+/// Fails with `gg.ship`, naming the manifest and the fields that would do.
+fn licensed(manifest: &Path, licensed: bool) -> Result<(), Failure> {
+    if licensed {
+        return Ok(());
+    }
+    let message = format!(
+        "{} names no license, which the game's notices list: add `license = \"<SPDX \
+         expression>\"` or `license-file` to its [package], or `license.workspace = true` in the \
+         engine's workspace",
+        manifest.display()
+    );
+    Err(Failure::new("gg.ship", message))
 }
 
 /// The cargo-about release that writes a shipped game's notices, as CI installs it.
@@ -96,9 +189,11 @@ const RUNTIME_ARCH: &str = if cfg!(target_arch = "aarch64") {
 /// - `project.read` or `project.bad`: the package's directory holds no project that reads.
 /// - `gg.project`: the project names another game.
 /// - `gg.cook`: the package doesn't build with gg-engine.
-/// - Before building: `gg.notices` if cargo-about can't run; on Windows, see [`redist`] and
-///   [`runtime`]; on macOS, see [`sdk`]; `gg.ship` if the icon can't be read.
-/// - `gg.build`: the package is missing, has no binary or doesn't build.
+/// - Before building: `gg.ship` if the manifest names no license ([`licensed`]); `gg.notices` if
+///   cargo-about can't run; on Windows, see [`redist`] and [`runtime`]; on macOS, see [`sdk`];
+///   `gg.ship` if the icon can't be read.
+/// - `gg.build`: the package is missing, has no binary or doesn't build, as with a `Cargo.lock`
+///   that needs updating.
 /// - `gg.cook`: its project doesn't cook.
 /// - `gg.cargo`: cargo can't say what the workspace holds.
 /// - See [`licenses`]; `gg.symbols` ([`pdb`], [`strip`], [`dsym`]); `gg.ship`: a folder can't be
@@ -126,6 +221,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         Failure::new("gg.cook", message)
     })?;
     // Checked before the build, because the build takes minutes.
+    licensed(&package.manifest, package.licensed)?;
     about(&package.root)?;
     let bundle = if cfg!(target_os = "macos") {
         let sdk = sdk(std::env::var_os("VULKAN_SDK"))?;
@@ -146,7 +242,29 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     } else {
         Vec::new()
     };
-    let built = build::build(&ship.package, &shipping(), dir)?;
+    let remaps = remaps(&package.root, Some(engine), &|name| std::env::var_os(name));
+    let here = std::env::current_dir().unwrap_or_default();
+    let cargo_dir = dir.map_or_else(|| here.clone(), |dir| here.join(dir));
+    let base = build::env_in(&cargo_dir, "LUAU_CXXFLAGS", &|name| std::env::var_os(name));
+    let msvc = cfg!(target_env = "msvc");
+    let luau = base.map(|base| {
+        let (base, forced) = base.unwrap_or_default();
+        (luau_flags(&base, &remaps, msvc), forced)
+    });
+    if luau.is_none() {
+        let message = "gg can't tell which `LUAU_CXXFLAGS` cargo gives this build, as a config \
+                       includes another or doesn't read, so Luau's C++ builds as it does \
+                       elsewhere: it asserts, and names the build machine's folders";
+        crate::warn("gg.luau_flags", message, &cargo_dir);
+    }
+    let forced = (luau.as_ref()).and_then(|(flags, forced)| forced.then_some(flags.as_str()));
+    let args = shipping(&remaps, forced);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let envs: Vec<(&str, &str)> = (luau.as_ref())
+        .map(|(flags, _)| ("LUAU_CXXFLAGS", flags.as_str()))
+        .into_iter()
+        .collect();
+    let built = build::build_with(&ship.package, &args, &envs, dir)?;
     let ggpk = built.exe.with_extension("ggpk");
     let cooker = cooker(engine, &package.root, &package.target);
     cook(project_dir, &ggpk, &cooker, dir)?;
@@ -1243,6 +1361,96 @@ mod tests {
         assert_eq!(missing.as_deref(), Some("gg.symbols"));
         assert!(copied.is_ok());
         assert_eq!(held.expect("copied"), b"dwarf");
+    }
+
+    /// A shipping build takes the lock as it is, and remaps cargo's home, the workspace and an
+    /// engine outside it, so the game names none of the build machine's folders.
+    #[test]
+    fn a_shipping_build_is_locked_and_names_no_folder_of_the_machine() {
+        let env = |pairs: &'static [(&str, &str)]| {
+            move |name: &str| {
+                (pairs.iter())
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        let root = Path::new("/w/game");
+        let home = env(&[("HOME", "/home/ada")]);
+        let remapped = remaps(root, Some(Path::new("/w/engine")), &home);
+        let want = [
+            (PathBuf::from("/home/ada/.cargo"), "/cargo"),
+            (PathBuf::from("/w/game"), "/src"),
+            (PathBuf::from("/w/engine"), "/engine"),
+        ];
+        assert_eq!(remapped, want);
+        // An engine that is the workspace, and a cargo home set apart.
+        let set = env(&[("HOME", "/home/ada"), ("CARGO_HOME", "/opt/cargo")]);
+        let remapped = remaps(root, Some(root), &set);
+        let want = [
+            (PathBuf::from("/opt/cargo"), "/cargo"),
+            (PathBuf::from("/w/game"), "/src"),
+        ];
+        assert_eq!(remapped, want);
+        assert_eq!(remaps(root, None, &env(&[])), [(root.to_owned(), "/src")]);
+
+        let quoted = [(PathBuf::from("/a \"b\""), "/src")];
+        let args = shipping(&quoted, None);
+        assert!(args.iter().any(|arg| arg == "--locked"), "{args:?}");
+        let at = args
+            .iter()
+            .position(|arg| arg.starts_with("build.rustflags="));
+        let flags = &args[at.expect("rustflags")];
+        assert_eq!(args[at.expect("rustflags") - 1], "--config");
+        assert_eq!(
+            flags,
+            "build.rustflags=[\"--remap-path-prefix=/a \\\"b\\\"=/src\"]"
+        );
+        assert!(
+            !shipping(&[], None)
+                .iter()
+                .any(|arg| arg.contains("rustflags"))
+        );
+    }
+
+    /// Luau's C++ ships without its asserts and with the machine's folders mapped, keeping the
+    /// flags the build takes otherwise. A config that forces its flags gets them as its value.
+    #[test]
+    fn luau_ships_without_asserts_or_the_machines_folders() {
+        let remaps = [
+            (PathBuf::from("/home/ada/.cargo"), "/cargo"),
+            (PathBuf::from("/home/ada/my games/w"), "/src"),
+        ];
+        let flags = luau_flags("-ffp-contract=off", &remaps, false);
+        assert_eq!(
+            flags,
+            "-ffp-contract=off -DNDEBUG -ffile-prefix-map=/home/ada/.cargo=/cargo"
+        );
+        assert_eq!(luau_flags("", &remaps, true), "-DNDEBUG");
+        // The contract gg-engine's build checks still holds.
+        let var = |name: &str| (name == "LUAU_CXXFLAGS").then(|| flags.clone());
+        let host = "aarch64-apple-darwin";
+        assert!(gg_api::build::check_cxx_contract(host, host, var).is_ok());
+        let args = shipping(&[], Some("-DNDEBUG -x=\"y\""));
+        let at = args
+            .iter()
+            .position(|arg| arg.starts_with("env.LUAU_CXXFLAGS."));
+        assert_eq!(args[at.expect("Luau's flags") - 1], "--config");
+        assert_eq!(
+            args[at.expect("Luau's flags")],
+            "env.LUAU_CXXFLAGS.value=\"-DNDEBUG -x=\\\"y\\\"\""
+        );
+    }
+
+    /// A game whose manifest names no license is refused before its build, because its notices
+    /// would fail after it.
+    #[test]
+    fn a_game_without_a_license_is_refused() {
+        let manifest = Path::new("/w/game/Cargo.toml");
+        assert_eq!(licensed(manifest, true), Ok(()));
+        let refused = licensed(manifest, false).expect_err("refused");
+        assert_eq!(refused.code, "gg.ship");
+        assert!(refused.message.contains("/w/game/Cargo.toml"), "{refused}");
+        assert!(refused.message.contains("`license"), "{refused}");
     }
 
     /// In the engine's workspace, the cooker is built with the workspace's. Outside it, the cooker

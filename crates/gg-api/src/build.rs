@@ -29,10 +29,12 @@
 //! - the game's workspace's `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and
 //!   `.cargo/config.toml`, where present, and each outside workspace's `Cargo.toml`, which its
 //!   packages inherit;
-//! - `rustc -vV` except its `host` line; the features; and `CARGO_ENCODED_RUSTFLAGS`.
+//! - `rustc -vV` except its `host` line; the features; and `CARGO_ENCODED_RUSTFLAGS` except
+//!   `--remap-path-prefix` and its value.
 //!
 //! It leaves out what the simulation's bits don't depend on: the workspaces' places, the target,
-//! the OS, the C and C++ compilers, and the profile's optimization and debug info. CI's reference
+//! the OS, the C and C++ compilers, the profile's optimization and debug info, and the paths that
+//! `gg ship` remaps, which name the build machine's folders. CI's reference
 //! hashes check this on each platform. The hello's engine tells debug from release.
 //!
 //! - Files outside `src/` only render, like shaders, or are the package's assets. The hello names
@@ -361,11 +363,29 @@ fn source(given: &Given) -> Result<Source, Failure> {
     for feature in &given.features {
         digest.part(feature.as_bytes());
     }
-    digest.part(given.rustflags.as_bytes());
+    digest.part(digested_flags(&given.rustflags).as_bytes());
     Ok(Source {
         digest: digest.0,
         watched,
     })
+}
+
+/// `rustflags`, `CARGO_ENCODED_RUSTFLAGS`, without `--remap-path-prefix` and its value, in either
+/// form: one flag `--remap-path-prefix=FROM=TO`, or two.
+///
+/// The flags are separated by `\x1f`, as cargo encodes them.
+fn digested_flags(rustflags: &str) -> String {
+    const REMAP: &str = "--remap-path-prefix";
+    let mut kept: Vec<&str> = Vec::new();
+    let mut flags = rustflags.split('\x1f');
+    while let Some(flag) = flags.next() {
+        if flag == REMAP {
+            flags.next();
+        } else if !flag.starts_with(REMAP) || !flag[REMAP.len()..].starts_with('=') {
+            kept.push(flag);
+        }
+    }
+    kept.join("\x1f")
 }
 
 /// The places of the package whose directory is `dir`: its workspace's among `workspaces`, and its
@@ -578,6 +598,27 @@ mod tests {
             features: features.iter().map(|&feature| feature.to_owned()).collect(),
             rustflags: String::new(),
         }
+    }
+
+    /// Two machines' shipping builds remap their own folders, and still name one build.
+    #[test]
+    fn the_digest_leaves_out_remapped_paths() {
+        let flags = |flags: &[&str]| digested_flags(&flags.join("\x1f"));
+        let ada = flags(&[
+            "-Ctarget-cpu=native",
+            "--remap-path-prefix=/Users/ada/.cargo=/cargo",
+            "--remap-path-prefix",
+            "/Users/ada/game=/src",
+        ]);
+        let bob = flags(&[
+            "-Ctarget-cpu=native",
+            "--remap-path-prefix=/home/bob/.cargo=/cargo",
+        ]);
+        assert_eq!(ada, "-Ctarget-cpu=native");
+        assert_eq!(ada, bob);
+        assert_eq!(flags(&[]), "");
+        // Another flag that starts the same is kept.
+        assert_eq!(flags(&["--remap-path-prefixes"]), "--remap-path-prefixes");
     }
 
     #[test]

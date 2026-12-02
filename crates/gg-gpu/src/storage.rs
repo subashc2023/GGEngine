@@ -10,6 +10,7 @@ use ash::vk;
 use gg_core::Result;
 
 use crate::device::Retired;
+use crate::frame::graph::Hazard;
 use crate::texture::mip_sizes;
 use crate::vma::{Allocation, Memory};
 use crate::{Device, vk_failed};
@@ -33,6 +34,9 @@ pub struct StorageImage {
     cube: bool,
     /// The layout the work submitted so far leaves the image in.
     layout: vk::ImageLayout,
+    /// What that work's last uses left for a later frame's first use to wait for, on the
+    /// graphics queue, which alone uses images. [`Hazard::ANYTHING`] before any work.
+    hazard: Hazard,
     /// Its texture slot in the bindless sets, past the placed ones.
     index: u32,
     name: String,
@@ -132,6 +136,7 @@ impl StorageImage {
             size,
             cube,
             layout: vk::ImageLayout::UNDEFINED,
+            hazard: Hazard::ANYTHING,
             index,
             name: name.to_owned(),
         };
@@ -223,13 +228,15 @@ impl StorageImage {
         self.device.handle()
     }
 
-    pub(crate) fn layout(&self) -> vk::ImageLayout {
-        self.layout
+    /// The layout submitted work leaves the image in, and what its last uses left for the next
+    /// to wait for.
+    pub(crate) fn kept(&self) -> (vk::ImageLayout, Hazard) {
+        (self.layout, self.hazard)
     }
 
-    /// Records the layout that submitted work leaves the image in.
-    pub(crate) fn set_layout(&mut self, layout: vk::ImageLayout) {
-        self.layout = layout;
+    /// Records the layout that submitted work leaves the image in, and what its last uses left.
+    pub(crate) fn keep(&mut self, layout: vk::ImageLayout, hazard: Hazard) {
+        (self.layout, self.hazard) = (layout, hazard);
     }
 }
 

@@ -456,12 +456,12 @@ pub(super) fn needs(call: &Call) -> Vec<Capability> {
         Call::Get { component, .. } => vec![Read(Some(component.clone()))],
         Call::Entities { .. }
         | Call::Entity(_)
-        | Call::Types
+        | Call::Types(_)
         | Call::Hash
         | Call::Cells
         | Call::Assets { .. }
         | Call::Ui
-        | Call::Edits(_) => {
+        | Call::Edits(..) => {
             vec![Read(None)]
         }
         Call::Snapshot { path, quit } => [
@@ -517,6 +517,7 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
         run,
         last,
         level,
+        code,
         wait_ms,
     } = take(method, params)?;
     let min = match level {
@@ -543,7 +544,8 @@ fn logs(params: &Value, shared: &Shared) -> Result<String, Failure> {
         (from, _) => from,
     };
     let wait = Duration::from_millis(wait_ms);
-    let read = (shared.events).read(from, last, min, wait, gg_api::MAX_LINE / 2);
+    let events = &shared.events;
+    let read = events.read_coded(from, last, min, code.as_deref(), wait, gg_api::MAX_LINE / 2);
     // Each line is already a JSON object, the way the log wrote it.
     let mut answer = format!(
         r#"{{"run":{},"next":{},"end":{},"missed":{},"events":["#,

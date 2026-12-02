@@ -721,6 +721,10 @@ impl Lockstep {
             },
             // Sent against a world the joiner no longer has.
             _ if !joined => {}
+            // Only development builds offer edits and scene saves (`offer`). A build without `dev`
+            // refuses them: both peers would apply a forged one alike, unseen by the hashes, and
+            // it could rewrite any component, swap the next scene or load a script.
+            "e" | "s" if !cfg!(feature = "dev") => self.bad_line(line),
             "c" | "e" | "s" => {
                 let mut parts = rest.splitn(if kind == "c" { 3 } else { 2 }, ' ');
                 let tick = parts.next().and_then(tick_of);
@@ -767,7 +771,9 @@ impl Lockstep {
                     };
                     Some((tick_of(tick)?, hash))
                 });
-                match hash {
+                // A hash for a tick far ahead would pop all of this peer's hashes as unmatched,
+                // and none would be compared after.
+                match hash.filter(|&(tick, _)| self.near(tick)) {
                     Some((tick, hash)) => {
                         self.hashes[1].insert(tick, hash);
                         self.compare();

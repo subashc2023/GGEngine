@@ -1,11 +1,29 @@
 name: CI
 
-# Not for a change to the docs alone, but docs/LUAU.md, which a test checks against the code.
+# Not for a change to the docs alone, except the Markdown that tests read: docs/LUAU.md, which a
+# test checks against the code; CLAUDE.md, which `gg new` copies; and the AGENTS.md files, whose
+# links a test follows, with ARCHITECTURE.md and README.md, the headings they link to.
 on:
   push:
-    paths: ["**", "!**.md", "!docs/**", "docs/LUAU.md"]
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/LUAU.md"
+      - "**/AGENTS.md"
+      - "ARCHITECTURE.md"
+      - "CLAUDE.md"
+      - "README.md"
   pull_request:
-    paths: ["**", "!**.md", "!docs/**", "docs/LUAU.md"]
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/LUAU.md"
+      - "**/AGENTS.md"
+      - "ARCHITECTURE.md"
+      - "CLAUDE.md"
+      - "README.md"
 
 permissions:
   contents: read
@@ -40,12 +58,13 @@ jobs:
           # platform but in code built for one; Windows x86-64 runs the plain clippy for its own.
           # The other jobs only test: macOS's few lines of its own go unlinted, at 10x the minutes.
           - { name: Linux x86-64, runner: ubuntu-24.04, container: "debian:trixie", lint: all }
-          # The steps that run on one runner alone, in two parts beside Linux x86-64's gates rather
-          # than after them, each about as long as the gates: in one job they made the run's longest
-          # by far. A part runs none of the gates, and caches its own dependencies, which it builds
-          # with other features or in another profile.
+          # The steps that run on one runner alone, in parts beside Linux x86-64's gates rather than
+          # after them, each about as long as the gates: in one job they made the run's longest by
+          # far. A part runs none of the gates, and caches its own dependencies, which it builds
+          # with other features, in another profile, or, for hot reload, with dx's flags.
           - { name: Linux x86-64 runs, runner: ubuntu-24.04, container: "debian:trixie", part: runs }
           - { name: Linux x86-64 shipping, runner: ubuntu-24.04, container: "debian:trixie", part: shipping }
+          - { name: Linux x86-64 hot reload, runner: ubuntu-24.04, container: "debian:trixie", part: hot-reload }
           - { name: Linux ARM64, runner: ubuntu-24.04-arm, container: "debian:trixie", skip-gpu-tests: "1" }
           - { name: Windows x86-64, runner: windows-2025, skip-gpu-tests: "1", lint: clippy }
           - { name: Windows ARM64, runner: windows-11-arm, skip-gpu-tests: "1" }
@@ -326,6 +345,50 @@ jobs:
           grep -q '"code":"engine.loaded"' "$logs"/player-*.jsonl
           # Last, as `set -e` ignores a command that `!` inverts, and the step ends with this one's.
           ! grep -qE '"level":"(WARN|ERROR)"' "$logs"/player-*.jsonl
+      # A game `gg new` makes ships as the demos do, its manifest naming the license its notices
+      # need. Last, as making it changes the lock file, which `--locked` refuses.
+      - name: Make a new game, and ship it
+        if: matrix.part == 'shipping'
+        run: |
+          cargo gg new probe
+          cargo gg ship probe
+      # Hot reload end to end, as an agent uses it: `gg run` serves a game `gg new` made, headless
+      # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts
+      # it in place, and the world keeps an edit made before both. dx builds the patches on Linux.
+      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+        if: matrix.part == 'hot-reload'
+        with:
+          # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
+          tool: dioxus-cli@0.7.2
+      - name: Patch a running game, and restart it in place
+        if: matrix.part == 'hot-reload'
+        # For the process substitution, which the container's sh, dash, can't make.
+        shell: bash
+        run: |
+          cargo build -p gg --locked
+          cargo gg new probe
+          gg="$PWD/target/debug/gg"
+          main=games/probe/src/main.rs
+          log="$RUNNER_TEMP/run.jsonl"
+          "$gg" run probe -- --headless --real-time > >(tee "$log") &
+          run=$!
+          # dx's first build, every crate's with its flags, takes most of the job.
+          for _ in $(seq 1800); do
+            grep -q '"event":"serving"' "$log" && break
+            kill -0 "$run"
+            sleep 1
+          done
+          grep -q '"event":"serving"' "$log"
+          "$gg" set Player Player.speed 7
+          perl -pi -e 's/let dt = Tick::DT\.as_secs_f32\(\);/let dt = Tick::DT.as_secs_f32() * 1.5;/' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/patched.json"
+          grep -q '"event":"patched"' "$RUNNER_TEMP/patched.json"
+          perl -0pi -e 's/struct Game \{/struct Game {\n    _probe: u32,/; s/(uis: UiFolder::default\(\),)/$1\n            _probe: 0,/' "$main"
+          "$gg" wait | tee "$RUNNER_TEMP/restarted.json"
+          grep -q '"event":"restarted"' "$RUNNER_TEMP/restarted.json"
+          test "$("$gg" get Player Player.speed)" = 7.0
+          "$gg" quit
+          wait "$run"
       # `gg new`'s games build against the engine as it is and run headless: nothing else compiles
       # its templates. First a game of its own, outside the workspace, against this checkout by its
       # path, made and checked with the gg built here, as an installed one does. It shares the
@@ -353,8 +416,29 @@ jobs:
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         with:
           tool: cargo-deny@0.20.2
-      - run: cargo deny --locked check bans licenses
+      - run: cargo deny --locked check bans licenses sources
         if: ${{ !cancelled() && matrix.lint == 'all' }}
+      # A build of one package, such as `gg run`'s, resolves each crate's features as the
+      # workspace's builds do, so that an edit compiles gg-engine once: the root Cargo.toml declares
+      # the features any dependency asks for. Builds of gg-renderer alone still differ.
+      - name: Check that builds of one package resolve features as the workspace's do
+        if: ${{ !cancelled() && matrix.lint == 'all' }}
+        shell: bash
+        run: |
+          features() {
+            cargo tree --locked "$@" -e normal,build,dev --prefix none -f '{p} [{f}]' \
+              | sed -E 's/ \(\*\)$//; s/ \(proc-macro\)//; s/ \([^)]*\)//' | sort -u
+          }
+          features --workspace > "$RUNNER_TEMP/workspace.txt"
+          for flags in "-p sandbox" "-p shards" "-p gg-engine --features dev"; do
+            # Split into words, as the flags they are.
+            features $flags | comm -13 "$RUNNER_TEMP/workspace.txt" - > "$RUNNER_TEMP/apart.txt"
+            if [ -s "$RUNNER_TEMP/apart.txt" ]; then
+              echo "$flags resolves these apart from --workspace:"
+              cat "$RUNNER_TEMP/apart.txt"
+              exit 1
+            fi
+          done
       # Games depend on the engine, never the other way round: no crate, app or tool reads a game's
       # folder, its tests included, which keep what they read in their own `tests`.
       - name: Check that nothing of the engine reads a game's folder

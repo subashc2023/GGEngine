@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gg_core::Error;
 use gg_core::math::{Quat, Vec2, Vec3, Vec4};
-use mlua::{Function, LightUserData, Lua, LuaString, Table, Value as Lua_, Vector};
-use tracing::info;
+use mlua::{Function, LightUserData, Lua, LuaString, Value as Lua_, Vector};
+use tracing::{info, warn};
 
 #[cfg(doc)]
 use super::Mods;
@@ -206,25 +206,34 @@ fn cast(
 
 /// The most names a VM keeps for the calls that take one ([`Shared`]'s `names`).
 ///
-/// It is far more than a game's scripts name. It is few enough that a linear search is cheap, and
-/// that a script giving names without end holds little.
-pub(super) const NAMES: usize = 64;
+/// It is far more than a game's scripts name. It bounds what a script giving names without end,
+/// such as `"Wave " .. n`, holds.
+pub(super) const NAMES: usize = 1024;
 
 /// The text of `name`, which a call was given.
 ///
-/// The text is kept if `name` is among the first [`NAMES`] names. A call naming a kept name again
-/// finds it by the interned string's address, without allocating.
+/// The text is kept until the VM's next chunk runs, if fewer than [`NAMES`] names are kept. A call
+/// naming a kept name again finds it by the interned string's address, without allocating. The
+/// first name past the limit warns `script.names`, once until the next chunk runs.
 ///
 /// Fails like mlua does for a string that isn't UTF-8.
 pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str>> {
     let mut names = shared.names.borrow_mut();
-    let at = name.to_pointer();
-    if let Some((_, text)) = names.iter().find(|(held, _)| held.to_pointer() == at) {
+    let at = name.to_pointer().addr();
+    if let Some((_, text)) = names.get(&at) {
         return Ok(text.clone());
     }
     let text: Arc<str> = Arc::from(&*name.to_str()?);
     if names.len() < NAMES {
-        names.push((name.clone(), text.clone()));
+        names.insert(at, (name.clone(), text.clone()));
+    } else if !shared.names_full.replace(true) {
+        warn!(
+            code = "script.names",
+            name = &*text,
+            "The scripts gave more than {NAMES} names to calls that take one, so each call naming \
+             one past them allocates its text. Names built as the game runs, such as \
+             `\"Wave \" .. n`, each take one; a script's reload lets them go"
+        );
     }
     Ok(text)
 }
@@ -253,13 +262,32 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
 
 /// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
 /// seconds and the options table, if any.
-type TweenArgs = (LightUserData, Lua_, Lua_, f64, Option<Table>);
+type TweenArgs = (Lua_, Lua_, Lua_, Lua_, Lua_);
 
 /// `gg.tween(entity, field, to, duration, options)`: docs/LUAU.md.
+///
+/// Fails with `script.bad_argument` for an argument of another kind, and `script.bad_option` for
+/// an option it doesn't know or of another kind.
 pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "starts tweens")?;
-        let entity = entity_of(entity)?;
+        let entity = entities::entity_arg("`gg.tween`'s entity", entity)?;
+        let duration = match duration {
+            Lua_::Number(x) => x,
+            Lua_::Integer(n) => n as f64,
+            other => {
+                let what = "`gg.tween`'s duration";
+                return Err(entities::argument(what, "a number of seconds", &other));
+            }
+        };
+        let options = match options {
+            Lua_::Nil => None,
+            Lua_::Table(options) => Some(options),
+            other => {
+                let what = "`gg.tween`'s options";
+                return Err(entities::argument(what, "a table or nil", &other));
+            }
+        };
         let fields = shared.fields.borrow();
         let field = field_of(&fields, &key)?;
         let (component, name) = (&field.component, &field.name);
@@ -275,8 +303,12 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
         let mut world = shared.world.borrow_mut();
         let reached = world.field_at(entity, missing(field)?, field.index);
         let from = reached.map_err(|error| reaching(&world, entity, field, &error))?;
+        let bad_argument =
+            |message: String| mlua::Error::external(Error::new("script.bad_argument", message));
+        let bad_option =
+            |message: String| mlua::Error::external(Error::new("script.bad_option", message));
         let from = TweenValue::of(&from.to_value()).ok_or_else(|| {
-            mlua::Error::runtime(format!(
+            bad_argument(format!(
                 "`{component}.{name}` isn't a number, a vector or a rotation, which tweens ease"
             ))
         })?;
@@ -292,30 +324,35 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             (TweenValue::Number(_), to) => {
                 let got = to.type_name();
                 let message = format!("`{component}.{name}` goes to a number, not a {got}");
-                return Err(mlua::Error::runtime(message));
+                return Err(bad_argument(message));
             }
             (_, to) => {
                 let got = to.type_name();
                 let message = format!("`{component}.{name}` goes to a vector, not a {got}");
-                return Err(mlua::Error::runtime(message));
+                return Err(bad_argument(message));
             }
         };
         let mut tween = Tween::new(component, name, from, to, duration as f32);
         if let Some(options) = options {
             for pair in options.pairs::<Lua_, Lua_>() {
                 let (key, value) = pair?;
-                let key = key.to_string()?;
+                let Lua_::String(key) = key else {
+                    let got = key.type_name();
+                    return Err(bad_option(format!(
+                        "a tween's options are named by strings, not by a {got}"
+                    )));
+                };
+                let key = key.to_string_lossy();
                 let named = |kind: &str| match &value {
                     Lua_::String(text) => {
                         Ok(Value::Variant(text.to_str()?.to_owned().into(), Vec::new()))
                     }
-                    other => Err(mlua::Error::runtime(format!(
+                    other => Err(bad_option(format!(
                         "a tween's `{key}` is the name of a {kind}, as a string, not a {}",
                         other.type_name()
                     ))),
                 };
-                let refused =
-                    |error: Error| mlua::Error::runtime(format!("a tween's `{key}`: {error:#}"));
+                let refused = |error: Error| bad_option(format!("a tween's `{key}`: {error:#}"));
                 match &*key {
                     "curve" => {
                         tween.curve = Curve::from_value(&named("Curve")?).map_err(refused)?
@@ -329,14 +366,14 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                         Lua_::Number(x) => tween.delay = x as f32,
                         Lua_::Integer(n) => tween.delay = n as f32,
                         ref other => {
-                            return Err(mlua::Error::runtime(format!(
+                            return Err(bad_option(format!(
                                 "a tween's `delay` is a number of seconds, not a {}",
                                 other.type_name()
                             )));
                         }
                     },
                     other => {
-                        return Err(mlua::Error::runtime(format!(
+                        return Err(bad_option(format!(
                             "a tween has no `{other}`: its options are `curve`, `ease`, \
                              `playback` and `delay`"
                         )));
@@ -454,6 +491,35 @@ pub(super) fn play_sound(_: &Lua, (name, at): (Lua_, Lua_)) -> mlua::Result<()> 
         };
         let name = text_of(shared, &name)?;
         shared.world.borrow_mut().play_named(name, place);
+        Ok(())
+    })
+}
+
+/// `gg.change_scene(scene)`: [`World::change_scene`], once the layer's tick returns.
+///
+/// A mod needs `write` of the whole world, because the change replaces every entity.
+pub(super) fn change_scene(_: &Lua, scene: Lua_) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "changes the scene")?;
+        let Lua_::String(scene) = scene else {
+            let expected = "a scene file's path from the asset root";
+            return Err(entities::argument(
+                "`gg.change_scene`'s scene",
+                expected,
+                &scene,
+            ));
+        };
+        let scene = scene.to_str()?;
+        shared.needs(
+            || Capability::Write(None),
+            || {
+                format!(
+                    "changing the scene to {:?}, which replaces every entity,",
+                    &*scene
+                )
+            },
+        )?;
+        shared.world.borrow_mut().change_scene(&scene);
         Ok(())
     })
 }

@@ -7,6 +7,9 @@
 //!
 //! [`Context::draw_text`]: crate::Context::draw_text
 
+use std::collections::HashMap;
+use std::hash::BuildHasher;
+use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
@@ -29,6 +32,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use tracing::debug;
 
+use crate::ecs::hasher::{Keyed, Mixed};
 use crate::package::{self, Files};
 use crate::{Component, Reflect, dirs, jobs};
 
@@ -266,6 +270,165 @@ pub(crate) struct Fonts {
     fonts: Vec<Slot>,
     buffer: Option<UnicodeBuffer>,
     glyphs: Vec<(Mat4, Glyph, u64)>,
+    shapes: Shapes,
+    /// The first baseline of the text laid out last: see [`Fonts::baseline`].
+    baseline: f32,
+}
+
+/// Frames a shaped text is kept unused before its room is taken back.
+const KEPT_FRAMES: u64 = 60;
+
+/// Texts shaped in recent frames, so text drawn again isn't shaped again.
+///
+/// Each is kept by its font and text, in ems, apart from size, color, alignment and transform. A
+/// text unused for [`KEPT_FRAMES`] frames leaves. Texts, glyphs and lines live in shared arenas,
+/// compacted into spares once more than half is left over. So it allocates nothing once its
+/// arenas and spares have grown to what recent frames drew.
+#[derive(Default)]
+struct Shapes {
+    /// Counts [`Fonts::place`] calls: frames.
+    frame: u64,
+    /// The key each kept text hashes to, to its entry. Its key is keyed, so it needs no more.
+    by_key: HashMap<u64, u32, Mixed>,
+    keyed: Keyed,
+    entries: Vec<Kept>,
+    /// Entries not in use.
+    free: Vec<u32>,
+    texts: String,
+    glyphs: Vec<Shaped>,
+    /// Each line's width in ems.
+    widths: Vec<f32>,
+    /// The glyphs entries in use hold. The rest of `glyphs` is left over.
+    live: usize,
+    spare_texts: String,
+    spare_glyphs: Vec<Shaped>,
+    spare_widths: Vec<f32>,
+}
+
+/// A text shaped in a font: its key, the font baked (`None` for Inter), and its ranges in the
+/// arenas. `used` is the last frame that drew it; `None` while not in use.
+struct Kept {
+    key: u64,
+    font: Option<u32>,
+    text: Range<usize>,
+    glyphs: Range<usize>,
+    widths: Range<usize>,
+    used: Option<u64>,
+}
+
+/// A glyph shaped, in ems: its advance, its offset from the pen, its line and its place in the
+/// field (`None` if it draws nothing).
+#[derive(Clone, Copy)]
+struct Shaped {
+    advance: f32,
+    offset: Vec2,
+    line: u32,
+    placed: Option<Placed>,
+}
+
+impl Shapes {
+    /// The entry holding `text` in `font`, if kept, marked used this frame.
+    fn find(&mut self, key: u64, font: Option<u32>, text: &str) -> Option<u32> {
+        let &at = self.by_key.get(&key)?;
+        let shape = &mut self.entries[at as usize];
+        if shape.font != font || self.texts[shape.text.clone()] != *text {
+            return None;
+        }
+        shape.used = Some(self.frame);
+        Some(at)
+    }
+
+    /// Keeps the glyphs and lines shaped last, from `glyphs` and `widths` on, as `text` in `font`.
+    fn keep(&mut self, key: u64, font: Option<u32>, text: &str, (glyphs, widths): (usize, usize)) {
+        let start = self.texts.len();
+        self.texts.push_str(text);
+        let shape = Kept {
+            key,
+            font,
+            text: start..self.texts.len(),
+            glyphs: glyphs..self.glyphs.len(),
+            widths: widths..self.widths.len(),
+            used: Some(self.frame),
+        };
+        self.live += shape.glyphs.len();
+        // A key another text hashes to too gives its entry to the text drawn now.
+        if let Some(&at) = self.by_key.get(&key) {
+            let old = &mut self.entries[at as usize];
+            self.live -= old.glyphs.len();
+            *old = shape;
+            return;
+        }
+        let at = match self.free.pop() {
+            Some(at) => {
+                self.entries[at as usize] = shape;
+                at
+            }
+            None => {
+                self.entries.push(shape);
+                u32::try_from(self.entries.len() - 1).expect("fewer than 2^32 texts")
+            }
+        };
+        self.by_key.insert(key, at);
+    }
+
+    /// Ends a frame: texts unused for [`KEPT_FRAMES`] leave, and the arenas are compacted once
+    /// more than half of them is left over.
+    fn end_frame(&mut self) {
+        self.frame += 1;
+        let frame = self.frame;
+        for (at, shape) in (0..).zip(&mut self.entries) {
+            if shape.used.is_some_and(|used| used + KEPT_FRAMES < frame) {
+                shape.used = None;
+                self.by_key.remove(&shape.key);
+                self.live -= shape.glyphs.len();
+                self.free.push(at);
+            }
+        }
+        if self.glyphs.len() > 2 * self.live.max(256) {
+            self.compact();
+        }
+    }
+
+    /// Moves the entries in use into the spare arenas, in order, and swaps them in.
+    fn compact(&mut self) {
+        let (texts, glyphs, widths) = (
+            &mut self.spare_texts,
+            &mut self.spare_glyphs,
+            &mut self.spare_widths,
+        );
+        texts.clear();
+        glyphs.clear();
+        widths.clear();
+        for shape in self.entries.iter_mut().filter(|shape| shape.used.is_some()) {
+            let start = texts.len();
+            texts.push_str(&self.texts[shape.text.clone()]);
+            shape.text = start..texts.len();
+            let start = glyphs.len();
+            glyphs.extend_from_slice(&self.glyphs[shape.glyphs.clone()]);
+            shape.glyphs = start..glyphs.len();
+            let start = widths.len();
+            widths.extend_from_slice(&self.widths[shape.widths.clone()]);
+            shape.widths = start..widths.len();
+        }
+        std::mem::swap(&mut self.texts, texts);
+        std::mem::swap(&mut self.glyphs, glyphs);
+        std::mem::swap(&mut self.widths, widths);
+    }
+
+    /// Forgets every text, as when a font's glyphs change.
+    #[cfg(feature = "dev")]
+    fn forget(&mut self) {
+        self.by_key.clear();
+        self.free.clear();
+        self.free.extend(0..self.entries.len() as u32);
+        for shape in &mut self.entries {
+            shape.used = None;
+        }
+        self.texts.clear();
+        self.glyphs.clear();
+        self.widths.clear();
+        self.live = 0;
+    }
 }
 
 impl Fonts {
@@ -279,13 +442,17 @@ impl Fonts {
             fonts: Vec::new(),
             buffer: None,
             glyphs: Vec::new(),
+            shapes: Shapes::default(),
+            baseline: 0.0,
         }
     }
 
-    /// Puts Inter's field in its texture if it baked since the last call.
+    /// Puts Inter's field in its texture if it baked since the last call, and ends the frame for
+    /// the texts kept shaped.
     ///
     /// Called as a frame is handed off.
     pub(crate) fn place(&mut self, textures: &mut Textures) {
+        self.shapes.end_frame();
         if let Some((size, pixels)) = self.unplaced.take() {
             let field = self.inter.field;
             let replaced = textures.replace("Inter field", field, size, pixels, Texels::Data);
@@ -313,11 +480,13 @@ impl Fonts {
     #[cfg(feature = "dev")]
     pub(crate) fn set(&mut self, font: Font, baked: Baked) {
         self.fonts[font.index()].baked = Some(baked);
+        self.shapes.forget();
     }
 
     /// The glyphs drawing `text` in `style` with its origin at `transform`.
     ///
     /// Each is a transform and glyph, for entity `id` (0 for none), as [`Context::draw_text`] says.
+    /// A text drawn in the same font in recent frames isn't shaped again: [`Shapes`] keeps it.
     /// Inter draws if the style names no font, or for a stand-in. Inter bakes the first time,
     /// unless [`bake_inter_ahead`] has baked it. The bake takes about 50 ms in release and 140 ms
     /// in debug, and its field waits for [`place`](Self::place).
@@ -340,64 +509,83 @@ impl Fonts {
             fonts,
             buffer,
             glyphs,
+            shapes,
+            baseline: first,
         } = self;
+        // The font baked: `None` for Inter, drawn for no font or a stand-in.
+        let shaped_in = (style.font)
+            .filter(|font| {
+                fonts
+                    .get(font.index())
+                    .is_some_and(|slot| slot.baked.is_some())
+            })
+            .map(|font| font.0);
         let (field, baked) = baked(inter, unplaced, fonts, style.font);
-        let font = FontRef::new(&baked.bytes).expect("it read as it baked");
-        let shaper = baked.shaping.shaper(&font).build();
-        let features = features();
+        let key = shapes.keyed.hash_one((shaped_in, text));
+        let at = match shapes.find(key, shaped_in, text) {
+            Some(at) => at,
+            None => {
+                let from = (shapes.glyphs.len(), shapes.widths.len());
+                shape(
+                    baked,
+                    text,
+                    buffer,
+                    (&mut shapes.glyphs, &mut shapes.widths),
+                );
+                shapes.keep(key, shaped_in, text, from);
+                shapes.by_key[&key]
+            }
+        };
+        let shape = &shapes.entries[at as usize];
         let lines = baked.lines;
-        let count = text.split('\n').count();
-        let height = lines.ascent - lines.descent + (count - 1) as f32 * lines.advance();
+        let widths = &shapes.widths[shape.widths.clone()];
+        let height = lines.ascent - lines.descent + (widths.len() - 1) as f32 * lines.advance();
         let top = match style.align[1] {
             Align::Start => 0.0,
             Align::Center => height / 2.0,
             Align::End => height,
         };
-        let mut baseline = top - lines.ascent;
-        let units = baked.units_per_em;
-        let mut unshaped = buffer.take().unwrap_or_default();
-        for line in text.split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            unshaped.push_str(line);
-            // Set as the plan was made for, because shaping checks it.
-            unshaped.set_direction(Direction::LeftToRight);
-            unshaped.set_script(harfrust::script::LATIN);
-            let options = ShapeOptions::new().plan(Some(&baked.plan));
-            let shaped = shaper.shape(unshaped, options.features(&features));
-            let positions = shaped.glyph_positions();
-            let width = positions.iter().map(|at| at.x_advance as f32).sum::<f32>() / units;
-            let mut pen = match style.align[0] {
-                Align::Start => 0.0,
-                Align::Center => -width / 2.0,
-                Align::End => -width,
-            };
-            for (info, at) in shaped.glyph_infos().iter().zip(positions) {
-                let origin = Vec2::new(
-                    pen + at.x_offset as f32 / units,
-                    baseline + at.y_offset as f32 / units,
-                );
-                pen += at.x_advance as f32 / units;
-                let Some(placed) = baked.placed(info.glyph_id, line, info.cluster) else {
-                    continue;
-                };
-                let [low, high] = placed.plane;
-                let middle = (origin + (low + high) / 2.0) * style.size;
-                let size = (high - low) * style.size;
-                let quad =
-                    Mat4::from_translation(middle.extend(0.0)) * Mat4::from_scale(size.extend(1.0));
-                let glyph = Glyph {
-                    color: style.color,
-                    field,
-                    rect: placed.rect,
-                    range: RANGE as f32,
-                };
-                glyphs.push((transform * quad, glyph, id));
+        let start = |width: f32| match style.align[0] {
+            Align::Start => 0.0,
+            Align::Center => -width / 2.0,
+            Align::End => -width,
+        };
+        // Each line's pen and baseline go on glyph by glyph and line by line, as shaping left
+        // them, so a kept text draws bit for bit as one shaped afresh.
+        let (mut line, mut baseline) = (0, top - lines.ascent);
+        *first = baseline * style.size;
+        let mut pen = start(widths[0]);
+        for shaped in &shapes.glyphs[shape.glyphs.clone()] {
+            while line < shaped.line {
+                line += 1;
+                baseline -= lines.advance();
+                pen = start(widths[line as usize]);
             }
-            unshaped = shaped.clear();
-            baseline -= lines.advance();
+            let origin = Vec2::new(pen + shaped.offset.x, baseline + shaped.offset.y);
+            pen += shaped.advance;
+            let Some(placed) = shaped.placed else {
+                continue;
+            };
+            let [low, high] = placed.plane;
+            let middle = (origin + (low + high) / 2.0) * style.size;
+            let size = (high - low) * style.size;
+            let quad =
+                Mat4::from_translation(middle.extend(0.0)) * Mat4::from_scale(size.extend(1.0));
+            let glyph = Glyph {
+                color: style.color,
+                field,
+                rect: placed.rect,
+                range: RANGE as f32,
+            };
+            glyphs.push((transform * quad, glyph, id));
         }
-        *buffer = Some(unshaped);
         glyphs.drain(..)
+    }
+
+    /// The first line's baseline of the text [`lay_out`](Self::lay_out) laid out last, up from its
+    /// origin, in the units of its style's size.
+    pub(crate) fn baseline(&self) -> f32 {
+        self.baseline
     }
 
     /// The size of `text` in `style`, across then down, in `style.size` units.
@@ -438,6 +626,43 @@ impl Fonts {
         let height = metrics.ascent - metrics.descent + (lines - 1) as f32 * metrics.advance();
         Vec2::new(widest, height) * style.size
     }
+}
+
+/// Shapes `text` in `baked`, appending its glyphs and each line's width, in ems, to `into`.
+///
+/// `buffer` is what shaping takes and gives back between texts.
+fn shape(
+    baked: &Baked,
+    text: &str,
+    buffer: &mut Option<UnicodeBuffer>,
+    (glyphs, widths): (&mut Vec<Shaped>, &mut Vec<f32>),
+) {
+    let font = FontRef::new(&baked.bytes).expect("it read as it baked");
+    let shaper = baked.shaping.shaper(&font).build();
+    let features = features();
+    let units = baked.units_per_em;
+    let mut unshaped = buffer.take().unwrap_or_default();
+    for (number, line) in (0..).zip(text.split('\n')) {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        unshaped.push_str(line);
+        // Set as the plan was made for, because shaping checks it.
+        unshaped.set_direction(Direction::LeftToRight);
+        unshaped.set_script(harfrust::script::LATIN);
+        let options = ShapeOptions::new().plan(Some(&baked.plan));
+        let shaped = shaper.shape(unshaped, options.features(&features));
+        let positions = shaped.glyph_positions();
+        widths.push(positions.iter().map(|at| at.x_advance as f32).sum::<f32>() / units);
+        for (info, at) in shaped.glyph_infos().iter().zip(positions) {
+            glyphs.push(Shaped {
+                advance: at.x_advance as f32 / units,
+                offset: Vec2::new(at.x_offset as f32 / units, at.y_offset as f32 / units),
+                line: number,
+                placed: baked.placed(info.glyph_id, line, info.cluster),
+            });
+        }
+        unshaped = shaped.clear();
+    }
+    *buffer = Some(unshaped);
 }
 
 /// The field and baked font of `font` in `fonts`, or `inter`'s for none or a stand-in.

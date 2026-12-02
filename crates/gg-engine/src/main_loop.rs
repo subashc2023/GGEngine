@@ -518,11 +518,13 @@ pub(crate) fn run_frame(
     let owed = stack.paced(dt);
     // As the requests served before the frame left it, before its ticks queue sounds.
     cx.follow_playback(stepper.stopped(), stepper.paused());
+    // A lockstep run's frames draw whole ticks only, so its ticks copy nothing to draw between.
+    let between = !stepper.lockstep;
     let tick = |tick: Tick| {
         if stack.net_waits(tick.number) {
             return false;
         }
-        cx.capture();
+        cx.capture(between);
         stack.tick(cx, tick)
     };
     stepper.step(owed, tick, || start.elapsed());
@@ -670,8 +672,9 @@ pub(crate) fn take_back<R: Render>(
 /// Logs `engine.loaded` once a run.
 ///
 /// It logs at the first frame back after the layers attach with nothing decoding or streaming. It
-/// logs milliseconds since the engine `started`, the process's resident memory and peak, and the
-/// GPU's memory in use and budget (`gpu`). Counts the OS or GPU doesn't give are left out.
+/// logs milliseconds since the engine `started`, the process's memory and peak as
+/// [`memory::resident`] reads them, and the GPU's memory in use and budget (`gpu`). Counts the OS
+/// or GPU doesn't give are left out.
 fn loaded(started: Instant, gpu: Option<MemoryBudget>) {
     let memory = memory::resident();
     info!(
@@ -1018,7 +1021,7 @@ pub(crate) struct Ran {
     arenas: Arenas,
     /// The GPU memory the frames' own images, the view's among them, held as the run ended.
     transient_bytes: u64,
-    /// The most resident memory, if the OS says.
+    /// The most memory the process held, as [`memory::resident`] reads it, if the OS says.
     memory_peak: Option<u64>,
     /// When its first frame started, if one did.
     first_frame_at: Option<Instant>,

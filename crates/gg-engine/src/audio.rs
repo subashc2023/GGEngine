@@ -14,7 +14,7 @@ pub(crate) use decode::{Encoded, decode, read_music};
 
 use std::mem;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gg_core::math::libm::log10f;
 use gg_core::math::{DVec3, Mat4};
@@ -26,7 +26,7 @@ use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
 use kira::sound::{FromFileError, PlaybackState};
 use kira::track::{MainTrackBuilder, TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, Panning, Tween};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::{Entity, World};
 
@@ -341,10 +341,14 @@ impl Listener {
 
 /// kira's output.
 enum Output<B: Backend> {
-    /// The run plays no sound (headless runs, replays and tests), or the output couldn't open.
+    /// The run plays no sound: headless runs, replays and tests.
     Silent,
     /// Not opened yet. The first sound or music loaded opens it.
     Unopened,
+    /// It couldn't open, and a frame tries again from this time, [`RETRY`] after the last try.
+    ///
+    /// So headphones plugged in, or a monitor's speakers woken, after the run started still play.
+    Failed(Instant),
     /// Open, its mixer on the backend's audio thread.
     Open(Box<Mixer<B>>),
 }
@@ -397,7 +401,8 @@ impl Audio {
     /// Opens the output ([`open`]) if it isn't yet, as the first sound or music is added.
     pub(crate) fn open(&mut self) {
         if matches!(self.output, Output::Unopened) {
-            self.output = open(self.volumes);
+            let made = open(self.volumes);
+            self.opened(made, Instant::now());
         }
     }
 
@@ -409,7 +414,17 @@ impl Audio {
     /// Warns `audio.output_failed` for output errors since, and kira reopens the default device.
     /// Warns `audio.music_failed` for music decoding errors, which stop the music. Allocates
     /// nothing unless something went wrong.
+    ///
+    /// Tries again to open an output that failed to, once [`RETRY`] has passed. A try that fails
+    /// returns at once, because the system has no device to give.
     pub(crate) fn hear_from(&mut self, viewpoint: &Viewpoint, size: [u32; 2], world: &World) {
+        if let Output::Failed(due) = self.output {
+            let now = Instant::now();
+            if now >= due {
+                let made = open(self.volumes);
+                self.opened(made, now);
+            }
+        }
         let Output::Open(mixer) = &mut self.output else {
             return;
         };
@@ -791,33 +806,66 @@ impl<B: Backend> Audio<B> {
     pub(crate) fn volume(&self, bus: Bus) -> f32 {
         self.volumes[bus as usize]
     }
+
+    /// Takes the output `made` at `now`, or why it couldn't open.
+    ///
+    /// An output that opens plays what the layers' music is, paused if the run is. One that can't
+    /// is tried again [`RETRY`] after `now`. The first failure warns `audio.no_output`, and later
+    /// ones log at debug level.
+    fn opened(&mut self, made: Result<Mixer<B>, String>, now: Instant) {
+        let again = matches!(self.output, Output::Failed(_));
+        match made {
+            Ok(mixer) => {
+                if again {
+                    info!("The sound's output opened at last");
+                }
+                self.output = Output::Open(Box::new(mixer));
+                if let Output::Open(mixer) = &mut self.output
+                    && self.playback == Playback::Paused
+                {
+                    let quickest = tween(Duration::ZERO);
+                    mixer.music.pause(quickest);
+                    mixer.sounds.pause(quickest);
+                }
+                if self.playback != Playback::Stopped
+                    && let Some((music, fade, None)) = self.now_playing
+                {
+                    let handle = self.start_music(music, 0.0, fade);
+                    self.now_playing = Some((music, fade, handle));
+                }
+            }
+            Err(error) if again => debug!("The sound's output still can't be opened: {error}"),
+            Err(error) => warn!(
+                code = "audio.no_output",
+                "The sound's output can't be opened: {error}; the run plays no sound until it \
+                 can, trying again every {} s",
+                RETRY.as_secs()
+            ),
+        }
+        if !matches!(self.output, Output::Open(_)) {
+            self.output = Output::Failed(now + RETRY);
+        }
+    }
 }
+
+/// How long after an output fails to open a frame tries again.
+const RETRY: Duration = Duration::from_secs(5);
 
 /// Opens kira's output on the default device, with its mixer on cpal's audio thread.
 ///
 /// Each bus is at its volume in `volumes` ([`Bus`]'s order). Logs `audio.opened` (with its
-/// duration) at debug level. If it can't open, warns `audio.no_output`, and the run plays no sound.
-fn open(volumes: [f32; 3]) -> Output<CpalBackend> {
+/// duration) at debug level. Fails with kira's reason if it can't open.
+fn open(volumes: [f32; 3]) -> Result<Mixer<CpalBackend>, String> {
     let _zone = gg_core::zone!("open the sound's output");
-    let started = std::time::Instant::now();
-    match AudioManager::<CpalBackend>::new(Mixer::settings(volumes)) {
-        Ok(manager) => {
-            let mixer = Mixer::new(manager, volumes);
-            debug!(
-                code = "audio.opened",
-                ms = crate::perf::millis(started.elapsed()),
-                "The sound's output opened"
-            );
-            Output::Open(Box::new(mixer))
-        }
-        Err(error) => {
-            warn!(
-                code = "audio.no_output",
-                "The sound's output can't be opened: {error}; the run plays no sound"
-            );
-            Output::Silent
-        }
-    }
+    let started = Instant::now();
+    let manager = AudioManager::<CpalBackend>::new(Mixer::settings(volumes));
+    let mixer = Mixer::new(manager.map_err(|error| error.to_string())?, volumes);
+    debug!(
+        code = "audio.opened",
+        ms = crate::perf::millis(started.elapsed()),
+        "The sound's output opened"
+    );
+    Ok(mixer)
 }
 
 /// A tween over `fade`, at least [`QUICKEST`].

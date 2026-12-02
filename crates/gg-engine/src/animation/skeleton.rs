@@ -18,7 +18,7 @@ pub(crate) struct Skin {
 }
 
 /// What a channel moves of its part.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Path {
     Translation,
     Rotation,
@@ -44,6 +44,9 @@ pub(crate) struct Clip {
     /// Seconds the clip plays, up to its channels' last key.
     pub(crate) duration: f32,
     pub(crate) channels: Vec<Channel>,
+    /// The channels' indices sorted by part, then path, then index, so
+    /// [`moving`](Self::moving) searches in log time. [`Clip::new`] makes it from `channels`.
+    order: Vec<u32>,
 }
 
 /// Keys that move one part's translation, rotation or scale.
@@ -139,6 +142,33 @@ impl Channel {
 }
 
 impl Clip {
+    /// A clip of `channels`, named `name`, `duration` seconds long.
+    pub(crate) fn new(name: String, duration: f32, channels: Vec<Channel>) -> Self {
+        let mut order: Vec<u32> = (0..channels.len() as u32).collect();
+        // Stable, so the first channel that moves a part's path comes first.
+        order.sort_by_key(|&i| {
+            let channel = &channels[i as usize];
+            (channel.part, channel.path)
+        });
+        Self {
+            name,
+            duration,
+            channels,
+            order,
+        }
+    }
+
+    /// The first of its channels that moves `part`'s `path`.
+    pub(crate) fn moving(&self, part: u32, path: Path) -> Option<&Channel> {
+        let key = |i: &u32| {
+            let channel = &self.channels[*i as usize];
+            (channel.part, channel.path)
+        };
+        let at = self.order.partition_point(|i| key(i) < (part, path));
+        let &i = self.order.get(at).filter(|i| key(i) == (part, path))?;
+        Some(&self.channels[i as usize])
+    }
+
     /// Keys in all its channels.
     pub(crate) fn keys(&self) -> usize {
         self.channels

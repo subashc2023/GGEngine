@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tracing::warn;
 
 use crate::camera::{OrbitCamera, Side, Space, Tool};
+use crate::handles::Pivot;
+use crate::shortcuts::{Does, SHORTCUTS};
 
 /// Where [`Context::read_state`] keeps the toolbar's [`Placement`].
 const FILE: &str = "toolbar.json";
@@ -120,6 +122,8 @@ pub struct Toolbar {
     pub tool: Tool,
     /// The entity's own axes or the world's, for Move's and Rotate's handles.
     pub space: Space,
+    /// What the others picked turn and scale about.
+    pub pivot: Pivot,
     pub grid: bool,
     pub plane: Plane,
     /// Whether the view sees through the game's own camera, showing neither the grid nor the gizmo.
@@ -160,6 +164,7 @@ impl Default for Toolbar {
         Self {
             tool: Tool::default(),
             space: Space::default(),
+            pivot: Pivot::default(),
             grid: true,
             plane: Plane::XY,
             world_camera: false,
@@ -322,6 +327,7 @@ impl Toolbar {
     /// - Its grip ([`place`](Self::place)) and the button that folds and unfolds it.
     /// - The tools, Pixel last. Their tooltips name their keys.
     /// - The space of Move's and Rotate's axes, Local or World. A click or X switches it.
+    /// - The pivot of Rotate and Scale, Individual or Group ([`Pivot`]). A click switches it.
     /// - The camera's projection, the grid's switch and plane, the game's camera's switch, and the
     ///   colliders' switch.
     /// - The list of what the view shows in place of its light.
@@ -429,6 +435,21 @@ impl Toolbar {
                 };
                 if ui.button(label).on_hover_text(tip).clicked() {
                     self.space = self.space.flipped();
+                }
+                let (label, tip) = match self.pivot {
+                    Pivot::Individual => (
+                        "Individual",
+                        "Individual: Rotate and Scale turn and scale each picked entity about its \
+                         own origin; click for the group's",
+                    ),
+                    Pivot::Group => (
+                        "Group",
+                        "Group: Rotate and Scale turn and scale the picked entities as one, about \
+                         the active pick's origin, where the handles are; click for each one's own",
+                    ),
+                };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    self.pivot = self.pivot.flipped();
                 }
                 ui.separator();
                 ui.add_enabled_ui(!self.world_camera, |ui| {
@@ -598,6 +619,7 @@ fn grip(ui: &mut egui::Ui) {
 /// - Stop asks for [`Mode::Edit`].
 /// - A pause, a resume or a step.
 /// - Render's asks for the view path traced, or, with `false`, lit again.
+/// - Play-only edits' turns them on, or, with `false`, off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Clicked {
     To(Mode),
@@ -605,12 +627,13 @@ pub enum Clicked {
     Resume,
     Step,
     Render(bool),
+    PlayOnly(bool),
 }
 
 /// Draws the run controls in the title bar's middle, like other editors', each with a tooltip.
 ///
 /// The controls are for `current` and `paused`. Render follows them, lit while `traced`. Returns
-/// what a click asks.
+/// what a click asks. Play's and Stop's tooltips name their shortcuts ([`SHORTCUTS`]).
 ///
 /// - Play: plays the game while it's stopped. While it plays, Play pauses it, or resumes it while
 ///   paused.
@@ -619,8 +642,24 @@ pub enum Clicked {
 /// - Stop: on while the game plays.
 /// - Step: on while the game is paused or stopped.
 /// - Render: the view's light path traced, or lit again, whether the game plays or not.
-pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) -> Option<Clicked> {
+/// - Play-only edits, last, only while the game plays: lit while `play_only`, when edits change
+///   only the copy that plays.
+pub fn show_run(
+    ui: &mut egui::Ui,
+    current: Mode,
+    paused: bool,
+    traced: bool,
+    play_only: bool,
+) -> Option<Clicked> {
     let stopped = current == Mode::Edit;
+    let ctx = ui.ctx().clone();
+    let keyed = |tip: &str, does: Does| {
+        let shortcut = SHORTCUTS.iter().find(|shortcut| shortcut.does == does);
+        let shortcut = shortcut
+            .expect("the run's shortcuts are in the table")
+            .egui();
+        format!("{tip} ({})", ctx.format_shortcut(&shortcut))
+    };
     let (icon, tip, play) = match (stopped, paused) {
         (true, _) => (
             Icon::Play,
@@ -637,7 +676,7 @@ pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) ->
         ),
     };
     let mut clicked = icon_button(ui, icon, false)
-        .on_hover_text(tip)
+        .on_hover_text(keyed(tip, Does::PlayPause))
         .clicked()
         .then_some(play);
     let simulating = current == Mode::Simulate;
@@ -664,7 +703,10 @@ pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) ->
     }
     let stop = ui.add_enabled_ui(!stopped, |ui| icon_button(ui, Icon::Stop, false));
     let stop = (stop.inner)
-        .on_hover_text("Stop: brings back the world as edited, with its edits' history")
+        .on_hover_text(keyed(
+            "Stop: brings back the world as edited, with its edits' history",
+            Does::Stop,
+        ))
         .on_disabled_hover_text("Stopped: the world is the world as edited");
     if stop.clicked() {
         clicked = Some(Clicked::To(Mode::Edit));
@@ -695,6 +737,19 @@ pub fn show_run(ui: &mut egui::Ui, current: Mode, paused: bool, traced: bool) ->
         .clicked()
     {
         clicked = Some(Clicked::Render(!traced));
+    }
+    if !stopped {
+        let tip = if play_only {
+            "Play-only edits: what's edited now changes only the copy that plays, and Stop drops \
+             it. A click keeps edits in the world as edited again"
+        } else {
+            "Play-only edits: what's edited from now changes only the copy that plays, as \
+             `gg set --play` does, and Stop drops it. Off, edits are kept in the world as edited"
+        };
+        let button = Button::selectable(play_only, "Play-only edits");
+        if ui.add(button).on_hover_text(tip).clicked() {
+            clicked = Some(Clicked::PlayOnly(!play_only));
+        }
     }
     clicked
 }
@@ -1461,7 +1516,8 @@ mod tests {
                 let row = UiBuilder::new()
                     .max_rect(place)
                     .layout(egui::Layout::left_to_right(egui::Align::Center));
-                let shown = ui.scope_builder(row, |ui| show_run(ui, current, paused, traced));
+                let run = |ui: &mut egui::Ui| show_run(ui, current, paused, traced, false);
+                let shown = ui.scope_builder(row, run);
                 clicked = clicked.or(shown.inner);
             });
             output.textures_delta.clear();
@@ -1523,6 +1579,57 @@ mod tests {
             assert_eq!(clicked, expected, "{current:?}, paused {paused}");
             let rendered = [false, true].map(|traced| click_control(current, paused, traced, 4));
             assert_eq!(rendered, [Some(Render(true)), Some(Render(false))]);
+        }
+    }
+
+    /// Play-only edits show only while the game plays, after Render. A click turns them on, or
+    /// off while lit.
+    #[test]
+    fn play_only_edits_switch_only_while_the_game_plays() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 100.0));
+        // A pass of the controls with `events`: where the switch's label shows, and the click.
+        let pass = |current, play_only, events| {
+            let input = RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..RawInput::default()
+            };
+            let mut clicked = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                ui.horizontal(|ui| {
+                    clicked = show_run(ui, current, false, false, play_only);
+                });
+            });
+            output.textures_delta.clear();
+            let label = output
+                .shapes
+                .iter()
+                .find_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) if text.galley.text() == "Play-only edits" => {
+                        Some(text.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                });
+            (label, clicked)
+        };
+        assert_eq!(pass(Mode::Edit, false, Vec::new()).0, None, "stopped");
+        for current in [Mode::Play, Mode::Simulate] {
+            for play_only in [false, true] {
+                let (label, _) = pass(current, play_only, Vec::new());
+                let at = label.expect("shown while the game plays");
+                let button = |pressed| egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                };
+                let mut clicked = None;
+                for event in [egui::Event::PointerMoved(at), button(true), button(false)] {
+                    clicked = clicked.or(pass(current, play_only, vec![event]).1);
+                }
+                assert_eq!(clicked, Some(Clicked::PlayOnly(!play_only)), "{current:?}");
+            }
         }
     }
 

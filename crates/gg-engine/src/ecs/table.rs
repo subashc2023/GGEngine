@@ -13,6 +13,7 @@ use std::{iter, mem};
 use gg_core::{Error, Result};
 
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
+use super::hasher::{Keyed, Mixed};
 use super::{Component, Entity, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 
@@ -31,11 +32,12 @@ pub type Row = Vec<(ComponentId, Box<dyn AnyColumn>)>;
 /// descriptions.
 #[derive(Clone, Default)]
 pub struct Components {
-    ids: HashMap<TypeId, ComponentId>,
+    /// Looked up, never iterated.
+    ids: HashMap<TypeId, ComponentId, Mixed>,
     /// By id.
     infos: Vec<Info>,
-    /// By name; looked up, never iterated.
-    by_name: HashMap<Ident, ComponentId>,
+    /// By name; looked up, never iterated. Names come from files, so its hasher is keyed.
+    by_name: HashMap<Ident, ComponentId, Keyed>,
     types: Types,
     /// Each change gives it a number no other world's types have had.
     revision: u64,
@@ -467,6 +469,12 @@ impl Changed {
     /// A row that changed and then left keeps its tick here.
     pub(crate) fn since(&self, tick: u64) -> bool {
         self.latest > tick
+    }
+
+    /// Whether every row changed after `tick`, all at once, as a query that changes the column
+    /// marks it.
+    pub(crate) fn all_since(&self, tick: u64) -> bool {
+        self.all > tick
     }
 
     /// The tick at which row `row` last changed.

@@ -22,8 +22,8 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
 
 /// `gg.contacts(entity)`.
 fn contacts(lua: &Lua, entity: LightUserData) -> mlua::Result<Table> {
-    listed(lua, entity, |world, each| {
-        for contact in world.contacts() {
+    listed(lua, entity, |world, entity, each| {
+        for contact in world.contacts_of(entity) {
             each(contact, None)?;
         }
         Ok(())
@@ -32,8 +32,8 @@ fn contacts(lua: &Lua, entity: LightUserData) -> mlua::Result<Table> {
 
 /// `gg.contact_events(entity)`.
 fn contact_events(lua: &Lua, entity: LightUserData) -> mlua::Result<Table> {
-    listed(lua, entity, |world, each| {
-        for event in world.contact_events() {
+    listed(lua, entity, |world, entity, each| {
+        for event in world.contact_events_of(entity) {
             each(event.contact, Some(event.started))?;
         }
         Ok(())
@@ -44,10 +44,13 @@ fn contact_events(lua: &Lua, entity: LightUserData) -> mlua::Result<Table> {
 type Each<'a> = dyn FnMut(Contact, Option<bool>) -> mlua::Result<()> + 'a;
 
 /// An array of a table for each contact of `entity`'s that `list` gives, in `list`'s order.
+///
+/// `list` finds the entity's contacts by binary search (`World::contacts_of`), so a call costs
+/// the entity's contacts, not the world's.
 fn listed(
     lua: &Lua,
     entity: LightUserData,
-    list: impl FnOnce(&World, &mut Each<'_>) -> mlua::Result<()>,
+    list: impl FnOnce(&World, Entity, &mut Each<'_>) -> mlua::Result<()>,
 ) -> mlua::Result<Table> {
     shared(|shared| {
         shared.needs(
@@ -58,7 +61,7 @@ fn listed(
         let world = shared.world.borrow();
         let found = lua.create_table()?;
         let mut count = 0;
-        list(&world, &mut |contact, started| {
+        list(&world, entity, &mut |contact, started| {
             let Some(other) = contact.other(entity) else {
                 return Ok(());
             };

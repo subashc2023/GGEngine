@@ -433,11 +433,16 @@ impl Renderer {
         if path_traced == Some(true) && self.trace.is_none() {
             self.trace = Some(TracePass::new(&self.device)?);
         }
+        // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
+        // reflections' below.
         let (jitter, view_projection) = if antialiased {
             self.history.prepare(&self.device, rendered)?;
             let jitter = taa::normalized(self.taa.offset(), rendered);
             (jitter, taa::jitter(jitter) * unjittered)
         } else {
+            if renders_view {
+                self.history.release();
+            }
             (Vec2::ZERO, unjittered)
         };
         if let Output::Offscreen(image, size) = &mut self.output
@@ -533,8 +538,9 @@ impl Renderer {
             }
         }
         // The frame's passes. The view's images are its own, at its size, so it never shows
-        // stretched. A resizing drag remakes them every frame. Growing them in steps and rendering
-        // into part of them would avoid that.
+        // stretched. A resizing drag makes them again every frame, in the blocks they fit, or in
+        // new ones as they grow. Growing them in steps and rendering into part of them would avoid
+        // that.
         let has_ui = |key: &u64| windows.iter().any(|(drawn, _)| drawn == key);
         let windows_drawn = self.window_keys.iter().filter(|key| has_ui(key)).count();
         let graph = &mut self.graph;

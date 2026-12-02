@@ -13,7 +13,16 @@ use super::*;
 use crate::edits::Authors;
 use crate::reflect::Ident;
 use crate::reflect::tests::{Everything, Form, Inner, everything, same_snapshots, snapshot};
-use crate::{Camera, Component, Entity, Projection, Sprite, Tick};
+use crate::{Camera, Component, Entity, Light, LightKind, Projection, Sprite, Tick, Transform};
+
+/// The command that creates an empty entity, the last of `parent`'s children or a root at the
+/// origin.
+fn empty(parent: Option<EntityId>) -> Command {
+    let world = World::default();
+    Preset::Empty
+        .create(&world, parent, DVec3::ZERO)
+        .expect("an empty entity needs no type")
+}
 
 fn id(world: &World, entity: Entity) -> EntityId {
     world.id(entity).expect("alive")
@@ -139,7 +148,9 @@ fn panels(inspector: &mut Inspector, world: &World, ui: &mut egui::Ui, pass: &mu
     ui.scope_builder(entities, |ui| inspector.entities(world, ui, pass));
     let inspect = egui::UiBuilder::new().id_salt("Inspector").max_rect(right);
     let pending = pending(inspector, world);
-    ui.scope_builder(inspect, |ui| inspector.inspect(world, ui, pass, &pending));
+    ui.scope_builder(inspect, |ui| {
+        inspector.inspect(world, ui, pass, &pending, Play::Stopped)
+    });
 }
 
 /// Returns the texts and the edit count. The run then applies the edits.
@@ -1609,7 +1620,7 @@ fn window_frame(
         root.ctx().show_viewport_immediate(id, builder, |ui, _| {
             panels(inspector, world, ui, &mut pass);
         });
-        pass.cues.read(root.ctx());
+        pass.cues.read(root.ctx(), true);
         made = pass.sets.len();
         make(inspector, world, pass);
     });
@@ -1724,7 +1735,7 @@ fn menu(
             ..Pass::default()
         };
         inspector.entity_menu(world, ui, &mut pass.operations);
-        pass.cues.read(ui.ctx());
+        pass.cues.read(ui.ctx(), true);
         inspector.duplicate_picked(world, &mut pass);
         make(inspector, world, pass);
     });
@@ -3235,7 +3246,9 @@ fn a_components_menu_opens_in_a_panel_smaller_than_its_contents() {
                     ui.set_clip_rect(panel);
                     let scroll = egui::ScrollArea::vertical();
                     let pending = pending(&inspector, &world);
-                    scroll.show(ui, |ui| inspector.inspect(&world, ui, &mut pass, &pending));
+                    scroll.show(ui, |ui| {
+                        inspector.inspect(&world, ui, &mut pass, &pending, Play::Stopped)
+                    });
                 });
                 send(&mut inspector, &world, pass);
             });
@@ -3828,7 +3841,9 @@ fn a_vectors_axes_fit_a_panel_as_narrow_as_the_editors() {
                     ui.set_clip_rect(panel);
                     let scroll = egui::ScrollArea::vertical();
                     let pending = pending(&inspector, &world);
-                    scroll.show(ui, |ui| inspector.inspect(&world, ui, &mut pass, &pending));
+                    scroll.show(ui, |ui| {
+                        inspector.inspect(&world, ui, &mut pass, &pending, Play::Stopped)
+                    });
                 });
                 send(&mut inspector, &world, pass);
             });
@@ -4412,7 +4427,7 @@ mod remote {
             let pending = remote.pending(inspector.picked);
             let inspect = egui::UiBuilder::new().id_salt("Inspector").max_rect(right);
             ui.scope_builder(inspect, |ui| {
-                inspector.inspect(&remote, ui, &mut pass, &pending);
+                inspector.inspect(&remote, ui, &mut pass, &pending, Play::Stopped);
             });
             if let Some(give) = give.take() {
                 give(&mut pass);
@@ -4711,5 +4726,209 @@ mod remote {
         });
         let found = Command::Rename(nameless, "Found".to_owned());
         operate(found, &|game| name(game, nameless) == Some(called("Found")));
+    }
+}
+
+/// A Mac keyboard's delete key, Backspace, deletes like Delete while the Entities panel has the
+/// keys. The link's delete deletes every entity picked as the next pass starts, as one edit.
+#[test]
+fn backspace_and_the_links_delete_delete_the_picked() {
+    let mut world = creating();
+    let [a, b, c] = ["a", "b", "c"].map(|name| world.spawn((called(name), Transform::IDENTITY)));
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    let link = inspector.link();
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        let mut texts = Vec::new();
+        for events in [events, Vec::new(), Vec::new()] {
+            time += 1.0;
+            texts = frame(inspector, world, &ctx, time, events).0;
+        }
+        texts
+    };
+    let texts = run(&mut inspector, &mut world, Vec::new());
+    let row = in_entities(&texts, "a").center();
+    run(&mut inspector, &mut world, click(Primary, row));
+    run(&mut inspector, &mut world, press(egui::Key::Backspace));
+    assert!(!world.contains(a), "deleted");
+    link.pick_all(&[id(&world, b), id(&world, c)]);
+    link.delete();
+    assert_eq!(link.deletes(), 1);
+    run(&mut inspector, &mut world, Vec::new());
+    assert!(!world.contains(b) && !world.contains(c), "both deleted");
+    assert_eq!(link.deletes(), 0, "sent");
+    run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
+    let alive = |world: &World| world.entities(None).expect("every entity").len();
+    assert_eq!(alive(&world), 2, "one undo");
+    // With nothing picked alive, the link's delete deletes nothing.
+    link.pick(None);
+    link.delete();
+    run(&mut inspector, &mut world, Vec::new());
+    assert_eq!(alive(&world), 2);
+}
+
+/// While another layer has the Inspector's keys, as an editor's view in Play does, Ctrl+D
+/// (Cmd+D) and Ctrl+Z (Cmd+Z) do nothing. They act once the keys come back.
+#[test]
+fn left_keys_neither_duplicate_nor_undo() {
+    let mut world = creating();
+    let entity = world.spawn((called("a"), Transform::IDENTITY));
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    let link = inspector.link();
+    inspector.pick(id(&world, entity));
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        for events in [events, Vec::new()] {
+            time += 1.0;
+            menu(inspector, world, &ctx, time, events);
+        }
+    };
+    let alive = |world: &World| world.entities(None).expect("every entity").len();
+    let duplicate = shortcut(egui::Key::D, false);
+    run(&mut inspector, &mut world, duplicate.clone());
+    assert_eq!(alive(&world), 2, "duplicated");
+    link.leave_keys(true);
+    run(&mut inspector, &mut world, duplicate);
+    run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
+    assert_eq!(alive(&world), 2, "neither duplicated nor undone");
+    link.leave_keys(false);
+    run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
+    assert_eq!(alive(&world), 1, "undone");
+}
+
+/// The Entity menu's Create Entity makes a light, a camera, a sprite, a text, a particle emitter
+/// or a body, each named for what it is. A root goes where the link last said, a child where its
+/// parent is. A preset of a type the world lacks makes nothing, and says why.
+#[test]
+fn create_entity_makes_presets_where_the_link_says() {
+    let mut world = creating();
+    world.register::<Light>().expect("registered");
+    world.register::<Camera>().expect("registered");
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    let link = inspector.link();
+    let at = DVec3::new(3.0, -2.0, 7.5);
+    link.create_at(Some(at));
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        let mut texts = Vec::new();
+        for events in [events, Vec::new()] {
+            time += 1.0;
+            texts = menu(inspector, world, &ctx, time, events);
+        }
+        texts
+    };
+    let mut choose = |inspector: &mut Inspector, world: &mut World, submenu: &str, item: &str| {
+        let texts = run(inspector, world, Vec::new());
+        let opens = click(Primary, find(&texts, submenu, submenu).center());
+        let opened = run(inspector, world, opens);
+        let item = in_menu(&ctx, &opened, item);
+        run(inspector, world, click(Primary, item));
+    };
+    choose(&mut inspector, &mut world, "Create Entity", "Point Light");
+    let light = world.roots().next().expect("a root");
+    assert_eq!(world.get::<Name>(light), Some(&called("Point Light")));
+    let kind = world.get::<Light>(light).map(|light| light.kind);
+    assert_eq!(kind, Some(LightKind::Point));
+    let placed = world.get::<Transform>(light).expect("a transform");
+    assert_eq!(placed.translation, at);
+    assert_eq!(inspector.picked, Some(id(&world, light)), "picked");
+    choose(&mut inspector, &mut world, "Create Child", "Camera");
+    let children = world.children(light).expect("alive");
+    let camera = children.into_iter().next().expect("a child");
+    let primary = world.get::<Camera>(camera).map(|camera| camera.primary);
+    assert_eq!(primary, Some(false), "a camera the view doesn't use yet");
+    let placed = world.get::<Transform>(camera).expect("a transform");
+    assert_eq!(placed.translation, DVec3::ZERO, "where its parent is");
+    // The world has no sprite: Sprite makes nothing.
+    let alive = |world: &World| world.entities(None).expect("every entity").len();
+    let before = alive(&world);
+    choose(&mut inspector, &mut world, "Create Entity", "Sprite");
+    assert_eq!(alive(&world), before);
+    let body = Preset::Body.create(&world, None, at);
+    let refused = body.err().expect("no rigid body's type");
+    assert!(refused.contains("RigidBody3D"), "{refused}");
+}
+
+/// A component's menu copies it. Paste Component Values sets it, whole, on every picked entity
+/// with that component, as one edit, and an undo takes the edit back. A copy outlives the pick.
+#[test]
+fn a_components_values_are_copied_and_pasted_onto_the_picked() {
+    let mut world = World::default();
+    let color = Vec4::new(0.5, 0.25, 1.0, 1.0);
+    let copied = Sprite {
+        color,
+        ..Sprite::default()
+    };
+    let from = world.spawn((Transform::IDENTITY, copied));
+    let [to, also] = [(); 2].map(|()| world.spawn((Transform::IDENTITY, Sprite::default())));
+    let without = world.spawn(Transform::IDENTITY);
+    let ctx = crate::egui_context();
+    let mut inspector = Inspector::default();
+    inspector.pick(id(&world, from));
+    let mut time = 0.0;
+    let mut run = |inspector: &mut Inspector, world: &mut World, events| {
+        let mut shapes = Vec::new();
+        for events in [events, Vec::new(), Vec::new()] {
+            time += 1.0;
+            shapes = frame_shapes(inspector, world, &ctx, time, events, true).0;
+        }
+        (texts_in(&shapes), find_menus(&shapes))
+    };
+    let mut choose = |inspector: &mut Inspector, world: &mut World, item: &str| {
+        let (texts, menus) = run(inspector, world, Vec::new());
+        let (button, _) = menu_on(&menus, find(&texts, "Sprite", "Sprite"));
+        let (texts, _) = run(inspector, world, click(Primary, button.center()));
+        run(
+            inspector,
+            world,
+            click(Primary, in_menu(&ctx, &texts, item)),
+        );
+    };
+    choose(&mut inspector, &mut world, "Copy Component");
+    let of = inspector.copied.as_ref().map(|(of, _)| of.as_str());
+    assert_eq!(of, Some("Sprite"));
+    let picks = [without, also, to].map(|entity| id(&world, entity));
+    inspector.pick_all(picks);
+    choose(&mut inspector, &mut world, "Paste Component Values");
+    for entity in [to, also] {
+        assert_eq!(world.get::<Sprite>(entity), Some(&copied), "pasted");
+    }
+    assert!(world.get::<Sprite>(without).is_none(), "none given");
+    assert_eq!(logged(&world), 1, "one edit");
+    run(&mut inspector, &mut world, shortcut(egui::Key::Z, false));
+    for entity in [to, also] {
+        let sprite = world.get::<Sprite>(entity);
+        assert_eq!(sprite, Some(&Sprite::default()), "undone");
+    }
+}
+
+/// While a copy plays, the Inspector panel says how edits go: kept in the world as edited, or
+/// only the copy's. Stopped, it says nothing of it.
+#[test]
+fn the_inspector_says_how_edits_go_while_a_copy_plays() {
+    let world = World::default();
+    let ctx = crate::egui_context();
+    let inspector = Inspector::default();
+    let kept = "Playing: edits are kept in the world as edited, and Stop keeps them";
+    let only = "Playing: edits change only the copy that plays, and Stop drops them";
+    for (play, said) in [
+        (Play::Stopped, None),
+        (Play::Kept, Some(kept)),
+        (Play::CopyOnly, Some(only)),
+    ] {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let mut pass = Pass::default();
+            let pending = pending(&inspector, &world);
+            inspector.inspect(&world, ui, &mut pass, &pending, play);
+        });
+        output.textures_delta.clear();
+        let texts = texts_in(&output.shapes);
+        for line in [kept, only] {
+            let shown = texts.iter().any(|(text, _)| text == line);
+            assert_eq!(shown, said == Some(line), "{play:?}: {line}");
+        }
     }
 }

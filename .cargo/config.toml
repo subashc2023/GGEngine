@@ -117,6 +117,29 @@ opt-level = 3
 [profile.dev.package.gg-sha256]
 opt-level = 3
 
+# Builds of one package build gg-engine as the workspace's builds do, so an edit compiles it once.
+# Proc macros, and what they build on, build without debug info, but these build with it where a
+# workspace build selects them: gg-macros, a member, and proc-macro2's and quote's build scripts,
+# which cargo runs once for proc macros and for gg, which parses Rust with syn. So without these,
+# a build of one game, such as `gg run`'s, would build every proc macro, and so gg-engine, apart
+# from the workspace's. Nothing debugs them.
+[profile.dev.package.gg-macros]
+debug = false
+[profile.dev.package.proc-macro2]
+debug = false
+[profile.dev.package.quote]
+debug = false
+
+# Debug builds, which `gg run` runs, tick games' scripts and mods on Luau's VM. mlua-sys's build
+# compiles its C++ through cc at mlua-sys's level, so this one optimizes it. luau0-src, which that
+# build runs, builds Luau as release builds do where it was built without debug assertions, and CI
+# checks the reference hashes in both. Luau still asserts, as it does unless `NDEBUG` is defined:
+# only `gg ship` defines it (ship.rs's `luau_flags`).
+[profile.dev.package.mlua-sys]
+opt-level = 3
+[profile.dev.package.luau0-src]
+debug-assertions = false
+
 # Debug builds' windowed frames allocate nothing on macOS without objc2's checks: each message's
 # signature, parsed into vectors and checked against its class's. winit's objc2, 0.5, has no
 # feature to turn them off.

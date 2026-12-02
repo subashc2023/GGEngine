@@ -16,8 +16,6 @@ use gg_core::{Error, Result};
 use serde::Deserialize;
 #[cfg(feature = "dev")]
 use tracing::warn;
-#[cfg(feature = "dev")]
-use winit::monitor::MonitorHandle;
 
 #[cfg(feature = "dev")]
 use crate::{Context, Ui, game_scale};
@@ -108,6 +106,35 @@ impl Limit {
     }
 }
 
+/// The most frames a second a run without the tool API renders while its window lacks focus.
+///
+/// A game behind another window would otherwise render as fast as the GPU goes, spinning fans
+/// and draining batteries. At 30 frames a second, a tick-a-frame game still ticks in real time.
+pub(crate) const UNFOCUSED: NonZeroU32 = NonZeroU32::new(30).expect("not 0");
+
+/// The most frames a second a run without the tool API renders while its window is covered.
+///
+/// Its frames still tick the world, at about 4 ticks each, within a frame's most.
+pub(crate) const COVERED: NonZeroU32 = NonZeroU32::new(15).expect("not 0");
+
+/// The cap a windowed run's frames wait under: `max`, held to [`UNFOCUSED`] or [`COVERED`].
+///
+/// A run serving the tool API isn't held, because an agent's capture of a window in the
+/// background needs its frames.
+pub(crate) fn cap(
+    max: Option<NonZeroU32>,
+    serves: bool,
+    focused: bool,
+    covered: bool,
+) -> Option<NonZeroU32> {
+    let most = match (serves, focused, covered) {
+        (true, ..) | (false, true, false) => return max,
+        (false, _, true) => COVERED,
+        (false, false, false) => UNFOCUSED,
+    };
+    Some(max.map_or(most, |max| max.min(most)))
+}
+
 /// Holds frames to [`Context::set_max_fps`]'s rate by sleeping before each, like Unreal and Godot
 /// do.
 ///
@@ -168,14 +195,7 @@ pub(crate) fn start(cx: &mut Context) -> (bool, Option<NonZeroU32>) {
     kept(cx, KEPT).unwrap_or(default).own()
 }
 
-/// `monitor`'s refresh rate, to the nearest whole frame a second: 59.94 Hz is 60.
-#[cfg(feature = "dev")]
-pub(crate) fn refresh_rate(monitor: Option<&MonitorHandle>) -> Option<NonZeroU32> {
-    let millihertz = monitor?.refresh_rate_millihertz()?;
-    NonZeroU32::new((millihertz + 500) / 1000)
-}
-
-/// Notes the window's monitor's refresh rate ([`refresh_rate`]).
+/// Notes the window's monitor's refresh rate ([`refresh_rate`](crate::layer::refresh_rate)).
 ///
 /// It's called as the window opens and as it moves to another monitor. A game matching the
 /// monitor follows the rate.
@@ -304,6 +324,23 @@ fn read_kept(bytes: &[u8], file: &str) -> Result<Limit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window in the background renders at most [`UNFOCUSED`] or [`COVERED`] frames a second,
+    /// or less if capped lower, unless the run serves the tool API.
+    #[test]
+    fn a_window_in_the_background_renders_fewer_frames_unless_tools_watch() {
+        let rate = NonZeroU32::new;
+        assert_eq!(cap(None, false, true, false), None);
+        assert_eq!(cap(rate(144), false, true, false), rate(144));
+        assert_eq!(cap(None, false, false, false), Some(UNFOCUSED));
+        assert_eq!(cap(rate(240), false, false, false), Some(UNFOCUSED));
+        assert_eq!(cap(rate(10), false, false, false), rate(10));
+        for focused in [false, true] {
+            assert_eq!(cap(None, false, focused, true), Some(COVERED));
+            assert_eq!(cap(None, true, focused, true), None, "watched by tools");
+        }
+        assert_eq!(cap(rate(60), true, false, false), rate(60));
+    }
 
     #[test]
     fn a_capped_frame_is_due_a_share_of_a_second_after_the_last_was_due() {

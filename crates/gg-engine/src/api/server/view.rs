@@ -60,6 +60,7 @@ pub(super) struct Picking {
 /// A `capture` awaiting its frame.
 ///
 /// `own` is the game's own view, which a bare frame shows. `view_mode` replaces the view's light.
+/// `rect` is the part kept (nonzero area), and `most_side` the most pixels of its longer side.
 /// [`CAPTURE_WAIT`] counts from `since`. With `at` and no path, the capture answers the pixel and
 /// writes no PNG.
 pub(super) struct Capturing {
@@ -68,6 +69,8 @@ pub(super) struct Capturing {
     pub(super) at: Option<[f64; 2]>,
     pub(super) own: bool,
     pub(super) view_mode: Option<ViewMode>,
+    pub(super) rect: Option<[u32; 4]>,
+    pub(super) most_side: Option<u32>,
     pub(super) since: Instant,
 }
 
@@ -261,7 +264,12 @@ impl Api {
                         && (!streaming || now.duration_since(capturing.since) >= CAPTURE_WAIT)
                 });
                 for Capturing {
-                    reply, path, at, ..
+                    reply,
+                    path,
+                    at,
+                    rect,
+                    most_side,
+                    ..
                 } in taken
                 {
                     let named = path.is_none() && at.is_none();
@@ -278,6 +286,8 @@ impl Api {
                         shot: shot.clone(),
                         path,
                         at,
+                        rect,
+                        most_side,
                         named,
                         ticks: self.riding_ticks,
                         streaming,
@@ -679,7 +689,7 @@ fn undrawn() -> Failure {
 /// `shot` cropped to `rect` (`[x, y, width, height]` from its top left).
 ///
 /// Returns the whole shot without a rect, and `None` if the shot and the rect don't overlap.
-fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
+pub(super) fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
     let Some([x, y, width, height]) = rect else {
         return Some(shot.clone());
     };
@@ -699,6 +709,47 @@ fn crop(shot: &Arc<Shot>, rect: Option<[u32; 4]>) -> Option<Arc<Shot>> {
         size: [right - x, bottom - y],
         pixels,
     }))
+}
+
+/// `shot` scaled down so that its longer side has at most `most` pixels, keeping its shape.
+///
+/// Each pixel is the mean of the pixels its area covers. A shot that fits is given back. `most`
+/// is at least 1.
+pub(super) fn scaled(shot: &Arc<Shot>, most: u32) -> Arc<Shot> {
+    let [width, height] = shot.size;
+    let longer = width.max(height);
+    if longer <= most {
+        return shot.clone();
+    }
+    // Each side shrinks by the same factor, to at least a pixel.
+    let side = |length: u32| (u64::from(length) * u64::from(most)).div_ceil(u64::from(longer));
+    let size = [side(width) as u32, side(height) as u32];
+    // The source pixels `at` of `to` pixels covers along a side of `from`: [start, end).
+    let span = |at: u32, to: u32, from: u32| {
+        let start = u64::from(at) * u64::from(from) / u64::from(to);
+        let end = (u64::from(at + 1) * u64::from(from)).div_ceil(u64::from(to));
+        start as usize..(end as usize).max(start as usize + 1)
+    };
+    let mut pixels = Vec::with_capacity(size[0] as usize * size[1] as usize * 4);
+    for y in 0..size[1] {
+        let rows = span(y, size[1], height);
+        for x in 0..size[0] {
+            let columns = span(x, size[0], width);
+            let mut sum = [0u64; 4];
+            for row in rows.clone() {
+                let line = row * width as usize;
+                for column in columns.clone() {
+                    let at = (line + column) * 4;
+                    for (sum, &byte) in sum.iter_mut().zip(&shot.pixels[at..at + 4]) {
+                        *sum += u64::from(byte);
+                    }
+                }
+            }
+            let count = (rows.len() * columns.len()) as u64;
+            pixels.extend(sum.map(|sum| ((sum + count / 2) / count) as u8));
+        }
+    }
+    Arc::new(Shot { size, pixels })
 }
 
 /// Checks viewport settings `given`, normalizing the viewpoint's rotation.

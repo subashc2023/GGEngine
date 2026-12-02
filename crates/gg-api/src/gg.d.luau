@@ -118,6 +118,8 @@ declare gg: {
     set_param: (entity: Entity, name: string, value: number | boolean) -> (),
     --- Plays the sound added as `name`, from an entity, a point, or nowhere.
     play_sound: (name: string, at: (Entity | vector)?) -> (),
+    --- Replaces every entity with the scene file at `scene`, from the asset root, once the tick returns.
+    change_scene: (scene: string) -> (),
     --- What a game's UIs show, and what players press and change in them.
     ui: {
         --- Has a text, button, toggle or text field say `text`.

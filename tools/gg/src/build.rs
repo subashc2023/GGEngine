@@ -47,8 +47,19 @@ pub(crate) struct Built {
 ///
 /// - `gg.build`: cargo can't run, the build fails (with rustc's errors) or makes no executable.
 pub(crate) fn build(package: &str, args: &[&str], dir: Option<&Path>) -> Result<Built, Failure> {
+    build_with(package, args, &[], dir)
+}
+
+/// [`build`], with `envs` set in cargo's environment.
+pub(crate) fn build_with(
+    package: &str,
+    args: &[&str],
+    envs: &[(&str, &str)],
+    dir: Option<&Path>,
+) -> Result<Built, Failure> {
     let mut command = cargo(dir);
     command.args(["build", "--package", package]).args(args);
+    command.envs(envs.iter().copied());
     let format = if io::stderr().is_terminal() {
         "--message-format=json-diagnostic-rendered-ansi"
     } else {
@@ -256,6 +267,64 @@ fn configured(dir: &Path) -> Option<Option<PathBuf>> {
     }
 }
 
+/// The value of the environment variable `name` that cargo run in `dir` gives build scripts,
+/// decided the way cargo decides it.
+///
+/// `dir` is a full path, and `var` reads the environment. The nearest config from `dir` up that
+/// sets `name` under `[env]`, then cargo's home's, gives the config's value. It counts where the
+/// environment lacks `name`, or where the config forces it (`force = true`). Returns the value,
+/// and whether a config forced it. `Some(None)` where neither sets it, and `None` where gg can't
+/// be sure, as [`target_in`] says.
+pub(crate) fn env_in(
+    dir: &Path,
+    name: &str,
+    var: &dyn Fn(&str) -> Option<OsString>,
+) -> Option<Option<(String, bool)>> {
+    let home = match var("CARGO_HOME") {
+        Some(home) => dir.join(home),
+        None => PathBuf::from(var("HOME").or_else(|| var("USERPROFILE"))?).join(".cargo"),
+    };
+    let set = match var(name) {
+        Some(value) => Some(value.into_string().ok()?),
+        None => None,
+    };
+    let configs = dir.ancestors().map(|dir| dir.join(".cargo"));
+    for config in configs.chain([home]) {
+        if let Some((value, force)) = configured_env(&config, name)? {
+            let set = set.filter(|_| !force).map(|set| (set, false));
+            return Some(set.or(Some((value, force))));
+        }
+    }
+    Some(set.map(|set| (set, false)))
+}
+
+/// The `[env]` value the config in `dir`, a `.cargo` directory, gives `name`, and whether it
+/// forces it. `Some(None)` where the config sets none or there's no config, `None` where gg can't
+/// be sure.
+fn configured_env(dir: &Path, name: &str) -> Option<Option<(String, bool)>> {
+    let text = match (read(&dir.join("config.toml"))?, read(&dir.join("config"))?) {
+        (Some(_), Some(_)) => return None,
+        (Some(text), None) | (None, Some(text)) => text,
+        (None, None) => return Some(None),
+    };
+    let config: toml_edit::DocumentMut = text.parse().ok()?;
+    if config.contains_key("include") {
+        return None;
+    }
+    let Some(set) = config.get("env").and_then(|env| env.get(name)) else {
+        return Some(None);
+    };
+    if let Some(value) = set.as_str() {
+        return Some(Some((value.to_owned(), false)));
+    }
+    let value = set.get("value")?.as_str()?.to_owned();
+    let force = match set.get("force") {
+        Some(force) => force.as_bool()?,
+        None => false,
+    };
+    Some(Some((value, force)))
+}
+
 /// The workspace's root, found from `dir` the way cargo's `find_root` finds it.
 ///
 /// - The nearest manifest's directory, if it's a workspace's root.
@@ -371,6 +440,9 @@ pub(crate) struct Package {
     pub(crate) manifest: PathBuf,
     /// The manifest's version: `0.1.0`.
     pub(crate) version: String,
+    /// Whether the manifest names a license or a license file, which a shipped game's notices
+    /// list.
+    pub(crate) licensed: bool,
     /// The directory of the binary's root module: `apps/sandbox/src`.
     pub(crate) modules: PathBuf,
     pub(crate) build_script: Option<PathBuf>,
@@ -540,6 +612,7 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
         bin: bin["name"].as_str().unwrap_or_default().to_owned(),
         manifest: path(&package["manifest_path"]),
         version: package["version"].as_str().unwrap_or_default().to_owned(),
+        licensed: package["license"].is_string() || package["license_file"].is_string(),
         modules: modules.unwrap_or_default(),
         build_script: build_script.map(|script| path(&script["src_path"])),
         library,
@@ -673,6 +746,55 @@ mod tests {
         fs::remove_dir_all(&root).expect("removed");
     }
 
+    /// A build script's variable comes from the environment, else the nearest config's `[env]`,
+    /// then the home's. A config that forces its value wins over the environment.
+    #[test]
+    fn a_variable_is_what_cargo_gives_build_scripts() {
+        let root = std::env::temp_dir().join(format!("gg-env-{}", std::process::id()));
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("made");
+            fs::write(path, text).expect("written");
+        };
+        let home = root.join("home");
+        let var = |set: Option<&'static str>| {
+            let home = home.clone();
+            move |name: &str| match name {
+                "HOME" => Some(home.clone().into_os_string()),
+                "FLAGS" => set.map(OsString::from),
+                _ => None,
+            }
+        };
+        let found = |dir: &str, set| env_in(&root.join(dir), "FLAGS", &var(set));
+        let some = |value: &str, forced| Some(Some((value.to_owned(), forced)));
+        fs::create_dir_all(root.join("w/game")).expect("made");
+        assert_eq!(found("w/game", None), Some(None), "none");
+        assert_eq!(
+            found("w/game", Some("-a")),
+            some("-a", false),
+            "the environment's"
+        );
+        write("home/.cargo/config.toml", "[env]\nFLAGS = \"-home\"\n");
+        assert_eq!(found("w/game", None), some("-home", false), "the home's");
+        write(
+            "w/.cargo/config.toml",
+            "[env]\nFLAGS = { value = \"-w\" }\n",
+        );
+        assert_eq!(found("w/game", None), some("-w", false), "the nearest");
+        let first = some("-a", false);
+        assert_eq!(
+            found("w/game", Some("-a")),
+            first,
+            "the environment's first"
+        );
+        let forced = "[env]\nFLAGS = { value = \"-forced\", force = true }\n";
+        write("w/game/.cargo/config.toml", forced);
+        assert_eq!(found("w/game", Some("-a")), some("-forced", true), "forced");
+        write("w/game/.cargo/config.toml", "include = \"more.toml\"\n");
+        assert_eq!(found("w/game", None), None, "an include");
+        fs::remove_dir_all(&root).expect("removed");
+    }
+
     /// Where gg finds the workspace's target directory, cargo does too.
     #[test]
     fn the_target_directory_found_is_cargos() {
@@ -764,6 +886,13 @@ mod tests {
         assert_eq!(game.bin, "gg-game");
         assert_eq!(game.manifest, Path::new("/w/game/Cargo.toml"));
         assert_eq!(game.version, "0.1.0");
+        assert!(!game.licensed, "the fixture names no license");
+        for field in ["license", "license_file"] {
+            let mut licensed = workspace();
+            licensed["packages"][0][field] = json!("MIT");
+            let game = package_in(&licensed, "game").expect("the game");
+            assert!(game.licensed, "{field}");
+        }
         assert_eq!(game.modules, Path::new("/w/game/src"));
         assert_eq!(
             game.build_script.as_deref(),

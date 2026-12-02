@@ -57,6 +57,7 @@ pub(crate) struct Stack {
     sync_test: Option<SyncTest>,
     /// Whether a layer called [`Context::fail`]. The context tells it as the layers detach.
     failed: bool,
+    unstepped: Unstepped,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
     /// ([`take_due_restart`](Self::take_due_restart)).
     #[cfg(feature = "dev")]
@@ -65,6 +66,70 @@ pub(crate) struct Stack {
     /// come from its snapshot, which is the session's, rather than from its files.
     #[cfg(feature = "dev")]
     in_place: bool,
+    /// The refusal, `play.not_kept`, of the last edit [`offer`](Self::offer) applied, where the
+    /// playing copy took it and the world as edited didn't. Its answer takes it.
+    #[cfg(feature = "dev")]
+    not_kept: Option<Error>,
+}
+
+/// Warns once each of bodies and of agents that a world holds and no layer steps, so they never
+/// move: `physics.unstepped` and `navigation.unstepped`.
+///
+/// It looks after every [`EVERY`](Self::EVERY)th tick. It warns at the second look in a row that
+/// finds them, so a layer that starts stepping them a little late isn't warned of.
+#[derive(Default)]
+struct Unstepped {
+    /// For each of [`UNSTEPPED`], whether the last look found what it doesn't step.
+    seen: [bool; 2],
+    warned: [bool; 2],
+}
+
+type Finds = fn(&World) -> Option<&'static str>;
+
+/// Each kind of step [`Unstepped`] looks for: its code, the step, what isn't done without it, and
+/// what in a world it finds that the step moves.
+const UNSTEPPED: [(&str, &str, &str, Finds); 2] = [
+    (
+        "physics.unstepped",
+        "step_physics",
+        "bodies and characters don't move, and casts and contacts find nothing",
+        crate::physics::unstepped,
+    ),
+    (
+        "navigation.unstepped",
+        "step_navigation",
+        "agents don't move",
+        crate::navigation::unstepped,
+    ),
+];
+
+impl Unstepped {
+    /// Ticks between looks: a second.
+    const EVERY: u64 = 64;
+
+    fn look(&mut self, world: &World, tick: Tick) {
+        if !tick.number.is_multiple_of(Self::EVERY) {
+            return;
+        }
+        for (index, (code, step, undone, finds)) in UNSTEPPED.into_iter().enumerate() {
+            if self.warned[index] {
+                continue;
+            }
+            let found = finds(world);
+            if let Some(component) = found
+                && self.seen[index]
+            {
+                self.warned[index] = true;
+                warn!(
+                    code,
+                    component,
+                    "the world holds a {component}, but no layer runs `{step}` in its tick, so \
+                     {undone}"
+                );
+            }
+            self.seen[index] = found.is_some();
+        }
+    }
 }
 
 /// What became of an edit from outside the layers: see [`Stack::offer`].
@@ -566,12 +631,17 @@ impl Stack {
                 let through = super::through::Through::before(cx, &edit, play);
                 let apply = |cx: &mut Context, edit| self.edit(cx, edit);
                 let done = scene_files::client_edit(cx, edit, apply);
-                if let Some(through) = through {
-                    through.pass(cx, &done);
-                }
+                self.not_kept = through.and_then(|through| through.pass(cx, &done));
                 Offered::Now(done)
             }
         }
+    }
+
+    /// Takes the refusal of the last edit [`offer`](Self::offer) applied now, where the playing
+    /// copy took it and the world as edited refused it (`play.not_kept`).
+    #[cfg(feature = "dev")]
+    pub(crate) fn take_not_kept(&mut self) -> Option<Error> {
+        self.not_kept.take()
     }
 
     /// Applies the edits the game's own Inspectors made since ([`Authored`]), in order, between
@@ -1184,6 +1254,7 @@ impl Stack {
             cx.player_input = player_input;
         }
         Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
+        self.unstepped.look(&cx.world, tick);
         true
     }
 
@@ -1399,7 +1470,7 @@ impl Stack {
         let player_input = mem::take(&mut cx.player_input);
         for number in from..next {
             if number + 1 == next {
-                cx.capture();
+                cx.capture(true);
             }
             let tick = Tick { number };
             Self::run(

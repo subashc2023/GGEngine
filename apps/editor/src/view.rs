@@ -54,6 +54,12 @@ pub struct ViewTools<T, F> {
     /// What's under the cursor, from picks asked there while the cursor is over the view. It's
     /// named at the view's bottom left.
     pub hover: Hover<T, F>,
+    /// Whether the view has the keys, as the last frame's UI left them
+    /// ([`Ui::view_focused`](gg_engine::Ui::view_focused)). The view has them from the start.
+    ///
+    /// Keys reach the view's tools while the cursor is over the view too. Delete deletes only while
+    /// the view has the keys, because the Entities panel's Delete may act on the same press.
+    pub keys: bool,
 }
 
 impl<T, F> ViewTools<T, F> {
@@ -70,6 +76,7 @@ impl<T, F> ViewTools<T, F> {
             asked: None,
             toggles: false,
             hover: Hover::default(),
+            keys: true,
         }
     }
 
@@ -90,7 +97,9 @@ impl<T, F> ViewTools<T, F> {
     ///    or Shift makes the pick toggle in what's picked.
     /// 2. The tool keys ([`choose_tool`](Self::choose_tool)).
     /// 3. F, which frames what's picked ([`frame`](Self::frame)).
-    /// 4. The camera. The view goes back to the camera when it takes a press, the wheel or Home.
+    /// 4. Delete or Backspace, which deletes what's picked through the link, while the view has
+    ///    the keys. Backspace is a Mac keyboard's delete key.
+    /// 5. The camera. The view goes back to the camera when it takes a press, the wheel or Home.
     pub fn take(
         &mut self,
         event: &Event<'_>,
@@ -104,6 +113,7 @@ impl<T, F> ViewTools<T, F> {
         let aim = Aim {
             tool: self.toolbar.tool,
             space: self.toolbar.space,
+            pivot: self.toolbar.pivot,
             viewpoint: self.shown,
             picked,
             along,
@@ -138,6 +148,10 @@ impl<T, F> ViewTools<T, F> {
             && !self.handles.dragging()
         {
             self.frame(&picked);
+            return ControlFlow::Break(());
+        }
+        if self.keys && deletes(event, reading.command) && !self.handles.dragging() {
+            self.link.delete();
             return ControlFlow::Break(());
         }
         let handled = self.camera.event(event, reading.screen, self.toolbar.tool);
@@ -358,6 +372,21 @@ fn frames(event: &Event<'_>, command: bool) -> bool {
     };
     let frame = |shortcut: &Shortcut| shortcut.does == Does::Frame && shortcut.key == key;
     SHORTCUTS.iter().any(frame) && !command
+}
+
+/// Whether `event` is a press of Delete or Backspace, not a repeat, without `command`.
+///
+/// A Mac keyboard's delete key is Backspace, and its Delete is fn+delete.
+fn deletes(event: &Event<'_>, command: bool) -> bool {
+    let delete = matches!(
+        *event,
+        Event::Key {
+            key: Key::Delete | Key::Backspace,
+            pressed: true,
+            repeat: false,
+        }
+    );
+    delete && !command
 }
 
 /// Whether `input` has Alt held, by either of its keys.

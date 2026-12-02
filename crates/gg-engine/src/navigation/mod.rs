@@ -260,10 +260,27 @@ impl Clone for Navigation {
 /// Each agent heads for its next corner and steers round the rest. A layer's tick runs this after
 /// what sets destinations (such as scripts) and before physics. Physics moves characters as their
 /// agents set.
+///
+/// A world that holds agents that no layer steps warns `navigation.unstepped`, once.
 pub fn step_navigation(world: &mut World) {
     let _zone = gg_core::zone!();
+    if world.resource::<Stepped>().is_none() {
+        world.insert_resource(Stepped);
+    }
     refresh(world);
     world.resource_scope(|world, navigation: &mut Navigation| agents::step(navigation, world));
+}
+
+/// Marks a world whose navigation a layer has stepped, so the engine warns of agents where none
+/// does ([`unstepped`]). A [`Navigation`] doesn't mark it, because searches make one too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Stepped;
+
+/// `NavAgent` while `world` holds one and no layer has stepped its navigation, so it stands where
+/// it is; else `None`.
+pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
+    let held = world.resource::<Stepped>().is_none() && world.query::<&NavAgent>().next().is_some();
+    held.then_some("NavAgent")
 }
 
 /// Brings `world`'s navmesh up to date.

@@ -1362,13 +1362,14 @@ fn a_script_sets_its_entity_s_state_machine_s_parameters() {
     // A call refused for its value keeps no name. Names of calls past the checks are kept,
     // including the missing parameter's.
     let host = host.host.borrow();
-    let names = host.shared.names.borrow();
-    let kept: Vec<&str> = names.iter().map(|(_, name)| &**name).collect();
-    assert_eq!(kept, ["speed", "pounce", "grounded", "height"]);
+    assert_eq!(
+        host.shared.kept(),
+        ["grounded", "height", "pounce", "speed"]
+    );
 }
 
-/// Sets 70 parameters of its entity's state machine at its first tick, each by its own name. That
-/// is more names than a VM keeps.
+/// Sets 1100 parameters of its entity's state machine at its first tick, each by its own name.
+/// That is more names than a VM keeps.
 const MANY: &str = r#"
 local Many = gg.declare("Many", { done = false })
 
@@ -1377,7 +1378,7 @@ function Many.tick(entity, dt)
         return
     end
     entity[Many.done] = true
-    for i = 1, 70 do
+    for i = 1, 1100 do
         gg.set_param(entity, "p" .. i, i)
     end
 end
@@ -1385,15 +1386,17 @@ end
 return Many
 "#;
 
-/// Names past the most a VM keeps set their parameters too.
+/// Names past the most a VM keeps set their parameters too. The first past them warns
+/// `script.names`, once. A reload lets the names kept go.
 #[test]
 fn names_past_those_a_vm_keeps_set_their_parameters_too() {
     use crate::{AnimationParam, AnimationStates, ParamValue};
 
     let dir = Scratch::new("luau-many-params");
     let (mut cx, mut host) = loaded(&dir, &[("scripts/many.luau", MANY)]);
+    let logged = crate::testing::logged();
     let world = cx.world_mut();
-    let params = (1..=70).map(|i| AnimationParam {
+    let params = (1..=1100).map(|i| AnimationParam {
         name: format!("p{i}"),
         value: ParamValue::Float(0.0),
     });
@@ -1405,11 +1408,19 @@ fn names_past_those_a_vm_keeps_set_their_parameters_too() {
     world.add_default(many, "Many").expect("added");
     host.run(world);
     let machine = world.get::<AnimationStates>(many).expect("its machine");
-    for i in 1..=70 {
+    for i in 1..=1100 {
         let set = machine.param(&format!("p{i}"));
         assert_eq!(set, Some(ParamValue::Float(i as f32)), "p{i}");
     }
     assert_eq!(host.host.borrow().shared.names.borrow().len(), NAMES);
+    let warned = logged
+        .codes
+        .try_iter()
+        .filter(|code| code == "script.names");
+    assert_eq!(warned.count(), 1);
+    let path = dir.0.join("scripts/many.luau");
+    host.load(&mut cx, &path).expect("loads again");
+    assert!(host.host.borrow().shared.names.borrow().is_empty());
 }
 
 /// Keeps what `tostring` and `string.format`'s `%*` write of a table, function, thread, buffer
@@ -1579,6 +1590,269 @@ end
 
 return Life
 "#;
+
+/// Runs `text` in `host`'s VM with `world` lent, as a tick does.
+fn called<R: mlua::FromLuaMulti>(
+    host: &mut Host,
+    world: &mut World,
+    text: &str,
+) -> mlua::Result<R> {
+    let Host { lua, shared, .. } = host;
+    super::host::lent(shared, world, || {
+        shared.budget.set(BUDGET);
+        lua.load(text).call(())
+    })
+}
+
+/// The code of the engine's error `ran` failed with, if any.
+fn code_of<R>(ran: &mlua::Result<R>) -> Option<&'static str> {
+    let error = ran.as_ref().err()?;
+    error.downcast_ref::<Error>().map(Error::code)
+}
+
+/// The mistakes scripts make most fail with the engine's codes, and a misspelt field names the
+/// type's fields.
+#[test]
+fn common_script_mistakes_fail_with_codes() {
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mover = world.spawn(Mover::new());
+    let mut host = Host::new(None).expect("Luau starts");
+    let mover = handle(mover.to_bits());
+    let mut tried = |text: &str| {
+        let text = format!("local M = gg.component(\"Mover\")\n{text}");
+        let globals = host.lua.globals();
+        globals.raw_set("mover", mover).expect("a global");
+        let ran = called::<Lua_>(&mut host, &mut world, &text);
+        let message = ran.as_ref().err().map(ToString::to_string);
+        (code_of(&ran), message.unwrap_or_default())
+    };
+    let (code, message) = tried("return M.sped");
+    assert_eq!(code, Some("reflect.no_field"));
+    assert!(message.contains("`Mover` has no field `sped`"), "{message}");
+    assert!(message.contains("`speed`"), "names the fields: {message}");
+    let (code, message) = tried("return M.label");
+    assert_eq!(code, Some("reflect.no_field"));
+    assert!(message.contains("scripts don't reach"), "{message}");
+    let refusals = [
+        ("return mover.speed", "script.bad_argument"),
+        ("return mover[1]", "script.bad_argument"),
+        ("return M[1]", "reflect.no_field"),
+        ("return M.speed[M.speed]", "reflect.wrong_kind"),
+        ("return gg.component(\"Nope\")", "reflect.unknown_type"),
+        (
+            "gg.tween(mover, M.speed, 1, \"long\")",
+            "script.bad_argument",
+        ),
+        (
+            "gg.tween(mover, M.speed, vector.one, 1)",
+            "script.bad_argument",
+        ),
+        ("gg.tween(mover, M.on, true, 1)", "script.bad_argument"),
+        ("gg.tween(mover, M.speed, 1, 1, 2)", "script.bad_argument"),
+        (
+            "gg.tween(mover, M.speed, 1, 1, { speed = 2 })",
+            "script.bad_option",
+        ),
+        (
+            "gg.tween(mover, M.speed, 1, 1, { curve = 2 })",
+            "script.bad_option",
+        ),
+        (
+            "gg.tween(mover, M.speed, 1, 1, { curve = \"Wobbly\" })",
+            "script.bad_option",
+        ),
+        (
+            "gg.tween(mover, M.speed, 1, 1, { [1] = 2 })",
+            "script.bad_option",
+        ),
+    ];
+    for (text, expected) in refusals {
+        let (code, message) = tried(text);
+        assert_eq!(code, Some(expected), "{text}: {message}");
+    }
+}
+
+/// A script's component's table reads a hook not yet assigned as nil, and a field it lacks as an
+/// error naming its fields.
+#[test]
+fn a_script_s_own_table_names_its_fields_where_one_is_misspelt() {
+    let text = "local Own = gg.declare(\"Own\", { speed = 1 })\n\
+                assert(Own.tick == nil and Own.removed == nil)\n\
+                local _ = Own.sped\n\
+                return Own";
+    let refused = refused("own-misspelt", text);
+    assert_eq!(refused.code(), "script.bad");
+    let message = refused.to_string();
+    let named = "`Own` has no field `sped`; its fields are `speed`";
+    assert!(message.contains(named), "{message}");
+}
+
+/// A rider leaves an entity that loses what it rides on, running `removed`, so its tick never
+/// reads a component that isn't there.
+#[test]
+fn a_rider_leaves_an_entity_that_loses_what_it_rides_on() {
+    let logged = crate::testing::logged();
+    let dir = Scratch::new("luau-on-off");
+    let rider = "local Mover = gg.component(\"Mover\")\n\
+            local Rider = gg.declare(\"Rider\", {}, { on = \"Mover\" })\n\
+            function Rider.tick(entity, dt)\n\
+                entity[Mover.steps] = entity[Mover.steps] + 1\n\
+            end\n\
+            function Rider.removed(entity, last)\n\
+                gg.despawn(entity)\n\
+            end\n\
+            return Rider\n";
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/rider.luau", rider)]);
+    let [kept, stripped] = [(); 2].map(|()| cx.world_mut().spawn(Mover::new()));
+    host.run(cx.world_mut());
+    let world = cx.world_mut();
+    world.remove_named(stripped, "Mover").expect("had one");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    assert!(!world.contains(stripped), "its rider's `removed` ran");
+    assert_eq!(world.get::<Mover>(kept).expect("a mover").steps, 2);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        !codes.iter().any(|code| code == "script.error"),
+        "{codes:?}"
+    );
+}
+
+/// Keeps what its mod receives, and whether `last` says where an entity was as its `Seen` left.
+const SPY: &str = r#"
+local Seen = gg.declare("Seen", { got = 0, placed = 0 })
+
+function Seen.received(entity, name, event)
+    entity[Seen.got] = entity[Seen.got] + 1
+end
+
+function Seen.removed(entity, last)
+    for _, other in gg.each("Seen") do
+        other[Seen.placed] = if last.position == nil then -1 else 1
+    end
+end
+
+return Seen
+"#;
+
+/// A mod's script receives events only if its mod may read the whole world. Its `last` says where
+/// an entity was only if its mod may read `Transform`.
+#[test]
+fn a_mod_receives_events_and_where_entities_were_only_as_its_grant_lets_it() {
+    use crate::Transform;
+    use crate::grant::Grant;
+
+    let cases: [(&[&str], f64, f64); 3] = [
+        (&["read"], 1.0, 1.0),
+        (&["read:Transform"], 0.0, 1.0),
+        (&["read:Name"], 0.0, -1.0),
+    ];
+    for (capabilities, got, placed) in cases {
+        let mut world = World::default();
+        let grant = Grant::parse(capabilities).expect("a grant");
+        let held = Held::new("spy".to_owned(), grant);
+        let mut host = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+        let path = "mods/spy/spy.luau";
+        host.load(&mut world, path, SPY.to_owned()).expect("loads");
+        let [ledger, gone] = [(); 2].map(|()| world.spawn(Transform::IDENTITY));
+        for entity in [ledger, gone] {
+            world.add_default(entity, "Seen").expect("added");
+        }
+        world.take_player_input(&mut Vec::new());
+        host.run(&mut world);
+        let ping = Value::Struct(Vec::new());
+        world.send_value(ledger, "Ping", ping).expect("sent");
+        world.remove_named(gone, "Seen").expect("had one");
+        for _ in 0..2 {
+            world.take_player_input(&mut Vec::new());
+            host.run(&mut world);
+        }
+        let field = |name| world.get_field(ledger, "Seen", name).expect("a field");
+        assert_eq!(field("got"), Value::F64(got), "{capabilities:?}");
+        assert_eq!(field("placed"), Value::F64(placed), "{capabilities:?}");
+    }
+}
+
+/// Changes the scene to the level at its entity's second tick.
+const RULES: &str = r#"
+local Rules = gg.declare("Rules", { ticks = 0 })
+
+function Rules.tick(entity, dt)
+    entity[Rules.ticks] = entity[Rules.ticks] + 1
+    if entity[Rules.ticks] == 2 then
+        gg.change_scene("scenes/level.ron")
+    end
+end
+
+return Rules
+"#;
+
+/// A layer that runs `scripts/rules.luau`, and spawns an entity with `Rules` as it attaches.
+#[derive(Default)]
+struct Ruled(Option<Scripts>);
+
+impl crate::Layer for Ruled {
+    fn attach(&mut self, cx: &mut Context) {
+        let root = cx.root.clone().expect("a root");
+        let mut scripts = Scripts::new().expect("Luau starts");
+        scripts
+            .load(cx, root.join("scripts/rules.luau"))
+            .expect("loads");
+        let ruled = cx.world_mut().spawn(());
+        cx.world_mut().add_default(ruled, "Rules").expect("added");
+        self.0 = Some(scripts);
+    }
+
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        self.0.as_mut().expect("attached").run(world);
+    }
+}
+
+/// A script changes the scene as its layer's tick returns, like Rust's `World::change_scene`. A
+/// chunk can't, a mod needs `write` of the whole world, and the scene is a string.
+#[test]
+fn a_script_changes_the_scene_as_its_tick_returns() {
+    use crate::grant::Grant;
+
+    let dir = Scratch::new("luau-change-scene");
+    let root = dir.0.join("game");
+    for folder in ["scripts", "scenes"] {
+        fs::create_dir_all(root.join(folder)).expect("a directory");
+    }
+    fs::write(root.join("scripts/rules.luau"), RULES).expect("written");
+    let level = "(\n    entities: {\n        \"0000000000000001\": (\n            \
+                 Name: (\"Level\"),\n        ),\n    },\n)\n";
+    fs::write(root.join("scenes/level.ron"), level).expect("written");
+    let mut app = crate::App::new("Ruled").root(&root).layer(Ruled::default());
+    let mut cx = Context::seeded(1).root(root.clone());
+    app.stack.attach(&mut cx).expect("attached");
+    assert!(app.stack.tick(&mut cx, Tick { number: 0 }));
+    assert_eq!(cx.world().scene(), None, "not yet");
+    assert!(app.stack.tick(&mut cx, Tick { number: 1 }));
+    assert_eq!(cx.world().scene(), Some("scenes/level.ron"));
+    let names: Vec<String> = (cx.world().query::<&crate::Name>())
+        .map(|name| name.0.clone())
+        .collect();
+    assert_eq!(names, ["Level"], "the level's entities alone");
+
+    let mut world = World::default();
+    let mut game = Host::new(None).expect("Luau starts");
+    let ran = called::<()>(&mut game, &mut world, "gg.change_scene(2)");
+    assert_eq!(code_of(&ran), Some("script.bad_argument"));
+    let grant = Grant::parse(["write:Name"]).expect("a grant");
+    let held = Held::new("mover".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    let asked = "gg.change_scene(\"scenes/level.ron\")";
+    let ran = called::<()>(&mut modded, &mut world, asked);
+    assert_eq!(code_of(&ran), Some("mod.ungranted"));
+    assert_eq!(world.scene_asked(), None);
+    let chunk = format!("{asked}\nreturn gg.declare(\"Early\", {{}})");
+    assert_eq!(
+        refused("change-scene-chunk", &chunk).code(),
+        "script.loading"
+    );
+}
 
 /// Begins a tick, as the layer stack does, then runs `between`, as a layer's code would, then
 /// `host`'s scripts.

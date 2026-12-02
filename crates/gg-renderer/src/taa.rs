@@ -191,6 +191,14 @@ impl History {
         Ok(())
     }
 
+    /// Lets its images go, so a view that stopped antialiasing doesn't hold 48 bytes a pixel.
+    ///
+    /// They retire until the GPU is done with them. The next resolving frame follows a gap, so it
+    /// resolves against none.
+    pub(crate) fn release(&mut self) {
+        self.images = None;
+    }
+
     /// Its images as a frame's targets, at the indices [`TaaPass::plan`] gives them. There are none
     /// before [`prepare`](Self::prepare).
     pub(crate) fn targets(&mut self) -> impl Iterator<Item = Target<'_>> {

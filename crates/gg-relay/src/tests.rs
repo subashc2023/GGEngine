@@ -43,17 +43,43 @@ fn socket() -> UdpSocket {
     socket
 }
 
+/// How long a test waits for a datagram it expects, such as a bind's answer.
+///
+/// A loaded runner may leave the relay's thread unscheduled for longer than a read's 300 ms.
+const DATAGRAM_WAIT: Duration = Duration::from_secs(5);
+
 /// Binds `socket` at the relay `at` to the end of a pair `token` names, waiting for the answer.
+///
+/// The bind is sent again after each read that times out, until [`DATAGRAM_WAIT`] passes. A bind
+/// sent again binds the same socket, so the relay answers it alike.
 fn bind_at(socket: &UdpSocket, at: SocketAddr, token: &Token) {
     let mut datagram = Vec::new();
     bind(token, &mut datagram);
-    socket.send_to(&datagram, at).expect("sent");
     let mut answer = [0; 128];
-    let (size, _) = socket.recv_from(&mut answer).expect("answered");
+    let start = Instant::now();
+    let (size, from) = loop {
+        socket.send_to(&datagram, at).expect("sent");
+        match socket.recv_from(&mut answer) {
+            Ok(answered) => break answered,
+            Err(error) if start.elapsed() >= DATAGRAM_WAIT => panic!("answered: {error:?}"),
+            Err(_) => {}
+        }
+    };
+    assert_eq!(from, at);
     assert_eq!(
         bound(&answer[..size]),
         Some(socket.local_addr().expect("an address"))
     );
+}
+
+/// The datagram that comes to `socket` next, within [`DATAGRAM_WAIT`], and where it came from.
+fn came_within(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
+    let short = socket.read_timeout().expect("a timeout");
+    socket.set_read_timeout(Some(DATAGRAM_WAIT)).expect("timed");
+    let mut buffer = [0; 2048];
+    let (size, from) = socket.recv_from(&mut buffer).expect("came");
+    socket.set_read_timeout(short).expect("timed");
+    (buffer[..size].to_vec(), from)
 }
 
 /// Pairs a host of `room` with a joiner at `relay`: the joiner's end, then the host's.
@@ -317,25 +343,17 @@ fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
             .ok()
             .map(|(size, from)| (buffer[..size].to_vec(), from))
     };
+    bind_at(&ours, at, &joiner.token);
+    bind_at(&theirs, at, &host.token);
     let mut datagram = Vec::new();
-    for (socket, token) in [(&ours, &joiner.token), (&theirs, &host.token)] {
-        bind(token, &mut datagram);
-        socket.send_to(&datagram, at).expect("sent");
-        let (answer, from) = came(socket).expect("answered");
-        assert_eq!(from, at);
-        assert_eq!(
-            bound(&answer),
-            Some(socket.local_addr().expect("an address"))
-        );
-    }
     bind(&Token([3; 32]), &mut datagram);
     stranger.send_to(&datagram, at).expect("sent");
     assert_eq!(came(&stranger), None);
 
     ours.send_to(b"\x80 across", at).expect("sent");
-    assert_eq!(came(&theirs), Some((b"\x80 across".to_vec(), at)));
+    assert_eq!(came_within(&theirs), (b"\x80 across".to_vec(), at));
     theirs.send_to(b"\x81 back", at).expect("sent");
-    assert_eq!(came(&ours), Some((b"\x81 back".to_vec(), at)));
+    assert_eq!(came_within(&ours), (b"\x81 back".to_vec(), at));
     ours.send_to(b"gg-relay bound 1.2.3.4:5", at).expect("sent");
     assert_eq!(came(&theirs), None);
     stranger.send_to(b"\x80 in", at).expect("sent");
@@ -452,9 +470,8 @@ fn a_relay_drops_an_end_s_datagrams_past_its_rates() {
             "{forwarded} forwarded of 500, where the burst is {burst} and at most {at_most} pass"
         );
         theirs.send_to(&datagram, at).expect("sent");
-        let mut came = vec![0; 2048];
-        let (size_came, _) = ours.recv_from(&mut came).expect("the other end's came");
-        assert_eq!(size_came, size);
+        let (came, _) = came_within(&ours);
+        assert_eq!(came.len(), size, "the other end's");
         drop((joiner, host));
         relay.stop();
     }
@@ -541,13 +558,10 @@ fn a_relay_at_both_families_pairs_an_ipv4_end_with_an_ipv6_end() {
     let ours = socket();
     bind_at(&ours, v4, &host.token);
     bind_at(&theirs, v6, &joiner.token);
-    let mut buffer = [0; 64];
     ours.send_to(b"\x80 to IPv6", v4).expect("sent");
-    let (size, from) = theirs.recv_from(&mut buffer).expect("came");
-    assert_eq!((&buffer[..size], from), (&b"\x80 to IPv6"[..], v6));
+    assert_eq!(came_within(&theirs), (b"\x80 to IPv6".to_vec(), v6));
     theirs.send_to(b"\x81 to IPv4", v6).expect("sent");
-    let (size, from) = ours.recv_from(&mut buffer).expect("came");
-    assert_eq!((&buffer[..size], from), (&b"\x81 to IPv4"[..], v4));
+    assert_eq!(came_within(&ours), (b"\x81 to IPv4".to_vec(), v4));
     assert_eq!(relay.forwarded(), 2);
     relay.stop();
 }

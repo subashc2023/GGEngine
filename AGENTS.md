@@ -115,20 +115,22 @@ The game plays a copy of the world as edited.
   health of 0 to see an end screen.
 
 While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`.
-`cargo gg` would wait on the build's lock while `gg run` rebuilds the game or checks its tests.
+This file writes it `gg`. `cargo gg` would wait on the build's lock while `gg run` rebuilds the
+game or checks its tests, so keep `cargo gg` for what starts things.
 
-`cargo gg help run` has the details. `cargo gg mcp` serves the tool API's commands over MCP, but
-not those that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell.
+`gg help run` has the details. `gg mcp` serves the tool API's commands over MCP, but not those
+that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell. The root's
+[.mcp.json](.mcp.json) registers it with agents that read that file, as Claude Code does.
 
 ### Debugging and measuring
 
 - **Logs.** Each run writes a JSON log and logs its path as it starts. Filter on `level`, `code` or
-  `vuid`. While it runs: `cargo gg logs --follow` and `cargo gg status`. `--help` covers `RUST_LOG`.
+  `vuid`. While it runs: `gg logs --follow` and `gg status`. `--help` covers `RUST_LOG`.
 - **A run's performance.** A run that doesn't end in an error logs `engine.perf`: frame times,
   where they went, and memory. To compare builds, run release builds headless for the same number
   of frames.
 - **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
-  `cargo gg overlays --on colliders,velocities` turns them on. A capture shows world overlays,
+  `gg overlays --on colliders,velocities` turns them on. A capture shows world overlays,
   which draw lines. It doesn't show stats and panels, which are UI.
 - **Live frame times.** A game's FPS and Frame overlays, or the Performance panel; in the editor,
   the game's first.
@@ -136,7 +138,7 @@ not those that start things: `run`, `check`, `ship`, `new` and `fetch` need a sh
   frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
   game's (the viewport's `max_fps`), and sets the game's render scale (the viewport's
   `render_scale`).
-- **How a frame is made.** `cargo gg capture --view-mode` and `cargo gg pixel`. Tracy and RenderDoc:
+- **How a frame is made.** `gg capture --view-mode` and `gg pixel`. Tracy and RenderDoc:
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
 - **Sound.** An agent can't hear it. Each sound or music started logs `Sound started` or
@@ -194,9 +196,9 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 
 - Stable Rust, the release `rust-toolchain.toml` pins; edition 2024, resolver 3.
 - Every member manifest inherits `version`, `edition`, `license` and `publish` from
-  `[workspace.package]` (but a game `gg new` makes has its own license) and has
-  `[lints] workspace = true`. Without that line, neither the unsafe denial nor the SAFETY lint
-  reaches the crate.
+  `[workspace.package]` and has `[lints] workspace = true`. Without that line, neither the unsafe
+  denial nor the SAFETY lint reaches the crate. A game `gg new` makes outside the workspace names
+  its own license instead.
 - Dependencies, internal and third-party, are declared once in the root `[workspace.dependencies]`;
   members write `name.workspace = true`.
 - `unsafe_code` is denied. A crate that needs it opts in at its root, with the reason: for the whole

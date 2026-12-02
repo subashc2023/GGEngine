@@ -516,6 +516,37 @@ fn tracks(audio: &Audio<MockBackend>) -> [(usize, bool); 2] {
     })
 }
 
+/// An output that can't open is tried again each [`RETRY`]. Once open, it plays the layers' music,
+/// paused while the run is.
+#[test]
+fn an_output_that_failed_to_open_is_tried_again_and_plays_the_music_once_open() {
+    let mut audio = mocked();
+    let Output::Open(mixer) = mem::replace(&mut audio.output, Output::Unopened) else {
+        panic!("a mock output");
+    };
+    let music = audio.add_music(
+        "theme",
+        Encoded {
+            bytes: Arc::from(wav(&vec![0; 4_800])),
+            frames: 4_800,
+        },
+    );
+    let now = Instant::now();
+    audio.opened(Err("no device".to_owned()), now);
+    assert!(matches!(audio.output, Output::Failed(due) if due == now + RETRY));
+    audio.play_music(Some(music), Duration::ZERO);
+    audio.follow(Playback::Paused);
+    audio.opened(Err("no device yet".to_owned()), now + RETRY);
+    assert!(matches!(audio.output, Output::Failed(due) if due == now + 2 * RETRY));
+    audio.opened(Ok(*mixer), now + 2 * RETRY);
+    render(&mut audio);
+    assert_eq!(
+        tracks(&audio),
+        [(1, true), (0, true)],
+        "paused, as the run is"
+    );
+}
+
 /// What plays follows the run.
 ///
 /// - Stopped, nothing starts, though the layers' music is still theirs.

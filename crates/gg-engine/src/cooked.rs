@@ -605,11 +605,7 @@ impl<'a> Reader<'a> {
         if !duration.is_finite() {
             return Err("has a duration that isn't finite".to_owned());
         }
-        Ok(Clip {
-            name,
-            duration,
-            channels,
-        })
+        Ok(Clip::new(name, duration, channels))
     }
 
     /// Reads a count of floats, then the floats. The count is checked against the bytes left.

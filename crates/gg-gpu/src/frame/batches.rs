@@ -72,6 +72,54 @@ impl Crossing {
     }
 }
 
+/// What frames wrote outside their passes, kept across frames for the compute queue to wait for.
+///
+/// A frame's buffer writes and the buffers it takes over from the transfer queue reach its first
+/// graphics batch. Only that frame's first compute-queue batch would wait for them. A later frame's
+/// compute-queue pass may read them too, such as a mesh table written by a frame without one. So
+/// the first compute-queue batch of each frame waits for what no compute-queue batch waited for
+/// yet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Written {
+    /// The graphics timeline's value of the latest first batch that wrote buffers, 0 for none.
+    graphics: u64,
+    /// The latest transfer submission a frame took buffers or textures over from, 0 for none.
+    transfers: u64,
+    /// The latest transfer submission a compute-queue batch waited for.
+    transfers_waited: u64,
+}
+
+impl Written {
+    /// Notes a frame whose first batch, of value `first`, wrote buffers if `wrote`, and that takes
+    /// over from transfer submission `transfer` (0 for none).
+    pub(crate) fn frame(&mut self, wrote: bool, first: u64, transfer: u64) {
+        if wrote {
+            self.graphics = first;
+        }
+        self.transfers = self.transfers.max(transfer);
+    }
+
+    /// What a frame's first compute-queue batch waits for beyond its plan: the graphics timeline's
+    /// value and the transfer timeline's, each 0 for none. Notes them waited for, in `timelines`
+    /// for the graphics timeline.
+    pub(crate) fn compute_waits(&mut self, timelines: &mut Timelines) -> (u64, u64) {
+        let waited = &mut timelines.waited[Queue::Compute.index()];
+        let graphics = if self.graphics > *waited {
+            *waited = self.graphics;
+            self.graphics
+        } else {
+            0
+        };
+        let transfers = if self.transfers > self.transfers_waited {
+            self.transfers_waited = self.transfers;
+            self.transfers
+        } else {
+            0
+        };
+        (graphics, transfers)
+    }
+}
+
 /// A planned batch.
 ///
 /// It holds its queue, its value on that queue's timeline, and the value of the other queue's
@@ -181,6 +229,30 @@ mod tests {
 
     const G: Queue = Queue::Graphics;
     const C: Queue = Queue::Compute;
+
+    /// A frame that writes buffers outside its passes, or takes copies over, with no compute-queue
+    /// pass has the next frame's first compute-queue batch wait for that write and those copies.
+    /// Once waited for, they're waited for no more.
+    #[test]
+    fn a_later_frames_compute_queue_waits_for_writes_no_compute_batch_waited_for() {
+        let mut written = Written::default();
+        let mut timelines = Timelines::default();
+        // Frame 1 writes the mesh table in its batch 1 and takes copies 3; it plans no compute.
+        written.frame(true, 1, 3);
+        // Frame 2 writes nothing and computes.
+        written.frame(false, 2, 0);
+        assert_eq!(written.compute_waits(&mut timelines), (1, 3));
+        assert_eq!(timelines.waited[C.index()], 1);
+        // Frame 3 writes nothing new.
+        written.frame(false, 4, 0);
+        assert_eq!(written.compute_waits(&mut timelines), (0, 0));
+        // A compute batch that waited for more already covers a later write.
+        written.frame(true, 5, 0);
+        timelines.waited[C.index()] = 6;
+        assert_eq!(written.compute_waits(&mut timelines), (0, 0));
+        written.frame(true, 7, 4);
+        assert_eq!(written.compute_waits(&mut timelines), (7, 4));
+    }
 
     fn batch(queue: Queue, value: u64, waits: u64) -> Batch {
         Batch {

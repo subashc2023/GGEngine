@@ -1037,6 +1037,47 @@ fn the_apps_state_reads_back_as_it_was_kept() {
     assert_eq!(kept, 1, "projects.json alone");
 }
 
+/// Steps physics and navigation at its ticks, or doesn't.
+struct Stepping(bool);
+
+impl Layer for Stepping {
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        if self.0 {
+            crate::step_navigation(world);
+            crate::step_physics(world);
+        }
+    }
+}
+
+/// A world holding a body and an agent that no layer steps warns `physics.unstepped` and
+/// `navigation.unstepped`, once each, at the second look a second apart. A world whose layer steps
+/// them, or that holds none, warns of nothing.
+#[test]
+fn bodies_and_agents_that_no_layer_steps_warn_once() {
+    use crate::{NavAgent, RigidBody2D};
+
+    for (steps, holds) in [(false, true), (true, true), (false, false)] {
+        let mut stack = Stack::default();
+        stack.push_layer(Stepping(steps));
+        let mut cx = Context::new(None);
+        if holds {
+            let world = cx.world_mut();
+            world.spawn((Transform::IDENTITY, RigidBody2D::default()));
+            world.spawn((Transform::IDENTITY, NavAgent::default()));
+        }
+        stack.attach(&mut cx).expect("loaded");
+        let logged = crate::testing::logged();
+        for number in 0..64 * 3 {
+            assert!(stack.tick(&mut cx, Tick { number }));
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let count = |code: &str| codes.iter().filter(|&logged| logged == code).count();
+        let warned = usize::from(holds && !steps);
+        assert_eq!(count("physics.unstepped"), warned, "{steps} {holds}");
+        assert_eq!(count("navigation.unstepped"), warned, "{steps} {holds}");
+    }
+}
+
 struct Replacer;
 
 impl Layer for Replacer {

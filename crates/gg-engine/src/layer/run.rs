@@ -160,30 +160,6 @@ impl Context {
         self
     }
 
-    /// Makes the context [`networked`](Self::networked), playing `player` (`None` for a server).
-    ///
-    /// Then a [`seeded`](Self::seeded) test calls a layer's `attach` and `restored` like a
-    /// session's run does.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn in_session(mut self, player: Option<u8>) -> Self {
-        self.networked = true;
-        self.player = player;
-        self
-    }
-
-    /// Has the sessions that layers host and join go through the relay at `relay`.
-    ///
-    /// This is like `--relay` on its own, for a [`seeded`](Self::seeded) context. No frame takes
-    /// the session up. [`set_session`](Self::set_session) stands for that.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_relay(mut self, relay: &str) -> Self {
-        self.own.relay = Some(relay.to_owned());
-        self.own.app = "Tested";
-        self
-    }
-
     /// Sets the session to `status`, or none, like a frame that takes up or leaves a session.
     ///
     /// [`session`](Self::session), [`networked`](Self::networked) and [`player`](Self::player)
@@ -650,15 +626,20 @@ impl Context {
     /// Whether a windowed run presents at the display's refresh rate ([`set_vsync`]).
     ///
     /// [`set_vsync`]: Self::set_vsync
-    pub(crate) fn vsync(&self) -> bool {
+    pub fn vsync(&self) -> bool {
         self.vsync
     }
 
     /// Presents at the display's refresh rate from the next frame, or as fast as frames render.
     ///
-    /// `--vsync` sets it at the start, and the settings' Match monitor sets it after. Changing it
-    /// rebuilds the swapchain.
-    pub(crate) fn set_vsync(&mut self, vsync: bool) {
+    /// A game's settings menu does this, beside [`set_max_fps`](Self::set_max_fps). Presenting at
+    /// the refresh rate neither tears nor judders. [`Window::refresh_rate`] says what the rate is.
+    ///
+    /// - A build without `dev` starts with it on, unless `--max-fps` sets a cap.
+    /// - `--vsync` sets it at the start. In a development build, the settings' Match monitor sets
+    ///   it after.
+    /// - Changing it rebuilds the swapchain. Headless and embedded runs ignore it.
+    pub fn set_vsync(&mut self, vsync: bool) {
         self.vsync = vsync;
     }
 
