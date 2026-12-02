@@ -425,6 +425,19 @@ body's `Transform`, or tweens it, moves it as its velocity would, so it carries 
 A character's `velocity` and `grounded` are fields of its `CharacterController2D` or
 `CharacterController3D`.
 
+Bullets are entities with a `Bullet2D`, which 2D physics flies and sweeps, thousands at once. A
+`BulletEmitter2D` fires volleys of them, and a script fires one by setting its `firing`. A bullet
+that hits a collider despawns and sends the collider's entity the event `BulletHit`, with
+`owner`, `point`, `velocity` and `damage`:
+
+```lua
+function Tally.received(entity, name, event)
+    if name == "BulletHit" then
+        entity[Tally.hits] += event.damage
+    end
+end
+```
+
 ## Navigation
 
 | Call | Returns | Does |

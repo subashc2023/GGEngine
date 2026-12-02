@@ -1,0 +1,450 @@
+//! Bullets: thousands of short-lived shots, which 2D physics flies and sweeps against colliders
+//! without bodies of their own.
+//!
+//! A rapier body for each shot costs too much for a shooter. On an M5 Max in release, 4,000
+//! dynamic swept bodies take about 14 ms a tick and 4,000 kinematic sensors about 8 ms, of a
+//! tick's 15.6 ms. 4,000 bullets take about 0.1 ms (`bullets_probe`).
+
+use std::f32::consts::TAU;
+
+use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4, libm};
+use rapier2d::parry::query::ShapeCastOptions;
+use rapier2d::parry::shape::Ball;
+use rapier2d::prelude::{Pose, QueryFilter};
+
+use super::{Physics2D, angle, at, body_entity, groups, vector};
+use crate::{Circle, Component, Entity, Parent, Reflect, Sprite, Texture, Tick, Transform, World};
+
+/// A bullet that 2D physics flies in the XY plane and sweeps against colliders, without a body.
+///
+/// It flies in the ticks a layer runs [`step_physics`](crate::step_physics) in, after characters
+/// move and before bodies do. Each step:
+///
+/// - turns `velocity` by `turn`, and changes its speed by `acceleration`;
+/// - sweeps a circle of `radius` from where the bullet is along a tick of `velocity`;
+/// - moves the entity's translation's x and y there, and turns a turning bullet's entity to face
+///   `velocity`;
+/// - counts `ticks` down, and despawns the bullet as it reaches 0.
+///
+/// The first collider the sweep meets stops it. The bullet despawns there, and the collider's
+/// entity is sent the event `BulletHit` ([`BulletHit`]), which scripts receive the tick after.
+///
+/// - It meets the colliders whose groups meet its `membership` and `filter`, as colliders meet
+///   each other. Sensors count, so a hurtbox may be one.
+/// - It passes through its `owner`'s colliders.
+/// - Bullets never meet each other, so thousands cost what each one's sweep costs.
+/// - A bullet under a parent doesn't fly.
+///
+/// Its state is the world's, so replays and peers fly it alike. Its arithmetic is libm's and
+/// parry's.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct Bullet2D {
+    /// Its velocity, in units a second.
+    pub velocity: Vec2,
+    /// How fast its velocity turns, counterclockwise, in radians a second: none at 0.
+    #[reflect(degrees)]
+    pub turn: f32,
+    /// How fast its speed grows, in units a second squared: shrinks below 0. Its speed stops at 0.
+    pub acceleration: f32,
+    /// Its circle's radius, in units, which it sweeps. Its look is its entity's sprite or circle,
+    /// of any size.
+    #[reflect(min = 0.0, default = 0.1)]
+    pub radius: f32,
+    /// The ticks it has left. It despawns at the step that counts it to 0. One spawned with 0
+    /// flies until it hits something.
+    #[reflect(default = 240)]
+    pub ticks: u32,
+    /// What its hits are worth, for its game, such as damage. Hits carry it.
+    #[reflect(default = 1)]
+    pub damage: u32,
+    /// The groups it's in, as a collider's: what meets it is what has these in its filter.
+    #[reflect(default = u32::MAX)]
+    pub membership: u32,
+    /// The groups it meets, as a collider's filter.
+    #[reflect(default = u32::MAX)]
+    pub filter: u32,
+    /// What fired it, whose colliders it passes through: none for none.
+    pub owner: Option<Entity>,
+}
+
+impl Default for Bullet2D {
+    fn default() -> Self {
+        Self {
+            velocity: Vec2::ZERO,
+            turn: 0.0,
+            acceleration: 0.0,
+            radius: 0.1,
+            ticks: 240,
+            damage: 1,
+            membership: u32::MAX,
+            filter: u32::MAX,
+            owner: None,
+        }
+    }
+}
+
+/// What a [`Bullet2D`] sends the entity whose collider it hit, as the event `BulletHit`.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct BulletHit {
+    /// The bullet's owner: none for none.
+    pub owner: Option<Entity>,
+    /// Where the bullet's middle was as it hit, in the world's space.
+    pub point: Vec2,
+    /// The bullet's velocity as it hit, in units a second.
+    pub velocity: Vec2,
+    /// The bullet's `damage`.
+    pub damage: u32,
+}
+
+/// Fires volleys of [`Bullet2D`]s from where its entity is, at the ticks a layer runs
+/// [`step_physics`](crate::step_physics) in.
+///
+/// While `firing`, it fires a volley each `every` ticks. Its first comes at the first step `wait`
+/// is 0. A volley is `count` bullets, spread evenly across `spread` about its aim:
+///
+/// - Its aim is `angle`, counterclockwise from its entity's +X as turned, or toward `target`
+///   while that's alive.
+/// - `angle` turns by `spin` after each volley, for spirals.
+/// - A `spread` of a full turn or more is a ring: its bullets are a turn apart over `count`.
+///
+/// Each bullet starts at the entity's place, with its `z`, facing its way, `size` across. It draws
+/// as a disc of `color` ([`Circle`]), or with a `texture`, as a sprite of it tinted `color`. It
+/// flies in the same step. Its owner is the entity's root, so a ship's guns don't hit the ship. The rest of
+/// it is this emitter's fields of its name.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub struct BulletEmitter2D {
+    /// Whether it fires: a game sets it, such as while a button is held.
+    #[reflect(default = true)]
+    pub firing: bool,
+    /// Ticks from a volley to the next.
+    #[reflect(min = 1, default = 8)]
+    pub every: u32,
+    /// Ticks until it may fire again. It counts down whether firing or not, so a tap after a
+    /// pause fires at once.
+    pub wait: u32,
+    /// Bullets a volley.
+    #[reflect(min = 1, default = 1)]
+    pub count: u32,
+    /// The angle a volley's bullets spread across, in radians.
+    #[reflect(degrees, min = 0.0)]
+    pub spread: f32,
+    /// Its aim, counterclockwise from its entity's +X as turned, in radians.
+    #[reflect(degrees)]
+    pub angle: f32,
+    /// How far `angle` turns after each volley, counterclockwise, in radians.
+    #[reflect(degrees)]
+    pub spin: f32,
+    /// What it aims at while that's alive, instead of `angle`: none for none.
+    pub target: Option<Entity>,
+    /// Its bullets' speed, in units a second.
+    #[reflect(default = 6.0)]
+    pub speed: f32,
+    /// Its bullets' `acceleration`.
+    pub acceleration: f32,
+    /// Its bullets' `turn`.
+    #[reflect(degrees)]
+    pub turn: f32,
+    /// Its bullets' `radius`.
+    #[reflect(min = 0.0, default = 0.1)]
+    pub radius: f32,
+    /// Its bullets' `ticks`.
+    #[reflect(default = 240)]
+    pub ticks: u32,
+    /// Its bullets' `damage`.
+    #[reflect(default = 1)]
+    pub damage: u32,
+    /// Its bullets' `membership`.
+    #[reflect(default = u32::MAX)]
+    pub membership: u32,
+    /// Its bullets' `filter`.
+    #[reflect(default = u32::MAX)]
+    pub filter: u32,
+    /// Its bullets' width and height as drawn, in units.
+    #[reflect(min = 0.0, default = 0.25)]
+    pub size: f32,
+    /// Its bullets' color.
+    #[reflect(color, default = Vec4::ONE)]
+    pub color: Vec4,
+    /// Its bullets' texture: `None` draws a disc.
+    pub texture: Option<Texture>,
+}
+
+impl Default for BulletEmitter2D {
+    fn default() -> Self {
+        Self {
+            firing: true,
+            every: 8,
+            wait: 0,
+            count: 1,
+            spread: 0.0,
+            angle: 0.0,
+            spin: 0.0,
+            target: None,
+            speed: 6.0,
+            acceleration: 0.0,
+            turn: 0.0,
+            radius: 0.1,
+            ticks: 240,
+            damage: 1,
+            membership: u32::MAX,
+            filter: u32::MAX,
+            size: 0.25,
+            color: Vec4::ONE,
+            texture: None,
+        }
+    }
+}
+
+/// A bullet to spawn: where it starts and what it is.
+#[derive(Clone, Copy)]
+pub(super) struct Shot {
+    at: DVec3,
+    bullet: Bullet2D,
+    size: f32,
+    color: Vec4,
+    texture: Option<Texture>,
+}
+
+/// The bullets' and emitters' state between steps: workspaces only, which a copy makes anew.
+#[derive(Default)]
+pub(super) struct Bullets {
+    due: Vec<(Entity, BulletEmitter2D)>,
+    shots: Vec<Shot>,
+    /// The bullets under a parent, which don't fly, by handle.
+    children: Vec<Entity>,
+    spent: Vec<Entity>,
+    hits: Vec<(Entity, BulletHit)>,
+}
+
+impl Clone for Bullets {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl Physics2D {
+    /// Fires each emitter that's due, then flies each bullet.
+    pub(super) fn fly_bullets(&mut self, world: &mut World) {
+        self.fire(world);
+        self.fly(world);
+    }
+
+    /// Spawns the volleys of the emitters that are due, in the emitters' order.
+    fn fire(&mut self, world: &mut World) {
+        let Bullets { shots, due, .. } = &mut self.bullets;
+        due.clear();
+        for (entity, emitter) in world.query_mut::<(Entity, &mut BulletEmitter2D)>() {
+            emitter.wait = emitter.wait.saturating_sub(1);
+            if !emitter.firing || emitter.wait > 0 {
+                continue;
+            }
+            emitter.wait = emitter.every.max(1);
+            due.push((entity, *emitter));
+            emitter.angle = turned(emitter.angle, emitter.spin);
+        }
+        shots.clear();
+        for (entity, emitter) in due.iter() {
+            volley(world, *entity, emitter, shots);
+        }
+        for shot in shots.iter() {
+            let at = Transform::from_translation(shot.at)
+                .with_rotation(Quat::from_rotation_z(heading(shot.bullet.velocity)))
+                .with_scale(Vec3::new(shot.size, shot.size, 1.0));
+            if shot.texture.is_some() {
+                let sprite = Sprite {
+                    color: shot.color,
+                    texture: shot.texture,
+                    ..Sprite::default()
+                };
+                world.spawn((at, sprite, shot.bullet));
+            } else {
+                let disc = Circle {
+                    color: shot.color,
+                    ..Circle::default()
+                };
+                world.spawn((at, disc, shot.bullet));
+            }
+        }
+    }
+
+    /// Moves each bullet a tick, sends the hits, and despawns the bullets that hit or ran out.
+    fn fly(&mut self, world: &mut World) {
+        let Self {
+            rapier,
+            links,
+            characters,
+            bullets,
+            ..
+        } = self;
+        let Bullets {
+            children,
+            spent,
+            hits,
+            ..
+        } = bullets;
+        children.clear();
+        children.extend((world.query::<(Entity, &Bullet2D, &Parent)>()).map(|(entity, ..)| entity));
+        children.sort_unstable();
+        spent.clear();
+        hits.clear();
+        let dispatcher = rapier.narrow_phase.query_dispatcher();
+        let dt = Tick::DT.as_secs_f32();
+        let flying = world.query_mut::<(Entity, &mut Bullet2D, &mut Transform)>();
+        for (entity, bullet, transform) in flying {
+            if children.binary_search(&entity).is_ok() {
+                continue;
+            }
+            bullet.velocity = steered(bullet, dt);
+            let way = bullet.velocity * dt;
+            let from = transform.translation.truncate();
+            let met = groups(bullet.membership, bullet.filter);
+            let mut filter = QueryFilter::new().groups(met);
+            let owner = bullet.owner.and_then(|owner| {
+                let body = links.get(owner).map(|linked| linked.body);
+                body.or_else(|| characters.get(owner).map(|character| character.body))
+            });
+            if let Some(owner) = owner {
+                filter = filter.exclude_rigid_body(owner);
+            }
+            let queries = (rapier.broad_phase).as_query_pipeline(
+                dispatcher,
+                &rapier.bodies,
+                &rapier.colliders,
+                filter,
+            );
+            let ball = Ball::new(f64::from(bullet.radius));
+            let options = ShapeCastOptions {
+                max_time_of_impact: 1.0,
+                target_distance: 0.0,
+                stop_at_penetration: true,
+                compute_impact_geometry_on_penetration: false,
+            };
+            let start = Pose::from_translation(at(from));
+            let hit = queries.cast_shape(&start, vector(way), &ball, options);
+            let struck = hit
+                .and_then(|(handle, hit)| Some((body_entity(rapier, handle)?, hit.time_of_impact)));
+            if let Some((struck, time)) = struck {
+                let point = from + way.as_dvec2() * time;
+                hits.push((
+                    struck,
+                    BulletHit {
+                        owner: bullet.owner,
+                        point: point.as_vec2(),
+                        velocity: bullet.velocity,
+                        damage: bullet.damage,
+                    },
+                ));
+                spent.push(entity);
+                continue;
+            }
+            transform.translation.x += f64::from(way.x);
+            transform.translation.y += f64::from(way.y);
+            if bullet.turn != 0.0 {
+                transform.rotation = Quat::from_rotation_z(heading(bullet.velocity));
+            }
+            if bullet.ticks > 0 {
+                bullet.ticks -= 1;
+                if bullet.ticks == 0 {
+                    spent.push(entity);
+                }
+            }
+        }
+        for (struck, hit) in hits.drain(..) {
+            // A struck entity despawned by an earlier hit's script is gone only next tick, so
+            // each is alive here. A failed send would be a world without the entity.
+            let _ = world.send(struck, "BulletHit", &hit);
+        }
+        for entity in spent.drain(..) {
+            let _ = world.despawn(entity);
+        }
+    }
+}
+
+/// `bullet`'s velocity a tick later, turned and sped up as it says.
+fn steered(bullet: &Bullet2D, dt: f32) -> Vec2 {
+    let mut velocity = bullet.velocity;
+    if bullet.turn != 0.0 {
+        let (sin, cos) = (libm::sinf(bullet.turn * dt), libm::cosf(bullet.turn * dt));
+        velocity = Vec2::new(
+            velocity.x * cos - velocity.y * sin,
+            velocity.x * sin + velocity.y * cos,
+        );
+    }
+    if bullet.acceleration != 0.0 {
+        let speed = libm::sqrtf(velocity.dot(velocity));
+        if speed > 0.0 {
+            let faster = (speed + bullet.acceleration * dt).max(0.0);
+            velocity *= faster / speed;
+        }
+    }
+    velocity
+}
+
+/// `angle` turned by `by`, kept within a turn either way, so a spinning emitter's angle doesn't
+/// grow until it loses precision.
+fn turned(angle: f32, by: f32) -> f32 {
+    libm::remainderf(angle + by, TAU)
+}
+
+/// The angle of `velocity`, counterclockwise from +X: 0 for none.
+fn heading(velocity: Vec2) -> f32 {
+    libm::atan2f(velocity.y, velocity.x)
+}
+
+/// Adds `emitter`'s volley from `entity` to `shots`.
+fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut Vec<Shot>) {
+    let Ok(placed) = world.global_transform(entity) else {
+        return;
+    };
+    let from = placed.matrix.translation;
+    let toward = emitter
+        .target
+        .filter(|&target| world.contains(target))
+        .and_then(|target| world.global_transform(target).ok())
+        .map(|target| target.matrix.translation - from)
+        .filter(|apart| apart.x != 0.0 || apart.y != 0.0);
+    let aim = match toward {
+        Some(apart) => libm::atan2f(apart.y as f32, apart.x as f32),
+        None => angle(placed.rotation) as f32 + emitter.angle,
+    };
+    let count = emitter.count.max(1);
+    // A ring's bullets are a turn apart over its count. Otherwise the first and last are at the
+    // spread's edges.
+    let (first, apart) = if emitter.spread >= TAU {
+        (aim, emitter.spread / count as f32)
+    } else if count == 1 {
+        (aim, 0.0)
+    } else {
+        let apart = emitter.spread / (count - 1) as f32;
+        (aim - emitter.spread / 2.0, apart)
+    };
+    let mut owner = entity;
+    while let Ok(Some(parent)) = world.parent(owner) {
+        owner = parent;
+    }
+    for n in 0..count {
+        let way = first + apart * n as f32;
+        let velocity = Vec2::new(libm::cosf(way), libm::sinf(way)) * emitter.speed;
+        let bullet = Bullet2D {
+            velocity,
+            turn: emitter.turn,
+            acceleration: emitter.acceleration,
+            radius: emitter.radius,
+            ticks: emitter.ticks,
+            damage: emitter.damage,
+            membership: emitter.membership,
+            filter: emitter.filter,
+            owner: Some(owner),
+        };
+        shots.push(Shot {
+            at: from,
+            bullet,
+            size: emitter.size,
+            color: emitter.color,
+            texture: emitter.texture,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests;

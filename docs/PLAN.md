@@ -118,7 +118,9 @@ grows gets a showcase scene, to try in the editor as it lands.
   and conversations are Luau data.
 - Slopes, one-way and moving platforms: done (2026-12-02), `platforms.ron`. One-way boxes stop
   only what lands on their top, characters and dynamic bodies alike, and characters drop through.
-- Next: thousands of short-lived bullets, for shooters.
+- Thousands of short-lived bullets: done (2026-12-02), `bullets.ron`. Bullets are entities 2D
+  physics flies and sweeps without bodies, hits are events, and emitters fire rings, spirals and
+  aimed fans.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -158,7 +160,7 @@ as templates and tests. The late 1980s are under Open.
 
 | Era | Its games | What the engine grows |
 |---|---|---|
-| Late 1980s | Zelda, Mario, Dragon Quest, Gradius | 2D paths round walls; dialogue; slopes, one-way and moving platforms |
+| Late 1980s | Zelda, Mario, Dragon Quest, Gradius | 2D paths round walls; dialogue; slopes, one-way and moving platforms; thousands of bullets |
 | Early 1990s | Sonic, Super Metroid, Street Fighter II, Dune II, SimCity, Lemmings | Parallax, a minimap, frame-exact hitboxes, fog of war, flow fields for many units |
 | Late 1990s | Diablo, StarCraft, Fallout, Age of Empires | Isometric sorting; sprites baked from 3D models with normal maps, by the cooker; lit sprites |
 | 2000s | Worms, Dwarf Fortress, Braid | Destructible terrain, deep simulation, time rewound |
@@ -351,6 +353,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Physics: polygons, hulls, damping, a set mass, bodies under parents, children's colliders, rotation locked per axis, contacts' normals and points, collision layers by name | Each with its first game use |
 | Characters of other shapes (a 3D box, a 2D capsule), turning; casts giving every hit, overlaps, filters, 2D casts | Each with its first game use |
+| Bullets: hits Rust reads without scripts, 3D bullets, bullets that hit bullets, shapes past circles, emitters' patterns past rings, fans and spirals (waves, bursts, timelines), bullets kept in a pool rather than spawned | A shooter in Rust, in 3D, or past tens of thousands of bullets |
 | Camera rigs: axis locks, look-ahead, dead zones, orbits steered by input | A game's camera needs one |
 | Joints: ragdolls, breaking, multibody, turned frames, spherical limits and motors, to world points, gizmos in the editor | A game breaks, hinges or ragdolls |
 | A restitution threshold, gravity from a scene, unsimulated colliders told apart, mesh colliders' outlines | rapier gains one, or someone is confused |

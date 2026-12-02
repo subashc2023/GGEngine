@@ -28,8 +28,8 @@ mod dim3;
 
 pub use contacts::{Contact, ContactEvent};
 pub use dim2::{
-    BoxCollider2D, CharacterController2D, CircleCollider2D, Joint2D, JointKind2D, Physics2D,
-    RigidBody2D,
+    BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CharacterController2D, CircleCollider2D,
+    Joint2D, JointKind2D, Physics2D, RigidBody2D,
 };
 pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
@@ -75,7 +75,8 @@ pub enum BodyType {
 /// whole. A world gets a [`Physics2D`] or [`Physics3D`] the first time it steps with a body of
 /// its kind and has no such resource.
 ///
-/// A world that holds bodies or characters that no layer steps warns `physics.unstepped`, once.
+/// A world that holds bodies, characters or bullets that no layer steps warns `physics.unstepped`,
+/// once.
 pub fn step_physics(world: &mut World) {
     let _zone = gg_core::zone!();
     if world.resource::<Stepped>().is_none() {
@@ -102,6 +103,10 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
         Some("RigidBody2D")
     } else if world.query::<&CharacterController2D>().next().is_some() {
         Some("CharacterController2D")
+    } else if world.query::<&Bullet2D>().next().is_some() {
+        Some("Bullet2D")
+    } else if world.query::<&BulletEmitter2D>().next().is_some() {
+        Some("BulletEmitter2D")
     } else if world.query::<&RigidBody3D>().next().is_some() {
         Some("RigidBody3D")
     } else if world.query::<&CharacterController3D>().next().is_some() {

@@ -1133,7 +1133,7 @@ Physics is rapier's, in gg-engine's `physics` module.
   `RigidBody3D` is a body.
 - A body's collider components are its shape, in its entity's space.
 - `step_physics` is a system that a layer's tick runs. It steps 2D, then 3D. A world holding
-  bodies or characters that no layer steps warns `physics.unstepped`, once.
+  bodies, characters or bullets that no layer steps warns `physics.unstepped`, once.
 
 - **Physics' state is the world's.**
   - The state is rapier's bodies, colliders, joints, contacts and what sleeps. It lives in the
@@ -1171,6 +1171,14 @@ Physics is rapier's, in gg-engine's `physics` module.
     bodies go through rapier's hook for it, which keeps each pair's state in its contacts, so
     snapshots hold it. Its flag is the collider's hook, so rapier's state alone says which are.
   - Its state is its components' and the world's. So replays, snapshots and peers move it alike.
+- **A 2D bullet is an entity without a body**, a `Bullet2D` that physics flies and sweeps as a
+  circle through rapier's queries.
+  - A rapier body each costs about a hundred times as much: 4,000 swept bodies take most of a
+    tick.
+  - Bullets meet colliders, never each other. So each costs its own sweep.
+  - A hit despawns the bullet and sends the struck entity the event `BulletHit`. Events are the
+    world's, so rollback and replays keep hits.
+  - A `BulletEmitter2D` fires volleys: rings, spirals and fans aimed at an entity.
 - **A kinematic body goes where its game sets it** by a velocity for that step, unless the speed
   cap or rapier's turn limit couldn't take it there. So a tween or script moving a lift carries what
   rides it. A body set further is put there.
@@ -1183,8 +1191,9 @@ Physics is rapier's, in gg-engine's `physics` module.
 - **Speed is capped**, at `max_speed` on `Physics2D` and `Physics3D`: 400 units a second, rapier's
   default. The cap is part of the simulation, so snapshots hold it.
 - **Determinism.**
-  - Joints, motors and swept bullets (`continuous_collision`) are rapier's arithmetic. Reference
-    hashes of each kind of joint and of a bullet, 2D and 3D, check them on every platform.
+  - Joints, motors and swept bodies (`continuous_collision`) are rapier's arithmetic. Reference
+    hashes of each kind of joint and of a swept body, 2D and 3D, check them on every platform.
+  - 2D bullets are parry's casts and libm's arithmetic. A reference hash of a barrage checks them.
   - A mesh collider's triangles are ordered by where they are, not as the cooker leaves them. So a
     run from glTF and a run from its package collide alike.
   - The hash reads colliders' `sensor`, `membership` and `filter` only while they aren't their

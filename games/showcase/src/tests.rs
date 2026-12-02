@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 47, "{scenes:?}");
+    assert_eq!(scenes.len(), 48, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1360,4 +1360,58 @@ fn the_platforms_scenes_hero_climbs_slopes_and_jumps_through_ledges() {
             .y;
         assert!((y - (top + 0.4)).abs() < 0.05, "{name}: {y}");
     }
+}
+
+/// The bullets scene's boss fills the arena with hundreds of bullets, and its aimed fans hit the
+/// ship. The ship, firing by Space, hits the boss. Each count shows on its label.
+#[test]
+fn the_bullets_scenes_boss_and_ship_trade_hits() {
+    use gg_engine::{Bullet2D, Name};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("bullets.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let ship = named(cx.world(), "Ship");
+    let boss = named(cx.world(), "Boss");
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        let mut most = 0;
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+            most = most.max(cx.world().query::<&Bullet2D>().count());
+        }
+        most
+    };
+    let hits = |cx: &Context, entity| match cx.world().get_field(entity, "Tally", "hits") {
+        Ok(Value::F64(hits)) => hits,
+        other => panic!("{other:?}"),
+    };
+
+    let most = run(&mut showcase, &mut cx, 640);
+    assert!(most > 500, "{most} bullets at most");
+    let taken = hits(&cx, ship);
+    assert!(taken > 0.0, "the aimed fans hit the ship");
+    assert_eq!(hits(&cx, boss), 0.0);
+    let event = Event::Key {
+        key: Key::Space,
+        pressed: true,
+        repeat: false,
+    };
+    let _ = showcase.event(&mut cx, &event);
+    // A whole sweep of the boss across the ship's line of fire.
+    run(&mut showcase, &mut cx, 576);
+    let struck = hits(&cx, boss);
+    assert!(struck > 50.0, "the ship's shots hit the boss: {struck}");
+    let label = |cx: &Context, text: &str| {
+        let mut texts = cx.world().query::<&gg_engine::Text>();
+        texts.any(|label| label.text.starts_with(text))
+    };
+    assert!(label(&cx, &format!("BOSS HITS  {struck}")));
+    assert!(label(&cx, "BULLETS  "));
 }

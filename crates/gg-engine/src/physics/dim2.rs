@@ -3,6 +3,7 @@
 //!
 //! - Bodies: rapier moves them at the world's ticks, as their entities' components describe them.
 //! - Characters: a kinematic character controller moves them ([`character`]).
+//! - Bullets: physics flies and sweeps them without bodies ([`bullet`]).
 //! - The resource: snapshots copy it, and snapshot files hold it.
 
 use std::collections::HashSet;
@@ -33,9 +34,11 @@ use crate::ecs::Saved;
 use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, TileMap, Transform, World};
 
+mod bullet;
 mod character;
 mod joint;
 
+pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
 use character::Character;
 pub use character::CharacterController2D;
 pub(super) use joint::joint_lines;
@@ -276,7 +279,8 @@ fn groups(membership: u32, filter: u32) -> InteractionGroups {
 /// It has rapier's bodies, colliders, joints and contacts, which each step continues from. It also
 /// has each body's, character's and joint's entity, so a restored snapshot steps like its world
 /// did. [`step_physics`](crate::step_physics) adds it at the first step of a world with a
-/// [`RigidBody2D`] or [`CharacterController2D`] and no `Physics2D`. A game may insert one first,
+/// [`RigidBody2D`], [`CharacterController2D`], [`Bullet2D`] or [`BulletEmitter2D`] and no
+/// `Physics2D`. A game may insert one first,
 /// with its gravity. A world keeps it when cleared, or when a scene replaced its entities. The next
 /// step follows the entities there.
 pub struct Physics2D {
@@ -316,6 +320,8 @@ pub struct Physics2D {
     /// The kinematic bodies a transform's change drives this step ([`drive`]). A workspace too.
     driven: Vec<Driven>,
     pub(super) contacts: Contacts,
+    /// The bullets' workspace too.
+    bullets: bullet::Bullets,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -387,6 +393,7 @@ impl Default for Physics2D {
             moving: Vec::new(),
             driven: Vec::new(),
             contacts: Contacts::default(),
+            bullets: bullet::Bullets::default(),
         }
     }
 }
@@ -407,6 +414,7 @@ impl Clone for Physics2D {
             moving: Vec::new(),
             driven: Vec::new(),
             contacts: self.contacts.clone(),
+            bullets: bullet::Bullets::default(),
         }
     }
 
@@ -695,6 +703,7 @@ impl Saved for Physics2D {
             moving: Vec::new(),
             driven: Vec::new(),
             contacts: Contacts::load(saved.contacts, world),
+            bullets: bullet::Bullets::default(),
         })
     }
 }
@@ -704,8 +713,11 @@ impl Saved for Physics2D {
 /// `Physics2D`.
 pub(super) fn step(world: &mut World) {
     if world.resource::<Physics2D>().is_none() {
-        let bodies = world.query::<&RigidBody2D>().next().is_some();
-        if !bodies && world.query::<&CharacterController2D>().next().is_none() {
+        let bodies = world.query::<&RigidBody2D>().next().is_some()
+            || world.query::<&CharacterController2D>().next().is_some()
+            || world.query::<&Bullet2D>().next().is_some()
+            || world.query::<&BulletEmitter2D>().next().is_some();
+        if !bodies {
             return;
         }
         world.insert_resource(Physics2D::default());
@@ -714,7 +726,7 @@ pub(super) fn step(world: &mut World) {
 }
 
 impl Physics2D {
-    /// Takes in changes, moves characters, steps rapier, and writes back.
+    /// Takes in changes, moves characters, flies bullets, steps rapier, and writes back.
     ///
     /// Joints are taken in after the bodies and characters they join. Characters move as far as
     /// what they move into lets them. Stepping rapier carries them there.
@@ -742,6 +754,7 @@ impl Physics2D {
         self.find_characters(world);
         self.join(world);
         self.move_characters(world);
+        self.fly_bullets(world);
         self.step_rapier();
         self.release_driven();
         self.contacts.take(world, touching(&self.rapier));

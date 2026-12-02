@@ -89,6 +89,10 @@
 //!   and drop through, crates resting on them, a lift, a platform sweeping over a pit and a turning
 //!   bar (`scripts/hop.luau`, `scripts/shuttle.luau`). `Walk` runs, `Jump` jumps, and down with
 //!   `Jump` drops.
+//! - `bullets.ron`: a boss whose four emitters fill an arena with hundreds of bullets: a ring, a
+//!   spiral, curving petals and fans aimed at the ship. The ship flies by `Walk` and fires while
+//!   `Jump` is held (`scripts/pilot.luau`). Each side counts the hits it takes
+//!   (`scripts/tally.luau`).
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
@@ -436,7 +440,8 @@ impl Showcase {
         actions.describe(Act::Walk, walk);
         let jump = "Jumps every `Walk` and `Hop` entity that stands, leaving the ground at its \
                     `jump_speed` in units a second; a press in the air does nothing. In \
-                    `platforms.ron`, with `Walk` held down, drops through a one-way ledge";
+                    `platforms.ron`, with `Walk` held down, drops through a one-way ledge. In \
+                    `bullets.ron`, held, fires the ship's gun";
         actions.describe(Act::Jump, jump);
         let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
                     goes on to the next. `Jump` does the same there";

@@ -191,6 +191,8 @@ impl Context {
             world.register::<MeshCollider3D>()?;
             world.register::<CharacterController3D>()?;
             world.register::<CharacterController2D>()?;
+            world.register::<crate::Bullet2D>()?;
+            world.register::<crate::BulletEmitter2D>()?;
             world.register::<Joint2D>()?;
             world.register::<Joint3D>()?;
             world.register::<NavMeshVolume>()?;

@@ -182,7 +182,7 @@ World hashes are references too, checked on every platform at each tick of a see
   Luau.
 - `GG_UPDATE_REFERENCES=1 cargo test -p sandbox -p shards -p showcase` rewrites them. Of the demo's
   live recording it rewrites only the hashes.
-- gg-engine's `physics/` (five), `animation/` (three) and `navigation/` (one) hold more, edited by
+- gg-engine's `physics/` (six), `animation/` (three) and `navigation/` (one) hold more, edited by
   hand.
 - A difference on only some platforms is a bug.
 - Some changes need a new live recording: [Shards' AGENTS.md](games/shards/AGENTS.md) says which.
