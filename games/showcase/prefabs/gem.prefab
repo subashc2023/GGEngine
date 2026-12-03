@@ -1,0 +1,30 @@
+(
+    entities: {
+        "9537ea35620fbf4a": (
+            Name: ("Gem"),
+            Pickup2D: (
+                value: 1,
+                speed: 14.0,
+                ticks: 1920,
+                toward: None,
+            ),
+            Sprite: (
+                color: (0.35, 0.95, 0.85, 1.0),
+                texture: None,
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.38268343, 0.9238795),
+                scale: (0.22, 0.22, 1.0),
+            ),
+        ),
+    },
+)

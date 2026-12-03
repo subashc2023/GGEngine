@@ -52,8 +52,8 @@ Lifecycle, in order:
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
      `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.change_scene`,
-     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random` and
-     field writes.
+     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`,
+     field writes and `gg.strike`.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
@@ -411,6 +411,8 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.cast_box(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
 | `gg.cast_capsule(height, radius, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
 | `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's colliders at its next step. Needs no step. |
+| `gg.strike(at, radius, damage, knockback?, by?)` | integer | Hits each `Swarmer2D` whose circle touches the circle of `radius` round `at`'s x and y: takes `damage` from its health and pushes it away from `at` at `knockback` units a second. `by` is the attacker its events name. Returns how many it hit. A swarmer left without health dies at the step's end. A radius, damage or knockback that isn't a finite number of at least 0 is `script.bad_argument`. Needs no step. |
+| `gg.nearest_swarmer(at, within?)` | entity or nil | The `Swarmer2D` whose middle is nearest `at`'s x and y, within `within` units, or anywhere without; the lower ID of two as near. Needs no step. |
 
 ```lua
 for _, event in gg.contact_events(entity) do
@@ -438,6 +440,14 @@ function Tally.received(entity, name, event)
     end
 end
 ```
+
+A horde's foes are entities with a `Swarmer2D`, which 2D physics steps first, tens of thousands at
+once, without a collider each. A bullet stops at the first swarmer it meets and hits it. A
+swarmer within reach of its target sends the target `SwarmContact`, with `swarmer`, `point` and
+`damage`. With its `events` on, a swarmer's hits send it `SwarmHit`, and its death sends its last
+attacker `SwarmKill`, each with `swarmer`, `by`, `point`, `damage` and `push`. A `Strike2D` hits
+the swarmers round its entity every few ticks, as an aura or a blade does. A `SwarmSpawner2D`
+spawns them round a view's edge, and its `rate` and `most` are fields a script raises wave by wave.
 
 ## Navigation
 
@@ -790,6 +800,8 @@ What a mod's scripts need:
 | `gg.play` | `write:AnimationPlayer` |
 | `gg.carve` | `write:TileMap` |
 | `gg.set_param` | `write:AnimationStates` |
+| `gg.strike` | `write:Swarmer2D` |
+| `gg.nearest_swarmer` | `read:Swarmer2D` |
 
 A call without what it needs fails with `mod.ungranted`, naming the capability.
 
@@ -839,7 +851,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.ui`'s or `gg.action`'s calls; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.ui`'s or `gg.action`'s calls; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send` or `gg.play_sound` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |

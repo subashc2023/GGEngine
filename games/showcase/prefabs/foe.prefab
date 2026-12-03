@@ -1,0 +1,36 @@
+(
+    entities: {
+        "00fd2b21d4b2e658": (
+            Circle: (
+                color: (0.55, 0.05, 0.14, 1.0),
+                thickness: 1.0,
+                fade: 0.35,
+            ),
+            Name: ("Foe"),
+            Swarmer2D: (
+                target: None,
+                speed: 2.4,
+                radius: 0.25,
+                reach: 0.75,
+                health: 3,
+                damage: 1,
+                every: 32,
+                cooldown: 0,
+                knockback: 5.0,
+                push: (0.0, 0.0),
+                velocity: (0.0, 0.0),
+                flow: false,
+                heaped: false,
+                drop: Some("d6a65791718468f3"),
+                membership: 4294967295,
+                filter: 4294967295,
+                events: false,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.5, 0.5, 1.0),
+            ),
+        ),
+    },
+)

@@ -288,6 +288,21 @@ impl AnyColumn for Column {
         to.len = self.len;
     }
 
+    fn push_copy(&mut self, from: &dyn AnyColumn, row: usize) {
+        let any: &dyn Any = from;
+        let from: &Self = any
+            .downcast_ref()
+            .expect("a declared type's columns are its own");
+        if same(&self.declared, &from.declared) {
+            self.slots.extend_from_slice(from.row(row));
+        } else {
+            // `from` was kept from before the type's fields changed.
+            self.declared
+                .fit(&from.declared, from.row(row), &mut self.slots);
+        }
+        self.len += 1;
+    }
+
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {
         // Like a Rust struct's derived digest: each field's digest, in field order.
         (0..self.len).zip(rows).fold(0, |sum, (row, &entity)| {

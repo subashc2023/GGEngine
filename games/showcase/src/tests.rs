@@ -39,7 +39,7 @@ fn every_asset_has_its_id_file_beside_it() {
     let found = gg_api::asset::scan(&project.assets_dir(dir()));
     assert!(
         found.assets.len() >= 20,
-        "7 textures, a sky's and the Fox's among them, 10 models, a font, 2 prefabs and a UI"
+        "7 textures, a sky's and the Fox's among them, 10 models, a font, 4 prefabs and a UI"
     );
     let mut ids = HashSet::new();
     for asset in &found.assets {
@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 56, "{scenes:?}");
+    assert_eq!(scenes.len(), 57, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -266,7 +266,7 @@ fn the_crossing_replays_to_its_hashes() {
 /// A prefab loads as the scene of one subtree that it is.
 #[test]
 fn every_prefab_loads_and_saves_as_it_is() {
-    for name in ["lantern", "lamppost"] {
+    for name in ["lantern", "lamppost", "gem", "foe"] {
         let path = dir().join("prefabs").join(format!("{name}.prefab"));
         let text = fs::read_to_string(&path).expect("the prefab");
         let (mut cx, _showcase) = loaded();
@@ -1871,5 +1871,51 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
     assert!(
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
+    );
+}
+
+/// The horde scene's waves rise to their cap round the hero, its aura, blades and gun kill foes,
+/// and the gems they drop fly to the hero. The test caps the waves at 600 foes over 4 seconds.
+#[test]
+fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
+    use gg_engine::{Bullet2D, Collector2D, Horde2D, Name, Swarmer2D};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("horde.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let (hero, waves) = (named(cx.world(), "Hero"), named(cx.world(), "Waves"));
+    for (field, value) in [("peak", 600.0), ("seconds", 4.0)] {
+        let set = cx
+            .world_mut()
+            .set_field(waves, "Waves", field, &Value::F64(value));
+        set.unwrap_or_else(|error| panic!("{error:#}"));
+    }
+    let frame = Duration::from_millis(16);
+    let (mut killed, mut fired) = (0, false);
+    for number in 0..640 {
+        cx.tick_layer(&mut showcase, Tick { number });
+        showcase.update(&mut cx, frame);
+        let world = cx.world();
+        killed += world.resource::<Horde2D>().map_or(0, Horde2D::killed);
+        fired |= world.query::<&Bullet2D>().next().is_some();
+    }
+    let world = cx.world();
+    let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
+    assert!((550..=600).contains(&foes), "{foes} foes");
+    assert_eq!(world.query::<&Swarmer2D>().count() as u32, foes);
+    assert!(fired, "the gun fired at the nearest foe");
+    assert!(killed > 20, "{killed} killed");
+    let collected = world
+        .get::<Collector2D>(hero)
+        .expect("collecting")
+        .collected;
+    assert!(collected > 10, "{collected} gems collected of {killed}");
+    assert!(
+        showcase.ticked > Duration::ZERO,
+        "the HUD has a tick's time"
     );
 }

@@ -1,6 +1,7 @@
 //! The showcase's UI: the HUD it draws by code, and the menu and widgets from UI files.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use gg_engine::prelude::*;
 use gg_engine::{GameUi, UiValue};
@@ -189,4 +190,36 @@ pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String
     let hint =
         "PLAY COUNTS THE TICKS AND THE CLICKS: THE LABELS KEEP TO THE VIEW'S EDGES AS IT RESIZES";
     canvas.draw_text(at(0.0, -260.0), hint, &style(24.0, dim, middle));
+}
+
+/// What the horde's HUD shows: foes, gems collected, and the last horde step's and tick's times.
+pub(crate) struct HordeShown {
+    pub(crate) foes: u32,
+    pub(crate) gems: u32,
+    pub(crate) horde: Duration,
+    pub(crate) tick: Duration,
+}
+
+/// Draws the horde's HUD at the canvas's top left in `font`, writing its numbers through `text`.
+pub(crate) fn draw_horde(cx: &mut Context, shown: &HordeShown, font: Font, text: &mut String) {
+    let style = |color: Vec4| TextStyle {
+        font: Some(font),
+        size: 36.0,
+        color,
+        align: [Align::Start, Align::Start],
+    };
+    let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
+    let at = |down: f32| Mat4::from_translation(Vec3::new(HUD_INSET, -HUD_INSET - down, 0.0));
+    let bright = style(Vec4::new(0.85, 0.88, 0.95, 1.0));
+    let mut canvas = cx.canvas([Align::Start, Align::Start]);
+    text.clear();
+    let (foes, gems) = (shown.foes, shown.gems);
+    write!(text, "FOES {foes}   GEMS {gems}").expect("a string takes any text");
+    canvas.draw_text(at(0.0), text, &bright);
+    text.clear();
+    let (horde, tick) = (ms(shown.horde), ms(shown.tick));
+    write!(text, "HORDE {horde:.2} MS   TICK {tick:.2} MS").expect("a string takes any text");
+    canvas.draw_text(at(48.0), text, &bright);
+    let dim = style(Vec4::new(0.62, 0.66, 0.78, 0.8));
+    canvas.draw_text(at(96.0), "ARROWS · WASD  WALK", &dim);
 }

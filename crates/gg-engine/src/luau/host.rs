@@ -13,9 +13,9 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex, play,
-    play_music, play_sound, print, set_param, set_time_scale, set_volume, srgb, time_scale, tween,
-    unit_axis, written,
+    carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex,
+    nearest_swarmer, play, play_music, play_sound, print, set_param, set_time_scale, set_volume,
+    srgb, strike, time_scale, tween, unit_axis, written,
 };
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
@@ -213,6 +213,8 @@ impl Host {
         gg.raw_set("time_scale", lua.create_function(time_scale)?)?;
         gg.raw_set("srgb", lua.create_function(srgb)?)?;
         gg.raw_set("hex", lua.create_function(hex)?)?;
+        gg.raw_set("strike", lua.create_function(strike)?)?;
+        gg.raw_set("nearest_swarmer", lua.create_function(nearest_swarmer)?)?;
         contacts::install(&lua, &gg)?;
         events::install(&lua, &gg)?;
         saves::install(&lua, &gg)?;

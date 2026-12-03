@@ -208,6 +208,10 @@ declare gg: {
         --- that player if it did.
         released: (action: string, player: number?) -> number?,
     },
+    --- Hits each swarmer whose circle touches the circle of `radius` round `at`, pushing it away at `knockback`, and returns how many.
+    strike: (at: vector, radius: number, damage: number, knockback: number?, by: Entity?) -> number,
+    --- The swarmer nearest `at`, within `within` if given, or nil.
+    nearest_swarmer: (at: vector, within: number?) -> Entity?,
 }
 
 --- Luau's `vector` library as the engine has it: four-wide, and without `vector.angle`.

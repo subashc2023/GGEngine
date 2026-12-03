@@ -290,6 +290,72 @@ pub(super) fn carve(
     })
 }
 
+/// `gg.strike(at, radius, damage, knockback, by)`: [`strike_swarm`](crate::strike_swarm) at
+/// `at`'s x and y. Returns how many swarmers it hit.
+///
+/// Fails with `script.bad_argument` for a radius, damage or knockback that isn't a finite number
+/// of at least 0.
+pub(super) fn strike(
+    _: &Lua,
+    (at, radius, damage, knockback, by): (Vector, f64, f64, Option<f64>, Option<LightUserData>),
+) -> mlua::Result<u32> {
+    shared(|shared| {
+        entities::ticking(shared, "strikes swarmers")?;
+        let knockback = knockback.unwrap_or(0.0);
+        let bad = [
+            ("radius", radius),
+            ("damage", damage),
+            ("knockback", knockback),
+        ]
+        .into_iter()
+        .find(|&(_, n)| !n.is_finite() || n < 0.0);
+        if let Some((name, n)) = bad {
+            let message = format!("`gg.strike`'s {name} is a finite number of at least 0, not {n}");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        }
+        let by = by
+            .filter(|&data| bits(data) != 0)
+            .map(entity_of)
+            .transpose()?;
+        shared.needs(
+            || Capability::Write(Some("Swarmer2D".to_owned())),
+            || "a strike, which changes swarmers' health,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let mut world = shared.world.borrow_mut();
+        let damage = damage.min(f64::from(u32::MAX)) as u32;
+        Ok(crate::strike_swarm(
+            &mut world,
+            at,
+            radius as f32,
+            damage,
+            knockback as f32,
+            by,
+        ))
+    })
+}
+
+/// `gg.nearest_swarmer(at, within)`: [`nearest_swarmer`](crate::nearest_swarmer) to `at`'s x and
+/// y, within `within` units, or anywhere without; nil for none.
+pub(super) fn nearest_swarmer(_: &Lua, (at, within): (Vector, Option<f64>)) -> mlua::Result<Lua_> {
+    shared(|shared| {
+        shared.needs(
+            || Capability::Read(Some("Swarmer2D".to_owned())),
+            || "finding the nearest swarmer, which reads where swarmers are,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let within = within.map_or(f32::INFINITY, |within| within as f32);
+        let world = shared.world.borrow();
+        Ok(match crate::nearest_swarmer(&world, at, within) {
+            Some(entity) => Lua_::LightUserData(handle(entity.to_bits())),
+            None => Lua_::Nil,
+        })
+    })
+}
+
 /// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
 /// seconds and the options table, if any.
 type TweenArgs = (Lua_, Lua_, Lua_, Lua_, Lua_);

@@ -13,7 +13,9 @@ use rapier2d::parry::shape::Ball;
 use rapier2d::prelude::{Pose, QueryFilter};
 
 use super::{Physics2D, angle, at, body_entity, groups, vector};
-use crate::{Circle, Component, Entity, Parent, Reflect, Sprite, Texture, Tick, Transform, World};
+use crate::{
+    Circle, Component, Entity, Horde2D, Parent, Reflect, Sprite, Texture, Tick, Transform, World,
+};
 
 /// A bullet that 2D physics flies in the XY plane and sweeps against colliders, without a body.
 ///
@@ -28,6 +30,8 @@ use crate::{Circle, Component, Entity, Parent, Reflect, Sprite, Texture, Tick, T
 ///
 /// The first collider the sweep meets stops it. The bullet despawns there, and the collider's
 /// entity is sent the event `BulletHit` ([`BulletHit`]), which scripts receive the tick after.
+/// A [`Swarmer2D`](crate::Swarmer2D) stops it as a collider would, nearer first. It takes the
+/// bullet's `damage` from the swarmer's health instead, and sends no `BulletHit`.
 ///
 /// - It meets the colliders whose groups meet its `membership` and `filter`, as colliders meet
 ///   each other. Sensors count, so a hurtbox may be one.
@@ -268,7 +272,18 @@ impl Physics2D {
     }
 
     /// Moves each bullet a tick, sends the hits, and despawns the bullets that hit or ran out.
+    ///
+    /// Bullets hit the world's horde's swarmers too, where it has one.
     fn fly(&mut self, world: &mut World) {
+        if world.resource::<Horde2D>().is_some() {
+            world.resource_scope(|world, horde: &mut Horde2D| self.fly_among(world, Some(horde)));
+        } else {
+            self.fly_among(world, None);
+        }
+    }
+
+    /// [`fly`](Self::fly), with the horde whose swarmers bullets hit, if any.
+    fn fly_among(&mut self, world: &mut World, mut horde: Option<&mut Horde2D>) {
         let Self {
             rapier,
             links,
@@ -323,6 +338,17 @@ impl Physics2D {
             let hit = queries.cast_shape(&start, vector(way), &ball, options);
             let struck = hit
                 .and_then(|(handle, hit)| Some((body_entity(rapier, handle)?, hit.time_of_impact)));
+            let swept = (from.as_vec2(), way, bullet.radius);
+            let swarmer = (horde.as_deref())
+                .and_then(|horde| {
+                    horde.sweep(swept, (bullet.membership, bullet.filter), bullet.owner)
+                })
+                .filter(|&(_, time)| struck.is_none_or(|(_, then)| f64::from(time) < then));
+            if let (Some((index, _)), Some(horde)) = (swarmer, horde.as_deref_mut()) {
+                horde.shot(index, bullet.damage, bullet.velocity, bullet.owner);
+                spent.push(entity);
+                continue;
+            }
             if let Some((struck, time)) = struck {
                 let point = from + way.as_dvec2() * time;
                 hits.push((

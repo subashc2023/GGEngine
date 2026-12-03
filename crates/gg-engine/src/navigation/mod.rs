@@ -23,7 +23,7 @@ mod flow;
 #[cfg(test)]
 mod flow_tests;
 mod mesh;
-mod near;
+pub(crate) mod near;
 mod path;
 #[cfg(test)]
 mod tests;
@@ -1037,6 +1037,60 @@ pub(super) fn to_nav(at: Vec3) -> Vec3 {
 /// A point of a flat navmesh's space in the 2D world, at z 0. It undoes [`to_nav`].
 pub(super) fn to_world(at: Vec3) -> Vec3 {
     Vec3::new(at.x, at.z, 0.0)
+}
+
+/// The flow fields a horde's swarmers follow round walls ([`Swarmer2D::flow`](crate::Swarmer2D)),
+/// kept apart from agents' fields.
+///
+/// A field's destination is the middle of the navmesh cell its target stands in. So the field is
+/// marched again only as the target crosses into another cell, and a copy of the world makes the
+/// same one. Like agents' fields, a tick keeps those followed and lets the rest go.
+#[derive(Default)]
+pub(crate) struct HordeFlows {
+    fields: Fields,
+}
+
+/// What a horde's fields' keys mix in, so they never meet agents' keys.
+const HORDE_KEY: u64 = 0x686f_7264_6566_6c77;
+
+impl HordeFlows {
+    /// Starts a tick: no field is followed yet.
+    pub(crate) fn begin(&mut self) {
+        self.fields.begin();
+    }
+
+    /// Ends a tick: lets go of the fields not followed.
+    pub(crate) fn end(&mut self) {
+        self.fields.end();
+    }
+
+    /// The way across, a unit vector, from `at` toward `goal` along `navigation`'s flat navmesh,
+    /// both in the 2D world.
+    ///
+    /// `None` where a swarmer heads straight for its goal: within two cells of it along the
+    /// field, where no way reaches it, or without a flat navmesh.
+    pub(crate) fn way(&mut self, navigation: &Navigation, goal: Vec2, at: Vec2) -> Option<Vec2> {
+        let mesh = navigation.mesh.as_deref().filter(|_| navigation.flat)?;
+        let (_, [x, z]) = mesh.cell_at(to_nav(goal.extend(0.0)))?;
+        let size = mesh.cell_size;
+        let middle = Vec3::new(
+            mesh.min.x + (x as f32 + 0.5) * size,
+            0.0,
+            mesh.min.z + (z as f32 + 0.5) * size,
+        );
+        let key = agents::plan_key(navigation.fingerprint ^ HORDE_KEY, middle);
+        let field = self.fields.follow(mesh, key, middle);
+        let from = to_nav(at.extend(0.0));
+        match field.way(mesh, from) {
+            flow::Way::Down(way) => Some(way),
+            flow::Way::Onto(onto) => {
+                let toward = to_world(onto).truncate() - at;
+                let length = toward.length();
+                (length > 0.0).then(|| toward / length)
+            }
+            flow::Way::Straight | flow::Way::None => None,
+        }
+    }
 }
 
 impl World {
