@@ -11,7 +11,7 @@ use gg_core::math::Vec3;
 use gg_core::{Error, Result};
 
 use super::table::AnyColumn;
-use super::{Entity, World, hash};
+use super::{Entity, World, hash, hashed};
 use crate::reflect::{self, Ident, Reflect, Type, Value};
 
 /// What a field of a declared type holds.
@@ -309,13 +309,38 @@ impl AnyColumn for Column {
             if hash::hidden(hidden, entity) {
                 return sum;
             }
-            let term = hash::term(entity, key, world, hidden, |to| {
+            let term = hash::term(entity, key, world, hidden, &mut 0, |to| {
                 for slot in self.row(row) {
                     slot.reflect().digest(to);
                 }
             });
             sum.wrapping_add(term)
         })
+    }
+
+    fn add_terms(
+        &self,
+        start: usize,
+        mask: u64,
+        rows: &[Entity],
+        key: u64,
+        world: &World,
+        terms: &mut [u64; hashed::BLOCK],
+    ) -> u8 {
+        let mut reads = 0;
+        let mut bits = mask;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let row = start + i;
+            let term = hash::term(rows[row], key, world, &[], &mut reads, |to| {
+                for slot in self.row(row) {
+                    slot.reflect().digest(to);
+                }
+            });
+            terms[i] = terms[i].wrapping_add(term);
+        }
+        reads
     }
 }
 

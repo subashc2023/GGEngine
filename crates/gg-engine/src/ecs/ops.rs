@@ -825,7 +825,7 @@ impl World {
         let now = self.get_field(handle, component, path)?;
         let at = self.location(handle).expect("alive");
         let id = self.named(component).expect("its field was read");
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let table = &mut self.tables[at.table as usize];
         let column = table.position(id).expect("its field was read");
         (table.row_mut(column, at.row as usize, tick)).swap_row(at.row as usize, kept);
@@ -865,7 +865,7 @@ impl World {
         let kept = self.copy_of(handle, component).expect("its field was read");
         let mut set_back = before.cloned();
         let at = self.location(handle).expect("alive");
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let table = &mut self.tables[at.table as usize];
         let column = table.position(id).expect("its field was read");
         let row = at.row as usize;
@@ -1656,7 +1656,7 @@ impl World {
     /// Swaps `entity`'s component `id` with `column`'s one row, unchecked (a roll back).
     fn swap_component(&mut self, entity: Entity, id: ComponentId, column: &mut dyn AnyColumn) {
         let at = self.location(entity).expect("alive");
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let table = &mut self.tables[at.table as usize];
         let position = table.position(id).expect("the entity has the component");
         (table.row_mut(position, at.row as usize, tick)).swap_row(at.row as usize, column);
@@ -1992,7 +1992,7 @@ impl World {
         };
         for &copy in &copies {
             let at = self.location(copy).expect("alive");
-            let (row, tick) = (at.row as usize, self.change_tick);
+            let (row, tick) = (at.row as usize, self.change_tick.now());
             let table = &mut self.tables[at.table as usize];
             for position in 0..table.components().len() {
                 if table.components()[position] != parent_id {
@@ -2089,7 +2089,7 @@ impl World {
         // nothing touched its column. A row's text, `Dead` while out, is its ID again. So every
         // row is marked, like a rewind does, for what skips tables unmarked since, like a server's
         // states.
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         for table in &mut self.tables {
             table.mark_all(tick);
         }

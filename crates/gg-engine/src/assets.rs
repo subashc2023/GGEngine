@@ -100,6 +100,9 @@ pub(crate) struct Assets {
     /// The asset database, as [`Context::scan_assets`](crate::Context::scan_assets) last left it.
     #[cfg(feature = "dev")]
     catalog: Catalog,
+    /// A serial no other assets' names have had, taken anew as names change. Two with one serial
+    /// name each asset both hold alike, so the world's hash keeps terms that read them.
+    names: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -199,6 +202,7 @@ impl Default for Assets {
             failed: HashMap::new(),
             #[cfg(feature = "dev")]
             catalog: Catalog::default(),
+            names: crate::ecs::next_serial(),
         }
     }
 }
@@ -206,6 +210,11 @@ impl Default for Assets {
 impl Assets {
     pub(crate) fn added(&self) -> &[Arc<str>] {
         &self.added
+    }
+
+    /// The serial of its names ([`Assets::names`]'s field). Assets added since keep it.
+    pub(crate) fn names(&self) -> u64 {
+        self.names
     }
 
     pub(crate) fn note(&mut self, what: String) {
@@ -540,6 +549,7 @@ impl Assets {
     /// This is how a run takes the names that its recording's run, or its lockstep host, gave.
     #[cfg(feature = "dev")]
     pub(crate) fn rename(&mut self, names: &HashMap<Arc<str>, Arc<str>>) {
+        self.names = crate::ecs::next_serial();
         let Self {
             textures,
             by_name,

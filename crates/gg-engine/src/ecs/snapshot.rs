@@ -4,6 +4,8 @@
 //! ([`rewind`](World::rewind)) and SyncTest restore a snapshot. A snapshot taken into a kept copy
 //! reuses that copy's memory. It allocates as [`World`] describes.
 
+use std::sync::{Mutex, PoisonError};
+
 use super::{Deferred, World, next_serial};
 
 impl Clone for World {
@@ -25,6 +27,8 @@ impl Clone for World {
             serial: _,
             version,
             change_tick,
+            lives,
+            hashes,
             ticks_begun,
             tables,
             by_signature,
@@ -48,7 +52,14 @@ impl Clone for World {
             stream: *stream,
             serial: next_serial(),
             version: *version,
-            change_tick: *change_tick,
+            change_tick: change_tick.clone(),
+            lives: *lives,
+            hashes: Mutex::new(
+                hashes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone(),
+            ),
             ticks_begun: *ticks_begun,
             tables: tables.clone(),
             by_signature: by_signature.clone(),
@@ -80,6 +91,8 @@ impl Clone for World {
             serial: _,
             version,
             change_tick,
+            lives,
+            hashes,
             ticks_begun,
             tables,
             by_signature,
@@ -119,8 +132,16 @@ impl Clone for World {
         self.kept.clone_from(kept);
         self.stream = *stream;
         self.version = *version;
-        // The change tick only grows, so the world never marks again a tick that drawing saw.
-        self.change_tick = self.change_tick.max(*change_tick);
+        // The change tick only grows, so the world never marks again a tick that drawing saw. The
+        // tables' kept hash keeps by `source`'s ticks, which this doesn't pass.
+        self.change_tick.reach(change_tick.now());
+        self.lives = *lives;
+        let hashes = hashes.lock().unwrap_or_else(PoisonError::into_inner);
+        (self
+            .hashes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner))
+        .clone_from(&hashes);
         // Likewise, so no append joins an edit from before the ticks a rewind runs again.
         self.ticks_begun = self.ticks_begun.max(*ticks_begun);
         self.resources.clone_from(resources);
@@ -139,16 +160,23 @@ impl World {
     /// - The version moves past both worlds' versions, so what's kept by version (drawing's order)
     ///   is found again.
     /// - Every row of every column is marked changed at a tick past both worlds' ticks, so what's
-    ///   kept by ticks (drawing's copies) refreshes.
+    ///   kept by ticks (drawing's copies) refreshes. The hash's terms are the values' already, so
+    ///   the next hash computes only what changes after: `snapshot`'s kept hash is brought up to
+    ///   date first, and the marks are taken as hashed.
     pub(crate) fn rewind(&mut self, snapshot: &World) {
         let (serial, version) = (self.serial, self.version.max(snapshot.version));
+        snapshot.hash();
         self.clone_from(snapshot);
         self.serial = serial;
         self.version = version + 1;
-        self.change_tick += 1;
+        self.change_tick.advance();
+        let tick = self.change_tick.now();
         for table in &mut self.tables {
-            table.mark_all(self.change_tick);
+            table.mark_all(tick);
+            table.hashed_at(tick);
         }
+        // So marks after are past what the hash took as hashed.
+        self.change_tick.advance();
     }
 }
 

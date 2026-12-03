@@ -93,7 +93,7 @@ impl World {
         let id = self.draw_id(entity, &[]);
         self.entity_ids[entity.index as usize] = Some(id);
         let transform_type = self.components.id::<Transform>();
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let into = &mut self.tables[table as usize];
         let at_row = into.entities().len();
         for (position, (component, column)) in row.iter().enumerate() {

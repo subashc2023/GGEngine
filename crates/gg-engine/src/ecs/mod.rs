@@ -21,6 +21,7 @@ mod events;
 mod file;
 mod gone;
 mod hash;
+mod hashed;
 pub(crate) mod hasher;
 mod hierarchy;
 mod id;
@@ -43,8 +44,8 @@ use std::fmt;
 use std::hash::{BuildHasher, RandomState};
 use std::mem;
 use std::num::NonZeroU32;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gg_core::{Error, Result};
 
@@ -313,10 +314,16 @@ pub struct World {
     version: u64,
     /// What each table marks changed rows with (see [`Changed`](table::Changed)).
     ///
-    /// The engine moves it on (see [`advance`](Self::advance)). So drawing finds what changed
-    /// since it last drew, and a server finds what changed since a client's state. Neither it nor
-    /// the marks are hashed, saved or recorded.
-    change_tick: u64,
+    /// The engine moves it on (see [`advance`](Self::advance)), and so does each hash. So drawing
+    /// finds what changed since it last drew, a server finds what changed since a client's state,
+    /// and a hash finds what changed since the last. Neither it nor the marks are hashed, saved or
+    /// recorded.
+    change_tick: Ticks,
+    /// How many times an entity died or came back under its handle. A kept hash term that read an
+    /// entity's ID may read 0 now, or the ID again. Not hashed, saved or recorded.
+    lives: u64,
+    /// What the world's hash keeps beside its tables' ([`hash::Hashes`]).
+    hashes: Mutex<hash::Hashes>,
     /// How many ticks have begun on it ([`begin_tick`](Self::begin_tick)), counting a copy's from
     /// its source's.
     ///
@@ -344,6 +351,44 @@ pub struct World {
     assets: Arc<Assets>,
 }
 
+/// The world's change tick, from 1 on.
+///
+/// It's atomic because [`World::hash`], which reads the world shared, moves it on too. It only
+/// grows, so a later mark is always past an earlier one.
+#[derive(Debug)]
+struct Ticks(AtomicU64);
+
+impl Ticks {
+    fn new(tick: u64) -> Self {
+        Self(AtomicU64::new(tick))
+    }
+
+    fn now(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn advance(&mut self) {
+        *self.0.get_mut() += 1;
+    }
+
+    /// Moves on to at least `tick`.
+    fn reach(&mut self, tick: u64) {
+        let now = self.0.get_mut();
+        *now = (*now).max(tick);
+    }
+
+    /// Moves on, and returns the tick before: marks made since are past it.
+    fn take(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+impl Clone for Ticks {
+    fn clone(&self) -> Self {
+        Self::new(self.now())
+    }
+}
+
 impl Default for World {
     /// An empty world with [`Parent`] registered.
     ///
@@ -364,7 +409,7 @@ static WORLDS: AtomicU64 = AtomicU64::new(0);
 /// replaced, and for [`Components::revision`].
 ///
 /// [`Components::revision`]: table::Components::revision
-fn next_serial() -> u64 {
+pub(crate) fn next_serial() -> u64 {
     WORLDS.fetch_add(1, Ordering::Relaxed)
 }
 
@@ -406,7 +451,9 @@ impl World {
             stream: IdStream::new(seed),
             serial: next_serial(),
             version: 0,
-            change_tick: 1,
+            change_tick: Ticks::new(1),
+            lives: 0,
+            hashes: Mutex::default(),
             ticks_begun: 0,
             tables: Vec::new(),
             by_signature: HashMap::new(),
@@ -487,7 +534,7 @@ impl World {
         let into = &mut self.tables[table as usize];
         let row = into.entities().len() as u32;
         components.push(into, ids);
-        into.push_entity(entity, self.change_tick);
+        into.push_entity(entity, self.change_tick.now());
         self.meta[entity.index as usize].location = Some(Location { table, row });
         self.version += 1;
         entity
@@ -568,12 +615,14 @@ impl World {
         let table = self.table(&signature);
         self.scratch = signature;
         self.entity_ids[entity.index as usize] = Some(id);
+        // It may come back under a handle values hold, as an undone delete does.
+        self.lives += 1;
         let into = &mut self.tables[table as usize];
         let row_at = into.entities().len() as u32;
         for (position, (_, mut from)) in row.into_iter().enumerate() {
             into.push_from(position, &mut *from);
         }
-        into.push_entity(entity, self.change_tick);
+        into.push_entity(entity, self.change_tick.now());
         let at = Location { table, row: row_at };
         self.meta[entity.index as usize].location = Some(at);
         self.version += 1;
@@ -591,7 +640,7 @@ impl World {
     fn put<T: Component>(&mut self, entity: Entity, component: T) -> Result<()> {
         let at = self.locate(entity)?;
         let id = self.components.register::<T>()?;
-        let (row, tick) = (at.row as usize, self.change_tick);
+        let (row, tick) = (at.row as usize, self.change_tick.now());
         if let Some(value) = self.tables[at.table as usize].get_mut::<T>(id, row, tick) {
             *value = component;
             return Ok(());
@@ -689,7 +738,7 @@ impl World {
     pub fn get_mut<T: Writable>(&mut self, entity: Entity) -> Option<&mut T> {
         let at = self.location(entity)?;
         let id = self.components.get(TypeId::of::<T>())?;
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         self.tables[at.table as usize].get_mut(id, at.row as usize, tick)
     }
 
@@ -719,7 +768,12 @@ impl World {
     pub fn fetch_mut<Q: Query>(&mut self, entity: Entity) -> Option<Q::Item<'_>> {
         let at = self.location(entity)?;
         let table = &mut self.tables[at.table as usize];
-        query::row_mut::<Q>(table, &self.components, at.row as usize, self.change_tick)
+        query::row_mut::<Q>(
+            table,
+            &self.components,
+            at.row as usize,
+            self.change_tick.now(),
+        )
     }
 
     /// Whether `entity` is alive.
@@ -809,7 +863,7 @@ impl World {
     ///
     /// If `Q` names a component twice: two terms would reach the same values.
     pub fn query_mut<Q: Query>(&mut self) -> QueryIterMut<'_, Q> {
-        QueryIterMut::new(&mut self.tables, &self.components, self.change_tick)
+        QueryIterMut::new(&mut self.tables, &self.components, self.change_tick.now())
     }
 
     pub(crate) fn tables(&self) -> &[Table] {
@@ -840,7 +894,7 @@ impl World {
     /// [`Changed`](table::Changed)). Only [`advance`](Self::advance) moves it, so later marks are
     /// past earlier ones.
     pub(crate) fn change_tick(&self) -> u64 {
-        self.change_tick
+        self.change_tick.now()
     }
 
     /// Moves the change tick on.
@@ -849,7 +903,7 @@ impl World {
     /// changed since it last looked. A server's world draws nothing, so it advances as each tick
     /// ends. So each client's state sees what changed since its tick.
     pub(crate) fn advance(&mut self) {
-        self.change_tick += 1;
+        self.change_tick.advance();
     }
 
     /// Counts a tick begun, as each tick takes its input ([`World::take_player_input`]).
@@ -989,6 +1043,7 @@ impl World {
         let id = id.expect("a living entity has an ID");
         self.by_id.remove(&id);
         self.version += 1;
+        self.lives += 1;
         self.meta[index as usize].location = None;
         id
     }
@@ -1051,7 +1106,9 @@ impl World {
             serial: next_serial(),
             // Its rows changed, as the serial says too.
             version: self.version + 1,
-            change_tick: self.change_tick,
+            change_tick: self.change_tick.clone(),
+            lives: self.lives,
+            hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::new(),
@@ -1090,7 +1147,7 @@ impl World {
             .get_disjoint_mut([at.table as usize, to as usize])
             .expect("an entity moves between two tables");
         let row = into.entities().len() as u32;
-        if let Some(moved) = from.move_row(at.row as usize, into, entity, self.change_tick) {
+        if let Some(moved) = from.move_row(at.row as usize, into, entity, self.change_tick.now()) {
             self.meta[moved.index as usize].location = Some(at);
         }
         self.meta[entity.index as usize].location = Some(Location { table: to, row });
@@ -1270,7 +1327,8 @@ mod tests {
         assert_eq!(at(&world, c), (2, 4));
 
         world.rewind(&snapshot);
-        let tick = world.change_tick() - start;
+        // A rewind marks at the tick before the one it leaves, so marks after are past the hash's.
+        let tick = world.change_tick() - 1 - start;
         assert!(tick > 5);
         assert_eq!(
             [a, b, c].map(|entity| at(&world, entity)),

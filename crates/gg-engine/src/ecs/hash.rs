@@ -1,21 +1,38 @@
 //! The world's hash. Two runs compare it at each tick to find where they part. It has two parts:
 //! the content (components keyed by entity ID) and the layout (how the world holds them).
+//!
+//! A hash costs what changed since the last one, not the world's size. Both parts are sums of
+//! terms that tables keep ([`hashed`](super::hashed)): a term per row for the content, and a
+//! digest per block of 64 rows for the layout. A hash computes again only the terms of rows marked
+//! changed since, and the digests of blocks whose rows moved. Sums wrap, so they don't depend on
+//! the order terms are added in, and the threads that compute them never show.
+//!
+//! It's keyed by table and row, not by the simulation's chunks. Every row has change marks and a
+//! table, but not every entity has a place, and an entity moving between chunks would move its term
+//! between them. Rows are what changes mark.
 
 use std::fmt;
+use std::sync::PoisonError;
 
+use super::hashed::{BLOCK as ROWS, HELD, NAMED, Stale};
 use super::id::mix64;
+use super::table::ComponentId;
 use super::{Entity, EntityId, World};
+use crate::assets::Counts;
 use crate::cells::{Cell, CellState, Seen};
 use crate::reflect::Reflect;
 use crate::{Font, Model, Prefab, Texture};
 
-// Starting states of a type's key, a content term and the layout. They are 64-bit words of π's
-// fraction after the ID stream's words (id.rs). None is the zero that `mix64` keeps.
+// Starting states of a type's key, a content term, the layout, a block's digest and a parent's
+// term. They are 64-bit words of π's fraction after the ID stream's words (id.rs). None is the
+// zero that `mix64` keeps.
 const TYPE: u64 = 0xa409_3822_299f_31d0;
 const LAYOUT: u64 = 0x082e_fa98_ec4e_6c89;
 const TERM: u64 = 0x4528_21e6_38d0_1377;
 const CELLS: u64 = 0xbe54_66cf_34e9_0c6c;
 const TEXT: u64 = 0xc0ac_29b7_c97c_50dd;
+const BLOCK: u64 = 0x3f84_d5b5_b547_0917;
+const TREE: u64 = 0x9216_d5d9_8979_fb1b;
 
 // What every NaN hashes as. Arithmetic leaves a NaN's sign and payload to the platform, and x86's
 // and ARM's differ. They are literals, because std doesn't promise `f32::NAN`'s bits.
@@ -32,10 +49,11 @@ pub struct WorldHash {
     /// restores it. It leaves out componentless entities, slots, handles and type registration
     /// order.
     pub content: u64,
-    /// How the world holds its entities. The layout decides query order. It reads:
+    /// How the world holds its entities. The layout decides query order. It reads, in order:
     ///
-    /// - tables in creation order, each with its types and its rows' IDs in order;
-    /// - each parent's children's IDs, in order;
+    /// - the tables in creation order, each with its types, its row count, and the sum of its
+    ///   blocks' digests: each block of 64 rows digests its index and its rows' IDs in order;
+    /// - the sum of each parent's term: its ID, its children's IDs in order, and their count;
     /// - the ID stream's state;
     /// - in a world of [cells](crate::Cells): the cells in, the cells refused, and each cell out's
     ///   kept entity text (omitted while the cells never came in).
@@ -60,6 +78,9 @@ pub struct Digest<'w> {
     world: &'w World,
     /// Slots whose entities read as dead, because a client's view leaves them out.
     hidden: &'w [bool],
+    /// [`HELD`] once it read an entity's ID, [`NAMED`] once it read an asset's name. A kept term
+    /// that read either goes stale as entities die or names change.
+    reads: u8,
 }
 
 impl Digest<'_> {
@@ -94,6 +115,7 @@ impl Digest<'_> {
     /// Writes `entity` by its ID; 0 if dead or hidden. A client's load of a view without the
     /// entity finds it dead.
     pub(crate) fn entity(&mut self, entity: Entity) {
+        self.reads |= HELD;
         let id = self
             .world
             .id(entity)
@@ -104,6 +126,7 @@ impl Digest<'_> {
     /// Writes `texture` by its name (ID, else path); 0 if none. So a texture file renamed with its
     /// ID file hashes as before.
     pub(crate) fn texture(&mut self, texture: Texture) {
+        self.reads |= NAMED;
         match self.world.assets().name(texture) {
             Some(name) => self.bytes(name.as_bytes()),
             None => self.word(0),
@@ -112,24 +135,27 @@ impl Digest<'_> {
 
     /// Writes `model` by its name, like a texture.
     pub(crate) fn model(&mut self, model: Model) {
+        self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().model_name(model).as_bytes());
     }
 
     /// Writes `font` by its name, like a texture.
     pub(crate) fn font(&mut self, font: Font) {
+        self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().font_name(font).as_bytes());
     }
 
     /// Writes `prefab` by its name, like a texture.
     pub(crate) fn prefab(&mut self, prefab: Prefab) {
+        self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().prefab_name(prefab).as_bytes());
     }
 }
 
-fn absorb(state: u64, word: u64) -> u64 {
+pub(super) fn absorb(state: u64, word: u64) -> u64 {
     mix64(state ^ word)
 }
 
@@ -141,6 +167,11 @@ fn absorb_bytes(mut state: u64, bytes: &[u8]) -> u64 {
         state = absorb(state, u64::from_le_bytes(word));
     }
     state
+}
+
+/// The state block `block`'s digest starts from: its index, absorbed. Its rows' IDs follow.
+pub(super) fn block_seed(block: usize) -> u64 {
+    absorb(BLOCK, block as u64)
 }
 
 /// The key a component type is hashed under. It comes from the type's name, so it's the same in
@@ -220,17 +251,19 @@ pub(super) fn terms<T: Reflect>(
         if self::hidden(hidden, entity) {
             return sum;
         }
-        sum.wrapping_add(term(entity, key, world, hidden, |to| value.digest(to)))
+        let term = term(entity, key, world, hidden, &mut 0, |to| value.digest(to));
+        sum.wrapping_add(term)
     })
 }
 
 /// The term of `entity`'s component of the type keyed `key`. `digest` writes the component's value.
-/// `hidden` entities read as dead.
+/// `hidden` entities read as dead. Or-s into `reads` what the value read ([`Digest`]'s flags).
 pub(super) fn term(
     entity: Entity,
     key: u64,
     world: &World,
     hidden: &[bool],
+    reads: &mut u8,
     digest: impl FnOnce(&mut Digest<'_>),
 ) -> u64 {
     let id = world.id(entity).expect("a table's rows are alive");
@@ -239,28 +272,157 @@ pub(super) fn term(
         state,
         world,
         hidden,
+        reads: 0,
     };
     digest(&mut to);
+    *reads |= to.reads;
     to.state
 }
 
+/// The term of a parent of ID `parent`: its ID, then its children's IDs in order, then their
+/// count. 0 for no children, so a parent's term is in the sum only while it has some.
+pub(super) fn parent_term(parent: EntityId, children: impl Iterator<Item = EntityId>) -> u64 {
+    let start = (absorb(TREE, parent.get()), 0u64);
+    let (state, count) = children.fold(start, |(state, count), child| {
+        (absorb(state, child.get()), count + 1)
+    });
+    if count == 0 { 0 } else { absorb(state, count) }
+}
+
+/// What a world keeps of its hash beside its tables' ([`hashed`](super::hashed)): each parent's
+/// term, and what made kept terms stale.
+///
+/// It's copied with the world, like the tables' part, and starts afresh in a world made or loaded.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Hashes {
+    /// Each parent's term by slot, as summed in `tree`; 0 for a slot that's no parent.
+    terms: Vec<u64>,
+    /// Slots whose children changed since the last hash, each once.
+    dirty: Vec<u32>,
+    /// Whether each slot is in `dirty`.
+    flagged: Vec<bool>,
+    /// The sum of `terms`.
+    tree: u64,
+    /// Whether `terms` holds every parent. A world made or loaded finds them at its first hash.
+    whole: bool,
+    /// The world's count of entities that died or came back, at the last hash.
+    lives: u64,
+    /// The assets' names' serial and counts at the last hash.
+    names: Option<(u64, Counts)>,
+    /// The component types' revision at the last hash.
+    revision: u64,
+}
+
+impl Hashes {
+    /// Notes that slot `slot`'s children changed.
+    ///
+    /// It allocates only as slots past any before become parents.
+    fn reparented(&mut self, slot: u32) {
+        if !self.whole {
+            return;
+        }
+        let at = slot as usize;
+        if self.flagged.len() <= at {
+            self.flagged.resize(at + 1, false);
+        }
+        if !self.flagged[at] {
+            self.flagged[at] = true;
+            self.dirty.push(slot);
+        }
+    }
+
+    /// The sum of every parent's term in `world`, computing again only the dirty ones.
+    fn tree(&mut self, world: &World) -> u64 {
+        if !self.whole {
+            self.terms.clear();
+            self.tree = 0;
+            for slot in 0..world.slots() as u32 {
+                self.set(slot, world.parent_term(slot));
+            }
+            self.dirty.clear();
+            self.flagged.fill(false);
+            self.whole = true;
+            return self.tree;
+        }
+        for at in 0..self.dirty.len() {
+            let slot = self.dirty[at];
+            self.flagged[slot as usize] = false;
+            self.set(slot, world.parent_term(slot));
+        }
+        self.dirty.clear();
+        self.tree
+    }
+
+    /// Sets slot `slot`'s term in `terms` and `tree`.
+    fn set(&mut self, slot: u32, term: u64) {
+        let at = slot as usize;
+        if self.terms.len() <= at {
+            if term == 0 {
+                return;
+            }
+            self.terms.resize(at + 1, 0);
+        }
+        let old = std::mem::replace(&mut self.terms[at], term);
+        self.tree = self.tree.wrapping_add(term).wrapping_sub(old);
+    }
+}
+
 impl World {
-    /// The world's hash, compared at each tick by a run that must match another. Doesn't
-    /// allocate.
+    /// The world's hash, compared at each tick by a run that must match another.
+    ///
+    /// It computes again only what changed since the last hash, on the job system's threads. It
+    /// doesn't allocate once the world's size is steady. It moves the change tick on, so marks
+    /// made after it are told from those before.
     pub fn hash(&self) -> WorldHash {
-        self.hash_seen(None)
+        let _zone = gg_core::zone!();
+        let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = self.change_tick.take();
+        let names = (self.assets.names(), self.assets.counts());
+        let stale = Stale {
+            types: hashes.revision != self.components.revision(),
+            lives: hashes.lives != self.lives,
+            names: hashes.names != Some(names),
+        };
+        let mut content = 0u64;
+        let mut layout = absorb(LAYOUT, self.tables.len() as u64);
+        for table in &self.tables {
+            let (sum, digests) = table.rehash(self, now, stale);
+            content = content.wrapping_add(sum);
+            layout = absorb(layout, self.types_key(table.components()));
+            layout = absorb(layout, table.entities().len() as u64);
+            layout = absorb(layout, digests);
+        }
+        layout = absorb(layout, hashes.tree(self));
+        hashes.revision = self.components.revision();
+        hashes.lives = self.lives;
+        hashes.names = Some(names);
+        drop(hashes);
+        WorldHash {
+            content,
+            layout: self.layout_tail(layout, None),
+        }
     }
 
     /// The hash of what [`save_seen`](Self::save_seen) writes for `seen`, as loaded.
     ///
-    /// Doesn't allocate. Like [`hash`](Self::hash), except:
+    /// Like [`hash`](Self::hash), except:
     ///
     /// - hidden entities' rows are skipped;
     /// - values naming hidden entities read as dead;
     /// - `seen`'s cell state replaces the world's.
     ///
-    /// `None` sees everything.
+    /// `None` sees everything. A view computes every term afresh, keeping none
+    /// ([`hash_afresh`](Self::hash_afresh)).
     pub(crate) fn hash_seen(&self, seen: Option<&Seen>) -> WorldHash {
+        match seen {
+            Some(seen) => self.hash_afresh(Some(seen)),
+            None => self.hash(),
+        }
+    }
+
+    /// The hash of what `seen` sees, every term computed afresh and none kept. With `None`, it's
+    /// what [`hash`](Self::hash) gives. Doesn't allocate.
+    pub(crate) fn hash_afresh(&self, seen: Option<&Seen>) -> WorldHash {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);
         let shown = |entity: &&Entity| !self::hidden(hidden, **entity);
@@ -268,38 +430,47 @@ impl World {
         let mut content = 0u64;
         let mut layout = absorb(LAYOUT, self.tables.len() as u64);
         for table in &self.tables {
-            // The table's types as a set, by key. So the registration order that sorts its
-            // columns doesn't change the set.
-            let mut types = 0u64;
             for (&component, column) in table.components().iter().zip(table.columns()) {
                 let key = self.components.key(component);
-                types = types.wrapping_add(key);
                 let sum = column.digest(table.entities(), key, self, hidden);
                 content = content.wrapping_add(sum);
             }
-            layout = absorb(layout, types);
+            layout = absorb(layout, self.types_key(table.components()));
             let rows = table.entities().iter().filter(shown);
             layout = absorb(layout, rows.clone().count() as u64);
-            for &entity in rows {
-                layout = absorb(layout, id(entity));
+            let (mut digests, mut block) = (0u64, 0u64);
+            for (at, &entity) in rows.enumerate() {
+                if at.is_multiple_of(ROWS) {
+                    digests = digests.wrapping_add(block);
+                    block = block_seed(at / ROWS);
+                }
+                block = absorb(block, id(entity));
             }
+            layout = absorb(layout, digests.wrapping_add(block));
         }
         // A view hides an entity with what's under it, so a parent shown has its children.
         let entities = self.tables.iter().flat_map(|table| table.entities());
-        for &entity in entities.filter(shown) {
-            let children = self.children(entity).expect("a table's rows are alive");
-            let mut children = children.peekable();
-            if children.peek().is_none() {
-                continue;
-            }
-            layout = absorb(layout, id(entity));
-            let mut count = 0u64;
-            for child in children {
-                layout = absorb(layout, id(child));
-                count += 1;
-            }
-            layout = absorb(layout, count);
+        let tree = (entities.filter(shown)).fold(0u64, |tree, &entity| {
+            tree.wrapping_add(self.parent_term(entity.index))
+        });
+        layout = absorb(layout, tree);
+        WorldHash {
+            content,
+            layout: self.layout_tail(layout, seen),
         }
+    }
+
+    /// The key of a table's types as a set: their keys summed. So the registration order that
+    /// sorts its columns doesn't change the set.
+    fn types_key(&self, components: &[ComponentId]) -> u64 {
+        (components.iter()).fold(0u64, |types, &component| {
+            types.wrapping_add(self.components.key(component))
+        })
+    }
+
+    /// `layout` with the ID stream and, in a world of cells, the cell state absorbed: `seen`'s, if
+    /// given, in place of the world's.
+    fn layout_tail(&self, mut layout: u64, seen: Option<&Seen>) -> u64 {
         layout = absorb(layout, self.stream.state());
         let state = self.resource::<CellState>();
         let state = match seen {
@@ -310,7 +481,15 @@ impl World {
         if let Some(state) = state.filter(|state| !state.is_empty()) {
             layout = absorb(layout, cells(state));
         }
-        WorldHash { content, layout }
+        layout
+    }
+
+    /// Notes that slot `slot`'s children changed, for the next hash.
+    pub(super) fn reparented(&mut self, slot: u32) {
+        let hashes = self.hashes.get_mut();
+        hashes
+            .unwrap_or_else(PoisonError::into_inner)
+            .reparented(slot);
     }
 }
 
@@ -319,9 +498,13 @@ mod tests {
     use gg_core::math::{Quat, Vec3};
     use gg_renderer::{Mipmaps, Textures};
 
+    use gg_core::math::DVec3;
+
     use super::*;
-    use crate::ecs::Writable;
+    use crate::ecs::log::tests::random;
     use crate::ecs::ops::tests::{Fixture, Sealed, fixture};
+    use crate::ecs::tests::Rng;
+    use crate::ecs::{Log, Writable};
     use crate::reflect::tests::{Everything, Form, Handle, everything};
     use crate::{Sampler, Sprite, Transform};
 
@@ -687,5 +870,164 @@ mod tests {
         };
         let left = spawned(|world| world.spawn(Left(1)));
         assert_ne!(left, spawned(|world| world.spawn(Right(1))), "another type");
+    }
+
+    /// Panics unless `world`'s kept hash is the hash computed afresh.
+    fn kept_is_afresh(world: &World, what: &str) -> WorldHash {
+        let kept = world.hash();
+        assert_eq!(kept, world.hash_afresh(None), "{what}");
+        kept
+    }
+
+    /// A random change outside a log: spawns and despawns that free slots and leave references
+    /// dead, parents set, columns changed whole by a query, rows changed one by one, and rows
+    /// moved between tables.
+    fn shake(world: &mut World, rng: &mut Rng) {
+        let living: Vec<Entity> = world.entities(None).expect("every entity").collect();
+        let pick = |rng: &mut Rng| living[rng.below(living.len())];
+        match rng.below(8) {
+            0 => {
+                for n in 0..rng.below(90) {
+                    let at = Transform::from_translation(DVec3::splat(n as f64));
+                    world.spawn((at, Sprite::default()));
+                }
+            }
+            1 if !living.is_empty() => {
+                for _ in 0..rng.below(40) {
+                    let entity = pick(rng);
+                    if world.contains(entity) {
+                        world.despawn(entity).expect("alive");
+                    }
+                }
+            }
+            2 if living.len() > 1 => {
+                let (child, parent) = (pick(rng), pick(rng));
+                let parent = (rng.below(4) != 0).then_some(parent);
+                // A cycle is refused, changing nothing.
+                let _ = world.set_parent(child, parent);
+            }
+            3 => world
+                .query_mut::<&mut Transform>()
+                .for_each(|at| at.translation.y += 1.0),
+            4 if !living.is_empty() => {
+                for _ in 0..rng.below(10) {
+                    if let Some(at) = world.get_mut::<Transform>(pick(rng)) {
+                        at.scale.x += 0.5;
+                    }
+                }
+            }
+            5 if !living.is_empty() => {
+                let entity = pick(rng);
+                if world.get::<Sealed>(entity).is_some() {
+                    world.remove::<Sealed>(entity).expect("alive");
+                } else {
+                    world.insert(entity, Sealed(3)).expect("alive");
+                }
+            }
+            6 if !living.is_empty() => {
+                let target = (rng.below(3) != 0).then(|| pick(rng));
+                world.spawn(Everything {
+                    target,
+                    ..everything()
+                });
+            }
+            _ => {}
+        }
+    }
+
+    /// The kept hash equals one computed afresh, however the world changed since its last hash.
+    ///
+    /// Random steps edit through a log, spawn and despawn hundreds of rows across blocks, set
+    /// parents, and change columns whole and rows alone. The world is hashed after some steps,
+    /// copied, restored and rewound. A copy, a restore and a rewind hash like the world.
+    #[test]
+    fn the_kept_hash_is_the_hash_computed_afresh() {
+        let Fixture { mut world, .. } = fixture();
+        let mut log = Log::default();
+        let mut rng = Rng(11);
+        for n in 0..200 {
+            world.spawn((Transform::from_translation(DVec3::splat(f64::from(n))),));
+        }
+        kept_is_afresh(&world, "spawned");
+        let mut copies: Vec<World> = Vec::new();
+        for step in 0..1500 {
+            if rng.below(3) == 0 {
+                let operation = random(&world, &mut rng, step);
+                let _ = log.apply(&mut world, operation);
+            } else {
+                shake(&mut world, &mut rng);
+            }
+            match rng.below(12) {
+                0..=3 => {
+                    kept_is_afresh(&world, &format!("step {step}"));
+                }
+                4 => copies.push(world.clone()),
+                5 if !copies.is_empty() => {
+                    let copy = copies.swap_remove(rng.below(copies.len()));
+                    // Computed afresh, so the copy's kept hash is behind as the world takes it.
+                    let hash = copy.hash_afresh(None);
+                    if rng.below(2) == 0 {
+                        world.clone_from(&copy);
+                        log = Log::default();
+                    } else {
+                        world.rewind(&copy);
+                    }
+                    assert_eq!(kept_is_afresh(&world, &format!("restored at {step}")), hash);
+                    assert_eq!(kept_is_afresh(&copy, &format!("a copy at {step}")), hash);
+                    // Changes after a rewind are told from its marks.
+                    shake(&mut world, &mut rng);
+                    kept_is_afresh(&world, &format!("changed after {step}'s restore"));
+                }
+                _ => {}
+            }
+        }
+        let last = kept_is_afresh(&world, "the end");
+        assert_eq!(world.clone().hash(), last, "a copy");
+    }
+
+    /// A despawn changes the kept terms that read the entity's ID.
+    #[test]
+    fn a_despawn_changes_the_terms_that_named_the_entity() {
+        let Fixture {
+            mut world, e, f, ..
+        } = fixture();
+        let target = world.get::<Everything>(f).and_then(|all| all.target);
+        assert_eq!(target, Some(e));
+        let before = kept_is_afresh(&world, "before");
+        world.despawn(e).expect("alive");
+        let after = kept_is_afresh(&world, "after");
+        assert_ne!(before.content, after.content);
+    }
+
+    /// Assets that name a texture otherwise change the kept terms that read its name.
+    #[test]
+    fn renamed_assets_change_the_terms_that_name_them() {
+        let Fixture { mut world, a, .. } = fixture();
+        let texture = world.get::<Sprite>(a).and_then(|sprite| sprite.texture);
+        let texture = texture.expect("a texture");
+        let before = kept_is_afresh(&world, "before");
+        let mut renamed = crate::assets::Assets::default();
+        renamed.add_texture(texture, "own.png".into(), "5f3c9a1e07b2d846".into());
+        *world.assets_mut() = renamed;
+        let after = kept_is_afresh(&world, "after");
+        assert_ne!(before.content, after.content);
+    }
+
+    /// A parent's children, in order, change the layout through the parent's term.
+    #[test]
+    fn children_change_the_layout_through_their_parents() {
+        let Fixture {
+            mut world, a, b, c, ..
+        } = fixture();
+        let start = kept_is_afresh(&world, "start");
+        world.set_parent(b, None).expect("no cycle");
+        let unparented = kept_is_afresh(&world, "b unparented");
+        assert_ne!(start.layout, unparented.layout);
+        world.set_parent(b, Some(a)).expect("no cycle");
+        let last = kept_is_afresh(&world, "b a's last child");
+        assert_ne!(last.layout, start.layout, "b moved after c");
+        world.set_parent(c, None).expect("no cycle");
+        world.set_parent(c, Some(a)).expect("no cycle");
+        kept_is_afresh(&world, "c a's last child");
     }
 }

@@ -24,6 +24,7 @@
 use std::any::{TypeId, type_name};
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
+use std::sync::Mutex;
 
 use gg_core::math::Quat;
 use gg_core::{Error, Result};
@@ -421,7 +422,9 @@ impl World {
             stream: IdStream::new(stream),
             serial: next_serial(),
             version: 0,
-            change_tick: self.change_tick,
+            change_tick: self.change_tick.clone(),
+            lives: self.lives,
+            hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
             by_signature: HashMap::new(),

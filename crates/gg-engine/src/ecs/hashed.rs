@@ -1,0 +1,334 @@
+//! What a table keeps of the world's hash, so that a hash costs what changed since the last one.
+//!
+//! [`World::hash`](super::World::hash) sums each row's content term and each block's layout digest
+//! ([`WorldHash`](super::WorldHash)). A table keeps both from the last hash. Its marks since say
+//! which to compute again:
+//!
+//! - a row marked changed after the last hash's change tick (`clean`) gets its term again;
+//! - a column marked changed whole after it gets every row's term again;
+//! - a block whose rows' entities changed, by a push or a removal's swap, gets its digest again;
+//! - a block whose terms read an entity's ID gets every term again once any entity died or came
+//!   back, and one whose terms read an asset's name once the names may have changed.
+//!
+//! What it keeps is copied with the table. So a snapshot, a restore and a rewind keep it in step
+//! with the marks, and a world loaded from a file computes everything once.
+//!
+//! Atomics hold what a hash writes, because a hash reads the world shared. One hash runs at a time
+//! (the world's lock), and its jobs write disjoint blocks, so relaxed order suffices.
+
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
+
+use super::hash::{absorb, block_seed};
+use super::table::{AnyColumn, Changed, ComponentId};
+use super::{Entity, EntityId, World};
+use crate::jobs;
+
+/// Rows a block holds: the unit of the layout's digests and of the search for changed rows.
+pub(crate) const BLOCK: usize = 64;
+
+/// Blocks a job takes: 1,024 rows, a query's run.
+const JOB: usize = 16;
+
+/// A block's rows' entities changed since its digest.
+const MOVED: u8 = 1;
+/// A term of the block read an entity's ID, which reads 0 once the entity dies.
+pub(super) const HELD: u8 = 2;
+/// A term of the block read an asset's name.
+pub(super) const NAMED: u8 = 4;
+
+/// [`BLOCK`] rows of a table, as the last hash left them.
+#[derive(Debug, Default)]
+struct Block {
+    /// The latest change tick of its rows' marks, including rows moved into it. No row's mark is
+    /// past it.
+    changed: u64,
+    /// The digest of its rows' entities' IDs in order, as summed into [`Hashed::layout`].
+    digest: AtomicU64,
+    /// [`MOVED`], [`HELD`] and [`NAMED`].
+    flags: AtomicU8,
+}
+
+impl Clone for Block {
+    fn clone(&self) -> Self {
+        Self {
+            changed: self.changed,
+            digest: AtomicU64::new(self.digest.load(Relaxed)),
+            flags: AtomicU8::new(self.flags.load(Relaxed)),
+        }
+    }
+}
+
+/// A table's part of the world's hash as of the last hash, and what changed since.
+///
+/// Invariants, between hashes:
+///
+/// - `content` is the sum of `terms`, and `layout` the sum of the blocks' digests;
+/// - a row's term is its term at the last hash, or 0 if it joined since; a row whose term may be
+///   otherwise now has a mark after `clean`, or its column has, or its block reads entities or
+///   assets;
+/// - a block whose rows' entities aren't those its digest read is [`MOVED`].
+#[derive(Debug, Default)]
+pub(crate) struct Hashed {
+    terms: Vec<AtomicU64>,
+    blocks: Vec<Block>,
+    content: AtomicU64,
+    layout: AtomicU64,
+    /// The change tick of the last hash; 0 before the first. Marks at or before it are in
+    /// `terms`.
+    clean: AtomicU64,
+    /// Whether a block is [`MOVED`].
+    moved: AtomicBool,
+    /// The flags of every block that ever held [`HELD`] or [`NAMED`], or-ed.
+    reads: AtomicU8,
+}
+
+impl Clone for Hashed {
+    fn clone(&self) -> Self {
+        Self {
+            terms: (self.terms.iter())
+                .map(|term| AtomicU64::new(term.load(Relaxed)))
+                .collect(),
+            blocks: self.blocks.clone(),
+            content: AtomicU64::new(self.content.load(Relaxed)),
+            layout: AtomicU64::new(self.layout.load(Relaxed)),
+            clean: AtomicU64::new(self.clean.load(Relaxed)),
+            moved: AtomicBool::new(self.moved.load(Relaxed)),
+            reads: AtomicU8::new(self.reads.load(Relaxed)),
+        }
+    }
+
+    /// Copies into the memory it holds.
+    fn clone_from(&mut self, source: &Self) {
+        let copy = |from: &[AtomicU64], to: &mut Vec<AtomicU64>| {
+            to.truncate(from.len());
+            for (from, to) in from.iter().zip(to.iter_mut()) {
+                *to.get_mut() = from.load(Relaxed);
+            }
+            let have = to.len();
+            to.extend(from[have..].iter().map(|x| AtomicU64::new(x.load(Relaxed))));
+        };
+        copy(&source.terms, &mut self.terms);
+        self.blocks.truncate(source.blocks.len());
+        for (from, to) in source.blocks.iter().zip(&mut self.blocks) {
+            to.changed = from.changed;
+            *to.digest.get_mut() = from.digest.load(Relaxed);
+            *to.flags.get_mut() = from.flags.load(Relaxed);
+        }
+        let have = self.blocks.len();
+        self.blocks.extend(source.blocks[have..].iter().cloned());
+        *self.content.get_mut() = source.content.load(Relaxed);
+        *self.layout.get_mut() = source.layout.load(Relaxed);
+        *self.clean.get_mut() = source.clean.load(Relaxed);
+        *self.moved.get_mut() = source.moved.load(Relaxed);
+        *self.reads.get_mut() = source.reads.load(Relaxed);
+    }
+}
+
+/// What made blocks' terms stale since the last hash, beside their rows' marks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Stale {
+    /// The component types changed, as a script's redeclared: every term.
+    pub(super) types: bool,
+    /// An entity died or came back: terms that read entities.
+    pub(super) lives: bool,
+    /// The assets' names may have changed: terms that read them.
+    pub(super) names: bool,
+}
+
+/// A table as a hash reads it.
+pub(super) struct Rows<'t> {
+    pub(super) components: &'t [ComponentId],
+    pub(super) columns: &'t [Box<dyn AnyColumn>],
+    pub(super) changed: &'t [Changed],
+    pub(super) joined: &'t Changed,
+    pub(super) entities: &'t [Entity],
+}
+
+impl Hashed {
+    /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
+    pub(super) fn push(&mut self, tick: u64) {
+        let row = self.terms.len();
+        self.terms.push(AtomicU64::new(0));
+        if row.is_multiple_of(BLOCK) {
+            self.blocks.push(Block {
+                changed: tick,
+                digest: AtomicU64::new(0),
+                flags: AtomicU8::new(MOVED),
+            });
+        } else {
+            let block = &mut self.blocks[row / BLOCK];
+            block.changed = block.changed.max(tick);
+            *block.flags.get_mut() |= MOVED;
+        }
+        *self.moved.get_mut() = true;
+    }
+
+    /// Row `row` marked changed at `tick`.
+    pub(super) fn mark(&mut self, row: usize, tick: u64) {
+        let block = &mut self.blocks[row / BLOCK];
+        block.changed = block.changed.max(tick);
+    }
+
+    /// Row `row` taken out, the last row taking its place with its term.
+    pub(super) fn remove(&mut self, row: usize) {
+        let last = self.terms.len() - 1;
+        let gone = self.terms.swap_remove(row).into_inner();
+        let content = self.content.get_mut();
+        *content = content.wrapping_sub(gone);
+        let (changed, flags) = {
+            let block = &mut self.blocks[last / BLOCK];
+            *block.flags.get_mut() |= MOVED;
+            (block.changed, *block.flags.get_mut())
+        };
+        if row != last {
+            // The moved row's mark and reads move with it.
+            let block = &mut self.blocks[row / BLOCK];
+            block.changed = block.changed.max(changed);
+            *block.flags.get_mut() |= MOVED | (flags & (HELD | NAMED));
+        }
+        if last.is_multiple_of(BLOCK) {
+            let block = self.blocks.pop().expect("the last row's block");
+            let layout = self.layout.get_mut();
+            *layout = layout.wrapping_sub(block.digest.into_inner());
+        }
+        *self.moved.get_mut() = true;
+    }
+
+    /// Takes marks up to `tick` as hashed: the terms hold the rows' values as they are.
+    pub(super) fn hashed_at(&mut self, tick: u64) {
+        *self.clean.get_mut() = tick;
+    }
+
+    /// Brings the terms and digests up to date, and returns the table's content and layout sums.
+    ///
+    /// `now` is the change tick this hash took: marks after it come after the hash. Blocks go to
+    /// the job system's threads [`JOB`] at a time. Sums are wrapping, so the order of jobs never
+    /// shows.
+    pub(super) fn rehash(&self, rows: &Rows, world: &World, now: u64, stale: Stale) -> (u64, u64) {
+        let clean = self.clean.load(Relaxed);
+        let full = stale.types
+            || rows.joined.all_since(clean)
+            || rows.changed.iter().any(|changed| changed.all_since(clean));
+        let reads = self.reads.load(Relaxed);
+        let lives = stale.lives && reads & HELD != 0;
+        let names = stale.names && reads & NAMED != 0;
+        let marked = rows.joined.since(clean) || rows.changed.iter().any(|c| c.since(clean));
+        if full || lives || names || marked || self.moved.load(Relaxed) {
+            let pass = Pass {
+                rows,
+                world,
+                hashed: self,
+                clean,
+                full,
+                lives,
+                names,
+            };
+            let (content, layout, reads) = pass.blocks(0..self.blocks.len());
+            self.content.fetch_add(content, Relaxed);
+            self.layout.fetch_add(layout, Relaxed);
+            self.reads.fetch_or(reads, Relaxed);
+            self.moved.store(false, Relaxed);
+        }
+        self.clean.store(now, Relaxed);
+        (self.content.load(Relaxed), self.layout.load(Relaxed))
+    }
+}
+
+/// A hash's pass over one table's blocks.
+struct Pass<'p> {
+    rows: &'p Rows<'p>,
+    world: &'p World,
+    hashed: &'p Hashed,
+    clean: u64,
+    /// Every row's term is stale.
+    full: bool,
+    /// Terms that read entities are stale.
+    lives: bool,
+    /// Terms that read assets' names are stale.
+    names: bool,
+}
+
+impl Pass<'_> {
+    /// Brings `blocks` up to date. Returns what their content and layout sums gained, and their
+    /// flags of what terms read.
+    fn blocks(&self, blocks: std::ops::Range<usize>) -> (u64, u64, u8) {
+        if blocks.len() > JOB {
+            let mid = blocks.start + blocks.len() / 2;
+            let (a, b) = jobs::join(
+                || self.blocks(blocks.start..mid),
+                || self.blocks(mid..blocks.end),
+            );
+            return (a.0.wrapping_add(b.0), a.1.wrapping_add(b.1), a.2 | b.2);
+        }
+        let _zone = (blocks.len() == JOB).then(|| gg_core::zone!("hash job"));
+        let (mut content, mut layout, mut reads) = (0u64, 0u64, 0u8);
+        for at in blocks {
+            let (c, l, r) = self.block(at);
+            content = content.wrapping_add(c);
+            layout = layout.wrapping_add(l);
+            reads |= r;
+        }
+        (content, layout, reads)
+    }
+
+    /// Brings block `at` up to date, like [`blocks`](Self::blocks).
+    fn block(&self, at: usize) -> (u64, u64, u8) {
+        let Rows {
+            components,
+            columns,
+            changed,
+            joined,
+            entities,
+        } = *self.rows;
+        let block = &self.hashed.blocks[at];
+        let start = at * BLOCK;
+        let end = (start + BLOCK).min(entities.len());
+        let mut flags = block.flags.load(Relaxed);
+        let whole =
+            self.full || (self.lives && flags & HELD != 0) || (self.names && flags & NAMED != 0);
+        let mut content = 0u64;
+        if whole || block.changed > self.clean {
+            let mask = if whole {
+                u64::MAX >> (BLOCK - (end - start))
+            } else {
+                let stale = |row: usize| {
+                    joined.row_mark(row) > self.clean
+                        || changed.iter().any(|c| c.row_mark(row) > self.clean)
+                };
+                (start..end)
+                    .filter(|&row| stale(row))
+                    .fold(0u64, |mask, row| mask | 1 << (row - start))
+            };
+            if mask != 0 {
+                let mut terms = [0u64; BLOCK];
+                let mut read = 0;
+                for (column, &id) in columns.iter().zip(components) {
+                    let key = self.world.components.key(id);
+                    read |= column.add_terms(start, mask, entities, key, self.world, &mut terms);
+                }
+                let mut bits = mask;
+                while bits != 0 {
+                    let i = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let old = self.hashed.terms[start + i].swap(terms[i], Relaxed);
+                    content = content.wrapping_add(terms[i].wrapping_sub(old));
+                }
+                // A block computed whole reads only what it read now.
+                let kept = if whole { flags & MOVED } else { flags };
+                flags = kept | read;
+            }
+        }
+        let mut layout = 0u64;
+        if flags & MOVED != 0 {
+            let id = |entity: Entity| self.world.id(entity).map_or(0, EntityId::get);
+            let digest = (entities[start..end].iter())
+                .fold(block_seed(at), |state, &entity| absorb(state, id(entity)));
+            let old = block.digest.swap(digest, Relaxed);
+            layout = digest.wrapping_sub(old);
+            flags &= !MOVED;
+        }
+        block.flags.store(flags, Relaxed);
+        (content, layout, flags & (HELD | NAMED))
+    }
+}

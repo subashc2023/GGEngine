@@ -15,7 +15,7 @@ use std::iter;
 use gg_core::math::{DAffine3, Quat};
 use gg_core::{Error, Result};
 
-use super::{Component, Entity, EntityId, Operation, World};
+use super::{Component, Entity, EntityId, Operation, World, hash};
 use crate::Transform;
 use crate::reflect::Reflect;
 
@@ -422,6 +422,19 @@ impl World {
         subtree
     }
 
+    /// The hash's term of the entity in slot `slot` as a parent ([`hash::parent_term`]). 0 for a
+    /// slot with no living entity, or one without children.
+    pub(super) fn parent_term(&self, slot: u32) -> u64 {
+        let meta = &self.meta[slot as usize];
+        if meta.location.is_none() || some(meta.links.first).is_none() {
+            return 0;
+        }
+        let parent = self.entity_at(slot);
+        let id = |entity| self.id(entity).expect("a parent's children are alive");
+        let children = self.children(parent).expect("alive");
+        hash::parent_term(id(parent), children.map(id))
+    }
+
     /// The live entity in slot `index`.
     fn entity_at(&self, index: u32) -> Entity {
         Entity {
@@ -442,6 +455,7 @@ impl World {
         let Some(parent) = some(parent) else {
             return;
         };
+        self.reparented(parent);
         if next == index {
             self.meta[parent as usize].links.first = NONE;
         } else {
@@ -460,6 +474,7 @@ impl World {
 
     /// Makes slot `child`, a root, the last of slot `parent`'s children.
     pub(super) fn append(&mut self, parent: u32, child: u32) {
+        self.reparented(parent);
         let first = self.meta[parent as usize].links.first;
         let (prev, next) = match some(first) {
             None => {

@@ -228,7 +228,7 @@ impl World {
             };
         }
         reflect::check(types, &to.ty, &to.meta, value).map_err(about)?;
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let column = self.tables[at.table as usize].row_mut(column, row, tick);
         let old = match to.steps.split_first() {
             None => {
@@ -366,7 +366,7 @@ impl World {
         fields: Vec<(Ident, Kind, Value)>,
     ) -> Result<()> {
         let declared = self.components.redeclare(id, doc, fields)?;
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         for table in &mut self.tables {
             if let Some(at) = table.position(id) {
                 declared::migrate(table.column_at_mut(at, tick), &declared);
@@ -456,7 +456,7 @@ impl World {
             };
             reflect::check(self.components.types(), ty, &field.meta, value)?;
         }
-        let tick = self.change_tick;
+        let tick = self.change_tick.now();
         let table = &mut self.tables[table];
         let column = table.row_mut(table.position(id).expect(HAS), row, tick);
         Ok(column.part_mut(row, index).expect(FIELD))

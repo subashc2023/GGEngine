@@ -13,7 +13,8 @@
 //! - spawning them;
 //! - a tick on one thread, and on every core;
 //! - a 1% churn: that many despawned and spawned;
-//! - the world's hash, which lockstep peers compare;
+//! - the world's hash, which lockstep peers compare: computed afresh, kept after a tick that
+//!   changed every row, and kept after 1% of rows changed;
 //! - a snapshot (a clone) and one into a kept copy (`clone_from`);
 //! - a snapshot file's world, written (`save_whole`) and read back (`load_whole`), with its size.
 //!
@@ -30,7 +31,9 @@
 //! Each machine crafts a tick, then sleeps 32 to 95 ticks, or until an item arrives for the first
 //! machine of each ring of 10 lines. It times a tick on one thread and on every core, beside a
 //! 60-frames-a-second frame's 8 ms for the simulation, and the hash, snapshots and snapshot files.
+//! Its kept hash follows a tick, which moves every line and wakes 1 or 2% of the machines.
 
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
 use super::*;
@@ -137,6 +140,41 @@ fn least(runs: u32, mut f: impl FnMut()) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// `f`'s time in milliseconds after `setup`, which isn't timed: the least of `runs` runs.
+fn least_after<W>(runs: u32, world: &mut W, setup: impl Fn(&mut W), f: impl Fn(&mut W)) -> f64 {
+    (0..runs)
+        .map(|_| {
+            setup(world);
+            let start = Instant::now();
+            f(world);
+            start.elapsed().as_secs_f64() * 1_000.0
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The hash's three costs, on every core: afresh, after `changed_all` and after a 1% change.
+fn hashes(world: &mut World, changed_all: impl Fn(&mut World) + Sync) -> [f64; 3] {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let some: Vec<Entity> = (world.query::<(Entity, &Transform)>())
+        .map(|(entity, _)| entity)
+        .step_by(100)
+        .collect();
+    let one_in_100 = |world: &mut World| {
+        for &entity in &some {
+            world.get_mut::<Transform>(entity).expect("alive").scale.x += 1.0;
+        }
+    };
+    let hash = |world: &mut World| _ = std::hint::black_box(world.hash());
+    jobs::on_threads(cores, || {
+        let afresh = least(3, || _ = std::hint::black_box(world.hash_afresh(None)));
+        [
+            afresh,
+            least_after(3, world, &changed_all, hash),
+            least_after(5, world, one_in_100, hash),
+        ]
+    })
+}
+
 #[test]
 #[ignore = "a measurement, run in release: see the module's docs"]
 fn scale_probe() {
@@ -144,13 +182,15 @@ fn scale_probe() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     println!("{cores} cores; times in ms, the least of a few runs");
     println!(
-        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
         "entities",
         "spawn",
         "tick 1",
         "tick all",
         "churn 1%",
-        "hash",
+        "hash new",
+        "hash all",
+        "hash 1%",
         "clone",
         "clone in",
         "save",
@@ -180,9 +220,7 @@ fn scale_probe() {
                 next += 1;
             }
         });
-        let hash = least(3, || {
-            std::hint::black_box(world.hash());
-        });
+        let [afresh, after_all, after_some] = hashes(&mut world, |world| tick(world, true));
         let clone = least(3, || drop(std::hint::black_box(world.clone())));
         let mut kept = world.clone();
         let clone_in = least(3, || kept.clone_from(&world));
@@ -199,8 +237,9 @@ fn scale_probe() {
         });
         let megabytes = text.len() as f64 / 1e6;
         println!(
-            "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {hash:>8.2} {clone:>8.2} \
-             {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} {load:>8.1}"
+            "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {afresh:>8.2} \
+             {after_all:>8.2} {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} \
+             {megabytes:>8.1} {load:>8.1}"
         );
     }
 }
@@ -287,12 +326,14 @@ fn factory_probe() {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     println!("{cores} cores; {CRAFTERS} machines; times in ms, the least of a few runs");
     println!(
-        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
         "items",
         "busy",
         "tick 1",
         "tick all",
-        "hash",
+        "hash new",
+        "hash tick",
+        "hash 1%",
         "clone",
         "clone in",
         "save",
@@ -314,9 +355,13 @@ fn factory_probe() {
         });
         let held: usize = world.query::<&Belt>().map(Belt::len).sum();
         assert_eq!(held, items as usize, "no item lost");
-        let hash = least(3, || {
-            std::hint::black_box(world.hash());
+        let ticked = std::sync::atomic::AtomicU64::new(number);
+        let [afresh, after_tick, after_some] = hashes(&mut world, |world| {
+            let mut at = ticked.load(Relaxed);
+            factory_tick(world, &mut at);
+            ticked.store(at, Relaxed);
         });
+        let number = ticked.into_inner();
         let clone = least(3, || drop(std::hint::black_box(world.clone())));
         let mut kept = world.clone();
         let clone_in = least(3, || kept.clone_from(&world));
@@ -342,8 +387,9 @@ fn factory_probe() {
         let first = start.elapsed().as_secs_f64() * 1_000.0;
         let megabytes = text.len() as f64 / 1e6;
         println!(
-            "{items:>9} {busy:>8} {one:>8.2} {all:>8.2} {hash:>8.2} {clone:>8.2} {clone_in:>8.2} \
-             {save:>8.1} {megabytes:>8.1} {load:>8.1} {first:>8.2}"
+            "{items:>9} {busy:>8} {one:>8.2} {all:>8.2} {afresh:>8.2} {after_tick:>8.2} \
+             {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} \
+             {load:>8.1} {first:>8.2}"
         );
     }
 }

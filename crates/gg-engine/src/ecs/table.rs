@@ -13,6 +13,7 @@ use std::{iter, mem};
 use gg_core::{Error, Result};
 
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
+use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
 use super::{Component, Entity, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
@@ -448,6 +449,8 @@ pub struct Table {
     /// When each row's entity joined, by spawn or move. Tables without columns mark it too.
     joined: Changed,
     entities: Vec<Entity>,
+    /// Its part of the world's hash as of the last hash.
+    hashed: Hashed,
 }
 
 /// When a column's rows last changed, in the world's change ticks.
@@ -482,6 +485,11 @@ impl Changed {
         self.rows[row].max(self.all)
     }
 
+    /// The tick of row `row`'s own last mark, apart from marks of all rows.
+    pub(super) fn row_mark(&self, row: usize) -> u64 {
+        self.rows[row]
+    }
+
     fn mark(&mut self, row: usize, tick: u64) {
         self.rows[row] = tick;
         self.latest = tick;
@@ -513,6 +521,7 @@ impl Table {
                 .collect(),
             joined: Changed::default(),
             entities: Vec::new(),
+            hashed: Hashed::default(),
         }
     }
 
@@ -577,6 +586,7 @@ impl Table {
     /// The untyped column at `position`, to change row `row`, marked changed at `tick`.
     pub(super) fn row_mut(&mut self, position: usize, row: usize, tick: u64) -> &mut dyn AnyColumn {
         self.changed[position].mark(row, tick);
+        self.hashed.mark(row, tick);
         &mut *self.columns[position]
     }
 
@@ -610,7 +620,10 @@ impl Table {
         for (&id, changed) in self.components.iter().zip(&mut self.changed) {
             if changes(id) {
                 match row {
-                    Some(row) => changed.mark(row, tick),
+                    Some(row) => {
+                        changed.mark(row, tick);
+                        self.hashed.mark(row, tick);
+                    }
                     None => changed.mark_all(tick),
                 }
             }
@@ -650,6 +663,7 @@ impl Table {
         for changed in &mut self.changed {
             changed.push(tick);
         }
+        self.hashed.push(tick);
     }
 
     /// Moves row `row`'s value in the column at `position` onto `to`, a column of its type.
@@ -697,6 +711,7 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.rows.swap_remove(row);
+        self.hashed.remove(row);
         into.push_entity(entity, tick);
         self.entities.get(row).copied()
     }
@@ -710,6 +725,7 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.rows.swap_remove(row);
+        self.hashed.remove(row);
         self.entities.get(row).copied()
     }
 
@@ -730,6 +746,7 @@ impl Table {
         }
         self.entities.swap_remove(row);
         self.joined.rows.swap_remove(row);
+        self.hashed.remove(row);
         (taken, self.entities.get(row).copied())
     }
 
@@ -739,6 +756,24 @@ impl Table {
         for changed in &mut self.changed {
             changed.mark_all(tick);
         }
+    }
+
+    /// Brings its part of the world's hash up to date, as [`Hashed::rehash`] says.
+    pub(super) fn rehash(&self, world: &World, now: u64, stale: hashed::Stale) -> (u64, u64) {
+        let rows = hashed::Rows {
+            components: &self.components,
+            columns: &self.columns,
+            changed: &self.changed,
+            joined: &self.joined,
+            entities: &self.entities,
+        };
+        self.hashed.rehash(&rows, world, now, stale)
+    }
+
+    /// Marks its rows as hashed at `tick`, which marked them all only to refresh what's kept by
+    /// ticks. Its terms are its values' already ([`World::rewind`]).
+    pub(super) fn hashed_at(&mut self, tick: u64) {
+        self.hashed.hashed_at(tick);
     }
 }
 
@@ -750,6 +785,7 @@ impl Clone for Table {
             changed: self.changed.clone(),
             joined: self.joined.clone(),
             entities: self.entities.clone(),
+            hashed: self.hashed.clone(),
         }
     }
 
@@ -770,6 +806,7 @@ impl Clone for Table {
             (to.all, to.latest) = (from.all, from.latest);
         }
         self.entities.clone_from(&source.entities);
+        self.hashed.clone_from(&source.hashed);
     }
 }
 
@@ -848,6 +885,18 @@ pub trait AnyColumn: Any + Send + Sync {
     /// Its type's key is `key`. Each value's entity is the entity of `rows` at its row. Entities a
     /// client's view hides, by slot, read as dead where a value names them (`World::hash_seen`).
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64;
+
+    /// Adds to `terms[i]` the term of row `start + i` for each bit `i` set in `mask`, like
+    /// [`digest`](Self::digest)'s. Returns what the terms read ([`hashed`]'s flags).
+    fn add_terms(
+        &self,
+        start: usize,
+        mask: u64,
+        rows: &[Entity],
+        key: u64,
+        world: &World,
+        terms: &mut [u64; hashed::BLOCK],
+    ) -> u8;
 }
 
 impl<T: Component> AnyColumn for Vec<T> {
@@ -920,6 +969,29 @@ impl<T: Component> AnyColumn for Vec<T> {
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {
         hash::terms(self, rows, key, world, hidden)
+    }
+
+    fn add_terms(
+        &self,
+        start: usize,
+        mask: u64,
+        rows: &[Entity],
+        key: u64,
+        world: &World,
+        terms: &mut [u64; hashed::BLOCK],
+    ) -> u8 {
+        let mut reads = 0;
+        let mut bits = mask;
+        while bits != 0 {
+            let i = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let row = start + i;
+            let term = hash::term(rows[row], key, world, &[], &mut reads, |to| {
+                self[row].digest(to);
+            });
+            terms[i] = terms[i].wrapping_add(term);
+        }
+        reads
     }
 }
 

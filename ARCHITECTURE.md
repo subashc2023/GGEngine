@@ -783,6 +783,19 @@ A snapshot is the world copied (`World` is `Clone`).
 - The world's hash reads its entities by ID. It reads neither slots, handles nor resources. So a
   scene loaded into another world keeps its content hash
   ([hash.rs](crates/gg-engine/src/ecs/hash.rs)).
+  - Its content is a wrapping sum of a term per entity's component. Its layout sums, per table,
+    the digests of the table's 64-row blocks, and adds a term per parent for its children in
+    order. Sums wrap, so neither threads nor the order blocks are visited change either half.
+  - Each table keeps its rows' terms and its blocks' digests
+    ([hashed.rs](crates/gg-engine/src/ecs/hashed.rs)). A hash computes again only rows marked
+    since the last hash, the digests of blocks whose rows moved, and terms that read what changed
+    elsewhere: an entity that died or came back, or an asset's name. So it costs what changed: a
+    tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
+  - It's kept by table row, not by chunk. Every row has change marks and a table, but not every
+    entity has a place, and an entity crossing chunks would move its term between them.
+  - A copy keeps its source's terms. A rewind hashes the snapshot, then marks the rows it puts
+    back as already hashed, so lockstep's rollback doesn't hash the whole world again.
+  - `hash_seen`, which reads only what a client was shown, computes afresh.
 
 The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
 
