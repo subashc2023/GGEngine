@@ -23,6 +23,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.7, 1.5, 0.1),
@@ -71,6 +73,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-1.7, -1.6, 0.1),
@@ -119,6 +123,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.7, -1.6, 0.1),
@@ -149,6 +155,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (5.1, -1.6, 0.1),
@@ -179,6 +187,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-5.1, -1.6, 0.1),
@@ -227,6 +237,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (5.1, 1.5, 0.1),
@@ -257,6 +269,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-5.1, 1.5, 0.1),
@@ -321,6 +335,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-1.7, 1.5, 0.1),

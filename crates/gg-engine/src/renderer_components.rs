@@ -98,6 +98,22 @@ impl Reflect for Sprite {
                     "A lit sprite's occlusion in red, roughness in green and metalness in blue, \
                      by the texture's path.",
                 ),
+                field(
+                    "cutoff",
+                    <Option<f32>>::describe(types)?,
+                    Show::Plain,
+                    Some(base.cutoff.to_value()),
+                    "The alpha, 0 to 1, below which it shows nothing and at which it shows whole: \
+                     drawn opaque, it writes depth and casts shadows. None blends.",
+                ),
+                field(
+                    "snap",
+                    bool::describe(types)?,
+                    Show::Plain,
+                    Some(base.snap.to_value()),
+                    "Whether its origin moves to whole texels of its texture along its own axes, \
+                     as pixel art steps.",
+                ),
             ];
             Ok(Shape::Struct {
                 fields,
@@ -115,6 +131,8 @@ impl Reflect for Sprite {
             lit,
             normal_map,
             surface_map,
+            cutoff,
+            snap,
         } = self;
         Value::Struct(vec![
             ("color".into(), color.to_value()),
@@ -124,6 +142,8 @@ impl Reflect for Sprite {
             ("lit".into(), lit.to_value()),
             ("normal_map".into(), normal_map.to_value()),
             ("surface_map".into(), surface_map.to_value()),
+            ("cutoff".into(), cutoff.to_value()),
+            ("snap".into(), snap.to_value()),
         ])
     }
 
@@ -140,6 +160,8 @@ impl Reflect for Sprite {
             lit,
             normal_map,
             surface_map,
+            cutoff,
+            snap,
         } = self;
         let [
             new_color,
@@ -149,6 +171,8 @@ impl Reflect for Sprite {
             new_lit,
             new_normal_map,
             new_surface_map,
+            new_cutoff,
+            new_snap,
         ] = reflect::fields(value, SPRITE_FIELDS)?;
         let at = |name| move |error: Error| reflect::within(error, name);
         Ok(Sprite {
@@ -159,6 +183,8 @@ impl Reflect for Sprite {
             lit: lit.with_value(new_lit).map_err(at("lit"))?,
             normal_map: (normal_map.with_value(new_normal_map)).map_err(at("normal_map"))?,
             surface_map: (surface_map.with_value(new_surface_map)).map_err(at("surface_map"))?,
+            cutoff: cutoff.with_value(new_cutoff).map_err(at("cutoff"))?,
+            snap: snap.with_value(new_snap).map_err(at("snap"))?,
         })
     }
 
@@ -176,6 +202,8 @@ impl Reflect for Sprite {
             lit,
             normal_map,
             surface_map,
+            cutoff,
+            snap,
         } = self;
         match index {
             0 => Some(color),
@@ -185,6 +213,8 @@ impl Reflect for Sprite {
             4 => Some(lit),
             5 => Some(normal_map),
             6 => Some(surface_map),
+            7 => Some(cutoff),
+            8 => Some(snap),
             _ => None,
         }
     }
@@ -198,6 +228,8 @@ impl Reflect for Sprite {
             lit,
             normal_map,
             surface_map,
+            cutoff,
+            snap,
         } = self;
         match index {
             0 => Some(color),
@@ -207,6 +239,8 @@ impl Reflect for Sprite {
             4 => Some(lit),
             5 => Some(normal_map),
             6 => Some(surface_map),
+            7 => Some(cutoff),
+            8 => Some(snap),
             _ => None,
         }
     }
@@ -220,6 +254,8 @@ impl Reflect for Sprite {
             lit,
             normal_map,
             surface_map,
+            cutoff,
+            snap,
         } = self;
         color.digest(to);
         texture.digest(to);
@@ -239,12 +275,20 @@ impl Reflect for Sprite {
             6u32.digest(to);
             surface_map.digest(to);
         }
+        if cutoff.is_some() {
+            7u32.digest(to);
+            cutoff.digest(to);
+        }
+        if *snap {
+            8u32.digest(to);
+            snap.digest(to);
+        }
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-const SPRITE_FIELDS: [&str; 7] = [
+const SPRITE_FIELDS: [&str; 9] = [
     "color",
     "texture",
     "rect",
@@ -252,6 +296,8 @@ const SPRITE_FIELDS: [&str; 7] = [
     "lit",
     "normal_map",
     "surface_map",
+    "cutoff",
+    "snap",
 ];
 
 impl Component for Circle {}

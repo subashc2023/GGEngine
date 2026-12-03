@@ -74,6 +74,11 @@
 //!   blurring with roughness.
 //! - `antialiasing.ron`: SMAA on thin slats, rails and a pole, without ghosts.
 //! - `depth_of_field.ron`: a focus at 7 m, as through a lens of f/1.4.
+//! - `diorama.ron`: HD-2D, a village at sundown seen as a miniature through a tilt-shift. Its
+//!   folk and trees are pixel art (`textures/diorama`), cut lit billboards that cast long shadows
+//!   from the low sun and take the houses'. A traveler walks the road a texel at a time
+//!   (`scripts/stroll.luau`), and torches and windows glow. A script outside the repository drew
+//!   the pixel art.
 //! - `motion_blur.ron`: a carousel, a spinning crate and a tumbling torus, through a 180° shutter.
 //! - `lens.ron`: vignette, chromatic aberration and grain.
 //! - `particles.ron`: a fountain blended by alpha, a fire adding light over its smoke, a burster's

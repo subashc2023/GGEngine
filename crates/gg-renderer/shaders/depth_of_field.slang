@@ -2,7 +2,9 @@
 // at half size into a near field and a far one, composited by their circles. Call of Duty:
 // Advanced Warfare's (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare",
 // 2014). A circle's radius in pixels is `add + mul * depth` of reversed depth, signed: more than 0
-// past the focus, less before it, as src/depth_of_field.rs says, kept within the largest.
+// past the focus, less before it, as src/depth_of_field.rs says, kept within the largest. A
+// tilt-shift's adds `per_row` for each row past its band instead, so its rows blur as though past
+// the focus: what's blurrier never spreads over what's sharper.
 //
 // Five passes:
 // - `downsample_main`: 2 by 2 pixels to a half-size texel, their mean and the nearest's circle, so
@@ -59,12 +61,19 @@ struct Push {
     float largest;
     // Tiles a dilation reaches each way.
     uint reach;
+    // A tilt-shift's band: its middle row, half its rows, and the radius per row past it.
+    float row;
+    float rows;
+    float per_row;
+    uint unused;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
-// The signed circle of confusion's radius at reversed `depth`, in pixels.
-float circle(float depth) {
-    return clamp(push.add + push.mul * depth, -push.largest, push.largest);
+// The signed circle of confusion's radius at reversed `depth`, in pixels, of the pixel `y` rows
+// down to its center.
+float circle(float depth, float y) {
+    float past = max(abs(y - push.row) - push.rows, 0.0);
+    return clamp(push.add + push.mul * depth + push.per_row * past, -push.largest, push.largest);
 }
 
 // Past the edge where the view is odd; circles in half-size texels.
@@ -81,7 +90,7 @@ void downsample_main(uint3 thread: SV_DispatchThreadID) {
         for (int x = 0; x < 2; x++) {
             int3 at = int3(min(int2(thread.xy) * 2 + int2(x, y), last), 0);
             sum += finite(textures[push.colors].Load(at).rgb);
-            nearest = min(nearest, circle(textures[push.depth].Load(at).r));
+            nearest = min(nearest, circle(textures[push.depth].Load(at).r, float(at.y) + 0.5));
         }
     }
     storage[push.target][uint3(thread.xy, 0)] = float4(sum * 0.25, nearest * 0.5);
@@ -229,7 +238,7 @@ void composite_main(uint3 thread: SV_DispatchThreadID) {
     }
     uint3 to = uint3(thread.xy, 0);
     float4 sharp = storage[push.colors][to];
-    float c = circle(textures[push.depth].Load(int3(thread.xy, 0)).r);
+    float c = circle(textures[push.depth].Load(int3(thread.xy, 0)).r, float(thread.y) + 0.5);
     // The pixel's center at half size, each texel 2 pixels from the top left, past the edge where
     // the view is odd.
     float2 uv = (float2(thread.xy) + 0.5) * 0.5 / float2(push.halved_size);

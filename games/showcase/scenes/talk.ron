@@ -31,6 +31,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Townsfolk: (),
             Transform: (
@@ -70,6 +72,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Townsfolk: (),
             Transform: (
@@ -146,6 +150,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Talker: (
                 choosing: false,
@@ -422,6 +428,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Townsfolk: (),
             Transform: (

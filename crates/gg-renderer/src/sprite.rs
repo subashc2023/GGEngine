@@ -10,6 +10,13 @@ use crate::{Mesh, Sampler, Shader, Texture};
 /// `shaders/sprite.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite.spv"));
 
+/// `shaders/sprite_cut.slang`, compiled by the build: the cut sprite shader.
+pub(crate) static CUT_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite_cut.spv"));
+
+/// The cut sprite shader's shadows, cut out like it.
+pub(crate) static CUT_SHADOW_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/sprite_cut_shadow.spv"));
+
 /// A tinted rectangle of a texture, on a unit square centered on its origin in its XY plane, facing
 /// +Z.
 ///
@@ -19,7 +26,13 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprit
 /// a plain color is `Sprite { color, ..Sprite::default() }`.
 ///
 /// A [`lit`](Self::lit) sprite shades by the frame's lights, as a model's surface does: a sprite
-/// baked from a model, with its normal and surface maps, lights as the model would.
+/// baked from a model, with its normal and surface maps, lights as the model would. It takes the
+/// shadow-casting light's shadows.
+///
+/// A sprite with a [`cutoff`](Self::cutoff) drawn by [`Draws::extend_cut_sprites`] is opaque: it
+/// writes depth, so it meets models where they cross, and casts shadows.
+///
+/// [`Draws::extend_cut_sprites`]: crate::Draws::extend_cut_sprites
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sprite {
     /// Linear RGBA, alpha not premultiplied. It multiplies the texture's colors and alpha. White by
@@ -49,7 +62,8 @@ pub struct Sprite {
     /// - Its roughness, metalness and occlusion are `surface_map`'s, else rough, not metallic and
     ///   unoccluded.
     /// - Where the frame has no lights or sky, it shows its color, as unlit.
-    /// - It takes no shadows of its own, no view's ambient occlusion and no reflections.
+    /// - It takes the shadow-casting light's shadows. It takes no reflections, and only a cut
+    ///   sprite takes the view's ambient occlusion.
     pub lit: bool,
     /// A lit sprite's normals, in its own space: red from -1 to 1 across to the right, green up,
     /// blue out of its face toward the view. Sampled where the texture is, by its sampler, so it
@@ -63,6 +77,21 @@ pub struct Sprite {
     /// its occlusion, green its roughness, blue its metalness, each 0 to 1. Sampled and encoded as
     /// the normal map is.
     pub surface_map: Option<Texture>,
+    /// The alpha, 0 to 1, below which it shows nothing and at which it shows its color whole, as
+    /// a masked material's cutoff. `None` (the default) blends by its alpha.
+    ///
+    /// [`Draws::extend_cut_sprites`](crate::Draws::extend_cut_sprites) draws it opaque: it writes
+    /// depth and its motion, and casts the shadow-casting light's shadows, cut out alike. Drawn by
+    /// another of [`Draws`](crate::Draws)' calls, it's cut out but still blends. The cutoff is held
+    /// to 1/65,535.
+    pub cutoff: Option<f32>,
+    /// Whether its origin moves to whole texels of its texture along its own X and Y. A texel
+    /// along an axis is the axis's length over the texels `rect` spans along it. False by default.
+    ///
+    /// Pixel art moving through the world then steps a texel at a time, and lines up with still
+    /// pixel art of its scale. It snaps where the frame's origin puts it, which a large world moves
+    /// in steps.
+    pub snap: bool,
 }
 
 impl Default for Sprite {
@@ -75,6 +104,8 @@ impl Default for Sprite {
             lit: false,
             normal_map: None,
             surface_map: None,
+            cutoff: None,
+            snap: false,
         }
     }
 }
@@ -144,6 +175,14 @@ impl Sprite {
                 0
             };
         }
+        if let Some(cutoff) = self.cutoff {
+            // NaN is 0, as a cast takes it.
+            let held = (cutoff.clamp(0.0, 1.0) * 65535.0).round() as u32;
+            flags |= CUT_OUT | held << 16;
+        }
+        if self.snap {
+            flags |= SNAP;
+        }
         Params {
             color: self.color.to_array(),
             rect: self.rect,
@@ -180,7 +219,7 @@ impl Sprite {
             surface_map: Texture {
                 index: packed[2] | packed[3] << 16,
             },
-            flags: CORNER_LIGHT,
+            flags: CORNER_LIGHT | self.params().flags & !(LIT | NORMAL_MAPPED | SURFACE_MAPPED),
             ..self.params()
         }
     }
@@ -228,7 +267,9 @@ pub(crate) struct Params {
     sampler: u32,
     normal_map: Texture,
     surface_map: Texture,
-    /// [`LIT`], [`NORMAL_MAPPED`] and [`SURFACE_MAPPED`], as `shaders/sprite.slang` has them.
+    /// [`LIT`], [`NORMAL_MAPPED`], [`SURFACE_MAPPED`], [`CORNER_LIGHT`], [`CUT_OUT`] and [`SNAP`]
+    /// in its low 16 bits, as `shaders/sprite.slang` has them; the cutoff, 0 to 1 as 0 to 65,535,
+    /// in its high 16.
     flags: u32,
 }
 
@@ -240,6 +281,10 @@ const NORMAL_MAPPED: u32 = 2;
 const SURFACE_MAPPED: u32 = 4;
 /// `Params::flags`: an unlit sprite's maps hold its corners' light ([`Sprite::params_in`]).
 const CORNER_LIGHT: u32 = 8;
+/// `Params::flags`: the sprite is cut out below its cutoff, in the flags' high 16 bits.
+const CUT_OUT: u32 = 16;
+/// `Params::flags`: the sprite's origin snaps to its texels.
+const SNAP: u32 = 32;
 
 /// The quad, every `Meshes`' first mesh.
 pub(crate) const QUAD: Mesh<Corner> = Mesh::new(0);

@@ -61,6 +61,8 @@ pub(crate) struct Scratch {
     pub(crate) view: Option<[Vec2; 2]>,
     /// The light of the maps lit by tile this frame.
     lights: TileLights,
+    /// This frame's sprites with cutoffs, which draw opaque after the rest, in any order.
+    cut: Vec<(Mat4, Sprite, u64)>,
 }
 
 /// A run of one table's rows at one depth and kind.
@@ -129,6 +131,8 @@ struct Group {
 ///   circles, text, meshes, then particles. Each depth goes in entity ID order, so overlapping
 ///   entities keep their stacking as others come and go.
 /// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
+/// - A sprite with a [cutoff](Sprite::cutoff) draws opaque, writing depth and casting shadows,
+///   after the rest: depth orders it.
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
 ///   last, until they die ([`Emitters::finish`]).
@@ -195,6 +199,7 @@ pub(crate) fn draw_world(
         scratch.lights.find(&drawn_transforms, scratch.view);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
+        draws.extend_cut_sprites(shaders, scratch.cut.drain(..));
         motor_juice::draw_afterimages(&drawn_transforms, draws);
     } else {
         scratch.fogs.reset();
@@ -418,6 +423,7 @@ impl Scratch {
             view,
             lights,
             squashes,
+            cut,
             ..
         } = self;
         let facing = *facing;
@@ -537,7 +543,7 @@ impl Scratch {
                         let billboards = billboards_of(table, billboard);
                         (transforms, (sprites, flipbooks, billboards), drawn, tints)
                     };
-                    draws.extend_sprites(items.iter().map(|item| {
+                    draws.extend_sprites(items.iter().filter_map(|item| {
                         let found = found(&mut sprites_at, item.segment, columns);
                         let (transforms, (sprites, flipbooks, billboards), drawn, tints) = found;
                         let row = item.row as usize;
@@ -554,7 +560,11 @@ impl Scratch {
                         {
                             sprite.color *= light.extend(1.0);
                         }
-                        (at, sprite, item.id.get())
+                        if sprite.cutoff.is_some() {
+                            cut.push((at, sprite, item.id.get()));
+                            return None;
+                        }
+                        Some((at, sprite, item.id.get()))
                     }));
                 }
                 Kind::Circle => {
@@ -991,7 +1001,7 @@ mod tests {
     }
 
     /// Where a scratch's buffers are and how big.
-    fn held(scratch: &Scratch) -> [(usize, usize); 7] {
+    fn held(scratch: &Scratch) -> [(usize, usize); 8] {
         let Scratch {
             segments,
             last,
@@ -1009,6 +1019,7 @@ mod tests {
             view: _,
             lights: _,
             squashes: _,
+            cut,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -1018,6 +1029,7 @@ mod tests {
             (items.as_ptr().addr(), items.capacity()),
             (groups.as_ptr().addr(), groups.capacity()),
             (blending.as_ptr().addr(), blending.capacity()),
+            (cut.as_ptr().addr(), cut.capacity()),
         ]
     }
 

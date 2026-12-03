@@ -35,6 +35,8 @@
                 lit: true,
                 normal_map: Some("edaeba83e91f2dc1"),
                 surface_map: Some("789d885a248094a7"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (3.6, -1.4, 0.0),
@@ -58,6 +60,8 @@
                 lit: true,
                 normal_map: Some("edaeba83e91f2dc1"),
                 surface_map: Some("789d885a248094a7"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-1.6, -3.8, 0.0),
@@ -81,6 +85,8 @@
                 lit: true,
                 normal_map: Some("1d3b906f14643438"),
                 surface_map: Some("97848e454d1be39d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.6, 3.6, 0.0),
@@ -104,6 +110,8 @@
                 lit: true,
                 normal_map: Some("a5420bee909bb04e"),
                 surface_map: Some("75e68e5d09e68446"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.6, -0.6, 0.0),
@@ -127,6 +135,8 @@
                 lit: true,
                 normal_map: Some("2a124db7815a2849"),
                 surface_map: Some("d52cd769f510b16d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-2.5, 2.5, 0.0),
@@ -189,6 +199,8 @@
                 lit: true,
                 normal_map: Some("196651de2f0fa11b"),
                 surface_map: Some("555160b9d400e1f8"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-4.1, 0.8, 0.0),
@@ -212,6 +224,8 @@
                 lit: true,
                 normal_map: Some("edaeba83e91f2dc1"),
                 surface_map: Some("789d885a248094a7"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-3.8, -3.0, 0.0),
@@ -256,6 +270,8 @@
                 lit: true,
                 normal_map: Some("2a124db7815a2849"),
                 surface_map: Some("d52cd769f510b16d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.5, 2.5, 0.0),
@@ -314,6 +330,8 @@
                 lit: true,
                 normal_map: Some("196651de2f0fa11b"),
                 surface_map: Some("555160b9d400e1f8"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-3.6, 0.2, 0.0),
@@ -392,6 +410,8 @@
                 lit: true,
                 normal_map: Some("196651de2f0fa11b"),
                 surface_map: Some("555160b9d400e1f8"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-3.1, 0.9, 0.0),
@@ -472,6 +492,8 @@
                 lit: true,
                 normal_map: Some("196651de2f0fa11b"),
                 surface_map: Some("555160b9d400e1f8"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
@@ -495,6 +517,8 @@
                 lit: true,
                 normal_map: Some("edaeba83e91f2dc1"),
                 surface_map: Some("789d885a248094a7"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (3.2, -3.6, 0.0),
@@ -518,6 +542,8 @@
                 lit: true,
                 normal_map: Some("2a124db7815a2849"),
                 surface_map: Some("d52cd769f510b16d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.5, -2.5, 0.0),
@@ -541,6 +567,8 @@
                 lit: true,
                 normal_map: Some("1d3b906f14643438"),
                 surface_map: Some("97848e454d1be39d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-0.2, 3.9, 0.0),
@@ -564,6 +592,8 @@
                 lit: true,
                 normal_map: Some("2a124db7815a2849"),
                 surface_map: Some("d52cd769f510b16d"),
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-2.5, -2.5, 0.0),

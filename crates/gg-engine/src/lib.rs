@@ -360,7 +360,7 @@ use layer::Stack;
 pub use layer::{
     Commands, Context, Layer, Loading, Monitor, Pick, Tick, UiFolder, Window, WindowMode,
 };
-pub use lens::{DepthOfField, Lens, MotionBlur};
+pub use lens::{DepthOfField, Lens, MotionBlur, TiltShift};
 pub use light::{Light, LightKind};
 pub use luau::{Mods, Scripts};
 use main_loop::run_headless;

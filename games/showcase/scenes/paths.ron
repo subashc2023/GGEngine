@@ -99,6 +99,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (3.5, -3.5, 0.2),

@@ -8,7 +8,7 @@
 // For setting the environment; see the SAFETY comment.
 #![allow(unsafe_code)]
 
-use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, SQRT_2};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, FRAC_PI_6, PI, SQRT_2};
 use std::fs::{self, File};
 use std::io::BufWriter;
 use std::num::NonZeroU64;
@@ -28,7 +28,7 @@ use gg_renderer::{
     Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex,
     MotionBlur, Outline, PackedVertex, Particles, Pick, Pixels, Projection, Reflections,
     RenderData, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, SkinVertex, Sky,
-    Sprite, SpriteSheet, Texels, Texture, Textures, Tonemapper, Ui, UploadPath, Uploads,
+    Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper, Ui, UploadPath, Uploads,
     ViewCallback, ViewMode, Viewpoint, Viewport, Workflow, Wrap,
 };
 
@@ -59,6 +59,7 @@ fn main() -> ExitCode {
         ui_matches_its_reference,
         sprites_match_their_reference,
         lit_sprites_shade_by_their_normals_and_surfaces,
+        cut_sprites_write_depth_and_cut_out,
         batches_match_their_reference,
         circles_match_their_reference,
         text_matches_its_reference,
@@ -78,6 +79,7 @@ fn main() -> ExitCode {
         a_sprites_new_frame_under_antialiasing_leaves_no_ghost,
         auto_exposed_frames_match_their_reference,
         depth_of_field_blurs_what_is_off_its_focus,
+        tilt_shift_blurs_the_rows_past_its_band,
         motion_blur_smears_what_moves_and_the_turning_camera,
         lenses_vignette_fringe_and_grain_the_view,
         shaders_read_the_frames_data,
@@ -156,6 +158,7 @@ fn main() -> ExitCode {
         shadows_hold_still_as_the_view_moves,
         surfaces_cast_no_shadows_on_themselves,
         shadowed_models_match_their_reference,
+        sprites_cast_and_take_shadows,
         lines_match_their_reference,
         lines_show_whole_over_faces_they_lie_on,
         grids_match_their_reference,
@@ -979,6 +982,165 @@ fn lit_sprites_shade_by_their_normals_and_surfaces() {
     };
     assert_eq!(at(-2.5, -1.0), at(1.5, -1.0), "unlit without lights");
     shut_down(renderer);
+}
+
+/// Cut sprites draw opaque, writing depth, cut out below their cutoffs, and snapped sprites stand
+/// on their texels.
+///
+/// - Two cut sprites crossing, each turned 30° about Y, each show where they're nearer, drawn in
+///   either order. Blending, the later covers the earlier.
+/// - A cut sprite's texels at or past its cutoff show whole, and those below it show nothing.
+/// - A snapped sprite 0.3 of a texel off draws as one on its texels. Unsnapped, it doesn't.
+fn cut_sprites_write_depth_and_cut_out() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -2.0,
+            far: 2.0,
+        },
+        ..Viewpoint::default()
+    };
+    // Alphas of 1, 0.2, 0.8 and 0, white.
+    let alphas: Vec<u8> = [255, 51, 204, 0]
+        .into_iter()
+        .flat_map(|alpha| [255, 255, 255, alpha])
+        .collect();
+    let alphas = stores
+        .textures
+        .add("alphas", [4, 1], &alphas, Mipmaps::None);
+    let alphas = alphas.expect("a texture");
+    // A checker of 4 by 4 texels.
+    let checker: Vec<u8> = (0..16)
+        .flat_map(|i| match (i % 4 + i / 4) % 2 {
+            0 => [255, 255, 255, 255],
+            _ => [40, 40, 40, 255],
+        })
+        .collect();
+    let checker = stores
+        .textures
+        .add("checker", [4, 4], &checker, Mipmaps::None);
+    let checker = checker.expect("a texture");
+    let crossing = |turn: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 1.6, 1.0),
+            Quat::from_rotation_y(turn),
+            Vec3::new(-2.0, 1.0, 0.0),
+        )
+    };
+    let tinted = |r, g| Sprite {
+        color: Vec4::new(r, g, 0.0, 1.0),
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    // Red's left is nearer, green's right.
+    let red = (crossing(FRAC_PI_6), tinted(1.0, 0.0), 0);
+    let green = (crossing(-FRAC_PI_6), tinted(0.0, 1.0), 0);
+    let cut_out = Sprite {
+        color: Vec4::new(0.0, 0.0, 1.0, 1.0),
+        texture: Some(alphas),
+        sampler: Sampler::NearestClamp,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let strip = Mat4::from_scale_rotation_translation(
+        Vec3::new(2.0, 1.0, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(-2.0, -1.0, 0.0),
+    );
+    let snapped = Sprite {
+        texture: Some(checker),
+        sampler: Sampler::NearestClamp,
+        snap: true,
+        ..Sprite::default()
+    };
+    // Half a unit a texel.
+    let checkered = |x: f32| {
+        Mat4::from_scale_rotation_translation(
+            Vec3::new(2.0, 2.0, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(x, 0.0, 0.0),
+        )
+    };
+    let viewport = filling([WIDTH, HEIGHT]);
+    let mut drawn = |stores: &mut Stores, draws: &Draws| {
+        settle(&mut renderer, stores, viewport, viewpoint, draws);
+        frame_pixels(&mut renderer)
+    };
+    let mut frames = Vec::new();
+    for (first, second) in [(red, green), (green, red)] {
+        let mut draws = Draws::default();
+        let sprites = [first, second, (strip, cut_out, 0)];
+        draws.extend_cut_sprites(&mut stores.shaders, sprites.into_iter());
+        draws.push_sprite(checkered(2.15), snapped);
+        frames.push(drawn(&mut stores, &draws));
+    }
+    let mut blended = Draws::default();
+    blended.push_sprite(red.0, red.1);
+    blended.push_sprite(green.0, green.1);
+    let blended = drawn(&mut stores, &blended);
+    let mut on_texels = Draws::default();
+    on_texels.push_sprite(checkered(2.0), snapped);
+    let on_texels = drawn(&mut stores, &on_texels);
+    let mut unsnapped = Draws::default();
+    unsnapped.push_sprite(
+        checkered(2.15),
+        Sprite {
+            snap: false,
+            ..snapped
+        },
+    );
+    let unsnapped = drawn(&mut stores, &unsnapped);
+    shut_down(renderer);
+    let at = |pixels: &[u8], x: f32, y: f32| {
+        pixel_at(
+            pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    for frame in &frames {
+        assert!(
+            close(at(frame, -2.5, 1.0), red),
+            "{:?}",
+            at(frame, -2.5, 1.0)
+        );
+        assert!(
+            close(at(frame, -1.5, 1.0), green),
+            "{:?}",
+            at(frame, -1.5, 1.0)
+        );
+        let blue = [0, 0, 255, 255];
+        for (x, shown) in [(-2.75, true), (-2.25, false), (-1.75, true), (-1.25, false)] {
+            let expected = if shown { blue } else { CLEARED };
+            let found = at(frame, x, -1.0);
+            assert!(
+                close(found, expected),
+                "at {x}: {found:?}, not {expected:?}"
+            );
+        }
+    }
+    assert!(frames[0] == frames[1], "the cut sprites' order shows");
+    assert!(
+        close(at(&blended, -2.5, 1.0), green),
+        "{:?}",
+        at(&blended, -2.5, 1.0)
+    );
+    let checkers = |pixels: &[u8]| region(pixels, WIDTH, [100, 0], [60, HEIGHT]);
+    assert!(
+        checkers(&frames[0]) == checkers(&on_texels),
+        "the snapped sprite is off its texels"
+    );
+    assert!(
+        checkers(&unsnapped) != checkers(&on_texels),
+        "the unsnapped sprite is on its texels"
+    );
+    compare("cut_sprites", WIDTH, HEIGHT, &frames[0]);
 }
 
 /// Sprites lit at their corners blend the light smoothly across them, as tiles a light lit.
@@ -6194,6 +6356,7 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
     let focus = DepthOfField {
         focus_distance: 4.0,
         f_number: 1.4,
+        tilt_shift: None,
     };
     // Every frame drawn: one, or under TAA, enough to settle and a cycle of the offsets after.
     let mut frames = |depth_of_field, viewpoint, antialiasing| {
@@ -6383,6 +6546,98 @@ fn depth_of_field_blurs_what_is_off_its_focus() {
     let on_canvas = |pixels: &[u8]| region(pixels, WIDTH, [8, HEIGHT - 24], [16, 16]);
     assert!(on_canvas(&blurred) == on_canvas(&sharp), "the canvas blurs");
     compare("depth_of_field", WIDTH, HEIGHT, &blurred);
+}
+
+/// A tilt-shift blurs the rows past its band, the more the farther, alike above and below, without
+/// perspective.
+///
+/// Stripes 6 pixels wide fill the view, the left half nearer than the right. The band is the
+/// middle fifth.
+///
+/// - Rows in the band are as sharp as without depth of field.
+/// - Rows past it lose contrast, more at the view's edges than near the band.
+/// - Rows as far above as below blur alike, as do the near stripes and the far ones.
+fn tilt_shift_blurs_the_rows_past_its_band() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 240;
+    let size = [WIDTH, HEIGHT];
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let flat = (stores.shaders)
+        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
+        .expect("a shader");
+    let square = square(&mut stores.meshes);
+    // 60 pixels a unit.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: 0.0,
+            far: 20.0,
+        },
+        ..Viewpoint::default()
+    };
+    let mut draws = Draws::default();
+    for stripe in -30..30 {
+        let z = if stripe < 0 { -2.0 } else { -12.0 };
+        let at = Vec3::new(0.05 + 0.1 * stripe as f32, 0.0, z);
+        let at =
+            Mat4::from_scale_rotation_translation(Vec3::new(0.1, 5.0, 1.0), Quat::IDENTITY, at);
+        let shade = if stripe % 2 == 0 { 0.6 } else { 0.05 };
+        draws.push(square, flat, at, Vec4::new(shade, shade, shade, 1.0));
+    }
+    let viewport = filling(size);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let sharp = frame_pixels(&mut renderer);
+    let focus = DepthOfField {
+        tilt_shift: Some(TiltShift {
+            center: 0.5,
+            band: 0.2,
+            blur: 0.02,
+        }),
+        ..DepthOfField::default()
+    };
+    let data = RenderData {
+        depth_of_field: Some(focus),
+        ..stores.data(viewport, viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let blurred = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    // A row's least and most green, over the left half or the right.
+    let contrast = |pixels: &[u8], y: u32, right: bool| {
+        let xs = if right { 180..300 } else { 20..140 };
+        let row = xs.map(|x| pixel_at(pixels, WIDTH, [x, y])[1]);
+        let (least, most) = row.fold((u8::MAX, 0), |(l, m), v| (l.min(v), m.max(v)));
+        i32::from(most - least)
+    };
+    for y in [100, 120, 140] {
+        assert!(
+            region(&blurred, WIDTH, [0, y], [WIDTH, 1])
+                == region(&sharp, WIDTH, [0, y], [WIDTH, 1]),
+            "row {y} in the band blurs"
+        );
+    }
+    let full = contrast(&sharp, 10, false);
+    for right in [false, true] {
+        let (top, near_top) = (contrast(&blurred, 10, right), contrast(&blurred, 50, right));
+        let (bottom, near_bottom) = (
+            contrast(&blurred, 229, right),
+            contrast(&blurred, 189, right),
+        );
+        assert!(
+            top + 30 < near_top && near_top + 20 < full,
+            "{top} at the top, {near_top} near the band, {full} unblurred"
+        );
+        assert!(
+            (top - bottom).abs() <= 4 && (near_top - near_bottom).abs() <= 4,
+            "{top} and {near_top} above, {bottom} and {near_bottom} below"
+        );
+    }
+    assert!(
+        (contrast(&blurred, 10, false) - contrast(&blurred, 10, true)).abs() <= 4,
+        "the near stripes blur unlike the far"
+    );
+    compare("tilt_shift", WIDTH, HEIGHT, &blurred);
 }
 
 /// Motion blur smears a moving plate and a turning camera's view.
@@ -13492,6 +13747,102 @@ fn shadows_fall_where_their_casters_put_them() {
         }
     }
     shut_down(renderer);
+}
+
+/// Cut sprites cast shadows cut out like them, and lit sprites take shadows, under a light down 2
+/// for each 1 along +X, seen from above.
+///
+/// - A cut sprite standing on the floor, facing the light's way, shadows the floor a half unit
+///   along +X, except where its texture's top left texel is transparent.
+/// - A lit sprite lying on the floor takes a cut sprite's shadow, and is lit past it.
+/// - A sprite that blends casts none.
+fn sprites_cast_and_take_shadows() {
+    const SIZE: u32 = 128;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let mut draws = floor_and_plates(&mut stores, 0);
+    // White but for its top left texel, which is transparent.
+    let mut texels = [255; 16];
+    texels[..4].copy_from_slice(&[0; 4]);
+    let holed = stores.textures.add("holed", [2, 2], &texels, Mipmaps::None);
+    let holed = holed.expect("a texture");
+    let standing = |x: f32, z: f32| {
+        Mat4::from_rotation_translation(Quat::from_rotation_y(FRAC_PI_2), Vec3::new(x, 0.5, z))
+    };
+    let cut = Sprite {
+        texture: Some(holed),
+        sampler: Sampler::NearestClamp,
+        lit: true,
+        cutoff: Some(0.5),
+        ..Sprite::default()
+    };
+    let whole = Sprite {
+        texture: None,
+        ..cut
+    };
+    let sprites = [
+        (standing(-2.0, 0.0), cut, 0),
+        (standing(1.0, 2.0), whole, 0),
+    ];
+    draws.extend_cut_sprites(&mut stores.shaders, sprites.into_iter());
+    // Blending, it casts nothing.
+    draws.push_sprite(
+        standing(1.0, -2.0),
+        Sprite {
+            cutoff: None,
+            ..whole
+        },
+    );
+    // Lying on the floor, from x 1 to 2, under the second's shadow.
+    let lying = Mat4::from_rotation_translation(
+        Quat::from_rotation_x(-FRAC_PI_2),
+        Vec3::new(1.5, 0.01, 2.0),
+    );
+    draws.push_sprite(
+        lying,
+        Sprite {
+            lit: true,
+            ..Sprite::default()
+        },
+    );
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 8.0, 21.0);
+    let viewport = filling([SIZE, SIZE]);
+    stores.lights = vec![sun(Vec3::new(1.0, -2.0, 0.0), Some(100.0))];
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    // The floor's pixel at `x`, `z` from the origin, the view's center.
+    let at = |x: f32, z: f32| {
+        pixel_at(
+            &frame,
+            SIZE,
+            [(64.0 + 16.0 * x) as u32, (64.0 + 16.0 * z) as u32],
+        )
+    };
+    let floor = at(-1.0, 0.0);
+    assert!(floor[0] > 100 && floor[0] == floor[2], "{floor:?}");
+    let dark = [0, 0, 0, 255];
+    let checks = [
+        // The cut sprite's shadow, but for its hole.
+        ((-1.875, -0.25), dark),
+        ((-1.875, 0.25), dark),
+        ((-1.625, -0.25), dark),
+        ((-1.625, 0.25), floor),
+        ((-1.25, 0.0), floor),
+        // The lit sprite, in the shadow and past it.
+        ((1.25, 2.0), dark),
+        ((1.75, 2.0), floor),
+        // Past the sprite that blends.
+        ((1.25, -2.0), floor),
+    ];
+    for ((x, z), expected) in checks {
+        let found = at(x, z);
+        assert!(
+            close(found, expected),
+            "at ({x}, {z}), {found:?}, not {expected:?}"
+        );
+    }
+    compare("sprite_shadows", SIZE, SIZE, &frame);
 }
 
 /// Plates lit as in [`shadows_fall_where_their_casters_put_them`], each culled or kept by view.

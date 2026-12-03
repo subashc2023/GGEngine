@@ -49,6 +49,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.6799998, -3.73, 0.2),
@@ -108,6 +110,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.379159, 2.022988, 0.3),
@@ -146,6 +150,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.0, -3.73, 0.2),
@@ -184,6 +190,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.26, -2.91, 0.2),
@@ -252,6 +260,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.987495, 2.333793, 0.3),
@@ -290,6 +300,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-7.0, -0.6, 0.1),
@@ -387,6 +399,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.8399999, -2.0900002, 0.2),
@@ -446,6 +460,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (5.0, 3.0, 0.2),
@@ -514,6 +530,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-1.0, -2.6, 0.1),
@@ -552,6 +570,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.595832, 2.644598, 0.3),
@@ -611,6 +631,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (7.0, -0.6, 0.1),
@@ -649,6 +671,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (5.6, 2.0, 0.2),
@@ -717,6 +741,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (4.7, -1.2, 0.2),
@@ -755,6 +781,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-4.2, -0.4, 0.1),
@@ -793,6 +821,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (4.2, 2.4, 0.2),
@@ -852,6 +882,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.42, -2.91, 0.2),
@@ -890,6 +922,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (2.162486, 1.401378, 0.3),
@@ -958,6 +992,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.770822, 1.712183, 0.3),
@@ -996,6 +1032,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (1.8399999, -3.73, 0.2),
@@ -1071,6 +1109,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.0, -4.4, 0.1),

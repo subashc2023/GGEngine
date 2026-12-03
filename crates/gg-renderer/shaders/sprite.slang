@@ -18,6 +18,19 @@
 // right in `normal_map`'s low and high halves, top right and top left in `surface_map`'s. Its
 // color is times that light, blended bilinearly across the quad, so tiles lit at their corners
 // meet without edges.
+//
+// A sprite with a cutoff (`CUT_OUT`, its cutoff in its flags' high 16 bits) discards where its
+// alpha is below the cutoff and draws the rest at alpha 1. Drawn by this shader, it still blends
+// and writes no depth. sprite_cut.slang includes this file with CUT defined, for the cut sprite
+// shader: opaque, writing depth and its motion, shadowed by `shadow_main`, and fogged by the fog's
+// pass as what's opaque is. It marks the pixels it shows as what blends does, so a flipbook's new
+// cell leaves TAA no trail. Lit, it takes the view's ambient occlusion; no sprite takes
+// reflections, because no pass draws a sprite's normals.
+//
+// A sprite of `SNAP` moves its origin to whole texels of its texture along its own X and Y, at its
+// size: the texture's texels its rectangle spans across its transform's axes. So pixel art moving
+// through the world steps a texel at a time, and its texels line up with a still one's of the same
+// scale. Its shadows snap alike.
 
 #include "shading.slang"
 #include "fog.slang"
@@ -32,7 +45,8 @@ struct Sprite {
     uint sampler;
     uint normal_map;
     uint surface_map;
-    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP` and `CORNER_LIGHT`.
+    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP`, `CORNER_LIGHT`, `CUT_OUT` and `SNAP` in the low 16
+    // bits; the cutoff, 0 to 1 as 0 to 65,535, in the high 16.
     uint flags;
 };
 
@@ -41,6 +55,13 @@ static const uint LIT = 1;
 static const uint NORMAL_MAP = 2;
 static const uint SURFACE_MAP = 4;
 static const uint CORNER_LIGHT = 8;
+static const uint CUT_OUT = 16;
+static const uint SNAP = 32;
+
+// The alpha below which `sprite` is cut out.
+float cutoff_of(Sprite sprite) {
+    return float(sprite.flags >> 16) / 65535.0;
+}
 
 [[vk::push_constant]] ConstantBuffer<Push<Corner, Sprite>> push;
 
@@ -60,6 +81,10 @@ struct Varyings {
     float3 world;
     nointerpolation float3 normal;
     nointerpolation float4 tangent;
+#if defined(CUT)
+    // How far it moved in the world since the frame before.
+    float3 moved;
+#endif
 };
 
 // A corner's light, packed as `params_in` packs it.
@@ -88,13 +113,51 @@ float3 encoded(float3 value) {
 // inside texel centers, which a sampler truncating within a texel could cross.
 static const float ROUNDING = 1.0 / 256.0;
 
+// How far `transform`'s origin moves to whole texels of `sprite` along its X and Y, its texture
+// `size` texels: a texel is the axis's length over the texels the rectangle spans along it. None
+// along an axis of no length or no texels.
+float3 snapped(float4x4 transform, Sprite sprite, float2 size) {
+    float3 origin = mul(transform, float4(0.0, 0.0, 0.0, 1.0)).xyz;
+    float2 texels = abs(sprite.bottom_right - sprite.top_left) * size;
+    float3 axes[2] = { mul((float3x3)transform, float3(1.0, 0.0, 0.0)),
+                       mul((float3x3)transform, float3(0.0, 1.0, 0.0)) };
+    float3 shift = float3(0.0);
+    [ForceUnroll]
+    for (uint i = 0; i < 2; i++) {
+        float span = length(axes[i]);
+        if (span > 0.0 && texels[i] > 0.0) {
+            float3 unit = axes[i] / span;
+            float texel = span / texels[i];
+            float along = dot(origin, unit);
+            shift += (round(along / texel) * texel - along) * unit;
+        }
+    }
+    return shift;
+}
+
 [shader("vertex")]
 Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInstanceID) {
     Corner corner = push.vertices[index];
     Sprite sprite = push.params[instance];
-    float4 world = mul(push.transforms[instance], float4(corner.position, 1.0));
+    uint width, height;
+    textures[NonUniformResourceIndex(sprite.texture)].GetDimensions(width, height);
+    float2 size = float2(width, height);
+    float4x4 transform = push.transforms[instance];
+    float3 shift = float3(0.0);
+    if ((sprite.flags & SNAP) != 0) {
+        shift = snapped(transform, sprite, size);
+    }
+    float4 world = mul(transform, float4(corner.position, 1.0)) + float4(shift, 0.0);
     Varyings out;
     out.position = mul(push.clip_from_world, world);
+#if defined(CUT)
+    float4x4 before = push.transforms[instance + push.previous];
+    float3 was = mul(before, float4(corner.position, 1.0)).xyz;
+    if ((sprite.flags & SNAP) != 0) {
+        was += snapped(before, sprite, size);
+    }
+    out.moved = world.xyz - was;
+#endif
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
     out.uv = lerp(sprite.top_left, sprite.bottom_right, corner.uv);
@@ -103,9 +166,6 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     // sampler (2 by 2 texels) nor a nearest one reaches past its edges. A rectangle within a texel
     // samples its center. The max keeps the bounds ordered, as clamp needs, for one of no width on
     // a texel's edge; the nudge stops halfway.
-    uint width, height;
-    textures[NonUniformResourceIndex(sprite.texture)].GetDimensions(width, height);
-    float2 size = float2(width, height);
     float2 least = floor(min(sprite.top_left, sprite.bottom_right) * size + ROUNDING) + 0.5;
     float2 most = ceil(max(sprite.top_left, sprite.bottom_right) * size - ROUNDING) - 0.5;
     float2 nudge = clamp((most - least) / 2.0, 0.0, ROUNDING);
@@ -113,7 +173,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.instance = instance;
     out.id = push.ids[instance];
     out.world = world.xyz;
-    float3x3 turn = (float3x3)push.transforms[instance];
+    float3x3 turn = (float3x3)transform;
     float3 across = mul(turn, float3(1.0, 0.0, 0.0));
     float3 up = mul(turn, float3(0.0, 1.0, 0.0));
     float3 out_of = mul(turn, float3(0.0, 0.0, 1.0));
@@ -136,17 +196,41 @@ MarkedTargets fragment_main(Varyings input) {
     float2 across = ddx(uv);
     float2 down = ddy(uv);
     float4 color = texture.Sample(sampler, uv) * sprite.color;
+#if defined(CUT)
+    // Writing depth, it loses early depth tests by discarding, as a masked model does.
+    if (color.a < cutoff_of(sprite)) {
+        discard;
+    }
+    color.a = 1.0;
+    MarkedTargets out;
+    out.id = input.id;
+    // Covering what it shows, as `marked` marks what blends.
+    out.motion = float4(input.moved, 1.0);
+#else
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
     // depth tests.
     if (color.a == 0.0) {
         discard;
     }
+    if ((sprite.flags & CUT_OUT) != 0) {
+        if (color.a < cutoff_of(sprite)) {
+            discard;
+        }
+        color.a = 1.0;
+    }
+#endif
     if ((sprite.flags & CORNER_LIGHT) != 0) {
         color.rgb *= cornered(sprite, input.quad);
     }
     if ((sprite.flags & LIT) == 0) {
+#if defined(CUT)
+        // Unfogged: the fog's pass fogs what's opaque.
+        out.color = unlit_in_mode(push.frame.view_mode, color);
+        return out;
+#else
         // Marked by its alpha, so TAA follows what it shows as it moves or animates.
         return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
+#endif
     }
     Material material;
     material.base_color = float4(1.0);
@@ -174,8 +258,32 @@ MarkedTargets fragment_main(Varyings input) {
     }
     // Loaded whole for its lights' address, as model.slang's fragments load it.
     Frame whole = loadAligned<8>(push.frame);
+    float occlusion = surface.r;
+#if defined(CUT)
+    // The view's ambient occlusion is of the opaque depth, which it's part of.
+    occlusion = ambient(push.frame, uint2(input.position.xy), occlusion);
+#endif
     float4 shaded = lit(push.frame, whole.lights, material, input.world, input.normal,
                         input.tangent, true, color, surface, roughness_of(material, surface),
-                        mapped, surface.r, float3(0.0), float4(0.0));
+                        mapped, occlusion, float3(0.0), float4(0.0));
+#if defined(CUT)
+    out.color = shaded;
+    return out;
+#else
     return marked(fogged(input.fog, shaded), input.id);
+#endif
 }
+
+#if defined(CUT)
+// A cut sprite's shadow: none below its cutoff, where it draws nothing.
+[shader("fragment")]
+void shadow_main(Varyings input) {
+    Sprite sprite = push.params[input.instance];
+    Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
+    SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
+    float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
+    if (texture.Sample(sampler, uv).a * sprite.color.a < cutoff_of(sprite)) {
+        discard;
+    }
+}
+#endif

@@ -283,6 +283,8 @@ const SCENE: &str = r#"(
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),

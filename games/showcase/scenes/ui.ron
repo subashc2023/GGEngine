@@ -17,6 +17,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-6.8, -2.0, 0.0),

@@ -10,6 +10,9 @@ use crate::Reflect;
 /// A thin lens whose focal length is what the field of view gives on a 24 mm-high full-frame
 /// sensor. A wider aperture, nearer focus or narrower field of view blurs more. World units are
 /// meters. Perspective views only.
+///
+/// With a [`TiltShift`], rows of the view past a band blur instead, as a tilt-shift lens makes a
+/// scene look a miniature, in any view. The lens's fields then do nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct DepthOfField {
     /// Distance ahead of the view that's in focus, in meters: 3 by default.
@@ -19,6 +22,8 @@ pub struct DepthOfField {
     /// multiplies it by √2, halves the aperture's area and narrows the blur by √2.
     #[reflect(min = 0.5, default = gg_renderer::DepthOfField::default().f_number)]
     pub f_number: f32,
+    /// A band of focus across the view in the lens's place: `None` (the default) for the lens.
+    pub tilt_shift: Option<TiltShift>,
 }
 
 impl Default for DepthOfField {
@@ -26,10 +31,12 @@ impl Default for DepthOfField {
         let gg_renderer::DepthOfField {
             focus_distance,
             f_number,
+            ..
         } = gg_renderer::DepthOfField::default();
         Self {
             focus_distance,
             f_number,
+            tilt_shift: None,
         }
     }
 }
@@ -40,11 +47,43 @@ impl DepthOfField {
         let &Self {
             focus_distance,
             f_number,
+            tilt_shift,
         } = self;
         gg_renderer::DepthOfField {
             focus_distance,
             f_number,
+            tilt_shift: tilt_shift.map(|tilt| gg_renderer::TiltShift {
+                center: tilt.center,
+                band: tilt.band,
+                blur: tilt.blur,
+            }),
         }
+    }
+}
+
+/// A tilt-shift's band of focus: rows of the view past it blur, the more the farther, above and
+/// below alike, whatever their distance.
+///
+/// Shares are of the view's height. HD-2D's dioramas take one, a band round where their
+/// characters walk.
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+pub struct TiltShift {
+    /// The band's middle, down from the view's top: 0.5 by default.
+    #[reflect(min = 0.0, max = 1.0, default = gg_renderer::TiltShift::default().center)]
+    pub center: f32,
+    /// The band's height, all of it sharp: 0.2 by default.
+    #[reflect(min = 0.0, max = 1.0, default = gg_renderer::TiltShift::default().band)]
+    pub band: f32,
+    /// The blur's radius half the view's height past the band's edge: 0.01 by default, a
+    /// hundredth of the view's height. It grows from none at the edge, up to 0.02.
+    #[reflect(min = 0.0, max = 0.1, default = gg_renderer::TiltShift::default().blur)]
+    pub blur: f32,
+}
+
+impl Default for TiltShift {
+    fn default() -> Self {
+        let gg_renderer::TiltShift { center, band, blur } = gg_renderer::TiltShift::default();
+        Self { center, band, blur }
     }
 }
 

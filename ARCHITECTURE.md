@@ -1553,11 +1553,24 @@ nothing.
   - A `Billboard` sprite, circle or text draws turned to face the view, standing on its pivot.
     Like parallax, only drawing turns it.
   - A lit sprite shades by glTF's BRDF under the frame's lights, from normal and surface maps in
-    its texture's layout. It takes no shadows, AO or reflections.
+    its texture's layout. It takes the sun's shadows. It takes no reflections, because sprites
+    write no normals.
   - `gg-cook bake` draws a glTF model offscreen through the renderer's shading views into sheets
     of base color, normals and surface: a row per direction, 4 by 4 samples a pixel, edges bled.
     Its default camera is the isometric one, pitched 30° and turned 45°, whose tiles are 2:1
     diamonds. Another renderer, such as Blender's Cycles, may write the same sheets.
+- **HD-2D is pixel-art sprites in a lit 3D world.** Sprites stand among models as billboards,
+  shadowed and casting shadows, under a tilt-shift.
+  - A sprite with a `cutoff` draws opaque through its own engine shader, `sprite cut`. Below the
+    cutoff it shows nothing; at it, it shows whole. It writes depth and motion like a model. So
+    depth orders it against everything, AO darkens round it, and TAA keeps it.
+  - Cut sprites draw into the shadow cascades through the shader's cut-out depth pass, as masked
+    models do. A billboard casts as it faces the view, so a sun from the side casts it thin.
+  - What blends casts no shadow, so a sprite must be cut to cast one. Lit sprites, cut or blended,
+    take the cascades' shadows.
+  - Culling keeps cut sprites always: the quad's sphere is unbounded.
+  - `snap` moves a sprite's origin to whole texels of its texture along its own axes. So a walking
+    character steps a texel at a time, as pixel art does. `NearestClamp` keeps its texels square.
 - **Minimaps draw on the canvas from the world.** A `Minimap` draws each tile map's tiles shrunk,
   the fog, each `MapMarker` and the camera's view, in a corner of the view.
   - It reads the world as drawn and keeps no state, so it's a component a scene places, without a
@@ -1706,6 +1719,10 @@ it by numbers. It's not a mode games ship with.
 - Order: antialiasing, the copy for reflections, the meter, depth of field, motion blur, bloom and
   color grading, lens, upscaling, tonemap with the canvas over it.
   - Depth of field and motion blur come before bloom, like Unreal orders them.
+- Depth of field is a thin lens, or a tilt-shift's band of rows.
+  - A tilt-shift's circle grows with a row's distance past the band, whatever the depth. So a
+    perspective or orthographic view looks a miniature, as HD-2D's dioramas do.
+  - Its circles are all far-field. So what's blurrier never spreads over what's sharper.
   - All the effects come before the canvas. So a game's UI is not antialiased, blurred, bloomed,
     graded, seen through the lens or tonemapped.
 - TAA resolves before tonemapping, and the canvas draws after the resolve. So UI stays sharp and out

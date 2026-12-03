@@ -98,8 +98,8 @@ pub struct Shaders {
 }
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
-/// circle, line, grid and text.
-const LAZY: [&str; 7] = [
+/// circle, line, grid, text and the cut sprite shader.
+const LAZY: [&str; 8] = [
     "model",
     "model masked",
     "model blended",
@@ -107,6 +107,7 @@ const LAZY: [&str; 7] = [
     "line",
     "grid",
     "text",
+    "sprite cut",
 ];
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
@@ -597,6 +598,13 @@ impl Shaders {
         self.lazy(6, text::SPIRV, None, None, Blend::Alpha, true)
     }
 
+    /// The sprite shader for sprites drawn opaque, cut out below their cutoffs, with their shadows
+    /// cut out alike. Added when first asked for, as the model shaders are.
+    pub(crate) fn sprite_cut(&mut self) -> Shader<Corner, Params> {
+        let shadow = Some(sprite::CUT_SHADOW_SPIRV);
+        self.lazy(7, sprite::CUT_SPIRV, shadow, None, Blend::Opaque, true)
+    }
+
     /// The engine's shaders added so far when first asked for, each with its name and index.
     ///
     /// They come in the order added. Each one added later takes the next index, shifting the
@@ -623,7 +631,8 @@ impl Shaders {
             3 => self.circle().index,
             4 => self.line().index,
             5 => self.grid().index,
-            _ => self.text().index,
+            6 => self.text().index,
+            _ => self.sprite_cut().index,
         };
         Some(shader)
     }

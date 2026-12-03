@@ -257,7 +257,8 @@ pub struct RenderData<'a> {
     /// - What it lights is hazed by its distance from the viewer, in world units, meters.
     pub atmosphere: Option<Atmosphere>,
     /// The view's depth of field ([`DepthOfField`]): blurred by circles of confusion from its
-    /// depth. Only under a perspective, because without one there's no lens.
+    /// depth, or from its rows for a tilt-shift. A lens's only under a perspective, because
+    /// without one there's no lens.
     pub depth_of_field: Option<DepthOfField>,
     /// The view's motion blur ([`MotionBlur`]): blurred by how far what it shows moved since the
     /// frame before.

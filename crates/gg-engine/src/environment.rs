@@ -416,6 +416,7 @@ mod tests {
     /// environment with all of them round-trips through its value.
     #[test]
     fn the_cameras_effects_reflect_whole() {
+        use crate::TiltShift;
         use crate::reflect::{Meta, Reflect, Types};
 
         let mut types = Types::default();
@@ -424,6 +425,16 @@ mod tests {
         let focus = DepthOfField::from_value(&default).expect("made");
         assert_eq!(focus, DepthOfField::default());
         assert_eq!(focus.rendered(), gg_renderer::DepthOfField::default());
+        let described = TiltShift::describe(&mut types).expect("described");
+        let default = (types.default_value(&described, &Meta::default())).expect("a default");
+        let tilt = TiltShift::from_value(&default).expect("made");
+        assert_eq!(tilt, TiltShift::default());
+        let tilted = DepthOfField {
+            tilt_shift: Some(tilt),
+            ..focus
+        };
+        let rendered = tilted.rendered().tilt_shift;
+        assert_eq!(rendered, Some(gg_renderer::TiltShift::default()));
         let described = MotionBlur::describe(&mut types).expect("described");
         let default = (types.default_value(&described, &Meta::default())).expect("a default");
         let blur = MotionBlur::from_value(&default).expect("made");
@@ -432,6 +443,11 @@ mod tests {
             depth_of_field: Some(DepthOfField {
                 focus_distance: 7.5,
                 f_number: 2.8,
+                tilt_shift: Some(TiltShift {
+                    center: 0.6,
+                    band: 0.25,
+                    blur: 0.015,
+                }),
             }),
             motion_blur: Some(MotionBlur { shutter: 0.25 }),
             lens: Lens {

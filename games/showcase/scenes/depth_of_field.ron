@@ -115,6 +115,7 @@
                 depth_of_field: Some((
                     focus_distance: 7.0,
                     f_number: 1.4,
+                    tilt_shift: None,
                 )),
                 motion_blur: None,
                 lens: (

@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 60, "{scenes:?}");
+    assert_eq!(scenes.len(), 61, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1871,6 +1871,68 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
     assert!(
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
+    );
+}
+
+/// The diorama's characters and trees are cut, lit pixel art that casts shadows, under a low sun's
+/// shadows and a tilt-shift, and its traveler walks the road a texel at a time.
+#[test]
+fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
+    use gg_engine::{Billboard, Environment, Flipbook, Light, LightKind, Name, Sampler, Sprite};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("diorama.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let environment = (cx.world().query::<&Environment>().next()).expect("an environment");
+    let field = environment.depth_of_field.expect("a depth of field");
+    assert!(field.tilt_shift.is_some(), "a tilt-shift");
+    let lights: Vec<Light> = cx.world().query::<&Light>().copied().collect();
+    let sun = (lights.iter()).find(|light| light.kind == LightKind::Directional);
+    assert!(sun.is_some_and(|sun| sun.shadows), "a sun casting shadows");
+    let torches = (lights.iter()).filter(|light| light.kind == LightKind::Point);
+    assert_eq!(torches.count(), 3);
+    let billboards: Vec<(String, Sprite)> = (cx.world().query::<(&Name, &Sprite, &Billboard)>())
+        .map(|(name, sprite, _)| (name.0.clone(), *sprite))
+        .collect();
+    let (lit, flames): (Vec<_>, Vec<_>) = billboards.iter().partition(|(_, sprite)| sprite.lit);
+    assert_eq!(lit.len(), 13, "{lit:?}");
+    for (name, sprite) in &lit {
+        assert_eq!(sprite.cutoff, Some(0.5), "{name}");
+        assert_eq!(sprite.sampler, Sampler::NearestClamp, "{name}");
+    }
+    assert_eq!(flames.len(), 3);
+    for (name, sprite) in &flames {
+        assert!(sprite.color.max_element() > 1.0, "{name} blooms");
+    }
+    let traveler = {
+        let mut found = cx.world().query::<(gg_engine::Entity, &Name)>();
+        found
+            .find(|(_, name)| name.0 == "Traveler")
+            .expect("the traveler")
+            .0
+    };
+    assert!(cx.world().get::<Sprite>(traveler).expect("a sprite").snap);
+    let at = |cx: &Context| {
+        let placed = cx.world().get::<Transform>(traveler).expect("placed");
+        let cell = cx.world().get::<Sprite>(traveler).expect("a sprite").rect[0].x;
+        (placed.translation, cell)
+    };
+    let (start, first_cell) = at(&cx);
+    assert!(cx.world().get::<Flipbook>(traveler).is_some());
+    let frame = Duration::from_millis(16);
+    let mut cells = HashSet::new();
+    for number in 0..60 {
+        cx.tick_layer(&mut showcase, Tick { number });
+        showcase.update(&mut cx, frame);
+        cells.insert(at(&cx).1.to_bits());
+    }
+    let (end, _) = at(&cx);
+    assert!(end.x > start.x + 0.5, "{start} to {end}: it walked east");
+    let off_the_road = (end - start).with_x(0.0).length();
+    assert!(off_the_road < 1e-5, "{start} to {end}: along the road");
+    assert!(
+        cells.len() >= 3 && cells.contains(&first_cell.to_bits()),
+        "it stepped"
     );
 }
 

@@ -123,15 +123,46 @@ impl Draws {
 
     /// Draws `sprite` among those that blend ([`Sprite`]). `transform` takes its space, a unit
     /// square round the origin, to the world's. Its ID is 0.
+    ///
+    /// A sprite with a [cutoff](Sprite::cutoff) is cut out here, but blends.
+    /// [`extend_cut_sprites`](Self::extend_cut_sprites) draws it opaque.
     pub fn push_sprite(&mut self, transform: Mat4, sprite: Sprite) {
         self.push(sprite::QUAD, sprite::SHADER, transform, sprite.params());
     }
 
     /// Draws each of `sprites`, a transform, a sprite and an ID, like
-    /// [`push_sprite`](Self::push_sprite). It makes room and joins a run once for all.
-    pub fn extend_sprites(&mut self, sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, u64)>) {
+    /// [`push_sprite`](Self::push_sprite). It makes room for as many as `sprites` says it holds at
+    /// least, and joins a run once for all.
+    pub fn extend_sprites(&mut self, sprites: impl Iterator<Item = (Mat4, Sprite, u64)>) {
         let sprites = sprites.map(|(transform, sprite, id)| (transform, sprite.params(), id));
         self.extend_quads(sprite::SHADER, sprites);
+    }
+
+    /// Draws each of `sprites`, a transform, a sprite and an ID, opaque, cut out below each
+    /// sprite's [cutoff](Sprite::cutoff), or drawn whole without one.
+    ///
+    /// They draw among the opaque, by the engine's cut sprite shader, which `shaders` adds when
+    /// first asked. They write depth, so each shows where it's nearest, whatever the order. They
+    /// cast the shadow-casting light's shadows, cut out alike, from where they're drawn: a
+    /// billboard casts as it faces the view. The view's culling keeps every one. It makes room and
+    /// joins a run once for all.
+    pub fn extend_cut_sprites(
+        &mut self,
+        shaders: &mut Shaders,
+        sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, u64)>,
+    ) {
+        // No sprites, no shader: asking for it would have a renderer make its pipeline.
+        if sprites.len() == 0 {
+            return;
+        }
+        let sprites = sprites.map(|(transform, sprite, id)| {
+            let cut = Sprite {
+                cutoff: Some(sprite.cutoff.unwrap_or(0.0)),
+                ..sprite
+            };
+            (transform, cut.params(), id)
+        });
+        self.extend_quads(shaders.sprite_cut(), sprites);
     }
 
     /// Draws each of `sprites` like [`extend_sprites`](Self::extend_sprites), each sprite's
@@ -143,7 +174,7 @@ impl Draws {
     /// the corners' mean instead, as its color.
     pub fn extend_shaded_sprites(
         &mut self,
-        sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, [Vec3; 4], u64)>,
+        sprites: impl Iterator<Item = (Mat4, Sprite, [Vec3; 4], u64)>,
     ) {
         let sprites = sprites.map(|(at, sprite, corners, id)| (at, sprite.params_in(corners), id));
         self.extend_quads(sprite::SHADER, sprites);
@@ -244,11 +275,12 @@ impl Draws {
     fn extend_quads<P: NoUninit>(
         &mut self,
         shader: Shader<sprite::Corner, P>,
-        quads: impl ExactSizeIterator<Item = (Mat4, P, u64)>,
+        quads: impl Iterator<Item = (Mat4, P, u64)>,
     ) {
         let (instance, start) = (self.transforms.len(), self.params.len());
-        self.params.reserve(quads.len() * size_of::<P>());
-        self.ids.reserve(quads.len());
+        let least = quads.size_hint().0;
+        self.params.reserve(least * size_of::<P>());
+        self.ids.reserve(least);
         let (ids, params) = (&mut self.ids, &mut self.params);
         let transforms = quads.map(|(transform, quad, id)| {
             ids.push(halves(id));

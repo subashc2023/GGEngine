@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 /// Shaders that draw, each a vertex and a fragment shader.
-const SHADERS: [&str; 15] = [
+const SHADERS: [&str; 16] = [
     "circle",
     "egui",
     "grid",
@@ -22,6 +22,7 @@ const SHADERS: [&str; 15] = [
     "particles",
     "sky",
     "sprite",
+    "sprite_cut",
     "text",
     "tonemap",
     "upscale",
@@ -141,6 +142,8 @@ fn main() {
     // keeps to games' shaders' contract of two entry points.
     let shadow = &[("vertex_main", "vertex"), ("shadow_main", "fragment")];
     jobs.add("model_masked", "model_masked_shadow", shadow);
+    // The cut sprite shader's shadows, likewise.
+    jobs.add("sprite_cut", "sprite_cut_shadow", shadow);
     // The opaque and masked model shaders' meshlets, through vertex shaders or a mesh shader. Each
     // compiles apart, so a device without mesh shaders takes no mesh shader's SPIR-V. The mesh
     // shader compiles only by itself: gg-gpu's `GraphicsDesc::mesh` says why.

@@ -217,6 +217,8 @@
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             TileLamp: (
                 color: (1.0, 0.8, 0.55),

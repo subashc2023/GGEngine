@@ -67,6 +67,8 @@ const GOLDEN: &str = r#"(
                 lit: false,
                 normal_map: None,
                 surface_map: None,
+                cutoff: None,
+                snap: false,
             ),
             Transform: (
                 translation: (-0.9, 0.5, 0.2),
