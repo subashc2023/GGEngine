@@ -167,6 +167,7 @@ impl World {
     pub fn chunk_index<T: Component>(&mut self) -> &ChunkIndex<T> {
         if self.resource::<ChunkIndex<T>>().is_none() {
             self.insert_resource(ChunkIndex::<T>::default());
+            self.measure_resource::<ChunkIndex<T>>();
         }
         let changed = self.resource_scope(|world, index: &mut ChunkIndex<T>| index.update(world));
         if changed == Some(true) {
@@ -174,6 +175,21 @@ impl World {
             self.advance();
         }
         self.resource::<ChunkIndex<T>>().expect("inserted")
+    }
+}
+
+impl<T: Component> crate::ecs::Measure for ChunkIndex<T> {
+    fn bytes(&self) -> usize {
+        let members = self.chunks.iter().map(|chunk| chunk.members.capacity());
+        let entities = self.tables.iter().map(|table| table.entities.capacity());
+        size_of::<Self>()
+            + self.chunks.capacity() * size_of::<Chunk>()
+            + members.sum::<usize>() * size_of::<(EntityId, Entity)>()
+            + crate::ecs::map_bytes(&self.lookup)
+            + self.order.capacity() * size_of::<([i32; 2], u32)>()
+            + self.slots.capacity() * size_of::<Slot>()
+            + self.tables.capacity() * size_of::<Indexed>()
+            + (entities.sum::<usize>() + self.left.capacity()) * size_of::<Entity>()
     }
 }
 

@@ -75,6 +75,10 @@ impl Component for Belt {
     fn cleared() -> &'static [&'static str] {
         &["feeds", "wakes"]
     }
+
+    fn heap_bytes(&self) -> usize {
+        self.items.capacity() * size_of::<BeltItem>()
+    }
 }
 
 impl Writable for Belt {}

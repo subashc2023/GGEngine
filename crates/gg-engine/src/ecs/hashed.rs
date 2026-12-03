@@ -146,6 +146,11 @@ pub(super) struct Rows<'t> {
 }
 
 impl Hashed {
+    /// The bytes its rows' terms and blocks take.
+    pub(super) fn bytes(&self) -> usize {
+        self.terms.capacity() * size_of::<AtomicU64>() + self.blocks.capacity() * size_of::<Block>()
+    }
+
     /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
     pub(super) fn push(&mut self, tick: u64) {
         let row = self.terms.len();

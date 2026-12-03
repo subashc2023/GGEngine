@@ -304,6 +304,14 @@ impl AnyColumn for Column {
         self.len += 1;
     }
 
+    fn bytes(&self) -> [usize; 2] {
+        let text = self.slots.iter().map(|slot| match slot {
+            Slot::Text(text) => text.capacity(),
+            Slot::Bool(_) | Slot::Number(_) | Slot::Vector(_) | Slot::Entity(_) => 0,
+        });
+        [self.slots.capacity() * size_of::<Slot>(), text.sum()]
+    }
+
     fn append(&mut self, from: &mut dyn AnyColumn) {
         let from = Self::of(from);
         if same(&self.declared, &from.declared) {

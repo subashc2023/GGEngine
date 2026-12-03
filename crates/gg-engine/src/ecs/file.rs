@@ -502,7 +502,7 @@ impl World {
             ],
             free: Vec::new(),
             entity_ids: vec![None; slots],
-            resets: vec![0; slots],
+            resets: Vec::new(),
             reset_count: 0,
             by_id: HashMap::default(),
             id_room: 0,

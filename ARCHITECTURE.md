@@ -781,7 +781,7 @@ A snapshot is the world copied (`World` is `Clone`).
 - A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
   - The world is bytes, column by column ([packed.rs](crates/gg-engine/src/ecs/packed.rs)): a
-    million entities write in about 20 ms and read in about 90, against about 1 s and 6 s as
+    million entities write in about 20 ms and read in about 60, against about 1 s and 8 s as
     text, which spends its time formatting and parsing numbers and field names.
   - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
     system's threads. A column whose type changed goes through the text path's matching by name,
@@ -1033,7 +1033,7 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
   - Zones compile to nothing without the `tracy` feature.
   - The engine also times every frame itself, part by part, for the Performance panel.
   - A run that doesn't end in an engine error logs `engine.perf`. It holds the frame times and where
-    they went, the ticks, memory, GPU and build. Agents compare builds by these runs.
+    they went, the ticks, the process's and the world's memory, GPU and build. Agents compare builds by these runs.
   - A rendering run logs `engine.loaded` once loaded. Each load logs its time under its own code
     ([main_loop.rs](crates/gg-engine/src/main_loop.rs)).
 
@@ -1461,6 +1461,15 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
     afresh and one rebuilding from the last tick agree.
   - Fluid is one pool per network, as Factorio 2.0's fluid segments are. Power is producers and
     consumers with a satisfaction, and nothing stored.
+- **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
+  for them ([memory.rs](crates/gg-engine/src/ecs/memory.rs)). `engine.perf` logs its total as
+  `world_bytes`, and the scale probes print it by part.
+  - A million of the scale probe's entities take about 330 bytes each. Values are 160 of them;
+    each row adds a change tick per column (38), its entity (9) and its hash term (10).
+  - Each slot adds its place, links, generation and ID (40), and the ID index adds 45 to 71: its
+    map keeps twice the room it uses, so churn never grows it, in a power of two of buckets.
+  - Values' heap memory counts only where a type says, through `Component::heap_bytes`, as
+    `Belt` does for its items. Resources count only where they say, as chunk indexes do.
 
 ## Rendering
 

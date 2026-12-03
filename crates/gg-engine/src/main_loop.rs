@@ -291,6 +291,7 @@ pub(crate) fn run_headless(
     });
     let stopping = Instant::now();
     let _zone = gg_core::zone!("shutdown");
+    let world_bytes = cx.world().memory().total();
     app.stack.detach(&mut cx);
     if let Some(path) = &pipelines {
         pipeline_cache::save(path, &renderer);
@@ -305,6 +306,7 @@ pub(crate) fn run_headless(
         &stepper,
         perf,
         stopping,
+        world_bytes,
     ))
 }
 
@@ -378,9 +380,18 @@ pub(crate) fn run_server(app: &mut App, args: &Args, snapshot: Option<Snapshot>)
     cx.perf.finish(clock.since_last(Instant::now()));
     let stopping = Instant::now();
     let _zone = gg_core::zone!("shutdown");
+    let world_bytes = cx.world().memory().total();
     app.stack.detach(&mut cx);
     let perf = mem::take(&mut cx.perf);
-    Ok(Ran::finish(None, frames, &clock, &stepper, perf, stopping))
+    Ok(Ran::finish(
+        None,
+        frames,
+        &clock,
+        &stepper,
+        perf,
+        stopping,
+        world_bytes,
+    ))
 }
 
 /// Starts the run in `cx`, windowed or not.
@@ -1033,6 +1044,8 @@ pub(crate) struct Ran {
     transient_bytes: u64,
     /// The most memory the process held, as [`memory::resident`] reads it, if the OS says.
     memory_peak: Option<u64>,
+    /// What the world held as the last frame left it ([`World::memory`](crate::World::memory)).
+    world_bytes: usize,
     /// When its first frame started, if one did.
     first_frame_at: Option<Instant>,
     shutdown: Duration,
@@ -1045,7 +1058,8 @@ impl Ran {
     ///
     /// So validation's reports on the way count too, such as objects left undestroyed. `stopping`
     /// is when the run began to end, after its last frame rendered. `perf` is what it measured of
-    /// its frames, the last one finished.
+    /// its frames, the last one finished. `world_bytes` is what the world held before the layers
+    /// detached.
     pub(crate) fn finish(
         renderer: Option<Renderer>,
         frames: u64,
@@ -1053,6 +1067,7 @@ impl Ran {
         stepper: &Stepper,
         perf: Perf,
         stopping: Instant,
+        world_bytes: usize,
     ) -> Self {
         let validation = renderer.as_ref().map(Renderer::validation);
         let gpu = renderer
@@ -1078,6 +1093,7 @@ impl Ran {
             arenas,
             transient_bytes,
             memory_peak: memory::resident().peak,
+            world_bytes,
             first_frame_at: clock.first,
             shutdown: stopping.elapsed(),
             perf: perf.summary(),
@@ -1129,6 +1145,7 @@ impl Ran {
             instances_max = perf.instances_max,
             triangles_max = perf.triangles_max,
             memory_peak_bytes = self.memory_peak,
+            world_bytes = self.world_bytes,
             gpu_memory_bytes = self.gpu_memory,
             arena_bytes = self.arenas.held,
             arena_peak_bytes = self.arenas.peak,

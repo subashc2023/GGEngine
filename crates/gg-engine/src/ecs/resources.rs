@@ -66,6 +66,27 @@ pub trait Saved: Resource {
 pub(super) struct Resources {
     slots: Vec<Slot>,
     saved: Vec<SavedType>,
+    /// The types whose bytes [`World::memory`] counts.
+    measured: Vec<Measured>,
+}
+
+/// A resource whose bytes [`World::memory`] counts, such as a [`ChunkIndex`](crate::ChunkIndex).
+pub(crate) trait Measure: Resource {
+    /// The bytes it holds, itself and on the heap.
+    fn bytes(&self) -> usize;
+}
+
+/// A [`Measure`] type: its name, and what counts its bytes without the type.
+#[derive(Clone, Copy)]
+struct Measured {
+    type_id: TypeId,
+    name: &'static str,
+    bytes: fn(&dyn AnyResource) -> usize,
+}
+
+fn measure_as<T: Measure>(resource: &dyn AnyResource) -> usize {
+    let resource: &dyn Any = resource;
+    resource.downcast_ref::<T>().map_or(0, T::bytes)
 }
 
 /// A [`Saved`] resource's type: its name, and what writes and reads it without the type.
@@ -130,6 +151,7 @@ impl Clone for Resources {
         Self {
             slots: slots.collect(),
             saved: self.saved.clone(),
+            measured: self.measured.clone(),
         }
     }
 
@@ -139,6 +161,7 @@ impl Clone for Resources {
     /// resources whole.
     fn clone_from(&mut self, source: &Self) {
         self.saved.clone_from(&source.saved);
+        self.measured.clone_from(&source.measured);
         let ours = self.slots.iter().map(|slot| slot.type_id);
         if !ours.eq(source.slots.iter().map(|slot| slot.type_id)) {
             *self = source.clone();
@@ -177,7 +200,36 @@ impl Resources {
         Self {
             slots: Vec::new(),
             saved: self.saved.clone(),
+            measured: self.measured.clone(),
         }
+    }
+
+    /// Has [`World::memory`] count the `T`'s bytes, if it holds one.
+    pub(super) fn measure<T: Measure>(&mut self) {
+        let type_id = TypeId::of::<T>();
+        if !self
+            .measured
+            .iter()
+            .any(|measured| measured.type_id == type_id)
+        {
+            self.measured.push(Measured {
+                type_id,
+                name: std::any::type_name::<T>(),
+                bytes: measure_as::<T>,
+            });
+        }
+    }
+
+    /// The bytes of each measured resource held, by its type's name, in the order measured.
+    pub(super) fn bytes(&self) -> impl Iterator<Item = (&'static str, usize)> + '_ {
+        self.measured.iter().filter_map(|measured| {
+            let slot = self
+                .slots
+                .iter()
+                .find(|slot| slot.type_id == measured.type_id);
+            let resource = slot?.resource.as_deref()?;
+            Some((measured.name, (measured.bytes)(resource)))
+        })
     }
 
     pub(super) fn saved(&self, name: &str) -> Option<SavedType> {
@@ -246,6 +298,11 @@ impl Resources {
 }
 
 impl World {
+    /// Has [`World::memory`] count the world's `T`, and its copies'.
+    pub(crate) fn measure_resource<T: Measure>(&mut self) {
+        self.resources.measure::<T>();
+    }
+
     /// Has snapshot files hold the world's `T`, as [`Saved`] says.
     ///
     /// The same holds for the world's copies and its loaded worlds. Registering `T` again changes

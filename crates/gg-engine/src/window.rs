@@ -1275,6 +1275,7 @@ impl ApplicationHandler for Handler<'_> {
                 }
                 _ => {}
             }
+            let world_bytes = self.cx.world().memory().total();
             self.app.stack.detach(&mut self.cx);
             // The recording's end, which detaching writes.
             if let Err(error) = self.app.stack.recorded() {
@@ -1291,6 +1292,7 @@ impl ApplicationHandler for Handler<'_> {
                 &self.stepper,
                 perf,
                 stopping,
+                world_bytes,
             ));
         }
         #[cfg(feature = "dev")]

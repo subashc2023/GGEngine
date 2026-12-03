@@ -26,6 +26,7 @@ pub(crate) mod hasher;
 mod hierarchy;
 mod id;
 mod log;
+mod memory;
 mod nodes;
 mod ops;
 mod packed;
@@ -68,9 +69,12 @@ pub use id::EntityId;
 use id::IdStream;
 pub(crate) use id::{mix64, splitmix64};
 pub use log::Log;
+pub(crate) use memory::map_bytes;
+pub use memory::{Memory, TableMemory};
 pub(crate) use nodes::node_id;
 pub use ops::Operation;
 pub use query::{Query, QueryIter, QueryIterMut, ReadOnlyQuery, Without};
+pub(crate) use resources::Measure;
 use resources::Resources;
 pub use resources::{Resource, Saved};
 #[cfg(feature = "dev")]
@@ -154,6 +158,13 @@ pub trait Component: Reflect + Clone {
             "snapshot.opaque",
             "its type keeps nothing opaque in snapshots",
         ))
+    }
+
+    /// The bytes it holds on the heap, such as a list's room, for [`World::memory`].
+    ///
+    /// 0, the derive's, leaves them out of the count. [`Belt`](crate::Belt) counts its items.
+    fn heap_bytes(&self) -> usize {
+        0
     }
 }
 
@@ -290,6 +301,9 @@ pub struct World {
     /// Each slot's entity's last [`reset_interpolation`](World::reset_interpolation), as the
     /// count of resets it made; 0 if none. It's beside `Meta` like the IDs, because only drawing
     /// reads it. Neither it nor the count is hashed, saved or recorded.
+    ///
+    /// It reaches only as far as the last slot reset: a slot past it reads 0. So a world whose
+    /// entities never jump keeps none.
     resets: Vec<u64>,
     /// How many interpolation resets there have been. It numbers each reset.
     reset_count: u64,
@@ -793,7 +807,11 @@ impl World {
     pub fn reset_interpolation(&mut self, entity: Entity) -> Result<()> {
         self.locate(entity)?;
         self.reset_count += 1;
-        self.resets[entity.slot()] = self.reset_count;
+        let slot = entity.slot();
+        if self.resets.len() <= slot {
+            self.resets.resize(slot + 1, 0);
+        }
+        self.resets[slot] = self.reset_count;
         Ok(())
     }
 
@@ -924,7 +942,9 @@ impl World {
 
     /// Whether living `entity`'s interpolation was reset after `count` resets.
     pub(crate) fn reset_since(&self, entity: Entity, count: u64) -> bool {
-        self.resets[entity.slot()] > count
+        self.resets
+            .get(entity.slot())
+            .is_some_and(|&reset| reset > count)
     }
 
     /// Component type `id`'s name, as scenes name it.
@@ -973,7 +993,9 @@ impl World {
         if let Some(index) = self.free.pop() {
             let generation = self.meta[index as usize].generation;
             // Its last entity's resets aren't the new one's.
-            self.resets[index as usize] = 0;
+            if let Some(reset) = self.resets.get_mut(index as usize) {
+                *reset = 0;
+            }
             return Entity { index, generation };
         }
         // The last index is the hierarchy's for none.
@@ -988,7 +1010,6 @@ impl World {
             links: Links::NONE,
         });
         self.entity_ids.push(None);
-        self.resets.push(0);
         Entity { index, generation }
     }
 
@@ -1098,7 +1119,7 @@ impl World {
             meta: meta.collect(),
             free: self.free.clone(),
             entity_ids: vec![None; slots],
-            resets: vec![0; slots],
+            resets: Vec::new(),
             reset_count: self.reset_count,
             by_id: HashMap::default(),
             id_room: 0,

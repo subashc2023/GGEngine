@@ -17,7 +17,10 @@
 //!   changed every row, and kept after 1% of rows changed;
 //! - a snapshot (a clone) and one into a kept copy (`clone_from`);
 //! - a snapshot file's world, written (`save_packed`) and read back (`load_packed`) on every core,
-//!   with its size.
+//!   with its size;
+//! - the world's memory ([`World::memory`]) in bytes per entity: values, what they hold on the
+//!   heap, change ticks, rows' entities, hash state, slots, the ID index and chunk indexes; then
+//!   the same world as loaded, and the largest world's by component.
 //!
 //! The example `scale` draws such a world.
 //!
@@ -77,7 +80,7 @@ fn pick(index: u32, salt: u32) -> f32 {
 
 fn registered() -> World {
     let mut world = World::default();
-    world.register_all::<(Machine, Item)>().expect("registered");
+    (world.register_all::<(Machine, Item, Transform, Sprite)>()).expect("registered");
     world
 }
 
@@ -131,6 +134,63 @@ fn tick(world: &mut World, parallel: bool) {
 }
 
 /// `f`'s time in milliseconds: the least of `runs` runs, so a stray pause doesn't count.
+/// Prints the memory of worlds of each size in bytes per entity, as run and as loaded from a
+/// snapshot file, then the largest as run by component.
+fn print_memory(what: &str, worlds: &[(u32, Memory, Memory)]) {
+    println!("memory in bytes per entity");
+    println!(
+        "{what:>9} {:>7} {:>9} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7} {:>7}",
+        "world",
+        "entities",
+        "values",
+        "heap",
+        "ticks",
+        "rows",
+        "hash",
+        "slots",
+        "ids",
+        "indexes",
+        "total",
+        "MB"
+    );
+    let ran = worlds.iter().map(|(size, ran, _)| (size, "run", ran));
+    let loaded = worlds
+        .iter()
+        .map(|(size, _, loaded)| (size, "loaded", loaded));
+    for (size, world, memory) in ran.chain(loaded) {
+        let each = |bytes: usize| bytes as f64 / memory.entities.max(1) as f64;
+        let by_component = memory.by_component();
+        let values = by_component.iter().map(|&(_, room, _)| room).sum();
+        let heap = by_component.iter().map(|&(_, _, heap)| heap).sum();
+        let [ticks, rows, hash] = memory.table_overhead();
+        let indexes = memory.resources.iter().map(|&(_, bytes)| bytes).sum();
+        let total = memory.total();
+        println!(
+            "{size:>9} {world:>7} {:>9} {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1} {:>7.1} \
+             {:>7.1} {:>7.1} {:>7.1}",
+            memory.entities,
+            each(values),
+            each(heap),
+            each(ticks),
+            each(rows),
+            each(hash),
+            each(memory.slots),
+            each(memory.ids),
+            each(indexes),
+            each(total),
+            total as f64 / 1e6,
+        );
+    }
+    if let Some((_, memory, _)) = worlds.last() {
+        println!("{:>24} {:>9} {:>9}", "component", "MB", "heap MB");
+        for (name, room, heap) in memory.by_component() {
+            let name = name.rsplit("::").next().unwrap_or(name);
+            let [room, heap] = [room, heap].map(|bytes| bytes as f64 / 1e6);
+            println!("{name:>24} {room:>9.1} {heap:>9.1}");
+        }
+    }
+}
+
 fn least(runs: u32, mut f: impl FnMut()) -> f64 {
     (0..runs)
         .map(|_| {
@@ -198,6 +258,7 @@ fn scale_probe() {
         "MB",
         "load"
     );
+    let mut memories = Vec::new();
     for size in [most / 100, most / 10, most] {
         let mut world = registered();
         let start = Instant::now();
@@ -238,6 +299,10 @@ fn scale_probe() {
             });
             (save, load)
         });
+        let mut loaded = registered();
+        loaded.load_packed(&bytes, true).expect("loaded");
+        assert_eq!(loaded.hash(), world.hash(), "loaded whole");
+        memories.push((size, world.memory(), loaded.memory()));
         let megabytes = bytes.len() as f64 / 1e6;
         println!(
             "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {afresh:>8.2} \
@@ -245,6 +310,7 @@ fn scale_probe() {
              {megabytes:>8.1} {load:>8.1}"
         );
     }
+    print_memory("size", &memories);
 }
 
 /// A factory's machine: it crafts a tick, then sleeps `rest` ticks, or until woken for 0.
@@ -263,7 +329,7 @@ const RING: u32 = 10;
 fn factory(items: u32) -> World {
     let mut world = World::default();
     world
-        .register_all::<(Crafter, Belt, Asleep)>()
+        .register_all::<(Crafter, Belt, Asleep, Transform)>()
         .expect("registered");
     let lines = items.div_ceil(ON_A_LINE).next_multiple_of(RING);
     let mut placed = Vec::with_capacity(lines as usize);
@@ -344,6 +410,7 @@ fn factory_probe() {
         "load",
         "load+1"
     );
+    let mut memories = Vec::new();
     for items in [10_000, 100_000, 1_000_000] {
         let mut world = factory(items);
         let mut number = 0;
@@ -378,7 +445,7 @@ fn factory_probe() {
             let load = least(3, || {
                 let mut fresh = World::default();
                 fresh
-                    .register_all::<(Crafter, Belt, Asleep)>()
+                    .register_all::<(Crafter, Belt, Asleep, Transform)>()
                     .expect("registered");
                 fresh.load_packed(&bytes, true).expect("loaded");
                 loaded = Some(fresh);
@@ -387,6 +454,8 @@ fn factory_probe() {
         });
         // A loaded world's first tick looks at every sleeper and line afresh.
         let mut loaded = loaded.expect("loaded");
+        assert_eq!(loaded.hash(), world.hash(), "loaded whole");
+        memories.push((items, world.memory(), loaded.memory()));
         let start = Instant::now();
         factory_tick(&mut loaded, &mut number.clone());
         let first = start.elapsed().as_secs_f64() * 1_000.0;
@@ -397,4 +466,5 @@ fn factory_probe() {
              {load:>8.1} {first:>8.2}"
         );
     }
+    print_memory("items", &memories);
 }
