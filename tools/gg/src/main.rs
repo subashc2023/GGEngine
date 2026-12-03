@@ -11,6 +11,7 @@ mod classify;
 mod dx;
 mod fetch;
 mod game;
+mod gates;
 mod hotpatch;
 mod luau;
 mod mcp;
@@ -315,6 +316,21 @@ it has no ID file, a fresh one, as a development run would. Prints a `fetching` 
 download starts, then a line per file, `fetched` or `kept`, with the `id` it wrote; each has
 `file`, its place in the list, and `files`, the list's length. Then one for the list. On a
 terminal, curl draws each download's progress on stderr.
+",
+            },
+            Help {
+                name: "gates",
+                usage: "gates",
+                summary: "Run the engine's seven gates, the test binaries at once",
+                details: "\
+Runs the gates AGENTS.md lists, in the engine's workspace: fmt and the four clippy runs one after
+another, cargo's output on stderr; then builds every test binary and runs them all at once, each
+from its package's directory, while the docs build and the doc-tests run. Gives the same verdicts
+as the seven commands in about a third of the time (`gg.gates` outside the engine's workspace).
+Prints a line per gate, `gate` with `passed` and `seconds`; a line per test binary as it ends,
+`tests` with its counts, and for one that failed, the tests that did (`failures`) and its `log`,
+in the target directory's `gg/gates`; then one for them all, `gates` as `passed` or `failed`, with
+the tests' counts.
 ",
             },
         ],
@@ -1190,6 +1206,7 @@ enum Command {
     Ship(Ship),
     Fetch(Scope),
     Setup,
+    Gates,
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
@@ -1269,6 +1286,7 @@ fn main() -> ExitCode {
         Command::Ship(ship) => ship::ship(&ship).map(|()| true),
         Command::Fetch(scope) => fetch::fetch(&scope).map(|()| true),
         Command::Setup => setup::setup().map(|()| true),
+        Command::Gates => gates::gates(),
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {
             print(&sessions.to_string());
@@ -1674,6 +1692,10 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "setup" => {
             parsed.positional(0, 0, "setup")?;
             Command::Setup
+        }
+        "gates" => {
+            parsed.positional(0, 0, "gates")?;
+            Command::Gates
         }
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,

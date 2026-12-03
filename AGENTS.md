@@ -165,6 +165,10 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-it
 cargo test --workspace
 ```
 
+`cargo gg gates` runs all seven in about a third of the time. It runs the test binaries at once,
+beside the docs' build, where `cargo test` runs them one at a time. It prints a line per gate and
+test binary, then the verdict.
+
 The `tracy` feature changes only gg-core's `profile` module, and gg-gpu reads its `ENABLED`. So the
 gate checks those two, and CI's Linux job checks the whole workspace with it.
 

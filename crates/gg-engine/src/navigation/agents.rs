@@ -269,9 +269,9 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
         farthest / 8.0
     };
     grid.fill(movers.len(), |i| across(movers[i].position), size);
-    // Room for every agent, so it grows only as agents come.
+    // Room for the nearest and one more, which goes as it comes.
     near.clear();
-    near.reserve(movers.len());
+    near.reserve(MAX_NEIGHBORS + 1);
     let by_distance = |a: &(f32, EntityId, u32), b: &(f32, EntityId, u32)| {
         a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
     };
@@ -290,8 +290,17 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
                 }
                 let distance = across(other.position).distance_squared(across(me.position));
                 let range = (me.speed + other.speed) * TIME_HORIZON + me.radius + other.radius;
+                // Kept sorted, and the nearest alone: in a crowd, sorting every agent in reach
+                // cost most of a tick. By distance then ID the order is total, so this keeps what
+                // a full sort would.
+                let found = (distance, other.id, j as u32);
+                let nearer = |kept: &(f32, EntityId, u32)| by_distance(kept, &found).is_lt();
                 if distance < range * range {
-                    near.push((distance, other.id, j as u32));
+                    let full = near.len() == MAX_NEIGHBORS;
+                    if !full || !nearer(&near[MAX_NEIGHBORS - 1]) {
+                        near.insert(near.partition_point(nearer), found);
+                        near.truncate(MAX_NEIGHBORS);
+                    }
                 }
             });
             // Every agent past this ring is at least this far, so out of reach, or farther than
@@ -300,16 +309,11 @@ pub(super) fn step(navigation: &mut Navigation, world: &mut World) {
             if !any || past.partial_cmp(&reach) != Some(Ordering::Less) {
                 break;
             }
-            if near.len() >= MAX_NEIGHBORS {
-                near.sort_unstable_by(by_distance);
-                if near[MAX_NEIGHBORS - 1].0 < past * past {
-                    break;
-                }
+            if near.len() == MAX_NEIGHBORS && near[MAX_NEIGHBORS - 1].0 < past * past {
+                break;
             }
             ring += 1;
         }
-        near.sort_unstable_by(by_distance);
-        near.truncate(MAX_NEIGHBORS);
         // A flowing agent touching a settled one following its field settles too, near the
         // destination or blocked.
         let ahead = me.velocity.dot(me.preferred.normalize_or_zero());

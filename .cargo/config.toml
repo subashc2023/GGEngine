@@ -117,6 +117,14 @@ opt-level = 3
 [profile.dev.package.simd-adler32]
 opt-level = 3
 
+# Debug builds of the cooker, which `gg ship` and its tests run, compress textures through ctt and
+# zstd. ctt's SIMD kernels build in ctt, generic over fearless_simd, and zstd-sys builds zstd's C
+# through cc at its own level. The cooker's tests cook the fox model in 1.8 s unoptimized, 0.3 s so.
+[profile.dev.package.ctt]
+opt-level = 3
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
 # `gg fetch` and `gg setup` hash what they download and keep with gg-sha256, on an M3 Pro some
 # 15 MB a second unoptimized: a first fetch of the showcase's 2.1 GB took 98 s. Optimized, it hashes
 # some 350 MB a second, those 2.1 GB in about 6 s.
