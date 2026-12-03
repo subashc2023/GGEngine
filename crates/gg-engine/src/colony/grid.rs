@@ -1,0 +1,286 @@
+//! A path grid: the tiles of a tile map or a tile world that walkers walk, read as blocked, open or
+//! door, and what changed in them since the colony last looked.
+
+use crate::ecs::{ComponentId, Writable};
+use crate::tile_gen::{Maker, mix};
+use crate::tile_map::{Lookup, row_chars};
+use crate::tile_world::{AREA, ChunkKey, SIDE, chunk_corner, chunk_of, maker};
+use crate::{Component, Entity, Reflect, TileGen, TileMap, TileWorld, World};
+
+/// A tile walkers can't enter: solid, or off a tile map.
+pub(crate) const BLOCKED: u8 = 0;
+/// A tile walkers walk, in a room or outdoors.
+pub(crate) const OPEN: u8 = 1;
+/// A tile walkers walk that parts rooms.
+pub(crate) const DOOR: u8 = 2;
+
+/// Makes its entity's [`TileMap`] or [`TileWorld`] a grid that [`Walker`](crate::Walker)s find
+/// paths over, that holds rooms, and that [`Job`](crate::Job)s are posted on.
+///
+/// - **Tiles.** A tile is blocked if the legend makes it solid, and on a tile map, if it's off the
+///   map: left of column 0, above row 0, below the last row or right of the widest. Of the others,
+///   `doors`' characters are doors and the rest open.
+/// - **Tiers.** Paths are found as [`step_colony`](crate::step_colony) says: over regions, each a
+///   chunk's open or door tiles that touch, then over the tiles of the regions found.
+/// - **Rooms.** A room is open tiles that touch, bounded by blocked tiles and doors
+///   ([`World::room_at`]). One of more than `room_most` tiles is outdoors.
+/// - **Budgets.** A tick serves at most `searches` of its walkers' path searches, and lets at most
+///   `picks` of its idle workers pick a job. The rest wait for later ticks, in the order they asked.
+/// - **What's kept.** Regions and rooms are the world's [`Colony`](crate::Colony), a resource whose
+///   copy is empty, rebuilt from the tiles: at most `most` chunks of regions, 2.6 KB each.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct PathGrid {
+    /// The characters that are doors: walked through, but parting rooms. A door the legend makes
+    /// solid is shut, so blocked.
+    pub doors: String,
+    /// Path searches a tick, at most, shared by the walkers on it.
+    #[reflect(min = 1, default = 64)]
+    pub searches: u32,
+    /// Workers that pick a job a tick, at most.
+    #[reflect(min = 1, default = 64)]
+    pub picks: u32,
+    /// The most tiles a room holds: an area of more is outdoors.
+    #[reflect(min = 1, default = 4096)]
+    pub room_most: u32,
+    /// The most chunks of regions the colony keeps for it. Past it, the least lately used are
+    /// dropped as a tick ends, to be made again from the tiles when needed.
+    #[reflect(min = 16, default = 8192)]
+    pub most: u32,
+}
+
+impl Default for PathGrid {
+    fn default() -> Self {
+        Self {
+            doors: String::new(),
+            searches: 64,
+            picks: 64,
+            room_most: 4096,
+            most: 8192,
+        }
+    }
+}
+
+impl Component for PathGrid {}
+
+impl Writable for PathGrid {}
+
+/// What each character of a grid is: blocked, open or a door.
+#[derive(Clone, Copy)]
+pub(crate) struct Classes<'w> {
+    lookup: Lookup<'w>,
+    doors: &'w str,
+    /// The ASCII characters' classes.
+    ascii: [u8; 128],
+}
+
+impl<'w> Classes<'w> {
+    fn new(legend: &'w [crate::Tile], doors: &'w str) -> Self {
+        let lookup = Lookup::new(legend);
+        let mut classes = Self {
+            lookup,
+            doors,
+            ascii: [BLOCKED; 128],
+        };
+        for byte in 0..128u8 {
+            classes.ascii[usize::from(byte)] = classes.slow(char::from(byte));
+        }
+        classes
+    }
+
+    fn slow(&self, symbol: char) -> u8 {
+        match (self.lookup.solid(symbol), self.doors.contains(symbol)) {
+            (true, _) => BLOCKED,
+            (false, true) => DOOR,
+            (false, false) => OPEN,
+        }
+    }
+
+    /// `symbol`'s class.
+    pub(crate) fn of(&self, symbol: char) -> u8 {
+        match symbol.is_ascii() {
+            true => self.ascii[symbol as usize],
+            false => self.slow(symbol),
+        }
+    }
+}
+
+/// Where a grid's tiles come from, as they are now.
+pub(crate) enum Source<'w> {
+    Map {
+        map: &'w TileMap,
+        classes: Classes<'w>,
+        /// Columns in the widest row, and rows.
+        size: [i64; 2],
+    },
+    World {
+        tiles: &'w TileWorld,
+        maker: Option<Maker>,
+        classes: Classes<'w>,
+        /// Each generator layer's class.
+        layers: [u8; 8],
+    },
+}
+
+/// The columns of `map`'s widest row.
+pub(crate) fn width(map: &TileMap) -> i64 {
+    let row = |text: &String| match text.is_ascii() {
+        true => text.len(),
+        false => text.chars().count(),
+    };
+    map.tiles.iter().map(row).max().unwrap_or(0) as i64
+}
+
+impl<'w> Source<'w> {
+    /// The tiles of `grid`, a path grid, if it has a tile map or a tile world. A tile map whose
+    /// widest row is `width` columns: `None` measures it.
+    pub(crate) fn of(world: &'w World, grid: Entity, width: Option<i64>) -> Option<Self> {
+        let doors = &world.get::<PathGrid>(grid)?.doors;
+        if let Some(map) = world.get::<TileMap>(grid) {
+            let width = width.unwrap_or_else(|| self::width(map));
+            return Some(Self::Map {
+                map,
+                classes: Classes::new(&map.legend, doors),
+                size: [width, map.tiles.len() as i64],
+            });
+        }
+        let tiles = world.get::<TileWorld>(grid)?;
+        let generator = world.get::<TileGen>(grid);
+        let maker = maker(generator);
+        let classes = Classes::new(&tiles.legend, doors);
+        let mut layers = [classes.of(' '); 8];
+        if let Some(maker) = &maker {
+            for (byte, class) in (0..).zip(&mut layers) {
+                *class = classes.of(maker.symbol_of(byte));
+            }
+        }
+        Some(Self::World {
+            tiles,
+            maker,
+            classes,
+            layers,
+        })
+    }
+
+    /// A digest of what reads the tiles: the kind of grid, its legend, its doors, its generator
+    /// and a map's size. Regions made under another are dropped.
+    pub(crate) fn digest(&self, world: &World, grid: Entity) -> u64 {
+        let (legend, doors, kind) = match self {
+            Self::Map { map, size, .. } => (&map.legend, 0, mix(size[0] as u64) ^ size[1] as u64),
+            Self::World { tiles, .. } => {
+                let made = world.get::<TileGen>(grid).map_or(0, TileGen::digest);
+                (&tiles.legend, 1, mix(made ^ 0x5a5a))
+            }
+        };
+        let mut state = mix(kind ^ doors);
+        for tile in legend {
+            for symbol in tile.symbol.chars() {
+                state = mix(state ^ u64::from(u32::from(symbol)));
+            }
+            state = mix(state ^ u64::from(tile.solid) ^ 0x100);
+        }
+        let doors = world.get::<PathGrid>(grid).map_or("", |grid| &grid.doors);
+        for symbol in doors.chars() {
+            state = mix(state ^ u64::from(u32::from(symbol)) ^ 0x200);
+        }
+        state
+    }
+
+    /// Whether chunk `key` is wholly off a tile map, so all blocked, and holds no region.
+    pub(crate) fn outside(&self, key: ChunkKey) -> bool {
+        let Self::Map { size, .. } = self else {
+            return false;
+        };
+        let [left, top] = chunk_corner(key);
+        let side = i64::from(SIDE);
+        left >= size[0] || top >= size[1] || left + side <= 0 || top + side <= 0
+    }
+
+    /// The class of the tile at `at`, a column and row.
+    pub(crate) fn class(&self, [column, row]: [i64; 2]) -> u8 {
+        match self {
+            Self::Map { map, classes, size } => {
+                if column < 0 || row < 0 || column >= size[0] || row >= size[1] {
+                    return BLOCKED;
+                }
+                let text = &map.tiles[row as usize];
+                let column = column as u32;
+                let symbol = row_chars(text, column, column + 1).next().unwrap_or(' ');
+                classes.of(symbol)
+            }
+            Self::World {
+                tiles,
+                maker,
+                classes,
+                ..
+            } => {
+                let Some((key, place)) = chunk_of([column, row]) else {
+                    return BLOCKED;
+                };
+                match (tiles.edits.get(key, place), maker) {
+                    (Some(symbol), _) => classes.of(symbol),
+                    (None, Some(maker)) => classes.of(maker.symbol_at(column, row)),
+                    (None, None) => classes.of(' '),
+                }
+            }
+        }
+    }
+
+    /// Fills `out` with the classes of chunk `key`'s tiles, row by row.
+    pub(crate) fn fill(&self, key: ChunkKey, out: &mut [u8; AREA]) {
+        let side = SIDE as usize;
+        let [left, top] = chunk_corner(key);
+        match self {
+            Self::Map { map, classes, size } => {
+                out.fill(BLOCKED);
+                let from = left.clamp(0, size[0]);
+                let to = (left + i64::from(SIDE)).clamp(0, size[0]);
+                if from >= to {
+                    return;
+                }
+                for y in 0..side {
+                    let row = top + y as i64;
+                    if row < 0 || row >= size[1] {
+                        continue;
+                    }
+                    let text = &map.tiles[row as usize];
+                    let start = y * side + (from - left) as usize;
+                    let cells = &mut out[start..start + (to - from) as usize];
+                    let mut symbols = row_chars(text, from as u32, to as u32);
+                    for cell in cells {
+                        *cell = classes.of(symbols.next().unwrap_or(' '));
+                    }
+                }
+            }
+            Self::World {
+                tiles,
+                maker,
+                classes,
+                layers,
+            } => {
+                match maker {
+                    Some(maker) => {
+                        maker.square([left, top], side, out);
+                        for cell in out.iter_mut() {
+                            *cell = layers[usize::from(*cell).min(7)];
+                        }
+                    }
+                    None => out.fill(classes.of(' ')),
+                }
+                for &(place, symbol) in tiles.edits.chunk(key) {
+                    out[usize::from(place)] = classes.of(symbol);
+                }
+            }
+        }
+    }
+}
+
+/// Whether `entity`'s component `id` changed, or the entity joined its table, after change tick
+/// `tick`.
+pub(crate) fn changed_since(world: &World, entity: Entity, id: ComponentId, tick: u64) -> bool {
+    let Some((table, row)) = world.table_row(entity) else {
+        return true;
+    };
+    let rows = &world.tables()[table as usize];
+    let row = row as usize;
+    rows.joined().row(row) > tick || rows.changed(id).is_none_or(|marks| marks.row(row) > tick)
+}

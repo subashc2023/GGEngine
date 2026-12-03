@@ -114,6 +114,46 @@ impl TileEdits {
         (self.chunks.iter()).map(|(key, delta)| (key.key(), &delta.tiles[..]))
     }
 
+    /// Pushes onto `out` the keys of the chunks whose changed tiles differ from `before`'s, in
+    /// order. It costs the chunks either holds, less where they share their list.
+    pub(crate) fn changed_from(&self, before: &Self, out: &mut Vec<ChunkKey>) {
+        if Arc::ptr_eq(&self.chunks, &before.chunks) {
+            return;
+        }
+        let mut now = self.chunks.iter().peekable();
+        let mut was = before.chunks.iter().peekable();
+        loop {
+            match (now.peek(), was.peek()) {
+                (None, None) => break,
+                (Some((key, _)), None) => {
+                    out.push(key.key());
+                    now.next();
+                }
+                (None, Some((key, _))) => {
+                    out.push(key.key());
+                    was.next();
+                }
+                (Some((a, x)), Some((b, y))) => match a.cmp(b) {
+                    std::cmp::Ordering::Less => {
+                        out.push(a.key());
+                        now.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        out.push(b.key());
+                        was.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        if !Arc::ptr_eq(x, y) && x.tiles != y.tiles {
+                            out.push(a.key());
+                        }
+                        now.next();
+                        was.next();
+                    }
+                },
+            }
+        }
+    }
+
     /// Sets place `place` of chunk `key` to `symbol`, or to the generator's with `None`, and
     /// returns whether the edits changed.
     pub(crate) fn set(&mut self, key: ChunkKey, place: u16, symbol: Option<char>) -> bool {

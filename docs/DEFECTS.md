@@ -229,6 +229,16 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A `NavAgent` moved only by its transform can stick for good just off the navmesh's edge at a wall's corner. `walk` snaps it back only within one step's length | Snap an agent back to the nearest point of the navmesh from any distance | A game's agents move without a character controller |
 | Dense crowds crossing each other clear slowly. When 100 agents swapped sides of a small walled arena, 52 to 64 arrived in 17 s | Crowds beyond ORCA, or ORCA lines for the navmesh's edges | A game's crowds cross through each other |
 
+## Colonies
+
+| Defect | Fix | Worth it when |
+|---|---|---|
+| The jobs' board indexes every job again when any job joins, leaves or moves: about 1 ms a tick for the probe's 18,000 jobs | Insert and remove entries in place, keeping their sorted runs | Colonies post and finish jobs every tick by the thousand |
+| A worker picks by octile distance, not path cost, so a job behind a long wall wins over a nearer one round a door. A job out of reach costs a claim, a search and 256 ticks of leaving it | Rank the nearest few by a region-level search before claiming | Players notice colonists walking the long way |
+| A walker searches again from scratch where its path's 64 runs end. Long trips search their corridor again each time | Keep the corridor on the walker, and search tiles along it | Walks cross hundreds of tiles |
+| A tick is 15 ms at most on one thread for 10,000 colonists, 8 ms on 18 cores, against means of 4 and 3 ms. The probe doesn't say which phase spikes | Profile the spikes with Tracy, then budget that phase | Ticks must hold 8 ms on few cores |
+| A tile search's memory starts with 8 chunks' blocks, 9 KB each, and grows to the longest corridor any of its 16 searches served. A corridor across 100 chunks keeps 14 MB | Share one pool of blocks among the searches | Colonies search across many chunks at once |
+
 ## A game's UI
 
 | Defect | Fix | Worth it when |

@@ -50,6 +50,9 @@
 //! - Factories run at scale. A [`ChunkIndex`] finds what's where by chunk, an [`Asleep`] row costs
 //!   ticks nothing until [`wake_due`] or an event wakes it, a [`Belt`] moves its items as gaps, and
 //!   [`Pipe`]s and [`Power`] pieces form networks that ticks solve whole ([`step_networks`]).
+//! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
+//!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
+//!   that fill them; and rooms are flooded up to doors ([`World::room_at`]).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -144,6 +147,7 @@ mod cells;
 mod chrome;
 mod chunk_index;
 mod clock;
+mod colony;
 #[doc(hidden)]
 pub mod cook;
 mod cooked;
@@ -318,6 +322,9 @@ pub use canvas::{CANVAS_HEIGHT, Canvas};
 pub use cells::{Cell, Cells, Streamed, StreamingSource};
 pub use chunk_index::{CHUNK, ChunkIndex};
 pub use clock::{Clock, Daylight};
+pub use colony::{
+    Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, step_colony,
+};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
 pub use dock::Ui;

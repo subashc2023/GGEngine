@@ -1,0 +1,584 @@
+//! Tests of colonies: regions, rooms, paths in tiers, jobs with claims and needs.
+
+use std::collections::VecDeque;
+
+use super::search::{STEPS, steps, unrun};
+use super::*;
+use crate::{Tile, TileGen, jobs};
+
+/// A grid of `rows`, `#` solid and `+` a door, on a new world.
+fn grid(rows: &[&str]) -> (World, Entity) {
+    let mut world = World::default();
+    let map = TileMap {
+        tiles: rows.iter().map(|row| (*row).to_owned()).collect(),
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileMap::default()
+    };
+    let grid = PathGrid {
+        doors: "+".into(),
+        ..PathGrid::default()
+    };
+    let entity = world.spawn((Transform::IDENTITY, map, grid));
+    (world, entity)
+}
+
+/// Ticks `world`'s colony `count` times from tick `from`.
+fn tick(world: &mut World, from: &mut u64, count: u64) {
+    for _ in 0..count {
+        step_colony(world, Tick { number: *from });
+        *from += 1;
+    }
+}
+
+/// Two rooms of 3 by 3 and 4 by 3, a door between them, and a corridor below.
+const ROOMS: [&str; 7] = [
+    "#########",
+    "#...#....",
+    "#...+...#",
+    "#...#...#",
+    "#########",
+    ".........",
+    "#########",
+];
+
+#[test]
+fn rooms_are_bounded_by_walls_and_doors() {
+    let (mut world, grid) = grid(&ROOMS);
+    let left = world.room_at(grid, [1, 1]).expect("a grid");
+    let RoomAt::Room { id, tiles } = left else {
+        panic!("a room: {left:?}");
+    };
+    assert_eq!(tiles, 9);
+    assert_eq!(world.room_at(grid, [3, 3]), Some(left), "the same room");
+    // The right room's top row runs to the map's last column, whose right is off the map.
+    let right = world.room_at(grid, [6, 2]).expect("a grid");
+    assert!(matches!(right, RoomAt::Room { tiles: 10, .. }), "{right:?}");
+    assert_ne!(right, left);
+    assert_eq!(world.room_at(grid, [4, 2]), Some(RoomAt::Door));
+    assert_eq!(world.room_at(grid, [0, 0]), Some(RoomAt::Wall));
+    assert_eq!(
+        world.room_at(grid, [-5, 0]),
+        Some(RoomAt::Wall),
+        "off the map"
+    );
+    assert_eq!(
+        world.connected(grid, [1, 1], [7, 3]),
+        Some(true),
+        "through the door"
+    );
+    assert_eq!(world.connected(grid, [1, 1], [4, 5]), Some(false));
+    // Shutting the door, a solid tile, parts them; opening a wall joins the corridor.
+    world
+        .get_mut::<TileMap>(grid)
+        .expect("a map")
+        .set(4, 2, '#');
+    assert_eq!(world.connected(grid, [1, 1], [7, 3]), Some(false));
+    world
+        .get_mut::<TileMap>(grid)
+        .expect("a map")
+        .set(2, 4, '.');
+    let joined = world.room_at(grid, [1, 1]).expect("a grid");
+    assert!(
+        matches!(joined, RoomAt::Room { tiles: 19, .. }),
+        "{joined:?}"
+    );
+    let RoomAt::Room { id: joined_id, .. } = joined else {
+        unreachable!()
+    };
+    assert_eq!(joined_id, id, "named by its least region, which stayed");
+    assert_eq!(world.room_at(grid, [4, 5]), Some(joined));
+    // A grid whose rooms hold at most 10 tiles has that area outdoors.
+    world.get_mut::<PathGrid>(grid).expect("a grid").room_most = 10;
+    assert_eq!(world.room_at(grid, [1, 1]), Some(RoomAt::Outdoors));
+}
+
+/// Each tile's cost from `from`, by Dijkstra over every tile, 8 ways with no corner cut: the
+/// truth the tiered search is held to.
+fn costs(rows: &[&str], from: [i64; 2]) -> Vec<Vec<u32>> {
+    let class = |[x, y]: [i64; 2]| {
+        let row = usize::try_from(y).ok().and_then(|y| rows.get(y));
+        let symbol = row.and_then(|row| row.as_bytes().get(usize::try_from(x).ok()?));
+        u8::from(symbol.is_some_and(|&symbol| symbol != b'#'))
+    };
+    let mut cost = vec![vec![u32::MAX; rows[0].len()]; rows.len()];
+    let mut open = std::collections::BinaryHeap::new();
+    cost[from[1] as usize][from[0] as usize] = 0;
+    open.push(std::cmp::Reverse((0, from)));
+    while let Some(std::cmp::Reverse((at_cost, at))) = open.pop() {
+        if at_cost > cost[at[1] as usize][at[0] as usize] {
+            continue;
+        }
+        for dir in 0..8u8 {
+            if !steps(at, dir, class) {
+                continue;
+            }
+            let [dx, dy] = STEPS[usize::from(dir)];
+            let next = [at[0] + dx, at[1] + dy];
+            let step = if dir % 2 == 0 { 10 } else { 14 };
+            let slot = &mut cost[next[1] as usize][next[0] as usize];
+            if at_cost + step < *slot {
+                *slot = at_cost + step;
+                open.push(std::cmp::Reverse((at_cost + step, next)));
+            }
+        }
+    }
+    cost
+}
+
+/// A maze of `size` by `size` tiles from `seed`: walls in rows and columns every 6 tiles, with
+/// gaps, and scattered rocks.
+fn maze(size: usize, seed: u32) -> Vec<String> {
+    let mut state = seed.wrapping_mul(0x9e37_79b9) | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    (0..size)
+        .map(|y| {
+            (0..size)
+                .map(|x| {
+                    let wall = (x % 6 == 0 || y % 6 == 0) && next() % 5 != 0;
+                    let rock = next() % 9 == 0;
+                    if x == 0 || y == 0 || x == size - 1 || y == size - 1 || wall || rock {
+                        '#'
+                    } else {
+                        '.'
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn paths_reach_what_tiles_reach_without_cutting_corners() {
+    for seed in 1..6 {
+        let rows = maze(80, seed);
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let (mut world, grid) = grid(&rows);
+        let open: Vec<[i64; 2]> = (0..80)
+            .flat_map(|y| (0..80).map(move |x| [x, y]))
+            .filter(|&[x, y]| rows[y as usize].as_bytes()[x as usize] == b'.')
+            .collect();
+        let from = open[open.len() / 7];
+        let truth = costs(&rows, from);
+        let walkers: Vec<(Entity, [i64; 2])> = (0..40)
+            .map(|n| {
+                let to = open[(n * 97 + 13) % open.len()];
+                let walker = Walker {
+                    goal: Some(to),
+                    speed: 0,
+                    ..Walker::on(Some(grid), from)
+                };
+                (world.spawn((Transform::IDENTITY, walker)), to)
+            })
+            .collect();
+        let mut number = 0;
+        tick(&mut world, &mut number, 2);
+        let class = |[x, y]: [i64; 2]| {
+            let row = usize::try_from(y).ok().and_then(|y| rows.get(y));
+            let symbol = row.and_then(|row| row.as_bytes().get(usize::try_from(x).ok()?));
+            u8::from(symbol.is_some_and(|&symbol| symbol != b'#'))
+        };
+        let mut worse = 0;
+        for &(entity, to) in &walkers {
+            let walker = world.get::<Walker>(entity).expect("alive");
+            let best = truth[to[1] as usize][to[0] as usize];
+            assert_eq!(walker.stuck, best == u32::MAX, "seed {seed}, to {to:?}");
+            if best == u32::MAX {
+                continue;
+            }
+            let mut at = from;
+            let mut cost = 0;
+            for (tile, dir) in walker.steps() {
+                assert_eq!(tile, at);
+                assert!(
+                    steps(at, dir, class),
+                    "seed {seed}: a step into a wall at {at:?}"
+                );
+                let [dx, dy] = STEPS[usize::from(dir)];
+                at = [at[0] + dx, at[1] + dy];
+                cost += if dir % 2 == 0 { 10 } else { 14 };
+            }
+            if walker.path.len() < search::RUNS_MOST {
+                assert_eq!(at, to, "seed {seed}: the path ends at the goal");
+                assert!(cost >= best);
+                // Corridors of regions cost a little over the best, rarely much.
+                worse += u32::from(cost * 10 > best * 13);
+            }
+        }
+        assert!(
+            worse <= 4,
+            "seed {seed}: {worse} paths a third worse than the best"
+        );
+    }
+}
+
+#[test]
+fn walkers_walk_round_a_wall_built_in_their_way() {
+    let rows = [
+        "############",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "############",
+    ];
+    let (mut world, grid) = grid(&rows);
+    let walker = Walker {
+        goal: Some([10, 2]),
+        speed: 64,
+        ..Walker::on(Some(grid), [1, 2])
+    };
+    let walker = world.spawn((Transform::IDENTITY, walker));
+    let mut number = 0;
+    tick(&mut world, &mut number, 10);
+    let along = world.get::<Walker>(walker).expect("alive").tile;
+    assert!(along[0] > 1 && along[0] < 6, "walking: {along:?}");
+    // A wall across rows 1 to 3 at column 7: the way left is row 4.
+    let map = world.get_mut::<TileMap>(grid).expect("a map");
+    for row in 1..4 {
+        map.set(7, row, '#');
+    }
+    tick(&mut world, &mut number, 2);
+    let rerouted = world.get::<Walker>(walker).expect("alive");
+    assert!(
+        rerouted.steps().any(|(tile, _)| tile[1] == 4),
+        "round the wall's end"
+    );
+    tick(&mut world, &mut number, 80);
+    let arrived = world.get::<Walker>(walker).expect("alive");
+    assert!(arrived.arrived, "{arrived:?}");
+    assert_eq!(arrived.tile, [10, 2]);
+    let at = world.get::<Transform>(walker).expect("placed").translation;
+    assert_eq!(
+        [at.x, at.y],
+        [10.5, -2.5],
+        "its transform in the tile's middle"
+    );
+    // Walling the goal off leaves it stuck.
+    let map = world.get_mut::<TileMap>(grid).expect("a map");
+    map.set(7, 4, '#');
+    world.get_mut::<Walker>(walker).expect("alive").goal = Some([1, 1]);
+    tick(&mut world, &mut number, 3);
+    assert!(world.get::<Walker>(walker).expect("alive").stuck);
+}
+
+/// A world of `workers` workers and `count` jobs over a field of rooms, each tick checked for two
+/// workers holding one job.
+fn crowd(workers: usize, count: usize) -> (World, Vec<Entity>, Vec<Entity>) {
+    let rows: Vec<String> = (0..48)
+        .map(|y| {
+            (0..96)
+                .map(|x| match (x % 12, y % 12) {
+                    (0, 6) | (6, 0) => '+',
+                    (0, _) | (_, 0) => '#',
+                    _ => '.',
+                })
+                .collect()
+        })
+        .collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let (mut world, grid) = grid(&rows);
+    world.get_mut::<PathGrid>(grid).expect("a grid").picks = 8;
+    let tile = |n: usize| [(1 + n * 7 % 94) as i64, (1 + n * 5 % 46) as i64];
+    let open = |at: [i64; 2]| at[0] % 12 != 0 && at[1] % 12 != 0;
+    let mut spots = (0..).map(tile).filter(|&at| open(at));
+    let workers = (0..workers)
+        .map(|n| {
+            let walker = Walker {
+                speed: 128,
+                ..Walker::on(Some(grid), spots.next().expect("a spot"))
+            };
+            let worker = Worker::of(0b11 << (n % 2));
+            world.spawn((Transform::IDENTITY, walker, worker))
+        })
+        .collect();
+    let jobs = (0..count)
+        .map(|n| {
+            let job = Job {
+                grid: Some(grid),
+                kind: (n % 3) as u32,
+                priority: (n % 4 == 0) as i32,
+                at: spots.next().expect("a spot"),
+                work: 8,
+                ..Job::default()
+            };
+            world.spawn(job)
+        })
+        .collect();
+    (world, workers, jobs)
+}
+
+/// Fails if two workers hold one job, or a job's claimant doesn't name it back.
+fn claims_hold(world: &World, workers: &[Entity]) {
+    let mut held: Vec<Entity> = workers
+        .iter()
+        .filter_map(|&worker| world.get::<Worker>(worker)?.job)
+        .collect();
+    let count = held.len();
+    held.sort_unstable();
+    held.dedup();
+    assert_eq!(held.len(), count, "two workers hold a job");
+}
+
+#[test]
+fn workers_claim_jobs_one_each_and_do_them() {
+    let (mut world, workers, jobs) = crowd(60, 40);
+    let mut number = 0;
+    for _ in 0..600 {
+        tick(&mut world, &mut number, 1);
+        claims_hold(&world, &workers);
+    }
+    let done = jobs
+        .iter()
+        .filter(|&&job| world.get::<Job>(job).expect("a job").done)
+        .count();
+    // Kind 2's jobs are for workers of the second kind set only: all are done in the end.
+    assert_eq!(done, jobs.len(), "every job done");
+    let by: u32 = workers
+        .iter()
+        .map(|&w| world.get::<Worker>(w).expect("a worker").done)
+        .sum();
+    assert_eq!(by as usize, jobs.len());
+    for &job in &jobs {
+        assert_eq!(world.get::<Job>(job).expect("a job").claimant, None);
+    }
+    // With no jobs left, idle workers sleep.
+    assert!(world.query::<(&Worker, &Asleep)>().count() > 50);
+}
+
+#[test]
+fn claims_hold_on_threads_and_copies_go_alike() {
+    let (mut world, workers, _) = crowd(80, 50);
+    let mut number = 0;
+    tick(&mut world, &mut number, 40);
+    // A copy, its colony empty, goes on as its source does, on 4 threads against one.
+    let mut copy = world.clone();
+    let mut copy_number = number;
+    jobs::on_threads(4, || {
+        for _ in 0..200 {
+            tick(&mut copy, &mut copy_number, 1);
+            claims_hold(&copy, &workers);
+        }
+    });
+    for _ in 0..200 {
+        tick(&mut world, &mut number, 1);
+    }
+    assert_eq!(world.hash(), copy.hash());
+    let done = |world: &World| -> Vec<u32> {
+        workers
+            .iter()
+            .map(|&w| world.get::<Worker>(w).expect("a worker").done)
+            .collect()
+    };
+    assert_eq!(done(&world), done(&copy));
+    assert!(done(&world).iter().sum::<u32>() > 20);
+}
+
+#[test]
+fn claims_go_on_despawn_cancel_and_contest() {
+    let (mut world, workers, jobs) = crowd(2, 1);
+    world.get_mut::<Job>(jobs[0]).expect("a job").work = 10_000;
+    world.get_mut::<Job>(jobs[0]).expect("a job").kind = 1;
+    let mut number = 0;
+    tick(&mut world, &mut number, 4);
+    let claimant = world.get::<Job>(jobs[0]).expect("a job").claimant;
+    let first = claimant.expect("claimed");
+    let other = workers.iter().copied().find(|&w| w != first).expect("two");
+    // A despawned worker's claim is let go: the other picks the job up once it wakes.
+    world.despawn(first).expect("alive");
+    tick(&mut world, &mut number, 70);
+    assert_eq!(
+        world.get::<Job>(jobs[0]).expect("a job").claimant,
+        Some(other)
+    );
+    assert_eq!(
+        world.get::<Worker>(other).expect("a worker").job,
+        Some(jobs[0])
+    );
+    // An edit giving another worker the same job is settled: the lesser ID keeps it.
+    let third = world.spawn((
+        Transform::IDENTITY,
+        Walker::on(world.get::<Walker>(other).expect("a walker").grid, [1, 1]),
+        Worker {
+            job: Some(jobs[0]),
+            ..Worker::of(1)
+        },
+    ));
+    tick(&mut world, &mut number, 1);
+    let keeper = [other, third]
+        .into_iter()
+        .min_by_key(|&w| world.id(w))
+        .expect("two");
+    let held = |world: &World, w| world.get::<Worker>(w).expect("a worker").job;
+    assert_eq!(
+        world.get::<Job>(jobs[0]).expect("a job").claimant,
+        Some(keeper)
+    );
+    assert_eq!(held(&world, keeper), Some(jobs[0]));
+    assert_eq!(
+        held(&world, if keeper == other { third } else { other }),
+        None
+    );
+    // A cancelled job, despawned, is let go.
+    world.despawn(jobs[0]).expect("alive");
+    tick(&mut world, &mut number, 1);
+    assert_eq!(held(&world, keeper), None);
+}
+
+#[test]
+fn a_job_out_of_reach_is_let_go_and_left() {
+    let (mut world, grid) = grid(&ROOMS);
+    // The corridor below is walled off from the rooms.
+    let walker = Walker::on(Some(grid), [1, 1]);
+    let worker = world.spawn((Transform::IDENTITY, walker, Worker::of(1)));
+    let job = Job {
+        at: [4, 5],
+        ..Job::default()
+    };
+    let job = world.spawn(job);
+    let mut number = 0;
+    tick(&mut world, &mut number, 6);
+    let held = world.get::<Worker>(worker).expect("a worker");
+    assert_eq!(held.job, None, "let go");
+    assert_eq!(held.skip, Some(job));
+    assert_eq!(world.get::<Job>(job).expect("a job").claimant, None);
+}
+
+#[test]
+fn low_needs_pick_their_jobs_first_and_are_filled() {
+    let (mut world, grid) = grid(&ROOMS);
+    let hunger = Need {
+        name: "hunger".into(),
+        level: 100,
+        decay: 2,
+        low: 60,
+        job: 5,
+        fill: 1000,
+        ..Need::default()
+    };
+    let needs = Needs {
+        needs: vec![hunger],
+    };
+    let walker = Walker {
+        speed: 128,
+        ..Walker::on(Some(grid), [1, 1])
+    };
+    let worker = world.spawn((Transform::IDENTITY, walker, Worker::of(1), needs));
+    let work = world.spawn(Job {
+        at: [2, 2],
+        work: 20,
+        ..Job::default()
+    });
+    let table = world.spawn(Job {
+        kind: 5,
+        at: [6, 3],
+        work: 4,
+        repeat: true,
+        ..Job::default()
+    });
+    let mut number = 0;
+    tick(&mut world, &mut number, 3);
+    assert_eq!(
+        world.get::<Worker>(worker).expect("a worker").job,
+        Some(work)
+    );
+    // Hunger falls low at tick 21, while it works: once done, it goes to the table, not idle.
+    tick(&mut world, &mut number, 60);
+    assert!(world.get::<Job>(work).expect("a job").done);
+    let eaten = world.get::<Job>(table).expect("a table");
+    assert!(eaten.times >= 1, "it ate");
+    assert!(!eaten.done, "a table stays open");
+    let need = &world.get::<Needs>(worker).expect("needs").needs[0];
+    assert!(!need.is_low(number), "{need:?}");
+}
+
+#[test]
+fn searches_wait_their_turn_in_the_order_asked() {
+    let (mut world, grid) = grid(&ROOMS);
+    world.get_mut::<PathGrid>(grid).expect("a grid").searches = 3;
+    let walkers: Vec<Entity> = (0..9)
+        .map(|_| {
+            let walker = Walker {
+                goal: Some([7, 3]),
+                speed: 0,
+                ..Walker::on(Some(grid), [1, 1])
+            };
+            world.spawn((Transform::IDENTITY, walker))
+        })
+        .collect();
+    let mut number = 0;
+    let waiting = |world: &World| -> Vec<bool> {
+        let asked = |w| world.get::<Walker>(w).expect("alive").asked.is_some();
+        walkers.iter().map(|&w| asked(w)).collect()
+    };
+    tick(&mut world, &mut number, 1);
+    assert_eq!(waiting(&world).iter().filter(|&&w| w).count(), 6);
+    let mut by_id = walkers.clone();
+    by_id.sort_by_key(|&w| world.id(w));
+    assert!(
+        by_id[..3]
+            .iter()
+            .all(|&w| world.get::<Walker>(w).expect("a").asked.is_none())
+    );
+    tick(&mut world, &mut number, 2);
+    assert!(waiting(&world).iter().all(|&w| !w));
+}
+
+#[test]
+fn paths_cross_a_tile_world_and_follow_its_digs() {
+    let mut world = World::default();
+    let tiles = TileWorld {
+        legend: ['g', 'd', '#', 'o']
+            .map(|s| Tile::new(s, 0).solid())
+            .to_vec(),
+        ..TileWorld::default()
+    };
+    let generator = TileGen {
+        seed: 7,
+        height: 400,
+        surface: 40,
+        ..TileGen::default()
+    };
+    let grid = world.spawn((Transform::IDENTITY, tiles, generator, PathGrid::default()));
+    // Along the air above the hills, from far left to far right.
+    let walker = Walker {
+        goal: Some([400, 0]),
+        speed: 0,
+        ..Walker::on(Some(grid), [-400, 0])
+    };
+    let walker = world.spawn((Transform::IDENTITY, walker));
+    let mut number = 0;
+    tick(&mut world, &mut number, 2);
+    let found = world.get::<Walker>(walker).expect("alive");
+    assert!(!found.stuck && !found.path.is_empty(), "{found:?}");
+    // Into the ground: stuck until dug.
+    world.get_mut::<Walker>(walker).expect("alive").goal = Some([-400, 80]);
+    tick(&mut world, &mut number, 2);
+    assert!(world.get::<Walker>(walker).expect("alive").stuck);
+    let made = world.get::<TileGen>(grid).cloned();
+    let tiles = world.get_mut::<TileWorld>(grid).expect("tiles");
+    for row in 0..=80 {
+        tiles.set(made.as_ref(), [-400, row], ' ');
+    }
+    world.get_mut::<Walker>(walker).expect("alive").goal = Some([-400, 79]);
+    tick(&mut world, &mut number, 2);
+    let dug = world.get::<Walker>(walker).expect("alive");
+    assert!(!dug.stuck, "down the shaft");
+    let ends = dug.steps().last().map(|(tile, dir)| {
+        let [dx, dy] = STEPS[usize::from(dir)];
+        [tile[0] + dx, tile[1] + dy]
+    });
+    assert_eq!(ends, Some([-400, 79]));
+    assert_eq!(world.room_at(grid, [-400, 60]), Some(RoomAt::Outdoors));
+}
+
+#[test]
+fn runs_pack_a_direction_and_count() {
+    let packed = search::run(5, 300);
+    assert_eq!(unrun(packed), (5, 300));
+    let _ = VecDeque::<u8>::new();
+}

@@ -14,6 +14,8 @@
 //! shared, made again as they turn back, and settling in heaps. A factory's items go round rings of
 //! transport lines, its machines sleep until a tick or an arriving item wakes them, one moving
 //! across chunks of the index a query reads, and its pipes and power networks split and join.
+//! Colonists find paths between rooms, claim jobs posted again as they're done, and eat when
+//! hungry, while a door between rooms shuts and opens.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
@@ -43,12 +45,13 @@ use gg_engine::math::{DVec2, DVec3, Quat, Vec3, Vec4};
 use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
-    BodyType, BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
-    NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Pipe, Playback, Power,
-    RigidBody3D, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script,
-    Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap,
-    TileRule, TileRules, TileWorld, Transform, Tween, World, run_scripts, step_animation,
-    step_belts, step_navigation, step_networks, wake_due,
+    BodyType, BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Job, Layer, Model,
+    NavAgent, NavMeshVolume, Need, Needs, Neighbors, ParamCondition, ParamTest, ParamValue,
+    PathGrid, Pipe, Playback, Power, RigidBody3D, Sand, SandForm, SandMaterial, SandMotion,
+    SandReaction, SandShape, Script, Scripts, Sprite, StateMotion, StateTransition,
+    StreamingSource, Tick, Tile, TileGen, TileMap, TileRule, TileRules, TileWorld, Transform,
+    Tween, Walker, Worker, World, run_scripts, step_animation, step_belts, step_colony,
+    step_navigation, step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -284,6 +287,125 @@ impl Factory {
     }
 }
 
+/// Colonists on rooms of 11 by 11 tiles, with a door in each wall.
+const COLONISTS: usize = 40;
+const POSTED: usize = 30;
+
+/// What the colony's ticks change, and counts of what they did.
+#[derive(Default)]
+struct Colonists {
+    grid: Option<Entity>,
+    /// Jobs done this tick, scratch.
+    done: Vec<Entity>,
+    /// Jobs done and posted again, and the next spot's number.
+    reposted: u64,
+    next: u64,
+}
+
+impl Colonists {
+    /// The `n`th spot on the rooms' floor.
+    fn spot(n: u64) -> [i64; 2] {
+        let open = |[x, y]: [i64; 2]| x % 12 != 0 && y % 12 != 0;
+        let tile = |n: u64| [(1 + n * 7 % 94) as i64, (1 + n * 5 % 46) as i64];
+        (n..).map(tile).find(|&at| open(at)).expect("a spot")
+    }
+
+    fn attach(&mut self, world: &mut World) {
+        let rows = (0..48)
+            .map(|y| {
+                (0..96)
+                    .map(|x| match (x % 12, y % 12) {
+                        (0, 6) | (6, 0) => '+',
+                        (0, _) | (_, 0) => '#',
+                        _ => '.',
+                    })
+                    .collect()
+            })
+            .collect();
+        let map = TileMap {
+            tiles: rows,
+            legend: vec![Tile::new('#', 0).solid()],
+            ..TileMap::default()
+        };
+        let grid = PathGrid {
+            doors: "+".into(),
+            picks: 8,
+            searches: 8,
+            ..PathGrid::default()
+        };
+        let grid = world.spawn((Transform::default(), map, grid));
+        self.grid = Some(grid);
+        for n in 0..COLONISTS {
+            let hunger = Need {
+                name: "hunger".into(),
+                level: 1000 - 20 * n as u32,
+                decay: 4,
+                low: 300,
+                job: 2,
+                ..Need::default()
+            };
+            let walker = Walker {
+                speed: 96,
+                ..Walker::on(Some(grid), Self::spot(n as u64 * 3))
+            };
+            let needs = Needs {
+                needs: vec![hunger],
+            };
+            world.spawn((Transform::default(), walker, Worker::of(0b11), needs));
+        }
+        self.next = 1_000;
+        for n in 0..POSTED {
+            let job = Job {
+                grid: Some(grid),
+                kind: n as u32 % 2,
+                at: Self::spot(self.next),
+                touch: n % 2 == 1,
+                work: 16,
+                ..Job::default()
+            };
+            self.next += 17;
+            world.spawn(job);
+        }
+        for n in 0..4 {
+            let eat = Job {
+                grid: Some(grid),
+                kind: 2,
+                at: Self::spot(n * 101),
+                work: 8,
+                repeat: true,
+                ..Job::default()
+            };
+            world.spawn(eat);
+        }
+        self.done.reserve(POSTED);
+    }
+
+    /// The colony's tick, then the game's: done jobs posted again elsewhere, and a door that
+    /// shuts and opens.
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        step_colony(world, tick);
+        self.done.clear();
+        for (entity, job) in world.query::<(Entity, &Job)>() {
+            if job.done {
+                self.done.push(entity);
+            }
+        }
+        for index in 0..self.done.len() {
+            let job = world.get_mut::<Job>(self.done[index]).expect("alive");
+            job.done = false;
+            job.at = Self::spot(self.next);
+            self.next += 17;
+            self.reposted += 1;
+        }
+        if tick.number.is_multiple_of(16) {
+            let grid = self.grid.expect("attached");
+            let map = world.get_mut::<TileMap>(grid).expect("a map");
+            let shut = tick.number.is_multiple_of(32);
+            map.set(12, 6, if shut { '#' } else { '+' });
+        }
+    }
+}
+
 /// A static box the navmesh is baked from.
 fn solid(world: &mut World, at: Vec3, size: Vec3) {
     let placed = Transform {
@@ -480,6 +602,7 @@ struct Movers {
     turned: u64,
     corners: usize,
     factory: Factory,
+    colony: Colonists,
 }
 
 impl Layer for Movers {
@@ -631,6 +754,7 @@ impl Layer for Movers {
             world.spawn((placed, agent));
         }
         self.factory.attach(world);
+        self.colony.attach(world);
     }
 
     fn tick(&mut self, world: &mut World, tick: Tick) {
@@ -685,6 +809,7 @@ impl Layer for Movers {
         }
         step_navigation(world);
         self.factory.tick(world, tick);
+        self.colony.tick(world, tick);
     }
 }
 
@@ -875,6 +1000,7 @@ fn main() {
         turned: 0,
         corners: 0,
         factory: Factory::default(),
+        colony: Colonists::default(),
     };
     movers.load(&mut cx).expect("loaded");
     movers.attach(&mut cx);
@@ -896,6 +1022,7 @@ fn main() {
         movers.corners = 0;
         movers.faded = 0;
         let (woken, near) = (movers.factory.woken, movers.factory.near);
+        let reposted = movers.colony.reposted;
         let counted = allocations(|| ticks(&mut movers, &mut cx, &mut number, COUNTED));
         assert_eq!(
             counted.allocations, 0,
@@ -922,6 +1049,12 @@ fn main() {
         assert!(
             movers.factory.near > near,
             "the index found no machine on {on}"
+        );
+        // The count must cover colonists' jobs done and posted again, paths found round them.
+        assert!(
+            movers.colony.reposted > reposted + 10,
+            "colonists did {} jobs on {on}",
+            movers.colony.reposted - reposted
         );
         let woken_by_input = |world: &World| {
             let crafters = movers.factory.crafters[..RINGS].iter();

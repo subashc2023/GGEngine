@@ -249,6 +249,11 @@ impl Context {
             world.register::<crate::PipeNetwork>()?;
             world.register::<crate::Power>()?;
             world.register::<crate::PowerNetwork>()?;
+            world.register::<crate::PathGrid>()?;
+            world.register::<crate::Walker>()?;
+            world.register::<crate::Job>()?;
+            world.register::<crate::Worker>()?;
+            world.register::<crate::Needs>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

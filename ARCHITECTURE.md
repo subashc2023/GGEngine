@@ -1503,6 +1503,63 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
   - Values' heap memory counts only where a type says, through `Component::heap_bytes`, as
     `Belt` does for its items. Resources count only where they say, as chunk indexes do.
 
+## Colonies
+
+Colonists walk tile grids, claim jobs and tend needs, as RimWorld's do. It's gg-engine's `colony`
+module, and `step_colony` steps it, a system a layer's tick runs.
+
+| Component | On | Holds |
+|---|---|---|
+| `PathGrid` | A `TileMap`'s or `TileWorld`'s entity | Its doors' characters, and its budgets |
+| `Walker` | A colonist | Its tile, goal, step under way and path, as runs of steps |
+| `Worker` | A colonist | The job kinds it does, and the job it holds |
+| `Needs` | A colonist | Levels that fall by the tick, and the job kinds that fill them |
+| `Job` | An entity of its own | Its tile, kind, priority, work and claimant |
+
+- **Grids sit beside the navmesh, not on it.** A navmesh is a float mesh baked whole from a
+  bounded world's colliders. A colony's grid is tiles, unbounded in a tile world, dug and built a
+  tile at a time. So paths here are integer A* over chunks of tiles, made lazily and made again a
+  chunk at a time. Agents that steer round each other in open 3D stay the navmesh's.
+- **Paths are found in two tiers, as HPA\* finds them.**
+  - A chunk's walkable tiles of one class, open or door, that touch along edges are a region.
+    Regions are numbered in scan order, so they follow from the tiles alone.
+  - A search finds a corridor by A* over regions, from anchor tile to anchor tile. Then it finds
+    the path by A* over the corridor's tiles, 8 ways, never cutting a corner.
+  - Estimates are weighted: 1.5 times the octile distance over regions, 1.25 over tiles. Doors
+    make the plain distance fall short, and the weights cut the regions a search closes by 13
+    and its tiles by 2, for paths within the weight of the best.
+  - A walker keeps its path's first 64 runs, and searches again where they end.
+- **Changes reach only what they touch.** A tick compares a tile map's rows, or a tile world's
+  edits, with the last tick's, when the change ticks say they changed. It makes again only the
+  changed chunks' regions, and forgets only the rooms beside them. Only walkers whose paths cross
+  them look at their steps there. A walker whose step is blocked asks again.
+- **Searches are budgeted.** A grid serves at most `searches` a tick, in the order walkers asked,
+  then by ID; the rest wait. Corridors are found one at a time, since they make chunks; paths are
+  found on the job system's threads, each with its own memory.
+- **Rooms are flooded over regions** (`World::room_at`), stopping at doors and walls, and kept
+  until a change reaches them. A flood of more than `room_most` tiles is outdoors.
+  `World::connected` floods through doors.
+- **A claim is the worker's.** `Worker::job` is the truth and `Job::claimant` mirrors it.
+  - Workers tend their jobs on the job system's threads. What touches a job or another worker
+    applies after, one at a time by worker ID: done, let go, or contested.
+  - A contest goes to the least ID, so two workers never hold one job, even when both claimed it
+    in one tick or a copy disagreed.
+  - A claim goes with completion, cancellation (the job despawned or done), the worker's despawn
+    (its job sees a claimant that isn't a worker naming it), and a path not found: the worker then
+    leaves that job for 256 ticks.
+- **Workers pick by priority, then distance, then ID.** A board indexes the jobs by grid, priority
+  and chunk, and searches rings of chunks outward until no farther chunk could hold a nearer job.
+  Distance is the octile distance, not the path's: the path search finds what's out of reach.
+- **Needs are worked out when read.** A level falls `decay` a tick from where it was set, so a need
+  costs nothing a tick. A low need sends its worker to the jobs that fill it first. A worker with
+  nothing to do sleeps (`Asleep`) until a need falls low, or 64 ticks.
+- **State is components; regions, rooms, the board and searches' memory are the `Colony`
+  resource**, whose copy is empty. A restored world, a joiner or a replay makes them afresh, and
+  looks at every walker's path once. What it finds follows from the tiles and components alone.
+- **What it costs.** On 2,048 by 2,048 tiles of rooms, 10,000 colonists take about 4 ms a tick on
+  one thread and 3 ms on 18 cores, at most 15 and 8 ms. A chunk's regions take 7 µs to make. The
+  colony probe ([probe.rs](crates/gg-engine/src/colony/probe.rs)) measures it.
+
 ## Rendering
 
 `gg-renderer` turns each frame's [`RenderData`](crates/gg-renderer/src/lib.rs) into images.
