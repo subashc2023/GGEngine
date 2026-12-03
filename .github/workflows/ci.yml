@@ -97,7 +97,7 @@ jobs:
       # action of the repository's own, which ship.yml shares, so it comes after the checkout.
       - uses: ./.github/actions/slangc
       # Installs the release rust-toolchain.toml pins, and caches dependencies.
-      - uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2.0.0
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
         with:
           # Clippy, among the gates below, already denies warnings.
           build-warnings: warn
@@ -291,7 +291,7 @@ jobs:
         env:
           TRACY_NO_INVARIANT_CHECK: "1"
       # Which writes a shipped game's notices, as `gg ship` runs it.
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: matrix.part == 'shipping'
         with:
           tool: cargo-about@0.9.2
@@ -357,7 +357,7 @@ jobs:
       # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts
       # it in place, and the world keeps an edit made before both. Then the same restart embedded,
       # as the editor runs its game, gg's stdin open until the end. dx builds the patches on Linux.
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: matrix.part == 'hot-reload'
         with:
           # The release of the root Cargo.toml's `subsecond`, which `gg run` checks dx against.
@@ -433,7 +433,7 @@ jobs:
           (cd games/probe && cargo gg check)
       # The layering rules and the licenses deny.toml allows, last, and even after a gate failed,
       # so that one run reports both.
-      - uses: taiki-e/install-action@8cca0918f8471c33515202b73f56ab27f2bed283 # v2.87.29
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         if: ${{ !cancelled() && matrix.lint == 'all' }}
         with:
           tool: cargo-deny@0.20.2
