@@ -167,6 +167,11 @@
 //!   (`Asleep`) while it crafts, and until ore arrives at its line's front while it starves. A
 //!   generator's power reaches the machines through poles (`Power`), short of what they ask, so
 //!   they craft slower. A pump fills a row of pipes (`Pipe`), which shade as their network fills.
+//! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
+//!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
+//!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
+//!   paths round the walls (`Walker`), tinted by what it does: orange mines, green eats, blue
+//!   sleeps and grey waits.
 //!
 //! # Sponza and Bistro
 //!
@@ -505,6 +510,8 @@ struct Showcase {
     ticked: Duration,
     /// The crafters awake at a tick, kept for its memory.
     busy: Vec<Entity>,
+    /// Tiles a quarry looks at in a tick, kept for its memory.
+    tiles: Vec<[i64; 2]>,
 }
 
 impl Showcase {
@@ -635,6 +642,7 @@ impl Showcase {
             aimed: None,
             ticked: Duration::ZERO,
             busy: Vec::new(),
+            tiles: Vec::new(),
         }
     }
 }
@@ -709,6 +717,7 @@ impl Layer for Showcase {
         }
         Self::launch(world);
         systems::craft(world, tick, &mut self.busy);
+        systems::colony(world, tick, &mut self.tiles);
         step_animation(world);
         step_navigation(world);
         step_physics(world);

@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 64, "{scenes:?}");
+    assert_eq!(scenes.len(), 65, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1213,6 +1213,78 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
         (1300, 1200),
         "2 in and 1 out a tick"
     );
+
+    let mut copy = world.clone();
+    for tick in ticks.take(600) {
+        showcase.tick(world, tick);
+        showcase.tick(&mut copy, tick);
+        assert_eq!(world.hash(), copy.hash(), "{tick:?}");
+    }
+}
+
+/// The colony scene's colonists mine the quarry, eat at the table and sleep in the beds, each job
+/// held by one at a time, in rooms the doors part. A copy, which makes its regions and the jobs'
+/// index afresh, goes on alike.
+#[test]
+fn the_colony_scenes_colonists_mine_eat_and_sleep() {
+    use gg_engine::{Job, Name, RoomAt, TileMap, Worker};
+
+    use crate::components::Quarry;
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("colony.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let grounds = {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found
+            .find(|(_, named)| named.0 == "Grounds")
+            .expect("named")
+            .0
+    };
+    let rooms = [[2, 2], [14, 2], [3, 12], [10, 4]].map(|tile| world.room_at(grounds, tile));
+    let tiles = |at: Option<RoomAt>| match at {
+        Some(RoomAt::Room { tiles, .. }) => tiles,
+        _ => 0,
+    };
+    assert_eq!((tiles(rooms[0]), tiles(rooms[1])), (72, 88), "{rooms:?}");
+    assert_eq!(rooms[2], Some(RoomAt::Outdoors));
+    assert_eq!(rooms[3], Some(RoomAt::Door));
+    let ore = |world: &World| {
+        let map = world.get::<TileMap>(grounds).expect("a map");
+        map.tiles
+            .iter()
+            .map(|row| row.matches('%').count())
+            .sum::<usize>()
+    };
+    let whole = ore(world);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut fewest = whole;
+    for tick in ticks.by_ref().take(2400) {
+        showcase.tick(world, tick);
+        fewest = fewest.min(ore(world));
+        let mut held: Vec<_> = (world.query::<&Worker>())
+            .filter_map(|worker| worker.job)
+            .collect();
+        let count = held.len();
+        held.sort_unstable();
+        held.dedup();
+        assert_eq!(held.len(), count, "two colonists hold a job at {tick:?}");
+    }
+    assert!(
+        fewest + 5 < whole,
+        "{whole} ore tiles, at least {fewest} left"
+    );
+    let times = |kind| -> u32 {
+        (world.query::<&Job>())
+            .filter(|job| job.kind == kind)
+            .map(|job| job.times)
+            .sum()
+    };
+    assert!(times(2) >= 3, "meals: {}", times(2));
+    assert!(times(3) >= 2, "sleeps: {}", times(3));
+    let quarry = world.get::<Quarry>(grounds).expect("a quarry");
+    assert!(!quarry.mined.is_empty() || ore(world) < whole);
 
     let mut copy = world.clone();
     for tick in ticks.take(600) {

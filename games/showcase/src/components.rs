@@ -169,11 +169,38 @@ impl Component for Crafter {
 
 impl Writable for Crafter {}
 
+/// The ore of `colony.ron`'s grid: its entity's [`TileMap`](gg_engine::TileMap) tiles of `ore`,
+/// each mined by a [`Job`](gg_engine::Job) the showcase posts, and growing back once mined.
+///
+/// - A mined tile becomes `ground`, and grows back `regrow` ticks later, once no colonist stands
+///   on it.
+/// - Its jobs are of `kind`, taking `work` ticks, worked from beside the tile.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub(crate) struct Quarry {
+    /// The ore's character, and the ground's a mined tile becomes.
+    pub(crate) ore: String,
+    pub(crate) ground: String,
+    /// The kind of job that mines it, and its ticks of work.
+    pub(crate) kind: u32,
+    #[reflect(min = 1, default = 90)]
+    pub(crate) work: u32,
+    /// Ticks a mined tile takes to grow back.
+    #[reflect(min = 1, default = 1200)]
+    pub(crate) regrow: u32,
+    /// Tiles mined and not grown back, oldest first: each its column, row and the tick it grows
+    /// back at.
+    pub(crate) mined: Vec<[i64; 3]>,
+}
+
+impl Component for Quarry {}
+
+impl Writable for Quarry {}
+
 /// Registers the game's own components with `world`, and the engine's [`Look`], which the engine
 /// leaves to games.
 /// Its scenes, the Inspector's Add Component and the tool API then know them before any entity has
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
-    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Crafter)>()
+    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Crafter, Quarry)>()
 }

@@ -6,13 +6,13 @@ use gg_engine::ecs::Without;
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationStates, Asleep, Belt, Curve, Ease, Joint3D, MeshDraw, ParamValue, ParticleEmitter,
-    Pipe, PipeNetwork, Power, PowerNetwork, Text, Tween, step_belts, step_networks, turn_looks,
-    wake_due,
+    AnimationStates, Asleep, Belt, Curve, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
+    ParticleEmitter, Pipe, PipeNetwork, Power, PowerNetwork, Text, TileMap, Tween, Walker, Worker,
+    step_belts, step_colony, step_networks, turn_looks, wake_due,
 };
 
 use crate::components::{
-    Burster, Chime, Crafter, Hud, Launch, Menu, Plasma, StateLabel, Tether, Widgets,
+    Burster, Chime, Crafter, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Widgets,
 };
 use crate::{Command, Showcase, Waves};
 
@@ -246,6 +246,106 @@ pub(crate) fn craft(world: &mut World, tick: Tick, busy: &mut Vec<Entity>) {
     step_belts(world);
     step_networks(world);
     shade_pipes(world);
+}
+
+/// Colors of colonists by what they do: nothing, then each kind of job.
+const DOING: [Vec4; 5] = [
+    Vec4::new(0.6, 0.6, 0.65, 1.0),
+    Vec4::new(0.9, 0.85, 0.5, 1.0),
+    Vec4::new(1.0, 0.55, 0.15, 1.0),
+    Vec4::new(0.35, 0.85, 0.35, 1.0),
+    Vec4::new(0.4, 0.6, 1.0, 1.0),
+];
+
+/// Runs `world`'s colonies: steps them, then has each [`Quarry`] dig what was mined, grow back
+/// what's due and post a job on each ore tile without one, and tints colonists by what they do.
+///
+/// `tiles` is scratch.
+pub(crate) fn colony(world: &mut World, tick: Tick, tiles: &mut Vec<[i64; 2]>) {
+    step_colony(world, tick);
+    let quarries = world.query::<(Entity, &Quarry, &TileMap)>();
+    let quarries: Vec<Entity> = quarries.map(|(entity, ..)| entity).collect();
+    for grid in quarries {
+        quarry(world, grid, tick.number, tiles);
+    }
+    let workers = world.query::<(Entity, &Worker, &Sprite)>();
+    let tints: Vec<(Entity, Vec4)> = workers
+        .map(|(entity, worker, sprite)| {
+            let job = worker.job.and_then(|job| world.get::<Job>(job));
+            let doing = job.map_or(0, |job| (job.kind as usize + 1).min(DOING.len() - 1));
+            (entity, DOING[doing], sprite.color)
+        })
+        .filter(|&(_, tint, color)| tint != color)
+        .map(|(entity, tint, _)| (entity, tint))
+        .collect();
+    for (entity, tint) in tints {
+        world.get_mut::<Sprite>(entity).expect("a worker").color = tint;
+    }
+}
+
+/// One tick of `grid`'s [`Quarry`] at tick `now`.
+fn quarry(world: &mut World, grid: Entity, now: u64, tiles: &mut Vec<[i64; 2]>) {
+    let mut quarry = world.get::<Quarry>(grid).expect("a quarry").clone();
+    let symbol = |text: &str| text.chars().next().unwrap_or(' ');
+    let (ore, ground) = (symbol(&quarry.ore), symbol(&quarry.ground));
+    // Mined: the jobs done, in ID order.
+    let mut done: Vec<(EntityId, Entity, [i64; 2])> = (world.query::<(Entity, &Job)>())
+        .filter(|(_, job)| job.done && job.kind == quarry.kind && job.grid == Some(grid))
+        .filter_map(|(entity, job)| Some((world.id(entity)?, entity, job.at)))
+        .collect();
+    done.sort_unstable();
+    for (_, job, [column, row]) in done {
+        world.despawn(job).expect("a job");
+        let map = world.get_mut::<TileMap>(grid).expect("a quarry's map");
+        if map.set(column as u32, row as u32, ground) {
+            quarry
+                .mined
+                .push([column, row, (now + u64::from(quarry.regrow)) as i64]);
+        }
+    }
+    // Grown back: the oldest due, unless a colonist stands there or steps onto it.
+    tiles.clear();
+    tiles.extend((world.query::<&Walker>()).flat_map(|walker| [walker.tile, walker.next_tile()]));
+    while let Some(&[column, row, due]) = quarry.mined.first() {
+        if due > now as i64 || tiles.contains(&[column, row]) {
+            break;
+        }
+        quarry.mined.remove(0);
+        let map = world.get_mut::<TileMap>(grid).expect("a quarry's map");
+        map.set(column as u32, row as u32, ore);
+    }
+    // Posted: a job on each ore tile without one, row by row.
+    tiles.clear();
+    tiles.extend(
+        (world.query::<&Job>())
+            .filter(|job| job.kind == quarry.kind && job.grid == Some(grid))
+            .map(|job| job.at),
+    );
+    tiles.sort_unstable();
+    let map = world.get::<TileMap>(grid).expect("a quarry's map");
+    let ores: Vec<[i64; 2]> = (0..)
+        .zip(&map.tiles)
+        .flat_map(|(row, text)| {
+            (0..)
+                .zip(text.chars())
+                .filter(move |&(_, at)| at == ore)
+                .map(move |(column, _)| [column, row])
+        })
+        .filter(|tile| tiles.binary_search(tile).is_err())
+        .collect();
+    for at in ores {
+        world.spawn(Job {
+            grid: Some(grid),
+            kind: quarry.kind,
+            at,
+            touch: true,
+            work: quarry.work,
+            ..Job::default()
+        });
+    }
+    if world.get::<Quarry>(grid) != Some(&quarry) {
+        *world.get_mut::<Quarry>(grid).expect("a quarry") = quarry;
+    }
 }
 
 /// Puts an item of `kind` at the start of `line`, if it has room, or sinks it without a line.
