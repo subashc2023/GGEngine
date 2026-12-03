@@ -19,8 +19,9 @@
 //! frames are counted again once the switch has settled.
 //!
 //! Last, the view looks straight down without perspective, so it culls sprites by chunk. It sees
-//! part of a still field of sprites, more than one job fills, and the drifters moving between
-//! chunks. Then it shows them as the map, whose chunks' images are drawn again as drifters move.
+//! part of a still field of sprites, more than one job fills, the drifters moving between
+//! chunks, and items going round a ring of transport lines, some of them past the view's edge.
+//! Then it shows them as the map, whose chunks' images are drawn again as drifters move.
 //! Frames are counted again after each switch.
 //!
 //! The run is the engine's main loop, headless and without the tool API. Development runs'
@@ -62,13 +63,13 @@ use std::time::Duration;
 
 use gg_engine::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_engine::{
-    Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Binding, Blend,
-    BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component, Context,
-    DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, Key, Layer, Lens, Light, Mesh,
-    MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter, Pick, Play,
-    Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape,
-    Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform, Viewpoint,
-    World, step_animation,
+    Actions, Align, AnimationPlayer, Antialiasing, App, Atmosphere, AutoExposure, Belt, Binding,
+    Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component,
+    Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks, Key, Layer,
+    Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter,
+    Pick, Play, Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction,
+    SandShape, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform,
+    Viewpoint, World, step_animation, step_belts,
 };
 use serde_json::json;
 
@@ -124,6 +125,11 @@ const ASKED: usize = 8;
 /// Ticks the sun takes to rise a degree. Past each degree, its light is prefiltered again. That
 /// happens only a few times in the frames counted, because prefiltering is slow on lavapipe.
 const SUN_TICKS: u64 = 16;
+/// Transport lines in a ring above the still field, each 8 units long, the last feeding the first,
+/// and the items each starts with.
+const LINES: usize = 20;
+const LINES_FROM: Vec2 = Vec2::new(-20.0, 20.0);
+const ITEMS: u32 = 10;
 /// A headless run's view, in pixels. It is small because allocations are alike at any size.
 /// lavapipe drew 1280 by 720 on CI's two CPUs in about 820 ms a frame, which made this the
 /// longest test.
@@ -364,6 +370,29 @@ impl Layer for Scene {
             };
             world.spawn((drifter.at(0), drifter, sprite));
         }
+        let looks = ItemLooks {
+            size: 0.3,
+            sprites: vec![assets.sheet.sprite([0, 1], [1, 1]), Sprite::default()],
+        };
+        world.spawn(looks);
+        let lines: Vec<Entity> = (0..LINES)
+            .map(|n| {
+                let mut belt = Belt::default();
+                for i in 0..ITEMS {
+                    assert!(belt.insert(i * 200, i % 2));
+                }
+                let x = LINES_FROM.x + 8.0 * n as f32;
+                let at = Transform {
+                    translation: Vec3::new(x, LINES_FROM.y, 0.05).as_dvec3(),
+                    ..Transform::IDENTITY
+                };
+                world.spawn((at, belt))
+            })
+            .collect();
+        for (n, &line) in lines.iter().enumerate() {
+            let belt = world.get_mut::<Belt>(line).expect("alive");
+            belt.feeds = Some(lines[(n + 1) % LINES]);
+        }
         for i in 0..STILL[0] * STILL[1] {
             let across = Vec2::new((i % STILL[0]) as f32, (i / STILL[0]) as f32);
             let at = Transform {
@@ -539,6 +568,7 @@ impl Layer for Scene {
             environment.antialiasing = Antialiasing::Smaa;
         }
         step_animation(world);
+        step_belts(world);
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {

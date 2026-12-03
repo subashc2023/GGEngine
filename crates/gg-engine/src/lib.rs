@@ -47,6 +47,9 @@
 //!   make. A [`Schedule`] walks its entity to places at times of day, by weekday and season.
 //! - Hordes of tens of thousands of [`Swarmer2D`]s seek a target, keep apart on a grid, take
 //!   bullets' and [`Strike2D`]s' hits, die and drop [`Pickup2D`]s, without a body each.
+//! - Factories run at scale. A [`ChunkIndex`] finds what's where by chunk, an [`Asleep`] row costs
+//!   ticks nothing until [`wake_due`] or an event wakes it, a [`Belt`] moves its items as gaps, and
+//!   [`Pipe`]s and [`Power`] pieces form networks that ticks solve whole ([`step_networks`]).
 //!
 //! Development builds (`dev`) add:
 //!
@@ -125,6 +128,7 @@ mod asset_watch;
 mod assets;
 mod audio;
 mod bake;
+mod belts;
 mod billboard;
 #[cfg(feature = "dev")]
 mod bounds;
@@ -210,6 +214,7 @@ mod mouse_look;
 mod name;
 mod navigation;
 mod net;
+mod networks;
 mod opaque;
 mod owner;
 mod package;
@@ -302,6 +307,7 @@ pub use animation::{
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{SoundImage, spectrogram};
+pub use belts::{BELT_STEPS, Belt, BeltItem, ItemLooks, step_belts};
 pub use billboard::Billboard;
 pub use camera::{
     Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController, PixelArt,
@@ -377,6 +383,7 @@ pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
 pub use navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, step_navigation};
 pub use net::{SessionPhase, SessionStatus};
+pub use networks::{Pipe, PipeNetwork, Power, PowerNetwork, step_networks};
 pub use owner::Owner;
 pub use parallax::Parallax;
 pub use particles::{DespawnWhenDone, EmitterShape, ParticleBlend, ParticleEmitter};

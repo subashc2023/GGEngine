@@ -242,6 +242,12 @@ impl Context {
             world.register::<crate::Pickup2D>()?;
             world.register::<crate::Collector2D>()?;
             world.register::<crate::Asleep>()?;
+            world.register::<crate::Belt>()?;
+            world.register::<crate::ItemLooks>()?;
+            world.register::<crate::Pipe>()?;
+            world.register::<crate::PipeNetwork>()?;
+            world.register::<crate::Power>()?;
+            world.register::<crate::PowerNetwork>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

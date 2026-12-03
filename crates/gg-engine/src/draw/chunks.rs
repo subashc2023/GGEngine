@@ -463,6 +463,7 @@ fn indexable(rows: &Table, columns: Columns, transform: ComponentId) -> bool {
         tile_map,
         sand,
         sprite,
+        belt,
         circle,
         text,
         mesh,
@@ -477,6 +478,7 @@ fn indexable(rows: &Table, columns: Columns, transform: ComponentId) -> bool {
         && ![
             tile_map,
             sand,
+            belt,
             circle,
             text,
             mesh,

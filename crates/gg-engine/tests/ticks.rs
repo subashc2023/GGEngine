@@ -10,7 +10,9 @@
 //! generated tile map, a sand grid that never settles and tweens, skinned foxes' state machines (blending, with clips crossing
 //! weight 0, cutting, and fading through three states at once), and agents planning and steering
 //! paths round a wall's ends over a navmesh. A quarter of the agents follow flow fields instead,
-//! shared, made again as they turn back, and settling in heaps.
+//! shared, made again as they turn back, and settling in heaps. A factory's items go round rings of
+//! transport lines, its machines sleep until a tick or an arriving item wakes them, one moving
+//! across chunks of the index a query reads, and its pipes and power networks split and join.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
@@ -35,15 +37,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
-use gg_engine::math::{DVec3, Quat, Vec3, Vec4};
+use gg_engine::ecs::Without;
+use gg_engine::math::{DVec2, DVec3, Quat, Vec3, Vec4};
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, BodyType,
-    BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
-    NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Sand,
-    SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script, Scripts, Sprite,
-    StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules, Transform, Tween,
-    World, run_scripts, step_animation, step_navigation,
+    AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
+    BodyType, BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
+    NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Pipe, Playback, Power,
+    RigidBody3D, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script,
+    Scripts, Sprite, StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules,
+    Transform, Tween, World, run_scripts, step_animation, step_belts, step_navigation,
+    step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -129,6 +133,155 @@ const DRIFTERS: u32 = 256;
 const ANIMATED: u32 = 256;
 /// Agents walking to and fro, half from each end.
 const WALKERS: u32 = 24;
+
+/// The factory: rings of lines, machines, pipes in a row and a power network's pieces.
+const RINGS: usize = 8;
+const CRAFTERS: usize = 2_000;
+const PIPES: usize = 64;
+const CONSUMERS: usize = 32;
+
+/// A machine: it works a tick, then sleeps `rest` ticks, or until its input wakes it for 0.
+#[derive(Clone, Component)]
+struct Crafter {
+    rest: u32,
+    made: u64,
+}
+
+/// What the factory's ticks change, and counts of what they did.
+#[derive(Default)]
+struct Factory {
+    lines: Vec<Entity>,
+    crafters: Vec<Entity>,
+    pipes: Vec<Entity>,
+    consumers: Vec<Entity>,
+    pole: Option<Entity>,
+    /// Crafters woken by tick number, and found near a point through the index.
+    woken: usize,
+    near: usize,
+}
+
+impl Factory {
+    fn attach(&mut self, world: &mut World) {
+        for _ in 0..RINGS {
+            let first = self.lines.len();
+            for n in 0..8 {
+                let mut belt = Belt {
+                    length: 1024,
+                    speed: 4 + n % 3,
+                    ..Belt::default()
+                };
+                for i in 0..6 {
+                    assert!(belt.insert(1024 - i * 128, i));
+                }
+                self.lines.push(world.spawn((Transform::default(), belt)));
+            }
+            for n in 0..8 {
+                let next = self.lines[first + (n + 1) % 8];
+                world
+                    .get_mut::<Belt>(self.lines[first + n])
+                    .expect("alive")
+                    .feeds = Some(next);
+            }
+        }
+        for i in 0..CRAFTERS {
+            let at = Transform {
+                translation: DVec3::new((i % 100) as f64 * 3.0, (i / 100) as f64 * 3.0, 0.0),
+                ..Transform::default()
+            };
+            // The first of each ring's lines wakes a machine that sleeps until woken.
+            let rest = if i < RINGS { 0 } else { 1 + i as u32 % 13 };
+            let crafter = world.spawn((at, Crafter { rest, made: 0 }));
+            if i < RINGS {
+                let line = world.get_mut::<Belt>(self.lines[i * 8]).expect("alive");
+                line.wakes = Some(crafter);
+            }
+            self.crafters.push(crafter);
+        }
+        for x in 0..PIPES {
+            let flow = match x {
+                0 => 5,
+                x if x == PIPES - 1 => -3,
+                _ => 0,
+            };
+            let pipe = Pipe {
+                flow,
+                ..Pipe::default()
+            };
+            let at = Transform {
+                translation: DVec3::new(x as f64, -10.0, 0.0),
+                ..Transform::default()
+            };
+            self.pipes.push(world.spawn((at, pipe)));
+        }
+        for x in 0..16 {
+            let pole = Power {
+                reach: 6.0,
+                produce: if x == 0 { 400 } else { 0 },
+                ..Power::default()
+            };
+            let at = Transform {
+                translation: DVec3::new(x as f64 * 6.0, -20.0, 0.0),
+                ..Transform::default()
+            };
+            let pole = world.spawn((at, pole));
+            self.pole = self.pole.or(Some(pole));
+        }
+        for x in 0..CONSUMERS {
+            let consumer = Power {
+                consume: 20,
+                ..Power::default()
+            };
+            let at = Transform {
+                translation: DVec3::new(x as f64 * 3.0, -22.0, 0.0),
+                ..Transform::default()
+            };
+            self.consumers.push(world.spawn((at, consumer)));
+        }
+    }
+
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        self.woken += wake_due(world, tick);
+        let (crafters, later) = world.query_deferred::<(Entity, &mut Crafter, Without<Asleep>)>();
+        for (entity, crafter, ()) in crafters {
+            crafter.made += 1;
+            let until = (crafter.rest > 0).then(|| tick.number + u64::from(crafter.rest));
+            later.sleep(entity, until);
+        }
+        world.apply_deferred();
+        // One of 16 machines moves to a chunk away and back, which the index follows.
+        let moved = self.crafters[tick.number as usize % 16];
+        let at = world.get_mut::<Transform>(moved).expect("alive");
+        at.translation.x += if at.translation.x < 300.0 {
+            400.0
+        } else {
+            -400.0
+        };
+        let index = world.chunk_index::<Crafter>();
+        self.near += index.in_radius(DVec2::new(30.0, 30.0), 20.0).count();
+        step_belts(world);
+        // A pump that turns on and off, and every 32 ticks a pipe of another fluid that cuts the
+        // row in three, then joins it again.
+        let pump = world.get_mut::<Pipe>(self.pipes[0]).expect("alive");
+        pump.flow = if tick.number.is_multiple_of(2) { 5 } else { 0 };
+        if tick.number.is_multiple_of(32) {
+            let cut = world.get_mut::<Pipe>(self.pipes[PIPES / 2]).expect("alive");
+            cut.fluid = 1 - cut.fluid;
+        }
+        let consumer = self.consumers[tick.number as usize % CONSUMERS];
+        let consumer = world.get_mut::<Power>(consumer).expect("alive");
+        consumer.consume = 40 - consumer.consume;
+        if tick.number.is_multiple_of(50) {
+            let pole = self.pole.expect("attached");
+            let at = world.get_mut::<Transform>(pole).expect("alive");
+            at.translation.y = if at.translation.y < -30.0 {
+                -20.0
+            } else {
+                -50.0
+            };
+        }
+        step_networks(world);
+    }
+}
 
 /// A static box the navmesh is baked from.
 fn solid(world: &mut World, at: Vec3, size: Vec3) {
@@ -325,6 +478,7 @@ struct Movers {
     /// Times an agent was sent back, and the most corners of a path one walked.
     turned: u64,
     corners: usize,
+    factory: Factory,
 }
 
 impl Layer for Movers {
@@ -467,6 +621,7 @@ impl Layer for Movers {
             };
             world.spawn((placed, agent));
         }
+        self.factory.attach(world);
     }
 
     fn tick(&mut self, world: &mut World, tick: Tick) {
@@ -520,6 +675,7 @@ impl Layer for Movers {
             self.corners = self.corners.max(agent.corners.len());
         }
         step_navigation(world);
+        self.factory.tick(world, tick);
     }
 }
 
@@ -709,6 +865,7 @@ fn main() {
         faded: 0,
         turned: 0,
         corners: 0,
+        factory: Factory::default(),
     };
     movers.load(&mut cx).expect("loaded");
     movers.attach(&mut cx);
@@ -729,6 +886,7 @@ fn main() {
         let turned = movers.turned;
         movers.corners = 0;
         movers.faded = 0;
+        let (woken, near) = (movers.factory.woken, movers.factory.near);
         let counted = allocations(|| ticks(&mut movers, &mut cx, &mut number, COUNTED));
         assert_eq!(
             counted.allocations, 0,
@@ -749,6 +907,22 @@ fn main() {
             movers.faded >= 4,
             "the fading foxes of the {COUNTED} ticks on {on} held at most {} plays",
             movers.faded
+        );
+        // The count must cover machines woken by tick and by their input, and the index's queries.
+        assert!(movers.factory.woken > woken, "no machine woke on {on}");
+        assert!(
+            movers.factory.near > near,
+            "the index found no machine on {on}"
+        );
+        let woken_by_input = |world: &World| {
+            let crafters = movers.factory.crafters[..RINGS].iter();
+            crafters
+                .map(|&c| world.get::<Crafter>(c).expect("alive").made)
+                .sum::<u64>()
+        };
+        assert!(
+            woken_by_input(cx.world()) > 2 * RINGS as u64,
+            "input woke no machine on {on}"
         );
         let on_workers = ON_WORKERS.load(Ordering::Relaxed);
         if threads > 1 {

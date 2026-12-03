@@ -18,12 +18,24 @@
 //! - a snapshot file's world, written (`save_whole`) and read back (`load_whole`), with its size.
 //!
 //! The example `scale` draws such a world.
+//!
+//! The factory probe measures the factory as the engine runs one: items on transport lines
+//! ([`Belt`]) rather than entities, and machines that sleep ([`Asleep`]) between crafts.
+//!
+//! ```sh
+//! cargo test --release -p gg-engine --lib factory_probe -- --ignored --nocapture
+//! ```
+//!
+//! It holds 100,000 machines and, by turns, 10,000, 100,000 and 1,000,000 items on lines of 20.
+//! Each machine crafts a tick, then sleeps 32 to 95 ticks, or until an item arrives for the first
+//! machine of each ring of 10 lines. It times a tick on one thread and on every core, beside a
+//! 60-frames-a-second frame's 8 ms for the simulation, and the hash, snapshots and snapshot files.
 
 use std::time::Instant;
 
 use super::*;
 use crate::math::DVec3;
-use crate::{Sprite, Transform, jobs};
+use crate::{Asleep, Belt, Sprite, Tick, Transform, jobs, step_belts, wake_due};
 
 /// A machine: it makes one of its product each time its progress reaches 1.
 #[derive(Clone, Copy, crate::Component)]
@@ -189,6 +201,149 @@ fn scale_probe() {
         println!(
             "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {hash:>8.2} {clone:>8.2} \
              {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} {load:>8.1}"
+        );
+    }
+}
+
+/// A factory's machine: it crafts a tick, then sleeps `rest` ticks, or until woken for 0.
+#[derive(Clone, Copy, crate::Component)]
+struct Crafter {
+    rest: u32,
+    made: u32,
+}
+
+/// Machines in the factory probe, items a line, and lines a ring.
+const CRAFTERS: u32 = 100_000;
+const ON_A_LINE: u32 = 20;
+const RING: u32 = 10;
+
+/// A factory of `items` items on lines in rings, each ring's first line waking a machine.
+fn factory(items: u32) -> World {
+    let mut world = World::default();
+    world
+        .register_all::<(Crafter, Belt, Asleep)>()
+        .expect("registered");
+    let lines = items.div_ceil(ON_A_LINE).next_multiple_of(RING);
+    let mut placed = Vec::with_capacity(lines as usize);
+    for n in 0..lines {
+        let mut belt = Belt::default();
+        let held = ON_A_LINE.min(items.saturating_sub(n * ON_A_LINE));
+        for i in 0..held {
+            belt.insert(belt.length - i * 100, i % 4);
+        }
+        belt.speed = 6 + n % 5;
+        let at = DVec3::new(f64::from(n % RING) * 8.0, f64::from(n / RING), 0.0);
+        placed.push(world.spawn((Transform::from_translation(at), belt)));
+    }
+    for (n, &line) in placed.iter().enumerate() {
+        let next = placed[n / RING as usize * RING as usize + (n + 1) % RING as usize];
+        world.get_mut::<Belt>(line).expect("alive").feeds = Some(next);
+    }
+    for index in 0..CRAFTERS {
+        let woken = index < lines / RING;
+        let rest = if woken {
+            0
+        } else {
+            32 + (pick(index, 5) * 64.0) as u32
+        };
+        let at = DVec3::new(
+            f64::from(index % 1_000),
+            -1.0 - f64::from(index / 1_000),
+            0.0,
+        );
+        let crafter = world.spawn((Transform::from_translation(at), Crafter { rest, made: 0 }));
+        world
+            .sleep(crafter, Some(u64::from(index % 64)))
+            .expect("alive");
+        if woken {
+            let line = world.get_mut::<Belt>(placed[(index * RING) as usize]);
+            line.expect("alive").wakes = Some(crafter);
+        }
+    }
+    world
+}
+
+/// One factory tick: machines due wake and craft, then sleep, and lines move their items.
+fn factory_tick(world: &mut World, number: &mut u64) -> usize {
+    let tick = Tick { number: *number };
+    *number += 1;
+    wake_due(world, tick);
+    let (crafters, later) = world.query_deferred::<(Entity, &mut Crafter, Without<Asleep>)>();
+    let mut busy = 0;
+    for (entity, crafter, ()) in crafters {
+        crafter.made += 1;
+        busy += 1;
+        let until = (crafter.rest > 0).then(|| tick.number + u64::from(crafter.rest));
+        later.sleep(entity, until);
+    }
+    world.apply_deferred();
+    step_belts(world);
+    busy
+}
+
+#[test]
+#[ignore = "a measurement, run in release: see the module's docs"]
+fn factory_probe() {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    println!("{cores} cores; {CRAFTERS} machines; times in ms, the least of a few runs");
+    println!(
+        "{:>9} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "items",
+        "busy",
+        "tick 1",
+        "tick all",
+        "hash",
+        "clone",
+        "clone in",
+        "save",
+        "MB",
+        "load",
+        "load+1"
+    );
+    for items in [10_000, 100_000, 1_000_000] {
+        let mut world = factory(items);
+        let mut number = 0;
+        // A machine's longest sleep, so wakes are spread as they'll stay.
+        let mut busy = 0;
+        for _ in 0..128 {
+            busy = factory_tick(&mut world, &mut number);
+        }
+        let one = least(9, || _ = factory_tick(&mut world, &mut number));
+        let all = jobs::on_threads(cores, || {
+            least(9, || _ = factory_tick(&mut world, &mut number))
+        });
+        let held: usize = world.query::<&Belt>().map(Belt::len).sum();
+        assert_eq!(held, items as usize, "no item lost");
+        let hash = least(3, || {
+            std::hint::black_box(world.hash());
+        });
+        let clone = least(3, || drop(std::hint::black_box(world.clone())));
+        let mut kept = world.clone();
+        let clone_in = least(3, || kept.clone_from(&world));
+        let mut text = String::new();
+        let save = least(2, || {
+            text.clear();
+            world.save_whole(&mut text).expect("saved");
+        });
+        let mut loaded = None;
+        let load = least(2, || {
+            let mut fresh = World::default();
+            fresh
+                .register_all::<(Crafter, Belt, Asleep)>()
+                .expect("registered");
+            let lines = (1..).zip(text.lines());
+            fresh.load_whole(lines, true).expect("loaded");
+            loaded = Some(fresh);
+        });
+        // A loaded world's first tick looks at every sleeper and line afresh.
+        let mut loaded = loaded.expect("loaded");
+        let start = Instant::now();
+        factory_tick(&mut loaded, &mut number.clone());
+        let first = start.elapsed().as_secs_f64() * 1_000.0;
+        let megabytes = text.len() as f64 / 1e6;
+        println!(
+            "{items:>9} {busy:>8} {one:>8.2} {all:>8.2} {hash:>8.2} {clone:>8.2} {clone_in:>8.2} \
+             {save:>8.1} {megabytes:>8.1} {load:>8.1} {first:>8.2}"
         );
     }
 }

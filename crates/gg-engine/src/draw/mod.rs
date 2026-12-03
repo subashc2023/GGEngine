@@ -26,8 +26,8 @@ use crate::tile_map::Window;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
-    Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax, Parent, Sand, Text,
-    Tick, TileMap, Tint, Transform, World,
+    BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax,
+    Parent, Sand, Text, Tick, TileMap, Tint, Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -132,6 +132,7 @@ enum Kind {
     Tiles,
     Sand,
     Sprite,
+    Items,
     Circle,
     Text,
     Mesh,
@@ -280,6 +281,7 @@ impl Scratch {
             tile_map,
             sand,
             sprite,
+            belt,
             circle,
             text,
             mesh,
@@ -336,6 +338,7 @@ impl Scratch {
                 (Kind::Tiles, tile_map.is_some_and(|id| rows.has(id))),
                 (Kind::Sand, sand.is_some_and(|id| rows.has(id))),
                 (Kind::Sprite, sprite.is_some_and(|id| rows.has(id))),
+                (Kind::Items, belt.is_some_and(|id| rows.has(id))),
                 (Kind::Circle, circle.is_some_and(|id| rows.has(id))),
                 (Kind::Text, text.is_some_and(|id| rows.has(id))),
                 (Kind::Mesh, !blending_rows.is_empty()),
@@ -481,6 +484,7 @@ impl Scratch {
             sand: _,
             sprite,
             flipbook,
+            belt,
             circle,
             text,
             mesh,
@@ -698,6 +702,9 @@ impl Scratch {
         // Seconds into the run as drawn, which plays tiles' frames.
         let seconds = clock.drawn * f64::from(Tick::SECONDS);
         let (mut circles_at, mut meshes_at) = ([None; AT_HAND], [None; AT_HAND]);
+        let mut lines_at = [None; AT_HAND];
+        // How items on lines look. Found once a frame, and only for a frame that draws lines.
+        let mut looks = None;
         let (mut texts_at, mut emitters_at) = ([None; AT_HAND], [None; AT_HAND]);
         for group in groups.iter() {
             let items = &items[group.items.start as usize..group.items.end as usize];
@@ -811,6 +818,44 @@ impl Scratch {
                         }
                         Some((at, sprite, item.id.get()))
                     }));
+                }
+                Kind::Items => {
+                    let belt = belt.expect("a table has lines");
+                    let looks = looks.get_or_insert_with(|| world.item_looks());
+                    let Some(looks) = *looks else {
+                        continue;
+                    };
+                    let columns = |index: u32| {
+                        let (table, transforms, drawn, tints) = placing(index);
+                        let belts = table.column::<Belt>(belt).expect("it has lines");
+                        (transforms, belts, drawn, tints)
+                    };
+                    for item in items {
+                        let found = found(&mut lines_at, item.segment, columns);
+                        let (transforms, belts, drawn, tints) = found;
+                        let row = item.row as usize;
+                        let line = &belts[row];
+                        let at = matrix(transforms, drawn, item);
+                        if line.is_empty() || at == Mat4::ZERO {
+                            continue;
+                        }
+                        let tint = tinted(tints, drawn, row);
+                        let quads = line_items(line, looks, at, view, tint);
+                        let id = item.id.get();
+                        draws.extend_sprites(quads.filter_map(|(at, mut sprite)| {
+                            // Over a map lit by tile, the light where it is.
+                            if lights.any()
+                                && let Some(light) = lights.at(at.w_axis.truncate().truncate())
+                            {
+                                sprite.color *= light.extend(1.0);
+                            }
+                            if sprite.cutoff.is_some() {
+                                cut.push((at, sprite, id));
+                                return None;
+                            }
+                            Some((at, sprite, id))
+                        }));
+                    }
                 }
                 Kind::Circle => {
                     let circle = circle.expect("a table has circles");
@@ -939,6 +984,7 @@ struct Columns {
     sand: Option<ComponentId>,
     sprite: Option<ComponentId>,
     flipbook: Option<ComponentId>,
+    belt: Option<ComponentId>,
     circle: Option<ComponentId>,
     text: Option<ComponentId>,
     mesh: Option<ComponentId>,
@@ -958,6 +1004,7 @@ impl Columns {
             sand: world.component::<Sand>(),
             sprite: world.component::<Sprite>(),
             flipbook: world.component::<Flipbook>(),
+            belt: world.component::<Belt>(),
             circle: world.component::<Circle>(),
             text: world.component::<Text>(),
             mesh: world.component::<MeshDraw>(),
@@ -970,6 +1017,45 @@ impl Columns {
             motor_juice: world.component::<MotorJuice>(),
         }
     }
+}
+
+/// The matrices and sprites of `line`'s items that `view` sees, or all of them without a view, for
+/// a line drawn at `at`, tinted by `tint`.
+///
+/// Items draw where the latest tick left them, along their line's +X, `looks`' size square. A line
+/// none of whose items the view could see costs two points' tests, not its items'.
+fn line_items<'a>(
+    line: &'a Belt,
+    looks: &'a crate::ItemLooks,
+    at: Mat4,
+    view: Option<[Vec2; 2]>,
+    tint: Vec4,
+) -> impl Iterator<Item = (Mat4, Sprite)> + 'a {
+    let size = looks.size;
+    let along = at.x_axis.truncate().truncate();
+    let start = at.w_axis.truncate().truncate();
+    // How far an item's quad reaches from its middle, in each axis of the view.
+    let reach = (along.abs() + at.y_axis.truncate().truncate().abs()) * (size / 2.0);
+    let unit = 1.0 / BELT_STEPS as f32;
+    let end = start + along * (line.length as f32 * unit);
+    let seen = move |least: Vec2, most: Vec2| match view {
+        None => true,
+        Some([low, high]) => least.cmple(high + reach).all() && most.cmpge(low - reach).all(),
+    };
+    let any = seen(start.min(end), start.max(end));
+    let scale = Mat4::from_scale(Vec3::new(size, size, 1.0));
+    let places = any.then(|| line.places()).into_iter().flatten();
+    places.filter_map(move |(steps, kind)| {
+        let middle = start + along * (steps as f32 * unit);
+        if !seen(middle, middle) {
+            return None;
+        }
+        let mut sprite = *looks.sprites.get(kind as usize)?;
+        sprite.color *= tint;
+        let mut matrix = at * scale;
+        matrix.w_axis = at * Vec4::new(steps as f32 * unit, 0.0, 0.0, 1.0);
+        Some((matrix, sprite))
+    })
 }
 
 /// What a segment's rows draw by: transforms, roots' matrices blended between ticks (starting at
@@ -2163,6 +2249,58 @@ mod tests {
             &mut Scratch::default(),
         );
         assert_eq!(draws, want);
+    }
+
+    /// A line's items draw over its own sprite, front first, each its kind's sprite of the world's
+    /// [`ItemLooks`](crate::ItemLooks), and only those the view sees.
+    #[test]
+    fn items_on_lines_draw_over_the_line_where_the_view_sees_them() {
+        let sprite = |n: f32| Sprite {
+            color: Vec4::splat(n),
+            ..Sprite::default()
+        };
+        let mut world = World::default();
+        world.spawn(crate::ItemLooks {
+            size: 0.25,
+            sprites: vec![sprite(1.0), sprite(2.0)],
+        });
+        let mut belt = Belt::default();
+        // At 8, 4, 1 and 0 units along it; a kind of 7 has no look.
+        for (at, kind) in [(2048, 0), (1024, 1), (256, 1), (128, 7), (0, 0)] {
+            assert!(belt.insert(at, kind));
+        }
+        let line = world.spawn((Transform::IDENTITY, sprite(3.0), belt));
+        let id = world.id(line).expect("alive");
+        let mut want = Draws::default();
+        want.draw_scene();
+        sprite_of(&mut want, Mat4::IDENTITY, sprite(3.0), id);
+        for (x, n) in [(1.0, 2.0), (0.0, 1.0)] {
+            let mut at = Mat4::from_scale(Vec3::new(0.25, 0.25, 1.0));
+            at.w_axis = Vec4::new(x, 0.0, 0.0, 1.0);
+            sprite_of(&mut want, at, sprite(n), id);
+        }
+        let mut scratch = Scratch {
+            view: Some([Vec2::new(-1.0, -1.0), Vec2::new(3.0, 1.0)]),
+            ..Scratch::default()
+        };
+        let mut draws = Draws::default();
+        for _ in 0..2 {
+            draws.clear();
+            draw_world(
+                &world,
+                &Past::default(),
+                &Placed::of(&world, &Past::default(), 1.0),
+                (1.0, DVec3::ZERO),
+                None,
+                Quat::IDENTITY,
+                0,
+                &mut draws,
+                &mut Shaders::default(),
+                &mut Fonts::new(&mut Textures::default()),
+                &mut scratch,
+            );
+            assert_eq!(draws, want);
+        }
     }
 
     /// Text draws among the rest back to front by z. At one z it draws over circles and under

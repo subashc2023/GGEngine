@@ -1396,6 +1396,49 @@ promises the same bits on every platform.
     schedules for a weekday or a season replace the everyday one. Mixing them hour by hour would
     send a villager from a Saturday's beach back to a weekday's lunch.
 
+## Simulation at scale
+
+A factory's tick costs what's busy, not what exists. Four pieces of gg-engine make that so, each a
+system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs),
+[sleep.rs](crates/gg-engine/src/sleep.rs), [belts.rs](crates/gg-engine/src/belts.rs) and
+[networks.rs](crates/gg-engine/src/networks.rs).
+
+| Piece | What it keeps | A tick costs |
+|---|---|---|
+| `ChunkIndex<T>` | Root entities with a `T`, by 32-unit chunk, sorted by ID | The rows changed since it last looked |
+| `Asleep` | A row's tick to wake at, or none | The rows that fell asleep or wake |
+| `Belt` | A line's items as gaps to the item ahead | About one gap's change a line |
+| `Pipe`, `Power` | Networks of pieces that reach each other | The networks, and the pieces changed |
+
+- **State is components; what's kept about it is resources whose copies are empty.** Items,
+  sleepers and networks' contents are components, so hashes, snapshots, rewinds, peers and scene
+  files carry them, and a new component costs a world without it nothing. The index, the sleepers'
+  heap and the networks' sums are resources rebuilt from the components. So a snapshot pays
+  nothing for them, and a restored world or a joiner looks afresh once.
+- **The index shares only the chunk size and key with drawing's.** Drawing's holds sprites' rows
+  by table, with their reach and cuts outside the world, and keeps quads. The simulation's holds
+  entities by ID, for queries every peer answers alike. One structure for both would make each pay
+  for the other's.
+- **Sleeping is a table move.** An `Asleep` row goes to a table of its own, so a query with
+  `Without<Asleep>` skips it whole. `wake_due` wakes by tick number in (tick, ID) order; an event,
+  such as an item arriving at a line's front (`Belt::wakes`), wakes at once.
+- **A line's items are gaps, as Factorio's transport lines are.** Moving them changes one gap: the
+  first that isn't packed. Lines move on the job system's threads. Hand-offs follow, each line
+  taking at most one item a tick, from the waiting feeder of least ID. So the outcome doesn't hang
+  on the order lines are visited.
+  - Positions are integer steps, 256 a unit, so lines move alike on every platform.
+  - A line reserves room for its most items once, so ticks don't allocate.
+  - Items draw where the tick left them, culled by the straight-down view, a line at a time and
+    then an item at a time.
+- **Networks are rebuilt only when a piece joins, leaves, moves or changes what it connects to.**
+  Between rebuilds, sums change by what changed rows add and take. Sums are integers, so the
+  incremental sums equal fresh ones bit for bit.
+  - A rebuild is a function of the pieces alone: networks in order of their least piece ID, each
+    keeping the entity its first member named if no network took it first. So a world rebuilding
+    afresh and one rebuilding from the last tick agree.
+  - Fluid is one pool per network, as Factorio 2.0's fluid segments are. Power is producers and
+    consumers with a satisfaction, and nothing stored.
+
 ## Rendering
 
 `gg-renderer` turns each frame's [`RenderData`](crates/gg-renderer/src/lib.rs) into images.
