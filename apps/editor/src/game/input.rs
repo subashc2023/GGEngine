@@ -9,6 +9,7 @@ use gg_engine::{Event, Key, MouseButton, Scroll, Viewport};
 use crate::handles::Reading;
 use crate::shortcuts::{Does, INSPECTOR_KEYS, SHORTCUTS, Shortcut};
 
+use super::zoom::Placing;
 use super::{Game, Grab, PixelReading, along, picked};
 
 impl Game {
@@ -34,7 +35,10 @@ impl Game {
         reading: &Reading,
         view: Option<Viewport>,
     ) -> ControlFlow<()> {
-        let origin = view.map_or([0, 0], |view| view.origin);
+        let placing = self.placing(view);
+        if self.zooms(event, reading, view).is_break() {
+            return ControlFlow::Break(());
+        }
         let through = self.through();
         // Shift+F1 lets go of the cursor, whatever the game does with it (a game may not let go
         // itself), as in Unreal. A press in the view grabs it again if the game asks. The game
@@ -60,13 +64,13 @@ impl Game {
         if through
             && !shortcut
             && self.talker.is_some()
-            && let Some(input) = forwarded(event, origin)
+            && let Some(input) = forwarded(event, placing)
         {
             self.queue(input);
         }
         if let Some((at, toggles)) = self.view.picking.take() {
             // Pick within the active pick's model, so a click on a picked model goes into it.
-            self.view.asked = self.ask_pick(at, origin, self.view.link.picked());
+            self.view.asked = self.ask_pick(placing.at(at), self.view.link.picked());
             self.view.toggles = toggles;
         }
         // Escape closes the Pixel tool's numbers. A new reading shows its own instead.
@@ -86,7 +90,7 @@ impl Game {
         {
             let ticket = self.tickets;
             self.tickets += 1;
-            talker.read_pixel(ticket, in_view(at, origin));
+            talker.read_pixel(ticket, placing.at(at));
             self.pixel_reading = Some(PixelReading {
                 ticket,
                 at,
@@ -122,8 +126,8 @@ impl Game {
             return;
         }
         if let (Some(at), Some(view)) = (cursor, view) {
-            let [x, y] = in_view(at, view.origin);
-            let [width, height] = view.size.map(f64::from);
+            let [x, y] = self.placing(Some(view)).at(at);
+            let [width, height] = self.size.unwrap_or(view.size).map(f64::from);
             if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
                 self.queue(InputEvent::Cursor([x, y]));
             }
@@ -194,16 +198,11 @@ fn lets_go(event: &Event<'_>) -> bool {
     }
 }
 
-/// Converts `at` from the main window's pixels to the game's view's, whose top left is at `origin`.
-pub(super) fn in_view(at: [f64; 2], origin: [u32; 2]) -> [f64; 2] {
-    [at[0] - f64::from(origin[0]), at[1] - f64::from(origin[1])]
-}
-
 /// The event of the tool API's `input` that the game gets for `event`.
 ///
-/// The cursor's position goes from the main window's pixels to the view's, whose top left is at
-/// `origin`. Returns `None` for what the game reads itself, or doesn't get.
-pub(super) fn forwarded(event: &Event<'_>, origin: [u32; 2]) -> Option<InputEvent> {
+/// The cursor's position goes from the main window's pixels to the frame's, as `placing` converts
+/// them. Returns `None` for what the game reads itself, or doesn't get.
+pub(super) fn forwarded(event: &Event<'_>, placing: Placing) -> Option<InputEvent> {
     let event = match *event {
         Event::Key {
             key,
@@ -215,7 +214,7 @@ pub(super) fn forwarded(event: &Event<'_>, origin: [u32; 2]) -> Option<InputEven
             repeat,
         },
         Event::Text(text) => InputEvent::Text(text.to_owned()),
-        Event::CursorMoved { x, y } => InputEvent::Cursor(in_view([x, y], origin)),
+        Event::CursorMoved { x, y } => InputEvent::Cursor(placing.at([x, y])),
         Event::CursorEntered => InputEvent::CursorEntered,
         Event::CursorLeft => InputEvent::CursorLeft,
         Event::MouseMotion { x, y } => InputEvent::Motion([x, y]),

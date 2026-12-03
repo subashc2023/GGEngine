@@ -165,6 +165,7 @@ fn main() -> ExitCode {
         views_match_their_reference,
         views_read_back_as_they_render,
         pixels_show_in_the_view,
+        placed_pixels_show_moved_and_scaled,
         a_view_in_the_ui_matches_its_reference,
         replaced_shaders_draw_from_the_next_frame,
         pipelines_go_through_the_cache,
@@ -16443,7 +16444,12 @@ fn pixels_show_in_the_view() {
         ([20, 10], None),
     ] {
         let data = RenderData {
-            pixels: Some(Pixels { size, bytes }),
+            pixels: Some(Pixels {
+                size,
+                bytes,
+                at: [0, 0],
+                shown: size,
+            }),
             ..stores.data(viewport, viewpoint, &draws)
         };
         render_without_ui(&mut renderer, data);
@@ -16468,6 +16474,63 @@ fn pixels_show_in_the_view() {
             "{size:?} pixels, {}",
             bytes.map_or("again", |_| "new")
         );
+    }
+    shut_down(renderer);
+}
+
+/// Placed pixels show moved and scaled, cut off at the view's edges, and the rest is clear.
+///
+/// Moved at their own size, each pixel is its own exactly, also past the view's top left. Scaled,
+/// a flat color fills the rect it's placed in.
+fn placed_pixels_show_moved_and_scaled() {
+    let mut renderer = renderer(48, 32);
+    let mut stores = Stores::default();
+    let viewport = filling([48, 32]);
+    let viewpoint = Viewpoint::default();
+    let nothing = Draws::default();
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &nothing));
+    let clear = frame_pixels(&mut renderer);
+    let pixel = |i: u32| [(i * 7) as u8, (i * 13) as u8, (i * 29) as u8, 255];
+    let pattern: Vec<u8> = (0..16 * 8).flat_map(pixel).collect();
+    let flat: Vec<u8> = [200, 40, 90, 255].repeat(4 * 2);
+    // Each case's bytes, size, top left and size shown.
+    type Case<'a> = (&'a [u8], [u32; 2], [i32; 2], [u32; 2]);
+    let cases: [Case; 3] = [
+        (&pattern, [16, 8], [20, 10], [16, 8]),
+        (&pattern, [16, 8], [-3, -2], [16, 8]),
+        (&flat, [4, 2], [40, 6], [12, 6]),
+    ];
+    for (bytes, size, at, shown) in cases {
+        let data = RenderData {
+            pixels: Some(Pixels {
+                size,
+                bytes: Some(bytes),
+                at,
+                shown,
+            }),
+            ..stores.data(viewport, viewpoint, &nothing)
+        };
+        render_without_ui(&mut renderer, data);
+        let frame = frame_pixels(&mut renderer);
+        let mut expected = clear.clone();
+        for y in 0..32_i32 {
+            for x in 0..48_i32 {
+                let [u, v] = [x - at[0], y - at[1]];
+                if u < 0 || v < 0 || u >= shown[0] as i32 || v >= shown[1] as i32 {
+                    continue;
+                }
+                // At their own size, texel for pixel; scaled, the color is flat.
+                let texel = if shown == size {
+                    (v as u32 * size[0] + u as u32) as usize * 4
+                } else {
+                    0
+                };
+                let at = (y as usize * 48 + x as usize) * 4;
+                expected[at..at + 4].copy_from_slice(&bytes[texel..texel + 4]);
+            }
+        }
+        let off = (frame.iter().zip(&expected)).filter(|&(&a, &b)| a.abs_diff(b) > 1);
+        assert_eq!(off.count(), 0, "{size:?} pixels at {at:?}, shown {shown:?}");
     }
     shut_down(renderer);
 }

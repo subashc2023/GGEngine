@@ -92,6 +92,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Delve together**: two players online from its menu, each with a hero, a camera and a HUD of its
   own, a partner reviving the downed; the engine gained cameras owned by a player, `gg.ui.of` and
   presses by player (2026-12-02)
+- **The play area framed in the editor**: through the game's camera the view shows the game's
+  window fitted and centered; Cmd+scroll or a pinch zooms about the cursor, and the readout fits it
+  again (2026-12-03)
 
 ## Open
 

@@ -14,7 +14,7 @@ use gg_gpu::{
 use tracing::warn;
 
 use crate::Viewport;
-use crate::view::{ViewCallback, ViewPass};
+use crate::view::{Placed, ViewCallback, ViewPass};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui.spv"));
 
@@ -29,11 +29,13 @@ pub struct Ui<'a> {
 
 /// The game's view, for the main window's UI to draw where the UI paints a [`ViewCallback`].
 ///
-/// It holds the view's pass, its image's index this frame, and its size.
+/// It holds the view's pass, its image's index this frame, the view's size, and where the image
+/// shows in the view.
 pub(crate) struct View<'a> {
     pub(crate) pass: &'a ViewPass,
     pub(crate) image: u32,
     pub(crate) size: [u32; 2],
+    pub(crate) placed: Placed,
 }
 
 /// Whether `primitives` paint a [`ViewCallback`].
@@ -229,7 +231,8 @@ impl UiPass {
                             ..Viewport::from_points(callback.rect, ppp)
                         };
                         pass.begin_label(c"view");
-                        view.pass.draw(pass, viewport, view.image, Some(clip));
+                        view.pass
+                            .draw(pass, viewport, view.image, view.placed, Some(clip));
                         pass.end_label();
                         pass.set_viewport([0, 0], [width, height]);
                         pass.set_pipeline(pipeline);

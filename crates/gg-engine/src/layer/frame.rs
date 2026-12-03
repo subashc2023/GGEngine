@@ -199,7 +199,8 @@ impl Context {
     /// The pixels show from this frame until the next call or [`hide_pixels`](Self::hide_pixels).
     /// The editor uses this to show another process's game. `fill` writes the pixels: RGBA8 rows,
     /// sRGB, tightly packed, top row first, one per view pixel from the top left. The rest of the
-    /// view is the clear color. Meanwhile nothing drawn shows and picks find nothing.
+    /// view is the clear color. [`place_pixels`](Self::place_pixels) shows them elsewhere in the
+    /// view, scaled. Meanwhile nothing drawn shows and picks find nothing.
     ///
     /// # Panics
     ///
@@ -218,10 +219,30 @@ impl Context {
         self.shown_new = true;
     }
 
-    /// Undoes [`show_pixels`](Self::show_pixels) from this frame.
+    /// Shows the pixels of [`show_pixels`](Self::show_pixels) placed in the view, from this frame
+    /// until the next call or [`hide_pixels`](Self::hide_pixels).
+    ///
+    /// `Some((at, shown))` puts their top left `at` pixels from the view's, negative where they're
+    /// cut off, scaled to `shown` pixels across and down. A pixel blends the four texels round it
+    /// where they're scaled. `None` shows them a pixel each from the view's top left. The rest of
+    /// the view is the clear color either way.
+    ///
+    /// # Panics
+    ///
+    /// - If a side of `shown` is 0.
+    pub fn place_pixels(&mut self, placed: Option<([i32; 2], [u32; 2])>) {
+        if let Some((_, shown)) = placed {
+            assert!(shown.iter().all(|&side| side > 0), "{shown:?} shown");
+        }
+        self.shown_placed = placed;
+    }
+
+    /// Undoes [`show_pixels`](Self::show_pixels) and [`place_pixels`](Self::place_pixels) from
+    /// this frame.
     pub fn hide_pixels(&mut self) {
         self.shown = None;
         self.shown_new = false;
+        self.shown_placed = None;
     }
 
     /// Has the Performance panel ([`PerfPanel`](crate::PerfPanel)) show `times`.
@@ -1063,6 +1084,7 @@ impl Context {
             frame.from_viewport = matches!(seer, Seer::Viewport(_));
         }
         frame.pixels = self.shown;
+        frame.pixels_placed = self.shown_placed;
         if mem::take(&mut self.shown_new) {
             mem::swap(&mut frame.pixel_bytes, &mut self.shown_bytes);
             frame.pixels_new = true;

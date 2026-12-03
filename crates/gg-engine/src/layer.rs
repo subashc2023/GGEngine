@@ -505,9 +505,12 @@ pub struct Context {
     /// - `shown_bytes`: the bytes [`show_pixels`](Self::show_pixels) last wrote, which the next
     ///   handed-off frame takes.
     /// - `shown_new`: whether the bytes are new since a frame was.
+    /// - `shown_placed`: where they show and how large, as [`place_pixels`](Self::place_pixels) last
+    ///   said. `None` shows them a pixel each from the view's top left.
     shown: Option<[u32; 2]>,
     shown_bytes: Vec<u8>,
     shown_new: bool,
+    shown_placed: Option<([i32; 2], [u32; 2])>,
     pub(crate) dev: Dev,
     /// The number of the next pick's ticket.
     tickets: u64,
@@ -720,6 +723,10 @@ pub(crate) struct Dev {
     /// Another process's game's frames, as [`show_frame_times`](Context::show_frame_times) gave
     /// them, and the number of the last frame.
     pub(crate) game_perf: Option<(Perf, u64)>,
+    /// The size the app opens its window at, in points ([`App::window_size`](crate::App::window_size)).
+    ///
+    /// The tool API's `status` reports it, for an editor to frame the game as its window shows it.
+    pub(crate) window_size: [u32; 2],
     /// Whether the app shows a game it embeds ([`App::embeds_game`](crate::App::embeds_game)).
     ///
     /// The next two fields hold the cap and the render scale the settings set on that game.
@@ -760,6 +767,7 @@ impl Dev {
             edited: None,
             authored: crate::edits::Authored::default(),
             game_perf: None,
+            window_size: [1280, 720],
             embeds_game: false,
             game_max_fps: None,
             game_render_scale: None,

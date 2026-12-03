@@ -1583,6 +1583,7 @@ impl Api {
             frames: self.shared.frames.load(Ordering::Relaxed),
             entities: entities.map_or(0, |entities| entities.len()),
             view: cx.view().map(|view| view.size),
+            window: Some(cx.dev.window_size),
             scene: scene_files::title(cx).map(str::to_owned),
             unsaved,
             // The world as edited's, like `unsaved`.

@@ -1,11 +1,16 @@
-// The game's view, copied pixel for pixel into the frame where it shows. The fetch decodes sRGB;
-// the target encodes it again.
+// The game's view, placed where it shows in the frame. At its own size it's copied pixel for
+// pixel. At another size, each pixel blends the four texels round it. The loads decode sRGB, so
+// the blend is of linear colors; the target encodes sRGB again.
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 
 struct Push {
-    // The view's top left in the target, in pixels.
-    uint2 origin;
+    // The image's top left in the target, in pixels. Negative where the image is cut off.
+    float2 origin;
+    // The image's texels per target pixel, across and down.
+    float2 scale;
+    // The image's size, in texels.
+    uint2 size;
     // The view's image in the bindless set.
     uint image;
 };
@@ -18,9 +23,19 @@ float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
+float4 texel(int2 at) {
+    int2 within = clamp(at, int2(0, 0), int2(push.size) - 1);
+    return textures[push.image].Load(int3(within, 0));
+}
+
 [shader("fragment")]
 float4 fragment_main(float4 position: SV_Position) : SV_Target {
-    // Positions are pixels' centers: their whole part is the pixel.
-    int2 texel = int2(position.xy) - int2(push.origin);
-    return textures[push.image].Load(int3(texel, 0));
+    // Positions are pixels' centers, and so are texels' at a half. At a scale of 1 from a whole
+    // origin, `at` is whole: the weights are 0 and the pixel is its texel's, exactly.
+    float2 at = (position.xy - push.origin) * push.scale - 0.5;
+    int2 low = int2(floor(at));
+    float2 weight = at - float2(low);
+    float4 top = lerp(texel(low), texel(low + int2(1, 0)), weight.x);
+    float4 bottom = lerp(texel(low + int2(0, 1)), texel(low + int2(1, 1)), weight.x);
+    return lerp(top, bottom, weight.y);
 }

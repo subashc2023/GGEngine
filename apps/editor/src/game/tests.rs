@@ -17,6 +17,7 @@ use gg_engine::{MouseButton, Name, Projection, Scroll, Transform};
 use super::input::forwarded;
 use super::logs::LOGGED;
 use super::run::gg_run;
+use super::zoom::Placing;
 use super::*;
 use crate::assets::tests::{Scratch, find, texts};
 use crate::camera::{Move, Tool};
@@ -196,6 +197,7 @@ fn status_in(frames: u64, stopped: bool, paused: bool) -> Result<Value, Failure>
         frames,
         entities: 0,
         view: None,
+        window: None,
         scene: None,
         unsaved: false,
         edited: false,
@@ -218,6 +220,7 @@ fn scene_status(scene: Option<&str>, unsaved: bool) -> Result<Value, Failure> {
         frames: 1,
         entities: 0,
         view: None,
+        window: None,
         scene: scene.map(str::to_owned),
         unsaved,
         edited: unsaved,
@@ -333,7 +336,7 @@ fn in_play_the_game_gets_all_the_views_input() {
         let routed = game.route(&event, &read, Some(VIEW));
         assert_eq!(routed, ControlFlow::Continue(()), "{event:?} with {tool:?}");
         assert!(game.view.toolbar.world_camera(), "{event:?} with {tool:?}");
-        let sent = forwarded(&event, VIEW.origin).expect("the game gets it");
+        let sent = forwarded(&event, Placing::unscaled(VIEW.origin)).expect("the game gets it");
         assert_eq!(game.input, [sent], "{event:?}");
         assert_eq!(ends.picks.try_iter().count(), 0, "{event:?} with {tool:?}");
     }
@@ -2287,6 +2290,58 @@ fn the_images_are_asked_for_as_the_list_opens_and_listed() {
     assert_eq!(game.view.toolbar.images_refused.as_deref(), Some(why));
 }
 
+/// A view framing the play area gives the game the cursor in the frame's pixels.
+///
+/// Cmd+scroll (Ctrl+scroll off macOS) zooms about the cursor instead of reaching the game. The
+/// frame's middle stays put across while the frame is narrower than the view.
+#[test]
+fn a_framed_view_converts_the_cursor_and_zooms_for_command_scroll() {
+    let (mut game, _ends) = serving();
+    assert!(game.through(), "in Play");
+    assert_eq!(
+        game.framed(VIEW.size, SCALE),
+        None,
+        "until the game says its window's size"
+    );
+    game.window = Some([1280, 720]);
+    // [`VIEW`] is 800 by 600 at (100, 50): the window fits at 0.625 pixels a point.
+    let placed = game.framed(VIEW.size, SCALE).expect("framed");
+    assert_eq!(
+        (placed.at, placed.shown, placed.size),
+        ([0, 75], [800, 450], [800, 450])
+    );
+    (game.placed, game.size) = (Some(placed), Some(placed.size));
+    let at = [300.0, 200.0];
+    let moved = Event::CursorMoved { x: at[0], y: at[1] };
+    let _ = game.route(&moved, &reading(at), Some(VIEW));
+    assert_eq!(game.input.last(), Some(&InputEvent::Cursor([200.0, 75.0])));
+    let queued = game.input.len();
+    let wheel = Event::Scroll(Scroll::Lines { x: 0.0, y: 1.0 });
+    let mut command = reading(at);
+    command.command = true;
+    assert_eq!(
+        game.route(&wheel, &command, Some(VIEW)),
+        ControlFlow::Break(())
+    );
+    assert_eq!(
+        game.input.len(),
+        queued,
+        "the game doesn't get the zoom's scroll"
+    );
+    assert!(!game.zoom.fits());
+    let zoomed = game.placed.expect("framed");
+    assert_eq!(
+        (zoomed.at, zoomed.shown, zoomed.size),
+        ([-20, 52], [880, 495], [880, 495])
+    );
+    // A plain scroll is the game's.
+    let _ = game.route(&wheel, &reading(at), Some(VIEW));
+    assert_eq!(game.input.len(), queued + 1);
+    // Through the editor's camera, the view isn't framed.
+    game.view.toolbar.set_world_camera(false);
+    assert_eq!(game.framed(VIEW.size, SCALE), None);
+}
+
 /// Queued cursor moves replace each other while the game hasn't answered the last `input`.
 ///
 /// That happens when a script stopped the game. The presses between the moves are kept in order,
@@ -2314,7 +2369,7 @@ fn the_cursors_moves_queued_for_the_game_take_each_others_places() {
         pressed: true,
         repeat: false,
     };
-    let in_game = |[x, y]: [f64; 2]| InputEvent::Cursor(in_view([x, y], VIEW.origin));
+    let in_game = |at: [f64; 2]| InputEvent::Cursor(Placing::unscaled(VIEW.origin).at(at));
     assert_eq!(game.input, [in_game(at(499)), w_down, in_game(at(999))]);
 }
 
@@ -2492,7 +2547,7 @@ fn the_views_input_reaches_the_game_in_the_views_pixels() {
         },
     ]
     .iter()
-    .filter_map(|event| forwarded(event, origin))
+    .filter_map(|event| forwarded(event, Placing::unscaled(origin)))
     .collect();
     let expected = [
         InputEvent::Key {

@@ -400,6 +400,7 @@ impl Game {
     fn take_status(&mut self, status: &Status) {
         self.scene.clone_from(&status.scene);
         self.unsaved = status.unsaved;
+        self.window = status.window;
         self.streams = status.cells.is_some();
         if !self.streams {
             self.cells = None;

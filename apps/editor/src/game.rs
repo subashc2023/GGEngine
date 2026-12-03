@@ -72,6 +72,9 @@
 //! - While stopped, the camera switch shows the game's camera, as at start and after a New or an
 //!   Open. The input stays the editor's. The view turns to the editor's camera once the editor's
 //!   camera takes some input.
+//! - Through the game's camera, the view frames the play area at the game's window's shape and
+//!   UI size, fitted and centered. Cmd+scroll (Ctrl+scroll off macOS) or a pinch zooms it about
+//!   the cursor, and the readout at the view's bottom right fits it again ([`zoom`]).
 //!
 //! # The cursor and the keys
 //!
@@ -159,6 +162,7 @@ mod picks;
 mod project;
 mod run;
 mod scene;
+mod zoom;
 
 use std::collections::VecDeque;
 use std::mem;
@@ -193,13 +197,13 @@ use crate::shortcuts;
 use crate::view::{self, ViewTools};
 use crate::viewport::{Part, ViewportSync};
 use frames::{Measures, Wants, wants};
-use input::in_view;
 use listing::Listing;
 use logs::{Level, Logged, show_logs};
 use picks::{Dropping, Found, PixelReading, along, picked};
 use project::{Folders, Kept, folders};
 use run::{ENDING, Line, PLACES, RunState, STATUS_EVERY, Talker};
 use scene::{Action, Closing, Request};
+use zoom::{Placed, Zoom};
 
 /// Makes the editor of project `dir`, or else of the project the hub picks.
 ///
@@ -293,6 +297,13 @@ struct Game {
     /// if that projects.
     size: Option<[u32; 2]>,
     seen: Option<Viewpoint>,
+    /// How the view frames the play area while it sees through the game's camera
+    /// ([`zoom`]).
+    zoom: Zoom,
+    /// The size the game's window opens at, in points, as the last status said.
+    window: Option<[u32; 2]>,
+    /// Where this update placed the frame in the view, while it frames the play area.
+    placed: Option<Placed>,
     /// The memory the game's view is shared through. Also, memory a `view` asked the game to share
     /// the view through instead, until the game answers.
     reader: Option<Reader>,
@@ -439,6 +450,9 @@ impl Game {
             told: false,
             size: None,
             seen: None,
+            zoom: Zoom::default(),
+            window: None,
+            placed: None,
             reader: None,
             asked: None,
             refused: false,
@@ -533,8 +547,12 @@ impl Layer for Game {
         self.debugger.update();
         self.take_picks();
         self.take_readings();
-        if let Some(view) = cx.view() {
-            self.fit(view.size, cx.scale() as f32);
+        let scale = cx.scale() as f32;
+        self.placed = (cx.view()).and_then(|view| self.framed(view.size, scale));
+        match (self.placed, cx.view()) {
+            (Some(placed), _) => self.fit(placed.size, placed.scale),
+            (None, Some(view)) => self.fit(view.size, scale),
+            (None, None) => {}
         }
         // The game's grab, only in Play: Stop or Simulate end what Shift+F1 did. Also the editor's
         // camera's grab.
@@ -576,6 +594,7 @@ impl Layer for Game {
         // after the take, a steadily moving camera showed the previous frame's viewpoint in a third
         // of the game's frames, and twice the step in the next.
         self.take_frame(cx);
+        cx.place_pixels(self.placed.map(|placed| (placed.at, placed.shown)));
         let driving = !self.view.toolbar.world_camera();
         self.view.shown = self.seen.filter(|_| driving);
         // The File menu's request and a close's status wait for the game to answer the Inspector's
@@ -752,7 +771,7 @@ impl Layer for Game {
         ui.panel("Logs", |ui| show_logs(ui, logs));
         // What the game's view shows under the cursor. A pick is asked as each comes back, and the
         // latest answer's find is painted over the handles.
-        let origin = cx.view().map_or([0, 0], |view| view.origin);
+        let placing = self.placing(cx.view());
         let over = view.filter(|view| view.hovered() || held);
         let at = over.and(cx.input().cursor());
         self.view.hover.see(at.is_some(), &self.answered);
@@ -760,7 +779,7 @@ impl Layer for Game {
             && self.hovering.is_none()
         {
             // Pick like a click there would.
-            self.hovering = self.ask_pick(at, origin, self.view.link.picked());
+            self.hovering = self.ask_pick(placing.at(at), self.view.link.picked());
             self.view.hover.ask(self.hovering);
         }
         let name = self.view.hover.under().map(|found| found.name);
@@ -792,6 +811,7 @@ impl Layer for Game {
         self.view.paint.sheets.root.clone_from(&self.dir);
         self.view
             .overlay(ui, self.screen(cx.view()), picked.as_ref());
+        self.show_zoom(ui, cx.view(), cx.scale() as f32);
         self.view.toolbar.save(cx);
         // Tell the game how Play, Simulate, Stop and the toolbar's switch went.
         self.tell(cx.input().cursor(), cx.view());

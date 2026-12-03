@@ -80,6 +80,7 @@ impl Context {
         #[cfg(feature = "dev")]
         {
             cx.dev.embeds_game = app.embeds_game;
+            cx.dev.window_size = app.window_size;
         }
         #[cfg(feature = "dev")]
         if !cx.reads_package() {
@@ -322,6 +323,7 @@ impl Context {
             shown: None,
             shown_bytes: Vec::new(),
             shown_new: false,
+            shown_placed: None,
             dev: Dev::new(),
             tickets: 0,
             picks: Vec::new(),

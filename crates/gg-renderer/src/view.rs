@@ -70,7 +70,7 @@ impl Outline<'_> {
     }
 }
 
-/// Draws the view's image into the frame, each of its pixels onto one of the frame's.
+/// Draws the view's image into the frame where it's placed ([`Placed`]).
 pub(crate) struct ViewPass {
     pipeline: Pipeline,
 }
@@ -96,34 +96,89 @@ impl ViewPass {
         Ok(Self { pipeline })
     }
 
-    /// Draws the view's image into `viewport` of the pass's target, at the image's size.
+    /// Draws the view's image, `placed` within `view`, the view's rect in the pass's target.
     ///
-    /// [`Pass::sampled`] gave this pass the image's index. If `clip` is given, the draw stays
-    /// within `clip` of the target.
+    /// [`Pass::sampled`] gave this pass the image's index. The draw stays within the view, and
+    /// within `clip` of the target if given. A placement that covers none of the view draws
+    /// nothing.
     ///
     /// # Panics
     ///
     /// - If the pass's target is of another format than the pass's.
-    /// - If `viewport` has no area.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
-        viewport: Viewport,
+        view: Viewport,
         image: u32,
+        placed: Placed,
         clip: Option<Viewport>,
     ) {
-        pass.set_viewport(viewport.origin, viewport.size);
+        let Some(covered) = placed.covers(view) else {
+            return;
+        };
+        let scissor = match clip {
+            Some(clip) => match covered.within(clip) {
+                Some(scissor) => scissor,
+                None => return,
+            },
+            None => covered,
+        };
+        pass.set_viewport(covered.origin, covered.size);
         // After the viewport, because setting the viewport sets the scissor to it.
-        if let Some(clip) = clip {
-            pass.set_scissor(clip.origin, clip.size);
-        }
+        pass.set_scissor(scissor.origin, scissor.size);
         pass.set_pipeline(&self.pipeline);
         let push = ViewPush {
-            origin: viewport.origin,
+            origin: [0, 1].map(|axis| view.origin[axis] as f32 + placed.at[axis] as f32),
+            scale: [0, 1].map(|axis| placed.size[axis] as f32 / placed.shown[axis] as f32),
+            size: placed.size,
             image,
+            pad: 0,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.draw(3, 1);
+    }
+}
+
+/// Where the view's image shows within the view, and how large.
+///
+/// The image is scaled to `shown`, blending texels where it isn't at its own size. The rest of the
+/// view is the frame's clear color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placed {
+    /// The image's top left from the view's, in the target's pixels. Negative where it's cut off.
+    pub at: [i32; 2],
+    /// How large the image shows, in the target's pixels. Neither side is 0.
+    pub shown: [u32; 2],
+    /// The image's own size, in texels. Neither side is 0.
+    pub size: [u32; 2],
+}
+
+impl Placed {
+    /// An image `size` texels across and down at the view's top left, a pixel a texel.
+    pub fn whole(size: [u32; 2]) -> Self {
+        Self {
+            at: [0, 0],
+            shown: size,
+            size,
+        }
+    }
+
+    /// The part of `view` the image covers, if any.
+    fn covers(&self, view: Viewport) -> Option<Viewport> {
+        let side = |axis: usize| {
+            let start = i64::from(self.at[axis]).max(0);
+            let end = (i64::from(self.at[axis]) + i64::from(self.shown[axis]))
+                .min(i64::from(view.size[axis]));
+            (end > start).then(|| {
+                let start = start as u32;
+                (view.origin[axis] + start, end as u32 - start)
+            })
+        };
+        let ((x, width), (y, height)) = (side(0)?, side(1)?);
+        Some(Viewport {
+            origin: [x, y],
+            size: [width, height],
+        })
     }
 }
 
@@ -260,10 +315,15 @@ fn reach(width: f32) -> u32 {
 #[repr(C)]
 #[derive(Clone, Copy, NoUninit)]
 struct ViewPush {
-    /// The view's top left in the target, in pixels.
-    origin: [u32; 2],
+    /// The image's top left in the target, in pixels.
+    origin: [f32; 2],
+    /// The image's texels per target pixel, across and down.
+    scale: [f32; 2],
+    /// The image's size, in texels.
+    size: [u32; 2],
     /// The view's image's index in the bindless set.
     image: u32,
+    pad: u32,
 }
 
 /// What the outline's first pass pushes: `Push` in `shaders/outline_distances.slang`, field for

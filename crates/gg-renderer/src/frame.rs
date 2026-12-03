@@ -35,9 +35,9 @@ use crate::view::{OutlinePass, OutlinePlan, ViewPass};
 use crate::view_mode::ViewModePass;
 use crate::{
     AmbientOcclusion, Antialiasing, DrawCounts, Fog, Light, LightKind, OFFSCREEN, Outline, Output,
-    Pixels, Projection, Reflections, RenderData, Renderer, Tonemapper, Ui, ViewMode, Viewport, ao,
-    atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh, motion_blur, reflections, sky,
-    smaa, taa, ui, view_mode,
+    Pixels, Placed, Projection, Reflections, RenderData, Renderer, Tonemapper, Ui, ViewMode,
+    Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh, motion_blur,
+    reflections, sky, smaa, taa, ui, view_mode,
 };
 
 mod plan;
@@ -265,7 +265,8 @@ struct ShadowPasses {
 /// view's colors, tonemapped as they're drawn.
 enum Shown {
     Image(ImageId),
-    Texture(u32),
+    /// A texture, placed within the view.
+    Texture(u32, Placed),
     Tonemapped(Tonemapped),
 }
 
@@ -455,21 +456,22 @@ impl Presenter<'_> {
                 None
             }
             Some((shown, size)) => {
-                let image = match shown {
-                    Shown::Image(image) => pass.sampled(image),
-                    Shown::Texture(index) => index,
+                let (image, placed) = match shown {
+                    Shown::Image(image) => (pass.sampled(image), Placed::whole(size)),
+                    Shown::Texture(index, placed) => (index, placed),
                     Shown::Tonemapped(_) => unreachable!("drawn above"),
                 };
                 if !painted {
                     let viewport = Viewport { size, ..viewport };
                     pass.begin_label(c"view");
-                    self.view.draw(&mut pass, viewport, image, None);
+                    self.view.draw(&mut pass, viewport, image, placed, None);
                     pass.end_label();
                 }
                 Some(ui::View {
                     pass: self.view,
                     image,
                     size,
+                    placed,
                 })
             }
             None => None,
@@ -849,7 +851,7 @@ impl Renderer {
                 )?;
                 (counts, Some((shown, size)), culled)
             }
-            (None, Some(Pixels { size, bytes })) => {
+            (None, Some(shown @ Pixels { size, bytes, .. })) => {
                 if data.read_picks {
                     self.picks.take(frame.number(), None);
                 }
@@ -859,10 +861,12 @@ impl Renderer {
                     frame.write_texture(texture, [0, 0], size, bytes)?;
                     *written = true;
                 }
-                let shown = [size[0].min(width), size[1].min(height)];
                 (
                     DrawCounts::default(),
-                    Some((Shown::Texture(texture.index()), shown)),
+                    Some((
+                        Shown::Texture(texture.index(), shown.placed()),
+                        [width, height],
+                    )),
                     false,
                 )
             }
@@ -953,6 +957,7 @@ impl Renderer {
         if let Some(Pixels {
             size,
             bytes: Some(_),
+            ..
         }) = pixels
             && (self.pixels.as_ref()).is_none_or(|(texture, _)| texture.size() != size)
         {
@@ -962,7 +967,7 @@ impl Renderer {
             let texture = GpuTexture::new(&self.device, width, height, format, false, name)?;
             self.pixels = Some((texture, false));
         }
-        let shown = pixels.filter(|Pixels { size, bytes }| {
+        let shown = pixels.filter(|Pixels { size, bytes, .. }| {
             (self.pixels.as_ref()).is_some_and(|(texture, written)| {
                 texture.size() == *size && (bytes.is_some() || *written)
             })

@@ -19,7 +19,7 @@ use crate::handles::{Along, Picked, Sight};
 use crate::overlay::{self};
 use crate::view::{self};
 
-use super::{Game, Level, in_view};
+use super::{Game, Level};
 #[cfg(doc)]
 use gg_engine::Layer;
 
@@ -168,9 +168,9 @@ impl Game {
         let file = file.to_string_lossy().into_owned();
         match dropped.kind {
             kind @ (AssetKind::Texture | AssetKind::Font) => {
-                let origin = view.map_or([0, 0], |view| view.origin);
+                let at = self.placing(view).at(at);
                 // Pick a model's root, never a node, because a node refuses the set.
-                if let Some(ticket) = self.ask_pick(at, origin, None) {
+                if let Some(ticket) = self.ask_pick(at, None) {
                     self.dropping = Some(Dropping {
                         ticket,
                         kind,
@@ -248,7 +248,13 @@ impl Game {
     ///
     /// `None` until a frame that projects has come.
     fn landing(&self, at: [f64; 2], view: Option<Viewport>, scale: f32) -> Option<DVec3> {
-        let (seen, screen) = self.seen.zip(self.screen(view))?;
+        // In the frame's pixels, which the framed view may show moved and scaled.
+        let (seen, size) = self.seen.zip(self.size)?;
+        let screen = Viewport {
+            origin: [0, 0],
+            size,
+        };
+        let at = self.placing(view).at(at);
         let plane = grid::shown(&seen, self.view.toolbar.plane);
         let sight = Sight::new(seen, screen, scale)?;
         let pixel = Vec2::new(at[0] as f32, at[1] as f32);
@@ -284,18 +290,13 @@ impl Game {
 
     /// Asks the game for the entity its view shows at `at`, within the model of `within`.
     ///
-    /// `at` is in the main window's pixels, with the view's top left at `origin`.
-    /// [`gg_api::Pick::within`] says how `within` works. Returns the ticket while a game serves.
-    pub(super) fn ask_pick(
-        &mut self,
-        at: [f64; 2],
-        origin: [u32; 2],
-        within: Option<EntityId>,
-    ) -> Option<u64> {
+    /// `at` is in the frame's pixels ([`Game::placing`]). [`gg_api::Pick::within`] says how
+    /// `within` works. Returns the ticket while a game serves.
+    pub(super) fn ask_pick(&mut self, at: [f64; 2], within: Option<EntityId>) -> Option<u64> {
         let talker = self.talker.as_ref()?;
         let ticket = self.tickets;
         self.tickets += 1;
-        talker.pick(ticket, in_view(at, origin), within);
+        talker.pick(ticket, at, within);
         Some(ticket)
     }
 }

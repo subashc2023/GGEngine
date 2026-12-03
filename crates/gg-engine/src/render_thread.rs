@@ -101,6 +101,9 @@ pub(crate) struct Extracted {
     pub(crate) pixels: Option<[u32; 2]>,
     pub(crate) pixel_bytes: Vec<u8>,
     pub(crate) pixels_new: bool,
+    /// Where the pixels show in the view and how large
+    /// ([`Context::place_pixels`](crate::Context::place_pixels)).
+    pub(crate) pixels_placed: Option<([i32; 2], [u32; 2])>,
     /// Textures whose images were being decoded at handoff; the frame shows their stand-ins.
     pub(crate) loading: u32,
     /// What the renderer was still streaming to the GPU after the frame ([`Renderer::streaming`]).
@@ -205,6 +208,7 @@ impl Default for Extracted {
             pixels: None,
             pixel_bytes: Vec::new(),
             pixels_new: false,
+            pixels_placed: None,
             loading: 0,
             streaming: Streaming::default(),
             #[cfg(feature = "dev")]
@@ -282,9 +286,14 @@ impl Render for Renderer {
         let list_images = frame.dev.list_images;
         #[cfg(not(feature = "dev"))]
         let list_images = false;
-        let pixels = frame.pixels.map(|size| Pixels {
-            size,
-            bytes: frame.pixels_new.then_some(&frame.pixel_bytes[..]),
+        let pixels = frame.pixels.map(|size| {
+            let (at, shown) = frame.pixels_placed.unwrap_or(([0, 0], size));
+            Pixels {
+                size,
+                bytes: frame.pixels_new.then_some(&frame.pixel_bytes[..]),
+                at,
+                shown,
+            }
         });
         #[cfg(feature = "dev")]
         let uploading = frame.uploads.uploads_assets();

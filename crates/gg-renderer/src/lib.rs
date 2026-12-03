@@ -125,7 +125,7 @@ pub use texture::{add_levels, add_map_mipmaps, add_mipmaps, widen_by_normals};
 pub use tonemap::Tonemapper;
 pub use ui::Ui;
 pub use upscale::MIN_RENDER_SCALE;
-pub use view::{Outline, ViewCallback};
+pub use view::{Outline, Placed, ViewCallback};
 pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 

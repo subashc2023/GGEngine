@@ -8,8 +8,9 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
-    Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Reflections, Scene, Shaders,
-    Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
+    Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Placed, Reflections, Scene,
+    Shaders, Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader,
+    texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer, ViewCallback};
@@ -38,6 +39,21 @@ impl Viewport {
     pub fn aspect(&self) -> f32 {
         let [width, height] = self.size;
         width as f32 / height as f32
+    }
+
+    /// The part of it inside `other`, if any.
+    pub(crate) fn within(self, other: Self) -> Option<Self> {
+        let side = |axis: usize| {
+            let start = self.origin[axis].max(other.origin[axis]);
+            let end =
+                (self.origin[axis] + self.size[axis]).min(other.origin[axis] + other.size[axis]);
+            (end > start).then_some((start, end - start))
+        };
+        let ((x, width), (y, height)) = (side(0)?, side(1)?);
+        Some(Self {
+            origin: [x, y],
+            size: [width, height],
+        })
     }
 }
 
@@ -366,8 +382,8 @@ pub struct RenderData<'a> {
     pub view_mode: Option<ViewMode<'a>>,
     /// Pixels the view shows in place of `draws`, such as another process's game.
     ///
-    /// Each goes onto one of the frame's pixels from the top left, as far as they reach. The rest
-    /// is the clear color. The frame then draws nothing in the view and answers its picks 0.
+    /// They show where [`Pixels::at`] and [`Pixels::shown`] place them, as far as the view
+    /// reaches. The rest is the clear color. The frame then draws nothing in the view and answers its picks 0.
     /// Pixels to show again that no frame wrote at their size show nothing.
     pub pixels: Option<Pixels<'a>>,
 }
@@ -380,6 +396,21 @@ pub struct RenderData<'a> {
 pub struct Pixels<'a> {
     pub size: [u32; 2],
     pub bytes: Option<&'a [u8]>,
+    /// Their top left from the view's, in pixels. Negative where they're cut off.
+    pub at: [i32; 2],
+    /// How large they show, in pixels: `size` shows them a pixel each. Neither side is 0.
+    pub shown: [u32; 2],
+}
+
+impl Pixels<'_> {
+    /// Where they show in the view.
+    pub(crate) fn placed(&self) -> Placed {
+        Placed {
+            at: self.at,
+            shown: self.shown,
+            size: self.size,
+        }
+    }
 }
 
 /// How to set up a renderer.

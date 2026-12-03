@@ -1,18 +1,22 @@
 //! The view's frames, as the game renders them, and the viewport the editor keeps with the game.
 
+use std::ops::ControlFlow;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gg_api::view::Reader;
 use gg_engine::api::{api_viewpoint, engine_viewpoint};
+use gg_engine::egui::{self, Align2};
 use gg_engine::grid::Plane;
-use gg_engine::{Context, EntityId, Viewpoint, Viewport};
+use gg_engine::{Context, EntityId, Event, Ui, Viewpoint, Viewport};
 use serde_json::json;
 use tracing::info;
 
-use crate::overlay::Mode;
+use crate::handles::Reading;
+use crate::overlay::{self, Mode};
 use crate::view::{OUTLINE, OUTLINE_WIDTH, ViewTools};
 use crate::viewport::{Part, Parts};
 
+use super::zoom::{Placed, Placing, STEP};
 use super::{Game, Level, picked};
 
 /// How many of the last frames the measures of the view's frames keep: 68 s at 240 fps.
@@ -179,6 +183,122 @@ impl Game {
             origin: view.origin,
             size,
         })
+    }
+
+    /// Where the view, `view` pixels in size, frames the play area with the editor at `scale`
+    /// pixels a point ([`zoom`](super::zoom)).
+    ///
+    /// It frames while the view sees through the game's camera and the game has said its window's
+    /// size. Otherwise the game renders at the view's size.
+    pub(super) fn framed(&self, view: [u32; 2], scale: f32) -> Option<Placed> {
+        let window = self.window.filter(|_| self.view.toolbar.world_camera())?;
+        self.zoom.placed(view, window, scale)
+    }
+
+    /// Converts the main window's pixels to those of the frame the view shows, with the view at
+    /// `view`, as this update placed it.
+    pub(super) fn placing(&self, view: Option<Viewport>) -> Placing {
+        let origin = view.map_or([0, 0], |view| view.origin);
+        let placed = self.placed.map(|placed| (placed.at, placed.shown));
+        // The frame shown, which may be older than the size asked.
+        let size = (self.size).or(self.placed.map(|placed| placed.size));
+        Placing::of(origin, placed, size.unwrap_or([1, 1]))
+    }
+
+    /// Zooms the framed view for Cmd+scroll (Ctrl+scroll off macOS), with the view at `view`.
+    ///
+    /// Returns `Break` for a zoom, which then goes to neither the game nor the view's tools.
+    pub(super) fn zooms(
+        &mut self,
+        event: &Event<'_>,
+        reading: &Reading,
+        view: Option<Viewport>,
+    ) -> ControlFlow<()> {
+        let Event::Scroll(scroll) = *event else {
+            return ControlFlow::Continue(());
+        };
+        let scale = reading.screen.scale;
+        if !reading.command || self.placed.is_none() {
+            return ControlFlow::Continue(());
+        }
+        let lines = scroll.lines(f64::from(scale));
+        self.zoom_about(
+            gg_engine::math::libm::pow(STEP, f64::from(lines)),
+            reading.cursor,
+            view,
+            scale,
+        );
+        ControlFlow::Break(())
+    }
+
+    /// Zooms the framed view by `factor` about `cursor`, in the main window's pixels, with the view
+    /// at `view`. Off the view, it zooms about the view's middle.
+    fn zoom_about(
+        &mut self,
+        factor: f64,
+        cursor: Option<[f64; 2]>,
+        view: Option<Viewport>,
+        scale: f32,
+    ) {
+        let (Some(view), Some(window)) = (view, self.window) else {
+            return;
+        };
+        let middle = view.size.map(|side| f64::from(side) / 2.0);
+        let at = cursor.map_or(middle, |at| {
+            [0, 1].map(|axis| at[axis] - f64::from(view.origin[axis]))
+        });
+        self.zoom.zoom(factor, at, view.size, window, scale);
+        self.placed = self.framed(view.size, scale);
+    }
+
+    /// Zooms for a touchpad's pinch over the view, and shows the zoom's readout at the view's
+    /// bottom right while the view frames the play area. A click on the readout fits the frame.
+    ///
+    /// `view` is where the view is, and `scale` the editor's pixels a point.
+    pub(super) fn show_zoom(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>, scale: f32) {
+        if self.placed.is_none() {
+            return;
+        }
+        let hovered = ui.view().is_some_and(|view| view.hovered());
+        if hovered {
+            let pinched: f32 = ui.egui().input(|input| {
+                (input.events.iter())
+                    .filter_map(|event| match *event {
+                        egui::Event::Zoom(factor) => Some(factor),
+                        _ => None,
+                    })
+                    .product()
+            });
+            if pinched != 1.0 {
+                let cursor = ui.egui().input(|input| input.pointer.hover_pos());
+                let cursor = cursor.map(|at| [f64::from(at.x * scale), f64::from(at.y * scale)]);
+                self.zoom_about(f64::from(pinched), cursor, view, scale);
+            }
+        }
+        let shown = (view.zip(self.window))
+            .and_then(|(view, window)| self.zoom.shown_scale(view.size, window, scale));
+        let Some(shown) = shown else {
+            return;
+        };
+        let label = format!("{:.0}%", shown * 100.0);
+        let tip = if cfg!(target_os = "macos") {
+            "The play area at its window's size against its window's own pixels. Cmd+scroll or a \
+             pinch over the view zooms; a click fits it to the view"
+        } else {
+            "The play area at its window's size against its window's own pixels. Ctrl+scroll or a \
+             pinch over the view zooms; a click fits it to the view"
+        };
+        let zoom = &mut self.zoom;
+        let at = egui::Vec2::new(-8.0, -8.0);
+        ui.over_view("zoom", Align2::RIGHT_BOTTOM, at, |ui| {
+            overlay::panel(ui.visuals()).show(ui, |ui| {
+                let fits = zoom.fits();
+                let button = egui::Button::selectable(!fits, label);
+                if ui.add(button).on_hover_text(tip).clicked() {
+                    zoom.fit();
+                }
+            });
+        });
     }
 
     /// Tells the viewport sync which of its parts the user changed since the last update.

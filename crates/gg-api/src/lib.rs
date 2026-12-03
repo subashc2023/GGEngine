@@ -951,6 +951,12 @@ pub struct Status {
     ///
     /// `None` while the view had no area.
     pub view: Option<[u32; 2]>,
+    /// The size the game's window opens at, in points, as its app names it.
+    ///
+    /// It's what a player sees, so an editor frames the view at its shape. `None` from an engine
+    /// older than this field.
+    #[serde(default)]
+    pub window: Option<[u32; 2]>,
     /// The open scene's file from the asset root, such as `scenes/arena.ron`.
     ///
     /// It's what `scene` acts on, of the world as edited. `None` while untitled, as after `new`, in
