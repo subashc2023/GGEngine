@@ -21,11 +21,12 @@ use gg_core::math::{DVec2, Mat4};
 use gg_renderer::Sprite;
 
 use super::{Columns, DrawnTransforms};
+use crate::chunk_index::chunk_key;
 use crate::ecs::{ComponentId, Table};
 use crate::{Entity, Transform, jobs};
 
-/// A chunk's side, in world units.
-pub(crate) const CHUNK: f64 = 32.0;
+/// A chunk's side, in world units: the simulation's chunks' ([`ChunkIndex`](crate::ChunkIndex)).
+pub(crate) use crate::chunk_index::CHUNK;
 
 /// How far from its translation an indexed row may draw: half a chunk.
 ///
@@ -496,18 +497,12 @@ fn wanted(at: &Transform, from: Option<&Transform>, cut: bool) -> Place {
         let moved = (at.translation - from.translation).abs();
         moved.x + moved.y
     });
-    // Scalar floors: glam's go through libm, which takes a call each.
-    let key = DVec2::new(
-        (at.translation.x / CHUNK).floor(),
-        (at.translation.y / CHUNK).floor(),
-    );
-    let keys = f64::from(i32::MIN)..=f64::from(i32::MAX);
+    let key = chunk_key(at.translation.x, at.translation.y);
     // Written so a NaN reach or key draws always.
-    let fits = size + moved <= REACH && keys.contains(&key.x) && keys.contains(&key.y);
-    match (cut, fits) {
+    match (cut, key) {
         (true, _) => Place::Cut,
-        (false, true) => Place::In([key.x as i32, key.y as i32]),
-        (false, false) => Place::Always,
+        (false, Some(key)) if size + moved <= REACH => Place::In(key),
+        (false, _) => Place::Always,
     }
 }
 

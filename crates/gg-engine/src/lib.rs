@@ -138,6 +138,7 @@ mod cells;
 // Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod chrome;
+mod chunk_index;
 mod clock;
 #[doc(hidden)]
 pub mod cook;
@@ -243,6 +244,7 @@ mod script;
 mod shape;
 mod skins;
 mod sky;
+mod sleep;
 mod snapshot;
 mod sync_test;
 #[cfg(test)]
@@ -307,6 +309,7 @@ pub use camera::{
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use canvas::{CANVAS_HEIGHT, Canvas};
 pub use cells::{Cell, Cells, Streamed, StreamingSource};
+pub use chunk_index::{CHUNK, ChunkIndex};
 pub use clock::{Clock, Daylight};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
@@ -399,6 +402,7 @@ pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot}
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
+pub use sleep::{Asleep, wake_due};
 use snapshot::Snapshot;
 pub use tile_gen::TileGen;
 pub use tile_light::{TileLamp, TileLight, TileShine};

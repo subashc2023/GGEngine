@@ -1,7 +1,8 @@
 //! Queries: each entity's components of some types, from every table that has them all.
 
 use std::any::{TypeId, type_name};
-use std::iter::{Copied, Zip};
+use std::iter::{self, Copied, Zip};
+use std::marker::PhantomData;
 use std::slice;
 
 use super::table::{AnyColumn, ComponentId, Components, Table};
@@ -19,6 +20,7 @@ const CHUNK: usize = 1024;
 /// - `&T` reads its `T`.
 /// - `&mut T` changes its `T` ([`Writable`] only).
 /// - `Entity` is the entity.
+/// - [`Without<T>`], in a tuple, takes only entities without a `T`.
 ///
 /// A query names each component once. [`World::query_mut`](super::World::query_mut) takes any
 /// term; [`World::query`](super::World::query) takes only readers.
@@ -487,6 +489,64 @@ impl ReadTerm for Entity {
         table.entities()[row]
     }
 }
+
+/// A query's term that takes only the entities without a `T`, and gives `()` for each.
+///
+/// It lets a system leave out rows a marker sets aside, such as [`Asleep`](crate::Asleep) ones:
+/// `world.query_mut::<(&mut Machine, Without<Asleep>)>()`. It's a term of a tuple, never a query
+/// alone. A world that has never had a `T` matches every table.
+pub struct Without<T>(PhantomData<fn() -> T>);
+
+impl<T: Component> Term for Without<T> {
+    type Item<'w> = ();
+    type Fetch<'w> = iter::Map<slice::Iter<'w, Entity>, fn(&'w Entity)>;
+    type Slice<'w> = &'w [Entity];
+    type Need = Option<ComponentId>;
+    const CHANGES: bool = false;
+
+    /// None, so a query may also name `T` without taking its values twice.
+    fn component() -> Option<(TypeId, &'static str)> {
+        None
+    }
+
+    fn need(components: &Components) -> Option<Option<ComponentId>> {
+        Some(components.get(TypeId::of::<T>()))
+    }
+
+    fn has(need: Option<ComponentId>, table: &Table) -> bool {
+        need.is_none_or(|id| !table.has(id))
+    }
+
+    fn takes(_: Option<ComponentId>, _: ComponentId) -> bool {
+        false
+    }
+
+    fn slice_mut<'w>(
+        _: Option<&'w mut Box<dyn AnyColumn>>,
+        entities: &'w [Entity],
+    ) -> &'w [Entity] {
+        entities
+    }
+
+    fn split_at<'w>(slice: Self::Slice<'w>, mid: usize) -> (Self::Slice<'w>, Self::Slice<'w>) {
+        slice.split_at(mid)
+    }
+
+    fn rows<'w>(slice: Self::Slice<'w>) -> Self::Fetch<'w> {
+        slice.iter().map(nothing)
+    }
+}
+
+impl<T: Component> ReadTerm for Without<T> {
+    fn fetch<'w>(_: Option<ComponentId>, table: &'w Table) -> Self::Fetch<'w> {
+        table.entities().iter().map(nothing)
+    }
+
+    fn fetch_row(_: Option<ComponentId>, _: &Table, _: usize) {}
+}
+
+/// What [`Without`] gives for a row.
+fn nothing(_: &Entity) {}
 
 /// A term alone is a query.
 macro_rules! term_query {

@@ -68,7 +68,7 @@ pub(crate) use id::{mix64, splitmix64};
 pub use log::Log;
 pub(crate) use nodes::node_id;
 pub use ops::Operation;
-pub use query::{Query, QueryIter, QueryIterMut, ReadOnlyQuery};
+pub use query::{Query, QueryIter, QueryIterMut, ReadOnlyQuery, Without};
 use resources::Resources;
 pub use resources::{Resource, Saved};
 #[cfg(feature = "dev")]

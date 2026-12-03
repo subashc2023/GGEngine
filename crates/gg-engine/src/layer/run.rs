@@ -241,6 +241,7 @@ impl Context {
             world.register::<crate::Strike2D>()?;
             world.register::<crate::Pickup2D>()?;
             world.register::<crate::Collector2D>()?;
+            world.register::<crate::Asleep>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
