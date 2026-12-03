@@ -104,10 +104,30 @@ impl Held {
     const ANY: u32 = u32::MAX - 1;
 
     fn note(&mut self, slot: u32) {
+        let count = usize::from(self.count).min(Self::MOST);
+        if self.slots[..count].contains(&slot) {
+            return;
+        }
         if usize::from(self.count) < Self::MOST {
             self.slots[usize::from(self.count)] = slot;
         }
         self.count = (self.count + 1).min(Self::MOST as u8 + 1);
+    }
+
+    /// The slots kept as `words`, by [`words`](Self::words), to note more beside.
+    pub(super) fn from_words(words: [u64; 2]) -> Self {
+        let mut held = Self::default();
+        if words[0] as u32 == Self::ANY {
+            held.count = Self::MOST as u8 + 1;
+            return held;
+        }
+        let slots = words
+            .into_iter()
+            .flat_map(|word| [word as u32, (word >> 32) as u32]);
+        for slot in slots.take_while(|&slot| slot != Self::EMPTY) {
+            held.note(slot);
+        }
+        held
     }
 
     /// It as two words to keep, of two slots each.

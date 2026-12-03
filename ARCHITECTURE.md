@@ -846,8 +846,8 @@ A snapshot is the world copied (`World` is `Clone`).
   - Its content is a wrapping sum of a term per entity's component. Its layout sums, per table,
     the digests of the table's 64-row blocks, and adds a term per parent for its children in
     order. Sums wrap, so neither threads nor the order blocks are visited change either half.
-  - Each table keeps its rows' terms and its blocks' digests
-    ([hashed.rs](crates/gg-engine/src/ecs/hashed.rs)). A hash computes again only rows marked
+  - Each table keeps its values' terms and its blocks' digests
+    ([hashed.rs](crates/gg-engine/src/ecs/hashed.rs)). A hash computes again only values marked
     since the last hash, the digests of blocks whose rows moved, and terms that read what changed
     elsewhere: an entity that died or came back, or an asset's name. So it costs what changed: a
     tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
@@ -1537,8 +1537,9 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 - **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
   for them ([memory.rs](crates/gg-engine/src/ecs/memory.rs)). `engine.perf` logs its total as
   `world_bytes`, and the scale probes print it by part.
-  - A million of the scale probe's entities take about 330 bytes each. Values are 160 of them;
-    each row adds a change tick per column (38), its entity (9) and its hash term (10).
+  - A million of the scale probe's entities take about 380 bytes each. Values are 160 of them;
+    each row adds a change tick per column (38), its entity (9) and its hash's terms and blocks
+    (57).
   - Each slot adds its place, links, generation and ID (40), and the ID index adds 45 to 71: its
     map keeps twice the room it uses, so churn never grows it, in a power of two of buckets.
   - Values' heap memory counts only where a type says, through `Component::heap_bytes`, as

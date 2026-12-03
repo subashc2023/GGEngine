@@ -570,7 +570,7 @@ impl Table {
                 .collect(),
             joined: Changed::default(),
             entities: Vec::new(),
-            hashed: Hashed::default(),
+            hashed: Hashed::new(signature.len()),
         }
     }
 

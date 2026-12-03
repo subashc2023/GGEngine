@@ -4,8 +4,9 @@
 //! ([`WorldHash`](super::WorldHash)). A table keeps both from the last hash. Its marks since say
 //! which to compute again:
 //!
-//! - a row marked changed after the last hash's change tick (`clean`) gets its term again;
-//! - a column marked changed whole after it gets every row's term again;
+//! - a row's value marked changed after the last hash's change tick (`clean`) gets its term again,
+//!   and a row that joined gets every value's;
+//! - a column marked changed whole after it gets every row's term of it again;
 //! - a block whose rows' entities changed, by a push or a removal's swap, gets its digest again;
 //! - a block whose terms read an entity's ID gets every term again once any entity died or came
 //!   back, and one whose terms read an asset's name once the names may have changed.
@@ -64,13 +65,17 @@ impl Clone for Block {
 /// Invariants, between hashes:
 ///
 /// - `content` is the sum of `terms`, and `layout` the sum of the blocks' digests;
-/// - a row's term is its term at the last hash, or 0 if it joined since; a row whose term may be
-///   otherwise now has a mark after `clean`, or its column has, or its block reads entities or
-///   assets;
+/// - a value's term is its term at the last hash, or 0 if its row joined since; a value whose term
+///   may be otherwise now has a mark after `clean`, or its column or row has, or its block reads
+///   entities or assets;
 /// - a block whose rows' entities aren't those its digest read is [`MOVED`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Hashed {
+    /// Each value's term, by row then column: a hash computes again only the values changed, not
+    /// their rows' others.
     terms: Vec<AtomicU64>,
+    /// The table's columns: `terms`' values a row.
+    columns: usize,
     /// Each row's [`Held`], as its words: the slots of the entities its terms read.
     held: Vec<[AtomicU64; 2]>,
     blocks: Vec<Block>,
@@ -98,6 +103,7 @@ impl Clone for Hashed {
                 })
                 .collect(),
             blocks: self.blocks.clone(),
+            columns: self.columns,
             content: AtomicU64::new(self.content.load(Relaxed)),
             layout: AtomicU64::new(self.layout.load(Relaxed)),
             clean: AtomicU64::new(self.clean.load(Relaxed)),
@@ -117,6 +123,7 @@ impl Clone for Hashed {
             to.extend(from[have..].iter().map(|x| AtomicU64::new(x.load(Relaxed))));
         };
         copy(&source.terms, &mut self.terms);
+        self.columns = source.columns;
         self.held.truncate(source.held.len());
         for (from, to) in source.held.iter().zip(&mut self.held) {
             for (from, to) in from.iter().zip(to) {
@@ -168,6 +175,21 @@ pub(super) struct Rows<'t> {
 }
 
 impl Hashed {
+    /// The hash's part of a table of `columns` columns, as yet unhashed.
+    pub(super) fn new(columns: usize) -> Self {
+        Self {
+            terms: Vec::new(),
+            columns,
+            held: Vec::new(),
+            blocks: Vec::new(),
+            content: AtomicU64::new(0),
+            layout: AtomicU64::new(0),
+            clean: AtomicU64::new(0),
+            moved: AtomicBool::new(false),
+            reads: AtomicU8::new(0),
+        }
+    }
+
     /// The bytes its rows' terms and blocks take.
     pub(super) fn bytes(&self) -> usize {
         self.terms.capacity() * size_of::<AtomicU64>()
@@ -177,8 +199,9 @@ impl Hashed {
 
     /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
     pub(super) fn push(&mut self, tick: u64) {
-        let row = self.terms.len();
-        self.terms.push(AtomicU64::new(0));
+        let row = self.held.len();
+        self.terms
+            .extend(std::iter::repeat_with(|| AtomicU64::new(0)).take(self.columns));
         let none = Held::default().words();
         self.held.push(none.map(AtomicU64::new));
         if row.is_multiple_of(BLOCK) {
@@ -203,8 +226,16 @@ impl Hashed {
 
     /// Row `row` taken out, the last row taking its place with its term.
     pub(super) fn remove(&mut self, row: usize) {
-        let last = self.terms.len() - 1;
-        let gone = self.terms.swap_remove(row).into_inner();
+        let last = self.held.len() - 1;
+        let columns = self.columns;
+        let mut gone = 0u64;
+        for column in 0..columns {
+            let (at, from) = (row * columns + column, last * columns + column);
+            let moved = *self.terms[from].get_mut();
+            let term = std::mem::replace(self.terms[at].get_mut(), moved);
+            gone = gone.wrapping_add(term);
+        }
+        self.terms.truncate(last * columns);
         self.held.swap_remove(row);
         let content = self.content.get_mut();
         *content = content.wrapping_sub(gone);
@@ -245,20 +276,20 @@ impl Hashed {
         stale: Stale<'_>,
     ) -> (u64, u64) {
         let clean = self.clean.load(Relaxed);
-        let full = stale.types
-            || rows.joined.all_since(clean)
-            || rows.changed.iter().any(|changed| changed.all_since(clean));
+        let full = stale.types || rows.joined.all_since(clean);
+        let columns_whole = rows.changed.iter().any(|changed| changed.all_since(clean));
         let reads = self.reads.load(Relaxed);
         let lives = stale.lives && reads & HELD != 0;
         let names = stale.names && reads & NAMED != 0;
         let marked = rows.joined.since(clean) || rows.changed.iter().any(|c| c.since(clean));
-        if full || lives || names || marked || self.moved.load(Relaxed) {
+        if full || columns_whole || lives || names || marked || self.moved.load(Relaxed) {
             let pass = Pass {
                 rows,
                 world,
                 hashed: self,
                 clean,
                 full,
+                columns_whole,
                 lives,
                 lived: stale.lived,
                 names,
@@ -280,8 +311,10 @@ struct Pass<'p> {
     world: &'p World,
     hashed: &'p Hashed,
     clean: u64,
-    /// Every row's term is stale.
+    /// Every value's term is stale.
     full: bool,
+    /// A column's every term is stale: one marked changed whole since `clean`.
+    columns_whole: bool,
     /// Terms that read entities are stale: those that read `lived`'s slots, if known, else all.
     lives: bool,
     lived: Option<&'p [bool]>,
@@ -341,39 +374,70 @@ impl Pass<'_> {
             _ => 0,
         };
         let mut content = 0u64;
-        if whole || lived != 0 || block.changed > self.clean {
-            let mask = if whole {
-                u64::MAX >> (BLOCK - (end - start))
-            } else {
-                let stale = |row: usize| {
-                    joined.row_mark(row) > self.clean
-                        || changed.iter().any(|c| c.row_mark(row) > self.clean)
-                };
+        let marked = block.changed > self.clean;
+        if whole || lived != 0 || marked || self.columns_whole {
+            let all = u64::MAX >> (BLOCK - (end - start));
+            let rows_of = |marks: &Changed| {
                 (start..end)
-                    .filter(|&row| stale(row))
-                    .fold(lived, |mask, row| mask | 1 << (row - start))
+                    .filter(|&row| marks.row_mark(row) > self.clean)
+                    .fold(0u64, |mask, row| mask | 1 << (row - start))
             };
-            if mask != 0 {
-                let mut terms = [0u64; BLOCK];
-                let mut held = [Held::default(); BLOCK];
-                let mut read = 0;
-                for (column, &id) in columns.iter().zip(components) {
-                    let key = self.world.components.key(id);
-                    read |= column.add_terms(
-                        start, mask, entities, key, self.world, &mut terms, &mut held,
-                    );
+            // The rows whose every value is stale: those that joined, or read an entity that died
+            // or came back.
+            let rows = match () {
+                () if whole => all,
+                () if marked => lived | rows_of(joined),
+                () => lived,
+            };
+            let columns_count = self.hashed.columns;
+            let mut held = [Held::default(); BLOCK];
+            // The rows whose values are stale in some columns only: they keep what their other
+            // values read beside what these read now.
+            let mut some = 0u64;
+            let mut read = 0;
+            for (column_at, (column, &id)) in columns.iter().zip(components).enumerate() {
+                let mask = match () {
+                    () if whole || changed[column_at].all_since(self.clean) => all,
+                    () if marked => rows | rows_of(&changed[column_at]),
+                    () => rows,
+                };
+                if mask == 0 {
+                    continue;
                 }
+                let mut new = mask & !rows & !some;
+                while new != 0 {
+                    let i = new.trailing_zeros() as usize;
+                    new &= new - 1;
+                    let words = self.hashed.held[start + i]
+                        .each_ref()
+                        .map(|word| word.load(Relaxed));
+                    held[i] = Held::from_words(words);
+                }
+                some |= mask & !rows;
+                let key = self.world.components.key(id);
+                let mut terms = [0u64; BLOCK];
+                read |= column.add_terms(
+                    start, mask, entities, key, self.world, &mut terms, &mut held,
+                );
                 let mut bits = mask;
                 while bits != 0 {
                     let i = bits.trailing_zeros() as usize;
                     bits &= bits - 1;
-                    let old = self.hashed.terms[start + i].swap(terms[i], Relaxed);
+                    let kept = &self.hashed.terms[(start + i) * columns_count + column_at];
+                    let old = kept.swap(terms[i], Relaxed);
                     content = content.wrapping_add(terms[i].wrapping_sub(old));
-                    let words = held[i].words();
-                    for (kept, word) in self.hashed.held[start + i].iter().zip(words) {
-                        kept.store(word, Relaxed);
-                    }
                 }
+            }
+            let mut bits = rows | some;
+            while bits != 0 {
+                let i = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                let words = held[i].words();
+                for (kept, word) in self.hashed.held[start + i].iter().zip(words) {
+                    kept.store(word, Relaxed);
+                }
+            }
+            if rows | some != 0 {
                 // A block computed whole reads only what it read now.
                 let kept = if whole { flags & MOVED } else { flags };
                 flags = kept | read;
