@@ -174,6 +174,9 @@ mod edits;
 mod environment;
 mod event;
 mod fatal;
+// The flagship's whole world, for its probe and tests.
+#[cfg(test)]
+mod flagship;
 mod fog_of_war;
 mod font;
 mod frame_rate;

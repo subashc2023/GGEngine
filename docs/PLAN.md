@@ -194,6 +194,9 @@ Its milestones, in the order the scale probe set:
 7. **Mods**, done (2026-12-03): mods' data stage declares items, recipes and machines, frozen
    and digested in hellos; `Machine` crafts them; hooks hear crafts, arrivals and jobs, and
    scripts reach lines, sleep, jobs and needs.
+8. **The whole at scale**, done (2026-12-03): one world holds all of it, timed by phase by
+   `flagship_probe`, and a lockstep joiner joins it mid-game. Its tick on every core averages
+   6.4 ms; its worst, 9.8 ms, is in DEFECTS.md.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
@@ -370,8 +373,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The time scale in `gg status` | An agent debugs slow motion |
 | Query filters (`With`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |
 | ECS speed: systems in parallel, scripts on jobs, cached query matches, sparse storage, resolved paths, children spawned in place | A profile shows it |
-| Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; ticks on every core faster than one, past the serial sleep, wake and hand-off work; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
-| The world's state at scale: `par_for_each` marking rows, not whole columns, so still belts don't hash again; despawns staling only their row; tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
+| Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
+| The world's state at scale: `par_for_each` marking rows, not whole columns, so still belts don't hash again; tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
 | Worlds made as explored: the map view, tile light, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
 | Colonies: paths and rooms in Luau; hauling items to and from places | A mod or script moves colonists, or a game hauls |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |

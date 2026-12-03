@@ -638,6 +638,103 @@ fn a_joiner_s_inputs_go_out_from_the_tick_its_host_s_world_names() {
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
+/// The flagship's whole world as a game: factory, power, colony and streamed tiles each tick.
+struct Flagship {
+    mods: Option<crate::Mods>,
+    whole: Option<crate::flagship::Whole>,
+}
+
+impl Flagship {
+    const SCALE: crate::flagship::Scale = crate::flagship::Scale::SMALL;
+}
+
+impl Layer for Flagship {
+    fn load(&mut self, cx: &mut Context) -> Result<()> {
+        crate::flagship::register(cx.world_mut());
+        self.mods = Some(crate::flagship::load_mod(cx));
+        Ok(())
+    }
+
+    fn attach(&mut self, cx: &mut Context) {
+        let whole = crate::flagship::Whole::spawn(cx.world_mut(), Self::SCALE);
+        self.whole = Some(whole);
+    }
+
+    fn restored(&mut self, cx: &mut Context) {
+        self.whole = crate::flagship::Whole::found(cx.world(), Self::SCALE);
+    }
+
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        let (Some(whole), Some(mods)) = (&mut self.whole, &self.mods) else {
+            return;
+        };
+        whole.steps(world, &mods.data(), tick.number);
+    }
+}
+
+/// A joiner joins the flagship's whole world, at a hundredth, mid-game, and both peers' worlds hash
+/// alike tick by tick after.
+#[test]
+fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let peer = |net: &Net, seed: u64| {
+        let mut stack = Stack::default();
+        stack.push_layer(Flagship {
+            mods: None,
+            whole: None,
+        });
+        Peer::of(stack, net, Context::seeded(seed), false, None)
+    };
+    let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
+    for _ in 0..90 {
+        host.turn();
+    }
+    let crafted = |peer: &Peer| -> u32 {
+        (peer.cx.world().query::<&crate::Machine>())
+            .map(|machine| machine.made)
+            .sum()
+    };
+    assert!(crafted(&host) > 0, "the factory runs before the join");
+    // What the host sends: its world as a snapshot file, packed.
+    let of = crate::snapshot::Of {
+        world: host.cx.world(),
+        scenes: &host.cx.scenes.files,
+        cached: &host.cx.scenes.cached,
+        open: &host.cx.scenes.open,
+        scripts: &host.cx.hosts.applied(),
+        mods: &host.cx.mods.applied(),
+        seen: None,
+    };
+    let names = host.stack.names().to_vec();
+    let text = crate::snapshot::write(&of, &crate::snapshot::Run::Playing, "Tested", &names, 0);
+    let text = text.expect("written");
+    let packed = pack_world(&text).expect("packed");
+    let address = host.net().listening.expect("listening").to_string();
+    let started = Instant::now();
+    let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
+    join(&mut host, &mut joiner);
+    let joined = started.elapsed();
+    let from = joiner.next;
+    for at in from + 1..from + 60 {
+        meet(&mut host, &mut joiner, at);
+        let hashes = [&host, &joiner].map(|peer| peer.cx.world().hash());
+        assert_eq!(hashes[0], hashes[1], "tick {at}");
+    }
+    assert!(
+        crafted(&joiner) > crafted(&host) / 2,
+        "the joiner took the host's"
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+    println!(
+        "the join: {} bytes written, {} sent packed; joined in {joined:?} at tick {from}; 59 ticks \
+         hash alike",
+        text.len(),
+        packed.len()
+    );
+}
+
 /// A peer whose frames stop a while (restoring a large world) doesn't make the link seem slow.
 ///
 /// Two things are taken off the timing:
