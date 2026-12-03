@@ -450,6 +450,7 @@ impl Stack {
     /// on from there.
     pub(crate) fn net_turn(&mut self, cx: &mut Context, next: u64) -> Option<u64> {
         let mut net = self.net.take()?;
+        net.name_data(&cx.hosts.data.borrow());
         let mut restored = None;
         match net.turn(next) {
             Turn::None => {}
@@ -1238,6 +1239,8 @@ impl Stack {
             ..
         } = self;
         if let Some(net) = net.as_mut() {
+            // Before `ready`, which may say hello.
+            net.name_data(&cx.hosts.data.borrow());
             if !net.ready(tick.number) {
                 net.waited(tick.number);
                 return false;
@@ -1398,6 +1401,7 @@ impl Stack {
             sync_test.queued(at, PLAYER_INPUT, &player_input, &cx.world);
         }
         cx.world.take_player_input(&mut player_input);
+        cx.world.set_now(tick.number);
         cx.player_input = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(merged) = &merged
@@ -1540,6 +1544,7 @@ impl Stack {
                 sync_test.queued(layers.len(), PLAYER_INPUT, &player_input, &cx.world);
             }
             cx.world.take_player_input(&mut player_input);
+            cx.world.set_now(tick.number);
         }
         cx.player_input = player_input;
         filled?;
@@ -1592,6 +1597,7 @@ impl Stack {
         let mut player_input = mem::take(&mut cx.player_input);
         sync_test.give_back(layers.len(), &mut player_input);
         cx.world.take_player_input(&mut player_input);
+        cx.world.set_now(tick.number);
         cx.player_input = player_input;
         for (index, layer) in layers.iter_mut().enumerate() {
             if let Some(queue) = layer.commands() {

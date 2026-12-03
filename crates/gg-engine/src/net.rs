@@ -12,10 +12,11 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 11\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
+//! hello\tgg-lockstep 12\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the joiner, as it connects: its app, engine,
-//!                                                      build, layers, and the port its packets
-//!                                                      come from; `gg-rollback 11` if rollback
+//!                                                      build, layers, mods' data (its digest,
+//!                                                      `-` for none) and the port its packets
+//!                                                      come from; `gg-rollback 12` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
 //!                                                      write, while its frames count on or are
@@ -720,6 +721,32 @@ impl Session {
             session.condition(link);
         }
         Ok(session)
+    }
+
+    /// Has the session's hellos name `data`, the run's mods' data, from now on.
+    ///
+    /// A run's data is frozen as its layers load mods, after the session starts, and a joiner's
+    /// becomes its host's. So the stack gives it at each turn, before any hello goes.
+    pub(crate) fn name_data(&mut self, data: &crate::Data) {
+        let named = match self {
+            Self::Peer(net) => &mut net.data,
+            Self::Server(server) => &mut server.data,
+            Self::Client(client) => &mut client.data,
+        };
+        // Compared as bytes, so a turn allocates nothing unless the data changed.
+        let mut digest = [b'-'; 16];
+        let digest: &[u8] = if data.is_empty() {
+            &digest[..1]
+        } else {
+            for (at, nibble) in digest.iter_mut().enumerate() {
+                let value = (data.digest() >> (60 - 4 * at)) & 0xf;
+                *nibble = b"0123456789abcdef"[value as usize];
+            }
+            &digest
+        };
+        if named.as_bytes() != digest {
+            *named = String::from_utf8_lossy(digest).into_owned();
+        }
     }
 
     pub(crate) fn predict(&mut self) {

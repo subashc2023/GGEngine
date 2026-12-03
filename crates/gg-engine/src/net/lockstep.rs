@@ -43,8 +43,8 @@ use crate::{Context, Sound, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 11";
-const ROLLBACK: &str = "gg-rollback 11";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 12";
+const ROLLBACK: &str = "gg-rollback 12";
 
 /// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
 ///
@@ -110,6 +110,8 @@ pub(crate) struct Lockstep {
     pub(super) build: String,
     /// The layers' names, from the bottom up. Both peers' must match.
     pub(super) layers: String,
+    /// The mods' data as the hello names it ([`Session::name_data`](super::Session::name_data)).
+    pub(super) data: String,
     pub(super) link: Option<Link>,
     /// The joiner's world as it comes: its tick, its text's bytes, and its packed lines so far.
     coming: Option<(u64, usize, String)>,
@@ -315,6 +317,7 @@ impl Lockstep {
             app,
             build: build.to_owned(),
             layers: layers.join(" "),
+            data: "-".to_owned(),
             link: None,
             coming: None,
             owed: false,
@@ -575,7 +578,8 @@ impl Lockstep {
         };
         let (shaken, endpoint) = made;
         let protocol = self.protocol();
-        let hello = |link: &Link| hello(protocol, self.app, &self.build, &self.layers, link.port());
+        let (build, layers, data) = (&self.build, &self.layers, &self.data);
+        let hello = |link: &Link| hello(protocol, self.app, build, layers, data, link.port());
         let link = Link::new(
             shaken.stream,
             shaken.keys,
@@ -857,6 +861,7 @@ impl Lockstep {
             &engine,
             &self.build,
             self.layers.as_str(),
+            &self.data,
         ];
         match port_of(line, ours, "the host") {
             Ok(port) => {

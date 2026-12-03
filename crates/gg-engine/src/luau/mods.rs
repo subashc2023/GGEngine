@@ -1,6 +1,7 @@
 //! Mods: scripts a player installs, as [`Mods`] says.
 
 use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -9,14 +10,15 @@ use gg_core::{Error, Result};
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use super::{Held, Host};
+use super::data::{self, Staged};
+use super::{Held, Host, SharedData};
 use crate::grant::Grant;
-use crate::{Context, World};
+use crate::{Context, Data, World};
 
 /// The most memory a mod's VM may hold. An allocation past it fails as an error.
 const MEMORY: usize = 64 << 20;
 
-/// A layer's mods: scripts a player installs.
+/// A layer's mods: scripts a player installs, and those a game ships.
 ///
 /// Mods run like a game's own [`Scripts`](super::Scripts), each mod in a VM of its own.
 /// docs/LUAU.md's Mods and The sandbox sections are the reference.
@@ -29,20 +31,37 @@ const MEMORY: usize = 64 << 20;
 ///     version: "1.0.0",
 ///     game: "Shards",
 ///     capabilities: ["read:Shard", "write:Sprite"],
+///     dependencies: [],
+///     data: [],
 ///     scripts: ["rainbow.luau"],
 /// )
 /// ```
 ///
 /// A windowed run's installed mods are those in `mods` in the game's per-user folder. A run given
-/// `--mods <DIR>` has that folder's mods instead, and a replay runs its recording's.
-/// [`load`](Self::load) loads them in name order. It warns of each mod it refuses, and the game
-/// runs without that mod. [`run`](Self::run) runs them where the layer's tick chooses.
+/// `--mods <DIR>` has that folder's mods instead, and a replay runs its recording's. A game's own
+/// mods, compiled into it ([`GameMod`]), come before those installed.
+///
+/// [`load`](Self::load) loads them in two stages, as Factorio does:
+///
+/// - **Order.** A mod loads after the mods it names in `dependencies`, and otherwise in name
+///   order. A mod whose dependency isn't there, is refused or depends back on it is refused
+///   (`mod.dependency`).
+/// - **The data stage.** Each mod's `data` scripts run in that order, in one VM, declaring
+///   prototypes such as recipes. A later mod reads and changes what earlier ones declared. What's
+///   left is frozen as the run's [`Data`] ([`data`](Self::data)), and its digest is in each
+///   lockstep hello: a host refuses a peer whose data differs.
+/// - **The control stage.** Each mod's `scripts` load in that order, each mod in a VM of its own.
+///   They read the data (`gg.data`) and hear the world's events through their hooks.
+///
+/// It warns of each mod it refuses, and the game runs without that mod and those that depend on
+/// it. [`run`](Self::run) runs them where the layer's tick chooses.
 ///
 /// A mod asks for `read` and `write`, of the whole world or of named component types
 /// (`read:Shard`). Its scripts are kept to what it asks for. `gg.component` refuses a type they may
 /// neither read nor write (`mod.ungranted`), and a field access fails unless allowed. Types a mod
 /// declares are its own, and a name another script declared is refused. A mod reaches the game's
-/// entities through a component of its own riding on one of the game's (`gg.declare`'s `on`).
+/// entities through a component of its own riding on one of the game's (`gg.declare`'s `on`). The
+/// data stage reaches no world: its scripts are granted nothing.
 ///
 /// A game registers its component types before loading mods, because a mod may declare any free
 /// name. Once a world has loaded mods, it refuses a Rust type's registration
@@ -52,22 +71,37 @@ const MEMORY: usize = 64 << 20;
 /// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
 /// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
 /// that budget, they fail until the next tick. A mod prints at most 32 lines a second of ticks, and
-/// `mod.unprinted` warns of the rest.
+/// `mod.unprinted` warns of the rest. The data stage's VM is held alike, with a budget per chunk.
 ///
-/// A run's mods go whole into its snapshots and recording. So a lockstep joiner runs its host's
-/// mods, and a replay runs its recording's, each granted no more than its own game grants. A run
-/// restored from a snapshot loads those installed.
+/// A run's mods go whole into its snapshots and recording, data scripts included. So a lockstep
+/// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
+/// own game grants. A run restored from a snapshot loads those installed.
 pub struct Mods {
     set: Rc<RefCell<Set>>,
 }
 
+/// A mod a game ships in its code, which [`Mods::load_with`] loads before those installed.
+///
+/// It's held like an installed mod: to the game's grant, its manifest's checks and its VM's
+/// limits. A game compiles it in, as with `include_str!`, because a package leaves mods' folders
+/// out.
+#[derive(Clone, Copy, Debug)]
+pub struct GameMod<'a> {
+    /// Its `mod.ron`'s text.
+    pub manifest: &'a str,
+    /// Each file its manifest lists, data scripts first: its path in the mod's folder, and its
+    /// text.
+    pub files: &'a [(&'a str, &'a str)],
+}
+
 /// A mod as it travels in a snapshot or a recording.
 ///
-/// It holds its manifest's text, and its scripts' (path in its folder, text) in manifest order.
+/// It holds its manifest's text, and each file its manifest lists (path in its folder, text): its
+/// data scripts', then its scripts', in manifest order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ModText {
     pub(crate) manifest: String,
-    pub(crate) scripts: Vec<(String, String)>,
+    pub(crate) files: Vec<(String, String)>,
 }
 
 #[derive(Deserialize)]
@@ -77,20 +111,37 @@ struct Manifest {
     version: String,
     game: String,
     capabilities: Vec<String>,
+    /// The mods it loads after, by name.
+    #[serde(default)]
+    dependencies: Vec<String>,
+    /// Its data stage's scripts.
+    #[serde(default)]
+    data: Vec<String>,
+    #[serde(default)]
     scripts: Vec<String>,
 }
 
-/// What a [`Mods`] holds: the game's name, the most it grants any mod, and the loaded mods in name
-/// order.
+impl Manifest {
+    /// Each file it lists: its data scripts, then its scripts.
+    fn files(&self) -> impl Iterator<Item = &String> {
+        self.data.iter().chain(&self.scripts)
+    }
+}
+
+/// What a [`Mods`] holds: the game's name, the most it grants any mod, the loaded mods in load
+/// order, and their data.
 struct Set {
     game: String,
     limits: Grant,
     mods: Vec<Loaded>,
+    /// The context's, which its hosts read.
+    data: SharedData,
 }
 
 struct Loaded {
     text: ModText,
     name: String,
+    version: String,
     host: Host,
 }
 
@@ -110,28 +161,47 @@ pub(crate) struct RunMods {
 }
 
 impl Mods {
-    /// Loads the run's mods into `cx`'s world.
+    /// Loads the run's mods into `cx`'s world, as [`Mods`] says.
     ///
     /// Their scripts declare their components in that world. Each mod is granted what it asks for
     /// if `limits` allows. Warns of each mod it refuses:
     ///
     /// - `mod.unreadable`: files that can't be read.
-    /// - `mod.bad`: a manifest that doesn't read, a script path that isn't a `.luau` file inside
+    /// - `mod.bad`: a manifest that doesn't read, a file path that isn't a `.luau` file inside
     ///   its folder, a capability of the tool API's, or a name another mod has.
     /// - `grant.unknown`: a capability that doesn't exist.
     /// - `mod.wrong_game`: another game's mod.
     /// - `mod.ungranted`: more than `limits`, or a chunk reaching past what it asked for.
+    /// - `mod.dependency`: a dependency that isn't there or was refused, or a cycle of them.
+    /// - `data.bad`: its data stage failing or leaving what isn't data, naming the key.
     /// - `reflect.name_taken`: a declared component type another script declared.
     /// - A script's load failing.
     pub fn load(cx: &mut Context, limits: Grant) -> Self {
+        Self::load_with(cx, limits, &[])
+    }
+
+    /// Loads the game's own mods, `own`, then the run's installed mods, like [`load`](Self::load).
+    ///
+    /// A replay runs its recording's, which hold the game's own as they were.
+    pub fn load_with(cx: &mut Context, limits: Grant, own: &[GameMod<'_>]) -> Self {
         let texts = match &cx.mods.recorded {
             Some(recorded) => recorded.clone(),
-            None => cx.mods.dir.as_deref().map(installed).unwrap_or_default(),
+            None => {
+                let own = own.iter().map(|own| ModText {
+                    manifest: own.manifest.to_owned(),
+                    files: (own.files.iter())
+                        .map(|&(path, text)| (path.to_owned(), text.to_owned()))
+                        .collect(),
+                });
+                let installed = cx.mods.dir.as_deref().map(installed).unwrap_or_default();
+                own.chain(installed).collect()
+            }
         };
         let mut set = Set {
             game: cx.mods.game.clone(),
             limits,
             mods: Vec::new(),
+            data: cx.hosts.data.clone(),
         };
         set.load(cx.world_mut(), texts);
         let set = Rc::new(RefCell::new(set));
@@ -140,52 +210,106 @@ impl Mods {
         Self { set }
     }
 
-    /// Runs each mod's scripts like [`Scripts::run`](super::Scripts::run), the mods in name order.
+    /// Runs each mod's scripts like [`Scripts::run`](super::Scripts::run), the mods in load order.
     pub fn run(&mut self, world: &mut World) {
         for loaded in &mut self.set.borrow_mut().mods {
             loaded.host.run(world);
         }
     }
+
+    /// The data the mods' data stage froze: empty if no mod declared any.
+    ///
+    /// A lockstep joiner's data becomes its host's as it takes the host's mods.
+    pub fn data(&self) -> Data {
+        self.set.borrow().data.borrow().clone()
+    }
 }
 
 impl Set {
-    /// Loads `texts`' mods in name order, as [`Mods::load`] says.
+    /// Loads `texts`' mods, as [`Mods::load`] says, in place of those it held.
     fn load(&mut self, world: &mut World, texts: Vec<ModText>) {
         world.mods_loaded();
-        let mut read = Vec::new();
+        self.mods.clear();
+        let mut read: Vec<(Manifest, ModText)> = Vec::new();
         for text in texts {
-            match manifest(&text.manifest) {
-                Ok(manifest) => read.push((manifest, text)),
-                Err(error) => warn!(code = error.code(), "{error:#}; the game runs without it"),
+            let manifest = match manifest(&text.manifest) {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    warn!(code = error.code(), "{error:#}; the game runs without it");
+                    continue;
+                }
+            };
+            match self.check(&read, &manifest, &text) {
+                Ok(()) => read.push((manifest, text)),
+                Err(error) => refuse(&manifest.name, &error),
             }
         }
-        read.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
-        for (manifest, text) in read {
-            match self.load_one(world, &manifest, text) {
-                Ok(loaded) => {
-                    let grant = loaded.host.shared.held.as_ref().map(|held| &held.grant);
-                    info!(
-                        "mod" = manifest.name,
-                        version = manifest.version,
-                        grant = %grant.expect("a mod's host holds its grant"),
-                        "Mod loaded"
-                    );
-                    self.mods.push(loaded);
+        let mut order = ordered(read);
+        loop {
+            let staged: Vec<Staged<'_>> = (order.iter())
+                .map(|(manifest, text)| Staged {
+                    name: &manifest.name,
+                    files: &text.files[..manifest.data.len()],
+                })
+                .collect();
+            let data = match data::stage(&staged) {
+                Ok(data) => data,
+                Err((at, error)) => {
+                    let name = order[at].0.name.clone();
+                    refuse(&name, &error);
+                    without(&mut order, &name);
+                    continue;
                 }
-                Err(error) => warn!(
-                    code = error.code(),
-                    "mod" = manifest.name,
-                    "{error:#}; the game runs without the mod"
-                ),
+            };
+            *self.data.borrow_mut() = data;
+            self.mods.clear();
+            let mut failed = None;
+            for (manifest, text) in &order {
+                match self.load_one(world, manifest, text.clone()) {
+                    Ok(loaded) => self.mods.push(loaded),
+                    Err(error) => {
+                        refuse(&manifest.name, &error);
+                        failed = Some(manifest.name.clone());
+                        break;
+                    }
+                }
             }
+            // Loaded again without it and its dependents, data stage first, so no mod keeps what
+            // it read of their data.
+            match failed {
+                Some(name) => without(&mut order, &name),
+                None => break,
+            }
+        }
+        for loaded in &self.mods {
+            let grant = loaded.host.shared.held.as_ref().map(|held| &held.grant);
+            info!(
+                "mod" = loaded.name,
+                version = loaded.version,
+                grant = %grant.expect("a mod's host holds its grant"),
+                "Mod loaded"
+            );
+        }
+        let data = self.data.borrow();
+        if !data.is_empty() {
+            info!(
+                prototypes = data.len(),
+                digest = format!("{:016x}", data.digest()),
+                "Mods' data frozen"
+            );
         }
     }
 
-    /// Loads the mod `text` holds, whose manifest is `manifest`.
-    fn load_one(&self, world: &mut World, manifest: &Manifest, text: ModText) -> Result<Loaded> {
+    /// Checks mod `text`, whose manifest is `manifest`, before it's ordered among `read`.
+    fn check(
+        &self,
+        read: &[(Manifest, ModText)],
+        manifest: &Manifest,
+        text: &ModText,
+    ) -> Result<()> {
         let name = &manifest.name;
         let bad = |what: String| Error::new("mod.bad", format!("mod `{name}`: {what}"));
-        if self.mods.iter().any(|loaded| loaded.name == *name) {
+        if read.iter().any(|(other, _)| other.name == *name) {
             return Err(bad("another mod of its name has loaded".to_owned()));
         }
         if manifest.game != self.game {
@@ -217,25 +341,128 @@ impl Set {
                 ),
             ));
         }
-        let listed = text.scripts.iter().map(|(path, _)| path);
-        if !listed.eq(&manifest.scripts) {
-            return Err(bad("its scripts aren't those its manifest lists".to_owned()));
+        let listed = text.files.iter().map(|(path, _)| path);
+        if !listed.eq(manifest.files()) {
+            return Err(bad("its files aren't those its manifest lists".to_owned()));
         }
-        if let Some(path) = manifest.scripts.iter().find(|path| !inside(path)) {
+        if let Some(path) = manifest.files().find(|path| !inside(path)) {
             return Err(bad(format!(
                 "its script `{path}` isn't a `.luau` file's path inside its folder"
             )));
         }
+        Ok(())
+    }
+
+    /// Loads the scripts of the mod `text` holds, whose manifest is `manifest`.
+    fn load_one(&self, world: &mut World, manifest: &Manifest, text: ModText) -> Result<Loaded> {
+        let name = &manifest.name;
+        let grant = Grant::parse(&manifest.capabilities)?;
         let mut host = Host::new(Some((Held::new(name.clone(), grant), MEMORY)))?;
-        for (path, script) in &text.scripts {
+        *host.shared.data.borrow_mut() = self.data.clone();
+        for (path, script) in &text.files[manifest.data.len()..] {
             host.load(world, &format!("{name}/{path}"), script.clone())?;
         }
         Ok(Loaded {
             text,
             name: name.clone(),
+            version: manifest.version.clone(),
             host,
         })
     }
+}
+
+/// Warns that mod `name` is refused for `error`.
+fn refuse(name: &str, error: &Error) {
+    warn!(
+        code = error.code(),
+        "mod" = name,
+        "{error:#}; the game runs without the mod"
+    );
+}
+
+/// `read` in load order: each mod after its dependencies, the rest in name order.
+///
+/// Refuses (`mod.dependency`), with a warning, each mod whose dependency isn't among them or is
+/// refused, and each mod of a cycle.
+fn ordered(mut read: Vec<(Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
+    read.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+    let names: BTreeSet<String> = (read.iter())
+        .map(|(manifest, _)| manifest.name.clone())
+        .collect();
+    // Each mod refused for a dependency, with that dependency.
+    let mut refused: BTreeMap<String, String> = BTreeMap::new();
+    for (manifest, _) in &read {
+        let mut dependencies = manifest.dependencies.iter();
+        if let Some(absent) = dependencies.find(|dependency| !names.contains(*dependency)) {
+            refused.insert(manifest.name.clone(), absent.clone());
+        }
+    }
+    let mut placed: Vec<(Manifest, ModText)> = Vec::with_capacity(read.len());
+    let mut left = read;
+    loop {
+        // A mod whose dependency is refused is refused too.
+        let mut spread = true;
+        while spread {
+            spread = false;
+            for (manifest, _) in &left {
+                if refused.contains_key(&manifest.name) {
+                    continue;
+                }
+                let mut dependencies = manifest.dependencies.iter();
+                if let Some(gone) =
+                    dependencies.find(|dependency| refused.contains_key(*dependency))
+                {
+                    refused.insert(manifest.name.clone(), gone.clone());
+                    spread = true;
+                }
+            }
+        }
+        let ready = left.iter().position(|(manifest, _)| {
+            !refused.contains_key(&manifest.name)
+                && manifest
+                    .dependencies
+                    .iter()
+                    .all(|dependency| (placed.iter()).any(|(placed, _)| placed.name == *dependency))
+        });
+        let Some(ready) = ready else {
+            break;
+        };
+        placed.push(left.remove(ready));
+    }
+    for (manifest, _) in &left {
+        let name = &manifest.name;
+        let why = match refused.get(name) {
+            Some(gone) if names.contains(gone) => {
+                format!("mod `{name}` depends on `{gone}`, which is refused")
+            }
+            Some(gone) => format!("mod `{name}` depends on `{gone}`, which isn't installed"),
+            None => format!("mod `{name}` depends on mods that depend back on it"),
+        };
+        refuse(name, &Error::new("mod.dependency", why));
+    }
+    placed
+}
+
+/// Takes mod `name` out of `order`, and the mods that depend on it, directly or not, refusing each
+/// of those with `mod.dependency`.
+fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) {
+    let mut gone = vec![name.to_owned()];
+    order.retain(|(manifest, _)| {
+        if manifest.name == name {
+            return false;
+        }
+        let mut dependencies = manifest.dependencies.iter();
+        let Some(dependency) = dependencies.find(|dependency| gone.contains(*dependency)) else {
+            return true;
+        };
+        let why = format!(
+            "mod `{}` depends on `{dependency}`, which is refused",
+            manifest.name
+        );
+        refuse(&manifest.name, &Error::new("mod.dependency", why));
+        gone.push(manifest.name.clone());
+        false
+    });
 }
 
 impl RunMods {
@@ -255,14 +482,14 @@ impl RunMods {
     /// Has each of the run's [`Mods`] run `mods` in place of those it loaded, unless they're the
     /// same.
     ///
-    /// A lockstep joiner calls this, because its host's mods come with the host's world.
+    /// A lockstep joiner calls this, because its host's mods come with the host's world. Their
+    /// data stage runs again, so the joiner's data becomes its host's.
     pub(crate) fn take(&self, world: &mut World, mods: &[ModText]) {
         for set in self.sets.iter().filter_map(Weak::upgrade) {
             let mut set = set.borrow_mut();
             if set.mods.iter().map(|loaded| &loaded.text).eq(mods) {
                 continue;
             }
-            set.mods.clear();
             set.load(world, mods.to_vec());
         }
     }
@@ -340,8 +567,8 @@ fn installed(dir: &Path) -> Vec<ModText> {
             error.with_message(message)
         })?;
         let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
-        let mut scripts = Vec::new();
-        for path in listed.scripts {
+        let mut files = Vec::new();
+        for path in listed.files().cloned().collect::<Vec<_>>() {
             let file = folder.join(&path);
             // A link may lead out of the folder, though the path stays inside.
             let resolved = fs::canonicalize(&file).ok();
@@ -354,11 +581,11 @@ fn installed(dir: &Path) -> Vec<ModText> {
                 return Err(Error::new("mod.bad", what));
             }
             let script = read_text(&file, MOST_SCRIPT).map_err(|error| unreadable(&file, error))?;
-            scripts.push((path, script));
+            files.push((path, script));
         }
         Ok(ModText {
             manifest: text,
-            scripts,
+            files,
         })
     };
     let mut mods = Vec::new();
@@ -375,6 +602,7 @@ fn installed(dir: &Path) -> Vec<ModText> {
 mod tests {
     use super::*;
     use crate::Component;
+    use crate::DataValue;
     use crate::dirs::tests::Scratch;
     use crate::reflect::Value;
 
@@ -472,12 +700,13 @@ mod tests {
             .collect();
         assert_eq!(
             codes,
+            // Manifests are checked before any mod runs, in name order; then chunks run.
             [
-                "reflect.name_taken",
                 "mod.ungranted",
                 "mod.wrong_game",
-                "mod.ungranted",
                 "mod.bad",
+                "reflect.name_taken",
+                "mod.ungranted",
                 "script.error"
             ]
         );
@@ -597,6 +826,132 @@ mod tests {
         }
     }
 
+    /// Writes mod `name` for game `Modded`, granted `Counter`, loading after `dependencies`, with
+    /// `data` as its data script and `script` as its script.
+    fn install_staged(dir: &Path, name: &str, dependencies: &[&str], data: &str, script: &str) {
+        let folder = dir.join(name);
+        fs::create_dir_all(&folder).expect("a directory");
+        let dependencies: Vec<String> = dependencies
+            .iter()
+            .map(|name| format!("{name:?}"))
+            .collect();
+        let manifest = format!(
+            "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", \
+             capabilities: [\"read:Counter\", \"write:Counter\"], dependencies: [{}], \
+             data: [\"data.luau\"], scripts: [\"{name}.luau\"])",
+            dependencies.join(", ")
+        );
+        fs::write(folder.join("mod.ron"), manifest).expect("written");
+        fs::write(folder.join("data.luau"), data).expect("written");
+        fs::write(folder.join(format!("{name}.luau")), script).expect("written");
+    }
+
+    /// A script counting by `by`, an expression its chunk reads as it loads, under type `name`.
+    fn counting_by(name: &str, by: &str) -> String {
+        COUNTING
+            .replace("Counting", name)
+            .replace("{ by = 1 }", &format!("{{ by = {by} }}"))
+    }
+
+    /// The codes logged, of events that have one.
+    fn codes(logged: &crate::testing::Logged) -> Vec<String> {
+        let codes = logged.codes.try_iter().filter(|code| !code.is_empty());
+        codes.collect()
+    }
+
+    /// Mods load after their dependencies, and otherwise in name order. A later mod's data script
+    /// reads and changes what earlier ones declared; scripts read the frozen data as they load.
+    ///
+    /// A mod whose dependency is missing or loops back is refused (`mod.dependency`), and so is
+    /// one depending on a refused mod. Their data never reaches the frozen data.
+    #[test]
+    fn mods_load_after_their_dependencies_and_change_earlier_data() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-data");
+        let base = "data.extend({\n\
+                {type = \"item\", name = \"ore\", color = vector.create(0.8, 0.5, 0.25)},\n\
+                {type = \"item\", name = \"plate\"},\n\
+                {type = \"recipe\", name = \"plate\", time = 1,\n\
+                    inputs = {ore = 1}, outputs = {plate = 1}},\n\
+            })\n";
+        // Named first, loaded after `z-base`, whose recipe it changes.
+        let tweak = "assert(data.raw.recipe.plate.time == 1)\n\
+            data.raw.recipe.plate.time = 2\n\
+            data.raw.recipe.plate.inputs.ore = 3\n";
+        let tweaked = counting_by("Tweaked", "gg.data(\"recipe\", \"plate\").time");
+        install_staged(&dir.0, "a-tweak", &["z-base"], tweak, &tweaked);
+        let based = counting_by("Based", "gg.item_kind(\"plate\")");
+        install_staged(&dir.0, "z-base", &[], base, &based);
+        let ghost = "data.extend({{type = \"item\", name = \"ghost\"}})\n";
+        let none = &counting_by("None", "0");
+        install_staged(&dir.0, "b-orphan", &["missing"], ghost, none);
+        install_staged(&dir.0, "c-loop", &["d-loop"], ghost, none);
+        install_staged(&dir.0, "d-loop", &["c-loop"], ghost, none);
+        install_staged(&dir.0, "e-after", &["b-orphan"], ghost, none);
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["z-base", "a-tweak"]);
+        let data = mods.data();
+        assert_eq!(data.len(), 3);
+        let plate = data.get("recipe", "plate").expect("the recipe");
+        assert_eq!(plate.get("time"), Some(&DataValue::Number(2.0)));
+        let inputs = plate.get("inputs").and_then(DataValue::table);
+        let ore = inputs.and_then(|inputs| inputs.get("ore"));
+        assert_eq!(ore, Some(&DataValue::Number(3.0)));
+        let kinds = (data.item_kind("ore"), data.item_kind("plate"));
+        assert_eq!(kinds, (Some(0), Some(1)));
+        assert_eq!(
+            (data.item_kind("ghost"), data.item_name(1)),
+            (None, Some("plate"))
+        );
+        mods.run(cx.world_mut());
+        let counted = cx.world().get::<Counter>(counters[0]).expect("a counter");
+        // `z-base` counts by plate's kind, 1; `a-tweak` by the recipe's time as changed, 2.
+        assert_eq!(counted.count, 1 + 2);
+        assert_eq!(codes(&logged), ["mod.dependency"; 4]);
+    }
+
+    /// A mod whose data doesn't read is refused with its dependents (`data.bad`), and the data
+    /// stage runs again without them: what they changed is gone.
+    #[test]
+    fn a_mod_s_bad_data_is_refused_with_its_dependents() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-bad-data");
+        let base = "data.extend({{type = \"item\", name = \"ore\"},\n\
+            {type = \"recipe\", name = \"ore\", time = 1, outputs = {ore = 1}}})\n";
+        install_staged(&dir.0, "a-base", &[], base, &counting_by("Based", "1"));
+        let zero = "data.raw.recipe.ore.time = 0\n";
+        install_staged(
+            &dir.0,
+            "b-zero",
+            &["a-base"],
+            zero,
+            &counting_by("Zero", "1"),
+        );
+        let after = "data.raw.recipe.ore.time = 5\n";
+        install_staged(
+            &dir.0,
+            "c-after",
+            &["b-zero"],
+            after,
+            &counting_by("After", "1"),
+        );
+        let gold =
+            "data.extend({{type = \"recipe\", name = \"x\", time = 1, outputs = {gold = 1}}})\n";
+        install_staged(&dir.0, "d-gold", &[], gold, &counting_by("Gold", "1"));
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["a-base"]);
+        let ore = mods.data().get("recipe", "ore").cloned();
+        assert_eq!(
+            ore.and_then(|ore| ore.get("time").cloned()),
+            Some(DataValue::Number(1.0))
+        );
+        let mut codes = codes(&logged);
+        codes.sort();
+        assert_eq!(codes, ["data.bad", "data.bad", "mod.dependency"]);
+    }
+
     /// A lockstep joiner taking its host's mods runs those in place of its own. Taking the same
     /// mods again changes nothing.
     #[test]
@@ -612,9 +967,9 @@ mod tests {
             .replace("Counting", "Tens");
         let host = vec![ModText {
             manifest: theirs[0].manifest.replace("counting", "tens"),
-            scripts: vec![("tens.luau".to_owned(), by_ten)],
+            files: vec![("tens.luau".to_owned(), by_ten)],
         }];
-        let (manifest, script) = (&host[0].manifest, &host[0].scripts[0].1);
+        let (manifest, script) = (&host[0].manifest, &host[0].files[0].1);
         assert!(manifest.contains("tens.luau") && script.contains("10"));
         let run_mods = std::mem::take(&mut cx.mods);
         run_mods.take(cx.world_mut(), &host);

@@ -112,29 +112,41 @@ pub(super) fn engine() -> String {
     }
 }
 
-pub(super) fn hello(protocol: &str, app: &str, build: &str, layers: &str, port: u16) -> String {
+/// A hello's line: `hello`, then protocol, app, engine, build, layers, data and the packets' port,
+/// tab-separated.
+///
+/// `data` is the mods' [`Data`](crate::Data): its digest's 16 hex digits, or `-` for none. A host or
+/// server refuses a run of other data, because its recipes and machines would differ.
+pub(super) fn hello(
+    protocol: &str,
+    app: &str,
+    build: &str,
+    layers: &str,
+    data: &str,
+    port: u16,
+) -> String {
     format!(
-        "hello\t{protocol}\t{app}\t{}\t{build}\t{layers}\t{port}\n",
+        "hello\t{protocol}\t{app}\t{}\t{build}\t{layers}\t{data}\t{port}\n",
         engine()
     )
 }
 
-/// The packets' port of a [`hello`], `line`, if its protocol, app, engine, build and layers are
-/// `ours`.
+/// The packets' port of a [`hello`], `line`, if its protocol, app, engine, build, layers and data
+/// are `ours`.
 ///
 /// `who` speaks for `ours`. Otherwise returns why the hello is refused.
-pub(super) fn port_of(line: &str, ours: [&str; 5], who: &str) -> std::result::Result<u16, String> {
+pub(super) fn port_of(line: &str, ours: [&str; 6], who: &str) -> std::result::Result<u16, String> {
     let parts: Vec<&str> = line.split('\t').collect();
-    let port = parts.get(6).and_then(|port| port.parse::<u16>().ok());
-    match (parts.get(1..6), port) {
-        (Some(theirs), Some(port)) if parts.len() == 7 && theirs == &ours[..] => Ok(port),
+    let port = parts.get(7).and_then(|port| port.parse::<u16>().ok());
+    match (parts.get(1..7), port) {
+        (Some(theirs), Some(port)) if parts.len() == 8 && theirs == &ours[..] => Ok(port),
         (Some([protocol, ..]), _) if *protocol != ours[0] => {
             Err(format!("it speaks {protocol}, and {who} {}", ours[0]))
         }
-        (Some([_, app, engine, build, layers]), Some(_)) if parts.len() == 7 => Err(format!(
-            "it's app {app}, engine {engine}, build {build}, layers `{layers}`, and {who} app {}, \
-             engine {}, build {}, layers `{}`",
-            ours[1], ours[2], ours[3], ours[4]
+        (Some([_, app, engine, build, layers, data]), Some(_)) if parts.len() == 8 => Err(format!(
+            "it's app {app}, engine {engine}, build {build}, layers `{layers}`, data {data}, and \
+             {who} app {}, engine {}, build {}, layers `{}`, data {}",
+            ours[1], ours[2], ours[3], ours[4], ours[5]
         )),
         _ => Err("its hello isn't one".to_owned()),
     }

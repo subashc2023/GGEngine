@@ -151,6 +151,7 @@ mod colony;
 #[doc(hidden)]
 pub mod cook;
 mod cooked;
+mod data;
 // Without `dev`'s UI, `none.rs` holds a layer that does nothing.
 #[cfg(feature = "dev")]
 mod debug_overlays;
@@ -325,6 +326,7 @@ pub use clock::{Clock, Daylight};
 pub use colony::{
     Colony, Job, Need, Needs, PathGrid, RoomAt, RoomId, TILE_STEPS, Walker, Worker, step_colony,
 };
+pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
 pub use dock::Ui;
@@ -382,7 +384,7 @@ pub use layer::{
 };
 pub use lens::{DepthOfField, Lens, MotionBlur, TiltShift};
 pub use light::{Light, LightKind};
-pub use luau::{Mods, Scripts};
+pub use luau::{GameMod, Mods, Scripts};
 use main_loop::run_headless;
 pub use minimap::{MapMarker, Minimap};
 pub use model::{Model, ModelNode, ModelRoot};

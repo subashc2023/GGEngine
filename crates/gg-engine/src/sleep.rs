@@ -55,6 +55,27 @@ impl World {
     }
 }
 
+/// The number of the tick under way, as [`Tick::number`] counts: what scripts sleep and read needs
+/// by.
+///
+/// The stack sets it as each tick begins, before any layer's tick. [`wake_due`] and the steps given
+/// a [`Tick`] set it too, for code that ticks a world itself. So a tick reads the same number on
+/// every peer, and a snapshot needn't hold it: the next tick sets it before anything reads it.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Now(u64);
+
+impl World {
+    /// Sets the number of the tick under way ([`Now`]).
+    pub(crate) fn set_now(&mut self, number: u64) {
+        match self.resource_mut::<Now>() {
+            Some(now) => now.0 = number,
+            None => {
+                self.insert_resource(Now(number));
+            }
+        }
+    }
+}
+
 impl Deferred {
     /// Queues putting `entity` to sleep until tick `until`, or until woken ([`World::sleep`]).
     pub fn sleep(&mut self, entity: Entity, until: Option<u64>) {
@@ -75,6 +96,7 @@ impl Deferred {
 /// what it knows as a resource whose copy is empty: a restored world looks at every sleeper once.
 pub fn wake_due(world: &mut World, tick: Tick) -> usize {
     let _zone = gg_core::zone!();
+    world.set_now(tick.number);
     let Some(asleep) = world.component::<Asleep>() else {
         return 0;
     };

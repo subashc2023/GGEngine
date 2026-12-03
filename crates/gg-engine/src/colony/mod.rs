@@ -357,6 +357,7 @@ fn added(world: &mut World) {
 /// A world without a [`PathGrid`] costs a lookup. Steady ticks allocate nothing once walkers' paths
 /// and the searches' memory have grown to what they need.
 pub fn step_colony(world: &mut World, tick: Tick) {
+    world.set_now(tick.number);
     if world.component::<PathGrid>().is_none() {
         return;
     }

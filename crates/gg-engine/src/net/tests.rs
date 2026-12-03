@@ -2448,7 +2448,14 @@ fn a_peer_nothing_comes_from_is_lost() {
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let (mut stranger, mut sealer) = stranger(&mut host);
     let net = host.net();
-    let line = hello(net.protocol(), net.app, &net.build, &net.layers, 9);
+    let line = hello(
+        net.protocol(),
+        net.app,
+        &net.build,
+        &net.layers,
+        &net.data,
+        9,
+    );
     sealer
         .write(&mut stranger, line.as_bytes())
         .expect("said hello");
@@ -2551,8 +2558,9 @@ fn a_joiner_of_another_build_is_refused() {
         "0.1.0 debug",
         "0123456789abcdef",
         "Game",
+        "-",
     ];
-    let theirs = hello(ours[0], ours[1], "fedcba9876543210", ours[4], 9);
+    let theirs = hello(ours[0], ours[1], "fedcba9876543210", ours[4], ours[5], 9);
     let theirs = theirs.trim_end().replace(&engine(), ours[2]);
     let why = port_of(&theirs, ours, "the host").expect_err("refused");
     assert!(
@@ -2569,6 +2577,50 @@ fn a_joiner_of_another_build_is_refused() {
     let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
     // Of the same source as `BUILD`, and another package.
     other.build = "0123456789abcdef-0000000000000000".to_owned();
+    let start = Instant::now();
+    let mut refused = 0;
+    while refused < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10), "never refused");
+        host.turn();
+        other.turn(0);
+        refused += logged
+            .codes
+            .try_iter()
+            .filter(|code| code == "net.refused")
+            .count();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(other.link.is_none() && host.net().link.is_none());
+}
+
+/// A joiner whose mods' data differs from its host's is refused, as another build is.
+///
+/// Its recipes and machines would differ, so its ticks would. A joiner runs its host's mods, so
+/// only data both peers' mods declare can differ.
+#[test]
+fn a_joiner_of_other_mods_data_is_refused() {
+    let _real_time = crate::testing::real_time();
+    let ours = [
+        LOCKSTEP,
+        "Tested",
+        "0.1.0 debug",
+        "0123456789abcdef",
+        "Game",
+        "00000000000000ff",
+    ];
+    let theirs = hello(ours[0], ours[1], ours[3], ours[4], "-", 9);
+    let theirs = theirs.trim_end().replace(&engine(), ours[2]);
+    let why = port_of(&theirs, ours, "the host").expect_err("refused");
+    assert!(why.contains("00000000000000ff"), "{why}");
+
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening").to_string();
+    let layers = host.net().layers.clone();
+    let layers: Vec<&str> = layers.split(' ').collect();
+    let join = Net::Join(crate::args::Endpoint::Address(address));
+    let mut other = Lockstep::start(&join, TESTED, "Tested", BUILD, &layers).expect("started");
+    other.data = "00000000000000ff".to_owned();
     let start = Instant::now();
     let mut refused = 0;
     while refused < 2 {

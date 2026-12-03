@@ -1525,7 +1525,7 @@ mod tests {
         )];
         let mods = [ModText {
             manifest: "(name: \"a \\\"mod\\\"\")\n".to_owned(),
-            scripts: vec![("a.luau".to_owned(), "return 1\n".to_owned())],
+            files: vec![("a.luau".to_owned(), "return 1\n".to_owned())],
         }];
         let of = Of {
             world: saved.world(),

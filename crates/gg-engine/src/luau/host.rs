@@ -26,7 +26,7 @@ use super::fields::{
 };
 use super::{
     BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
-    entities, events, finding, hooks, modules, random, saves, ui,
+    data, entities, events, finding, hooks, modules, random, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -83,6 +83,7 @@ impl Host {
                 ui_player: Cell::new(None),
                 fresh: RefCell::new(HashSet::new()),
                 store: RefCell::default(),
+                data: RefCell::default(),
                 modules: RefCell::new(Vec::new()),
                 #[cfg(feature = "dev")]
                 hooked: debugger::Hooked::new(lua.clone()),
@@ -228,6 +229,7 @@ impl Host {
         ui::install(&lua, &gg)?;
         action::install(&lua, &gg)?;
         clock::install(&lua, &gg)?;
+        data::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         if modules {

@@ -15,8 +15,9 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 7\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
-//!                                                    the client: its app, engine, build, layers
+//! hello\tgg-server 8\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//!                                                    the client: its app, engine, build, layers,
+//!                                                      mods' data (its digest, `-` for none)
 //!                                                      and the port its packets come from
 //! refused <why>                                      the server, refusing it, before it closes
 //! world 1234 1 50124 159034                          the server's world at tick 1234, with the
@@ -86,7 +87,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 7";
+pub(super) const PROTOCOL: &str = "gg-server 8";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///
@@ -120,6 +121,8 @@ pub(crate) struct Server {
     build: String,
     /// The layers' names, bottom up. A client's must match them.
     layers: String,
+    /// The mods' data as the hello names it ([`Session::name_data`](super::Session::name_data)).
+    pub(super) data: String,
     /// What `--link` has the links do, and the state of the random numbers it draws.
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
@@ -198,6 +201,7 @@ impl Server {
             app,
             build: build.to_owned(),
             layers: layers.join(" "),
+            data: "-".to_owned(),
             conditions: None,
             random: 0,
             clients: Vec::new(),
@@ -261,7 +265,14 @@ impl Server {
             }
         }
         let engine = engine();
-        let ours = [PROTOCOL, self.app, &engine, &self.build, &self.layers];
+        let ours = [
+            PROTOCOL,
+            self.app,
+            &engine,
+            &self.build,
+            &self.layers,
+            &self.data,
+        ];
         let Self {
             clients,
             buffer,
@@ -615,7 +626,7 @@ impl Remote {
     fn read(
         &mut self,
         line: &str,
-        ours: [&str; 5],
+        ours: [&str; 6],
         next: u64,
     ) -> std::result::Result<(), Option<String>> {
         let (kind, rest) = line.split_once([' ', '\t']).unwrap_or((line, ""));
@@ -920,7 +931,7 @@ mod tests {
             assert!(client.read_packet(&packet(far), next).is_none(), "{far}");
         }
         assert_eq!(client.inputs.len(), 2);
-        let ours = [""; 5];
+        let ours = [""; 6];
         assert!(client.read("t 11", ours, next).is_ok());
         assert!(client.read("t 74", ours, next).is_err());
         client.stream.clear();

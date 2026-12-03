@@ -390,6 +390,22 @@ the details.
     (`ecs.registered_late`).
   - Mods go whole into snapshots and recordings. So a lockstep joiner runs its host's mods, and a
     replay runs its recording's.
+  - Mods load in two stages, as Factorio's do. Load order is dependencies first, then names.
+    - **Data.** Every mod's data scripts run in one VM, in load order, filling `data.raw` with
+      prototypes: items, recipes, machines and the game's own kinds. A later mod changes what
+      earlier ones left. What's left is frozen as the run's `Data`, ordered by name, so Rust and
+      scripts read it alike everywhere.
+    - **Control.** Each mod's scripts then load in its own VM, reading the data.
+  - Data is not world state. A snapshot or recording carries the mods' text, and the data stage
+    runs again from it, so data is never saved apart from the mods that made it.
+  - The data's digest goes in each hello, beside the build. A host refuses a peer whose data
+    differs, as it refuses another build: the peers' mods differ in what things are, not only in
+    what scripts do. So a joiner needs mods declaring its host's data installed. Data of no mod is
+    named `-`, so a joiner whose mods only control still joins and runs its host's mods, as
+    before.
+  - The data stage reaches no world and is granted nothing. Reading data needs no capability:
+    prototypes describe kinds of things, not entities, so a mod learns nothing it couldn't read in
+    other mods' files.
   - [`Mods`](crates/gg-engine/src/luau/mods.rs) has the layout, limits and refusals.
 
 ## Agents and tools

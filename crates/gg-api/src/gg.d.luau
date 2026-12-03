@@ -89,6 +89,9 @@ type Clock = {
     daylight: vector,
 }
 
+--- A prototype of mods' data, read-only: a table of booleans, numbers, strings, vectors and tables.
+type Prototype = { [string]: any }
+
 --- The engine's calls.
 declare gg: {
     --- A read-only table of component type `name`'s field handles.
@@ -236,6 +239,12 @@ declare gg: {
     strike: (at: vector, radius: number, damage: number, knockback: number?, by: Entity?) -> number,
     --- The swarmer nearest `at`, within `within` if given, or nil.
     nearest_swarmer: (at: vector, within: number?) -> Entity?,
+    --- Mods' prototype `name` of `kind`, or nil; without a name, every prototype of `kind`, by name.
+    data: ((kind: string, name: string) -> Prototype?) & ((kind: string) -> { [string]: Prototype }),
+    --- The kind number of item `name` on a belt, or nil.
+    item_kind: (name: string) -> number?,
+    --- The name of the item of kind number `kind`, or nil.
+    item_name: (kind: number) -> string?,
 }
 
 --- Luau's `vector` library as the engine has it: four-wide, and without `vector.angle`.

@@ -222,12 +222,12 @@ pub(crate) fn read_string(text: &str, from: usize) -> Option<String> {
 }
 
 /// Writes the mod `text` the way a `mod` line holds it: a list of its manifest's text, then each
-/// script's path and text.
+/// file's path and text, its data scripts' and then its scripts'.
 pub(crate) fn write_mod(out: &mut String, text: &ModText) {
     out.push_str("List([String(");
     quote(out, &text.manifest);
     out.push(')');
-    for (path, script) in &text.scripts {
+    for (path, script) in &text.files {
         for string in [path, script] {
             out.push_str(", String(");
             quote(out, string);
@@ -247,11 +247,11 @@ pub(crate) fn read_mod(text: &str, from: usize) -> Option<ModText> {
         _ => None,
     });
     let manifest = strings.next()??;
-    let mut scripts = Vec::new();
+    let mut files = Vec::new();
     while let Some(path) = strings.next() {
-        scripts.push((path?, strings.next()??));
+        files.push((path?, strings.next()??));
     }
-    Some(ModText { manifest, scripts })
+    Some(ModText { manifest, files })
 }
 
 /// A value as the text gives it: a [`Value`] whose entities are held by ID.

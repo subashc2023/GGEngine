@@ -779,26 +779,99 @@ A mod is a folder in the game's per-user `mods` folder, or in the folder `--mods
 
 ```ron
 (
-    name: "rainbow",
+    name: "smelting",
     version: "1.0.0",
     game: "Shards",
     capabilities: ["read:Shard", "write:Sprite"],
-    scripts: ["rainbow.luau"],
+    dependencies: ["base"],     // optional: mods it loads after
+    data: ["data.luau"],        // optional: its data stage's scripts
+    scripts: ["control.luau"],  // optional: its scripts
 )
 ```
 
-A mod's scripts are game scripts in a VM of the mod's own.
+A mod loads in two stages, as Factorio's do: its `data` scripts declare prototypes, and its
+`scripts` run in the game.
 
-- Mods load in the order of their names.
+- Mods load after the mods their `dependencies` name, and otherwise in the order of their names.
 - A mod is kept to its `capabilities`: `read` and `write`, of the whole world or of one type
   (`read:Shard`).
 - The game must register its Rust component types before it loads mods (`ecs.registered_late`).
+- A game may ship mods in its code, which load before those installed.
+
+### The data stage
+
+Every mod's `data` scripts run first, in load order, in one VM of their own. Each sees the global
+`data`:
+
+- `data.raw[kind][name]` is a prototype, a table. A kind is any name: the engine reads `item`,
+  `recipe` and `machine`.
+- `data.extend(list)` puts each prototype of `list` in `data.raw` by its `type` and `name`,
+  replacing one of the same.
+
+A later mod reads and changes what earlier ones left:
+
+```luau
+-- base/data.luau
+data.extend({
+    { type = "item", name = "ore", color = vector.create(0.8, 0.5, 0.25) },
+    { type = "item", name = "plate" },
+    { type = "recipe", name = "plate", time = 0.8, inputs = { ore = 1 }, outputs = { plate = 1 } },
+    { type = "machine", name = "smelter", power = 60, recipes = { "plate" } },
+})
+-- smelting/data.luau, depending on base
+data.raw.recipe.plate.time = 0.4
+```
+
+- **Values.** A prototype's values are booleans, finite numbers, strings, vectors, and tables of
+  those, nested at most 16 deep. A table is a list (keys 1 to its length) or keyed by strings.
+- **The engine's kinds.** These keys are checked; other keys are the game's.
+
+  | Kind | Key | Holds |
+  | :- | :- | :- |
+  | `item` | `color` | a vector: its color on belts |
+  | `recipe` | `time` | seconds above 0, at a machine's speed of 1 |
+  | `recipe` | `inputs`, `outputs` | items' names to whole counts from 1 to 65535 |
+  | `machine` | `power` | the power it draws as it crafts, a whole number from 0 |
+  | `machine` | `speed` | how fast it crafts, above 0; 1 if absent |
+  | `machine` | `recipes` | a list of the recipes' names it crafts |
+
+- **Sandboxed.** Data scripts are held like a mod's chunk: its budget, its 64 MiB, and no world.
+  A call that would change the world fails with `script.loading`, one needing a capability with
+  `mod.ungranted`, and `gg.declare` with `data.bad`.
+- **Frozen.** What `data.raw` holds when every mod's data has run is frozen as the run's data.
+  Nothing changes it until the game loads mods again.
+- **Digested.** The data's digest is in each lockstep hello and server hello. A host refuses a
+  peer whose data differs, as it refuses another build. So a joiner needs mods declaring its host's
+  data installed. A joiner whose mods declare no data still joins, and runs its host's mods.
+
+A mod whose data fails is refused, with the mods that depend on it, and the stage runs again
+without them. `data.bad` names the mod and the key.
+
+### Reading data
+
+Any script, a game's or a mod's, reads the frozen data. These calls need no capability, and work in
+a chunk too.
+
+| Call | Returns |
+| :- | :- |
+| `gg.data(kind, name)` | prototype `name` of `kind`, as a new read-only table, or nil |
+| `gg.data(kind)` | every prototype of `kind`, by name, as a new read-only table |
+| `gg.item_kind(name)` | the kind number of item `name` on a belt, or nil: its place among the items in name order, from 0 |
+| `gg.item_name(kind)` | the name of the item of kind number `kind`, or nil |
+
+`gg.data` makes its tables as it's called, so read prototypes in a chunk and keep them.
+
+### Control
+
+A mod's `scripts` are game scripts in a VM of the mod's own.
 
 A mod is refused with a warning, and the game runs without it, for:
 
 | Refused | Code |
 | :- | :- |
 | a manifest that doesn't read | `mod.bad` |
+| a dependency not installed, refused, or depending back on it | `mod.dependency` |
+| data that doesn't read | `data.bad` |
 | files that can't be read | `mod.unreadable` |
 | a script path that isn't a `.luau` file's inside the folder | `mod.bad` |
 | a name another mod has | `mod.bad` |
@@ -825,6 +898,7 @@ What a mod's scripts need:
 | `gg.change_scene` | `write` of the whole world, because the change replaces every entity |
 | `gg.set_time_scale` | `write` of the whole world, because the scale paces every script's ticks |
 | `gg.time_scale`, `gg.srgb`, `gg.hex` | nothing |
+| `gg.data`, `gg.item_kind`, `gg.item_name` | nothing: data is every mod's to read |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
@@ -902,7 +976,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
 | `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
-| `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted` | a mod's refusals, as above |
+| `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency` | a mod's refusals, as above |
+| `data.bad` | a mod's data stage: a data script failed or declared a component, or its data doesn't read, naming the mod and key |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `grant.unknown` | a manifest asks for a capability there isn't |
 

@@ -34,6 +34,7 @@ mod bytecode;
 mod clock;
 mod compile;
 mod contacts;
+mod data;
 #[cfg(feature = "dev")]
 mod debugger;
 mod entities;
@@ -59,7 +60,7 @@ pub(crate) use action::Known;
 pub(crate) use compile::compiles;
 #[cfg(feature = "dev")]
 pub(crate) use debugger::Debugger;
-pub use mods::Mods;
+pub use mods::{GameMod, Mods};
 pub(crate) use mods::{ModText, RunMods};
 pub(crate) use random::Random;
 
@@ -304,12 +305,17 @@ pub(crate) struct Hosts {
     hosts: Vec<Weak<RefCell<Host>>>,
     /// The modules' texts, which every host here shares.
     store: modules::Store,
+    /// The mods' data, which every host here reads ([`Mods`]).
+    pub(crate) data: SharedData,
     /// As a run restores, its snapshot's scripts and modules (path, text), for a file whose text
     /// fails to load. Empty otherwise.
     kept: BTreeMap<String, String>,
     #[cfg(feature = "dev")]
     debugger: Option<Arc<Debugger>>,
 }
+
+/// The mods' frozen data, which a context's hosts share: what `gg.data` reads.
+pub(crate) type SharedData = Rc<RefCell<crate::Data>>;
 
 /// What the functions Luau calls and its hooks reach.
 ///
@@ -357,6 +363,8 @@ struct Shared {
     fresh: RefCell<HashSet<(Entity, Option<ComponentId>)>>,
     /// The modules' texts, shared with the context's other hosts once [`Hosts`] keeps this one.
     store: RefCell<modules::Store>,
+    /// The mods' data, shared with the context's other hosts once [`Hosts`] keeps this one.
+    data: RefCell<SharedData>,
     /// The modules this VM has run.
     modules: RefCell<Vec<modules::Module>>,
     #[cfg(feature = "dev")]
@@ -833,6 +841,7 @@ impl Hosts {
         {
             self.hosts.push(Rc::downgrade(host));
             *host.borrow().shared.store.borrow_mut() = self.store.clone();
+            *host.borrow().shared.data.borrow_mut() = self.data.clone();
         }
         #[cfg(feature = "dev")]
         if let Some(debugger) = &self.debugger {

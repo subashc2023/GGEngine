@@ -85,6 +85,8 @@ pub(crate) struct Client {
     /// match.
     build: String,
     layers: String,
+    /// The mods' data as the hello names it ([`Session::name_data`](super::Session::name_data)).
+    pub(super) data: String,
     /// What `--link` has the link do, and the state of the random numbers it draws.
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
@@ -203,6 +205,7 @@ impl Client {
             app,
             build: build.to_owned(),
             layers: layers.join(" "),
+            data: "-".to_owned(),
             conditions: None,
             random: 0,
             link: None,
@@ -346,7 +349,8 @@ impl Client {
                 return;
             }
         };
-        let hello = |link: &Link| hello(PROTOCOL, self.app, &self.build, &self.layers, link.port());
+        let (build, layers, data) = (&self.build, &self.layers, &self.data);
+        let hello = |link: &Link| hello(PROTOCOL, self.app, build, layers, data, link.port());
         let link = Link::new(
             shaken.stream,
             shaken.keys,
