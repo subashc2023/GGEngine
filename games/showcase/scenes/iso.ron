@@ -1,0 +1,575 @@
+(
+    entities: {
+        "03215ef00a0ac77f": (
+            Light: (
+                kind: Point,
+                color: (1.0, 0.62, 0.3),
+                intensity: 1500.0,
+                range: Some(7.0),
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Lamp"),
+            Parent: ("c977b84a108bc69e"),
+            Transform: (
+                translation: (3.0, 0.0, 1.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "0993e9e7ad1e007e": (
+            Billboard: (
+                pivot: (0.0, -0.14991811),
+            ),
+            Name: ("Rock 1"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("be5d9ff5544bfd46"),
+                rect: [
+                    (0.0, 0.25),
+                    (1.0, 0.375),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("edaeba83e91f2dc1"),
+                surface_map: Some("789d885a248094a7"),
+            ),
+            Transform: (
+                translation: (3.6, -1.4, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.77962023, 0.77962023, 1.0),
+            ),
+        ),
+        "19e22f419e836fac": (
+            Billboard: (
+                pivot: (0.0, -0.14991811),
+            ),
+            Name: ("Rock 2"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("be5d9ff5544bfd46"),
+                rect: [
+                    (0.0, 0.625),
+                    (1.0, 0.75),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("edaeba83e91f2dc1"),
+                surface_map: Some("789d885a248094a7"),
+            ),
+            Transform: (
+                translation: (-1.6, -3.8, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.77962023, 0.77962023, 1.0),
+            ),
+        ),
+        "26aa5212f7be8ff7": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Name: ("Crate 1"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("e249e60bf37a5a09"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 0.125),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("1d3b906f14643438"),
+                surface_map: Some("97848e454d1be39d"),
+            ),
+            Transform: (
+                translation: (0.6, 3.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.8922609, 0.8922609, 1.0),
+            ),
+        ),
+        "2a4a5d5d54cae471": (
+            Billboard: (
+                pivot: (0.0, -0.050386935),
+            ),
+            Name: ("Cog"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("0d5daeb3b0ea19a8"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 0.125),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("a5420bee909bb04e"),
+                surface_map: Some("75e68e5d09e68446"),
+            ),
+            Transform: (
+                translation: (2.6, -0.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.03125, 1.03125, 1.0),
+            ),
+        ),
+        "3e762be580a2fd43": (
+            Billboard: (
+                pivot: (0.0, -0.39606613),
+            ),
+            Name: ("Column 3"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("224649a00ede2dca"),
+                rect: [
+                    (0.0, 0.875),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("2a124db7815a2849"),
+                surface_map: Some("d52cd769f510b16d"),
+            ),
+            Transform: (
+                translation: (-2.5, 2.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.720332, 1.720332, 1.0),
+            ),
+        ),
+        "43dc3eb813f0b187": (
+            Name: ("Grass"),
+            TileMap: (
+                sheet: None,
+                columns: 1,
+                rows: 1,
+                tiles: [
+                    "....  ....",
+                    "....  ....",
+                    "....  ....",
+                    "....  ....",
+                    "          ",
+                    "          ",
+                    "....  ....",
+                    "....  ....",
+                    "....  ....",
+                    "....  ....",
+                ],
+                legend: [
+                    (
+                        symbol: ".",
+                        cell: 0,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                    ),
+                ],
+                color: (0.06, 0.1, 0.055, 1.0),
+                sampler: NearestClamp,
+                membership: 4294967295,
+                filter: 4294967295,
+            ),
+            Transform: (
+                translation: (-5.0, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "6a27e75d67e62c57": (
+            Billboard: (
+                pivot: (0.0, -0.35009637),
+            ),
+            Name: ("Barrel 3"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("0adc46a79d2ba15e"),
+                rect: [
+                    (0.0, 0.75),
+                    (1.0, 0.875),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("196651de2f0fa11b"),
+                surface_map: Some("555160b9d400e1f8"),
+            ),
+            Transform: (
+                translation: (-4.1, 0.8, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.1131548, 1.1131548, 1.0),
+            ),
+        ),
+        "6cafd490e54faded": (
+            Billboard: (
+                pivot: (0.0, -0.14991811),
+            ),
+            Name: ("Rock 4"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("be5d9ff5544bfd46"),
+                rect: [
+                    (0.0, 0.375),
+                    (1.0, 0.5),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("edaeba83e91f2dc1"),
+                surface_map: Some("789d885a248094a7"),
+            ),
+            Transform: (
+                translation: (-3.8, -3.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.77962023, 0.77962023, 1.0),
+            ),
+        ),
+        "70f4cd3e2481be58": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Name: ("Title"),
+            Text: (
+                text: "Isometric",
+                font: Some("d2f1930c7b1ab233"),
+                size: 0.55,
+                color: (0.95, 0.96, 1.0, 1.0),
+                align: [
+                    Center,
+                    Center,
+                ],
+            ),
+            Transform: (
+                translation: (-5.6, 5.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "76d7bd463677ff91": (
+            Billboard: (
+                pivot: (0.0, -0.39606613),
+            ),
+            Name: ("Column 4"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("224649a00ede2dca"),
+                rect: [
+                    (0.0, 0.875),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("2a124db7815a2849"),
+                surface_map: Some("d52cd769f510b16d"),
+            ),
+            Transform: (
+                translation: (2.5, 2.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.720332, 1.720332, 1.0),
+            ),
+        ),
+        "7768c69a7c070467": (
+            Environment: (
+                exposure: 7.0,
+                auto_exposure: None,
+                tonemapper: PbrNeutral,
+                antialiasing: Taa,
+                sky: ClearColor,
+                sky_luminance: 30000.0,
+                sky_rotation: 0.0,
+                bloom: 0.04,
+                color_grading: (
+                    temperature: 0.0,
+                    tint: 0.0,
+                    contrast: 1.0,
+                    saturation: 1.0,
+                    slope: (1.0, 1.0, 1.0),
+                    offset: (0.0, 0.0, 0.0),
+                    power: (1.0, 1.0, 1.0),
+                ),
+                ambient_occlusion: Some((
+                    radius: 0.5,
+                    strength: 1.0,
+                )),
+                fog: None,
+                reflections: None,
+                depth_of_field: None,
+                motion_blur: None,
+                lens: (
+                    vignette: 0.0,
+                    chromatic_aberration: 0.0,
+                    grain: 0.0,
+                ),
+            ),
+            Name: ("Environment"),
+        ),
+        "7bcd60eff8142e05": (
+            Billboard: (
+                pivot: (0.0, -0.35009637),
+            ),
+            Name: ("Barrel 1"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("0adc46a79d2ba15e"),
+                rect: [
+                    (0.0, 0.125),
+                    (1.0, 0.25),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("196651de2f0fa11b"),
+                surface_map: Some("555160b9d400e1f8"),
+            ),
+            Transform: (
+                translation: (-3.6, 0.2, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.1131548, 1.1131548, 1.0),
+            ),
+        ),
+        "7e7dbf84832ecbe3": (
+            Camera: (
+                projection: Orthographic(
+                    height: 9.0,
+                    near: 0.1,
+                    far: 100.0,
+                ),
+                primary: true,
+            ),
+            Name: ("Camera"),
+            Transform: (
+                translation: (18.371173790378563, -18.37117141715284, 15.000000513882856),
+                rotation: (0.46193975, 0.19134173, 0.3314136, 0.8001031),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bb7979b8becb77b1": (
+            Name: ("Path"),
+            TileMap: (
+                sheet: None,
+                columns: 1,
+                rows: 1,
+                tiles: [
+                    "    ..    ",
+                    "    ..    ",
+                    "    ..    ",
+                    "    ..    ",
+                    "..........",
+                    "..........",
+                    "    ..    ",
+                    "    ..    ",
+                    "    ..    ",
+                    "    ..    ",
+                ],
+                legend: [
+                    (
+                        symbol: ".",
+                        cell: 0,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                    ),
+                ],
+                color: (0.13, 0.12, 0.1, 1.0),
+                sampler: NearestClamp,
+                membership: 4294967295,
+                filter: 4294967295,
+            ),
+            Transform: (
+                translation: (-5.0, 5.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "bd32c80995bca749": (
+            Billboard: (
+                pivot: (0.0, -0.35009637),
+            ),
+            Name: ("Barrel 2"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("0adc46a79d2ba15e"),
+                rect: [
+                    (0.0, 0.5),
+                    (1.0, 0.625),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("196651de2f0fa11b"),
+                surface_map: Some("555160b9d400e1f8"),
+            ),
+            Transform: (
+                translation: (-3.1, 0.9, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.1131548, 1.1131548, 1.0),
+            ),
+        ),
+        "c977b84a108bc69e": (
+            Name: ("Orbit"),
+            Spin: (
+                axis: (0.0, 0.0, 1.0),
+                speed: 0.8,
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "cae6a9e6eb65c1da": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Circle: (
+                color: (4.0, 2.2, 0.8, 1.0),
+                thickness: 1.0,
+                fade: 0.5,
+            ),
+            Name: ("Flame"),
+            Parent: ("03215ef00a0ac77f"),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.25, 0.25, 1.0),
+            ),
+        ),
+        "cbae5094febe8c32": (
+            Light: (
+                kind: Directional,
+                color: (0.55, 0.65, 1.0),
+                intensity: 80.0,
+                range: None,
+                inner_cone: 0.0,
+                outer_cone: 0.7853982,
+                shadows: false,
+                shadow_distance: 100.0,
+            ),
+            Name: ("Moon"),
+            Transform: (
+                translation: (0.0, 0.0, 5.0),
+                rotation: (0.258819, 0.0, 0.0, 0.9659258),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
+        "deb58cf74d5d1bb7": (
+            Billboard: (
+                pivot: (0.0, -0.35009637),
+            ),
+            Flipbook: (
+                columns: 1,
+                rows: 8,
+                first: 0,
+                frames: 8,
+                rate: 6.0,
+                playback: Loop,
+                delay: 0.0,
+                time: 0.0,
+            ),
+            Name: ("Turning barrel"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("0adc46a79d2ba15e"),
+                rect: [
+                    (0.0, 0.0),
+                    (1.0, 0.125),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("196651de2f0fa11b"),
+                surface_map: Some("555160b9d400e1f8"),
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.5584167, 1.5584167, 1.0),
+            ),
+        ),
+        "e4dababb6eb70da3": (
+            Billboard: (
+                pivot: (0.0, -0.14991811),
+            ),
+            Name: ("Rock 3"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("be5d9ff5544bfd46"),
+                rect: [
+                    (0.0, 0.875),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("edaeba83e91f2dc1"),
+                surface_map: Some("789d885a248094a7"),
+            ),
+            Transform: (
+                translation: (3.2, -3.6, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.77962023, 0.77962023, 1.0),
+            ),
+        ),
+        "f4037397bf1c83b4": (
+            Billboard: (
+                pivot: (0.0, -0.39606613),
+            ),
+            Name: ("Column 2"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("224649a00ede2dca"),
+                rect: [
+                    (0.0, 0.875),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("2a124db7815a2849"),
+                surface_map: Some("d52cd769f510b16d"),
+            ),
+            Transform: (
+                translation: (2.5, -2.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.720332, 1.720332, 1.0),
+            ),
+        ),
+        "f4c70ac0fc983273": (
+            Billboard: (
+                pivot: (0.0, 0.0),
+            ),
+            Name: ("Crate 2"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("e249e60bf37a5a09"),
+                rect: [
+                    (0.0, 0.125),
+                    (1.0, 0.25),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("1d3b906f14643438"),
+                surface_map: Some("97848e454d1be39d"),
+            ),
+            Transform: (
+                translation: (-0.2, 3.9, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (0.8922609, 0.8922609, 1.0),
+            ),
+        ),
+        "fb8e12d433d857ef": (
+            Billboard: (
+                pivot: (0.0, -0.39606613),
+            ),
+            Name: ("Column 1"),
+            Sprite: (
+                color: (1.0, 1.0, 1.0, 1.0),
+                texture: Some("224649a00ede2dca"),
+                rect: [
+                    (0.0, 0.875),
+                    (1.0, 1.0),
+                ],
+                sampler: LinearClamp,
+                lit: true,
+                normal_map: Some("2a124db7815a2849"),
+                surface_map: Some("d52cd769f510b16d"),
+            ),
+            Transform: (
+                translation: (-2.5, -2.5, 0.0),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.720332, 1.720332, 1.0),
+            ),
+        ),
+    },
+)

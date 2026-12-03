@@ -3,7 +3,7 @@
 use std::mem;
 
 use bytemuck::NoUninit;
-use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
+use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
     Shader, Sprite, Tonemapper, Viewpoint, Viewport,
@@ -662,8 +662,15 @@ impl Context {
         let drawn = (alpha, self.origin);
         // Parallax scrolls by the game's own view, not a development viewport's.
         let view = (self.viewpoint.or(self.seen.map(|(_, seen)| seen))).map(|view| view.position);
+        // Depths and billboards follow what the frame sees from, a development viewport too.
+        #[cfg(feature = "dev")]
+        let from = self.dev.viewport.viewpoint.or(self.viewpoint);
+        #[cfg(not(feature = "dev"))]
+        let from = self.viewpoint;
+        let from = from.or(self.seen.map(|(_, seen)| seen));
+        let facing = from.map_or(Quat::IDENTITY, |from| from.rotation);
         draw::draw_world(
-            world, past, placed, drawn, view, ticks, draws, shaders, fonts, scratch,
+            world, past, placed, drawn, view, facing, ticks, draws, shaders, fonts, scratch,
         );
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
         let hitboxes = self.hitboxes_drawn();

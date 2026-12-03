@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gg_engine::cook::Kind;
+use gg_engine::cook::{Bake, Kind};
 use serde_json::json;
 
 const USAGE: &str = "\
 Usage: gg-cook <PROJECT> <PACKAGE>
+       gg-cook bake <MODEL> <SHEETS> [--directions N] [--cell PIXELS] [--pitch DEGREES] [--yaw DEGREES]
 
 Cooks the game's project in the directory PROJECT, which holds its `project.ron`, into the package
 at PACKAGE, which a build of the game without `dev` runs from as `<executable>.ggpk` beside its
@@ -23,13 +24,24 @@ names it for code or mods that load it. Prints a line of JSON for each file the 
 its path, kind, ID and size; one, `cook.model_images`, for the images it left out; then one for
 the package; and an error as a line of JSON on stderr.
 
-Exits 0 once the package is written, 1 on an error, and 2 on bad arguments.";
+`bake` draws the glTF model at MODEL on the GPU, as an isometric game sees it, into sprite sheets:
+SHEETS.png of its colors, SHEETS.normal.png of its normals and SHEETS.surface.png of its occlusion,
+roughness and metalness, each a 128-pixel cell (`--cell`) for each of 8 directions (`--directions`)
+down, row k facing k of them counterclockwise from the ground's +X. It sees as from 30 degrees
+above level (`--pitch`), turned 45 degrees about the ground's up (`--yaw`). It prints a line of JSON
+of what shows them: the sheets, a sprite's `span` (its scale), a billboard's `pivot`, and the
+`camera` rotation to see them from.
+
+Exits 0 once the package or sheets are written, 1 on an error, and 2 on bad arguments.";
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         print(USAGE);
         return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|arg| arg == "bake") {
+        return bake(&args[1..]);
     }
     let [project, package] = <[_; 2]>::try_from(args).unwrap_or_else(|_| {
         let error = json!({"error": {"code": "cook.args", "message": "gg-cook takes a project's directory and a package's path; `gg-cook --help` says more"}});
@@ -78,6 +90,88 @@ fn main() -> ExitCode {
     }
     let ms = start.elapsed().as_millis() as u64;
     let line = json!({"package": package, "files": cooked.len(), "bytes": bytes, "ms": ms});
+    print(&line.to_string());
+    ExitCode::SUCCESS
+}
+
+/// Runs `bake` with its arguments: a model, the sheets' path without its extension, and options.
+fn bake(args: &[std::ffi::OsString]) -> ExitCode {
+    let bad = |message: String| {
+        let error = json!({"error": {"code": "cook.args", "message": message}});
+        let _ = writeln!(std::io::stderr().lock(), "{error}");
+        ExitCode::from(2)
+    };
+    let mut options = Bake::default();
+    let mut paths = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let Some(flag) = arg.to_str().filter(|arg| arg.starts_with("--")) else {
+            paths.push(PathBuf::from(arg));
+            continue;
+        };
+        let Some(value) = args.next().and_then(|value| value.to_str()) else {
+            return bad(format!("{flag} takes a value"));
+        };
+        let degrees = || value.parse::<f32>().ok().map(gg_engine::math::to_radians);
+        let parsed = match flag {
+            "--directions" => value.parse().ok().map(|n| options.directions = n),
+            "--cell" => value.parse().ok().map(|n| options.cell = n),
+            "--pitch" => degrees().map(|angle| options.pitch = angle),
+            "--yaw" => degrees().map(|angle| options.yaw = angle),
+            _ => {
+                return bad(format!(
+                    "`bake` has no option {flag}; `gg-cook --help` says more"
+                ));
+            }
+        };
+        if parsed.is_none() {
+            return bad(format!("{flag}'s value {value} isn't a number it takes"));
+        }
+    }
+    let [model, sheets] = <[_; 2]>::try_from(paths).unwrap_or_else(|_| {
+        let message =
+            "`gg-cook bake` takes a model and the sheets' path; `gg-cook --help` says more";
+        let _ = bad(message.into());
+        std::process::exit(2);
+    });
+    let baked = match gg_engine::cook::bake(&model, &options) {
+        Ok(baked) => baked,
+        Err(error) => {
+            let error = json!({"error": {"code": error.code(), "message": format!("{error:#}")}});
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let name = sheets
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    let name = name.unwrap_or_default();
+    let mut written = Vec::new();
+    for (suffix, pixels) in [
+        ("png", &baked.colors),
+        ("normal.png", &baked.normals),
+        ("surface.png", &baked.surfaces),
+    ] {
+        let path = sheets.with_file_name(format!("{name}.{suffix}"));
+        if let Err(error) = std::fs::write(&path, gg_engine::cook::png(pixels, baked.size)) {
+            let message = format!("can't write {}: {error}", path.display());
+            let error = json!({"error": {"code": "cook.write", "message": message}});
+            let _ = writeln!(std::io::stderr().lock(), "{error}");
+            return ExitCode::FAILURE;
+        }
+        written.push(path);
+    }
+    let camera = options.camera().to_array();
+    let line = json!({
+        "baked": model,
+        "sheets": written,
+        "size": baked.size,
+        "cell": options.cell,
+        "directions": options.directions,
+        "span": baked.span,
+        "pivot": baked.pivot.to_array(),
+        "camera": camera,
+    });
     print(&line.to_string());
     ExitCode::SUCCESS
 }

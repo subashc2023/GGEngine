@@ -14,6 +14,7 @@ pub use gg_renderer::{
     ModelVertex, Texels, mip_sizes,
 };
 
+pub use crate::bake::{Bake, Baked, bake, png};
 pub use crate::gltf::{Imported, Primitive};
 pub use crate::image::{Compressed, Format, Image, decode_ktx2};
 pub use crate::jobs::in_order;

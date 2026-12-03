@@ -395,6 +395,7 @@ mod tests {
             &Placed::of(world, past, 0.5),
             (0.5, DVec3::ZERO),
             None,
+            gg_core::math::Quat::IDENTITY,
             0,
             &mut draws,
             shaders,

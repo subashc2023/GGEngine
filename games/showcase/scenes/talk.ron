@@ -28,6 +28,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Townsfolk: (),
             Transform: (
@@ -64,6 +67,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Townsfolk: (),
             Transform: (
@@ -137,6 +143,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Talker: (
                 choosing: false,
@@ -410,6 +419,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Townsfolk: (),
             Transform: (

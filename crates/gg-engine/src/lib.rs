@@ -118,6 +118,8 @@ mod args;
 mod asset_watch;
 mod assets;
 mod audio;
+mod bake;
+mod billboard;
 #[cfg(feature = "dev")]
 mod bounds;
 // Setting an environment variable needs unsafe code, allowed only in this module.
@@ -285,6 +287,7 @@ pub use animation::{
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{SoundImage, spectrogram};
+pub use billboard::Billboard;
 pub use camera::{
     Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController, PixelArt,
 };

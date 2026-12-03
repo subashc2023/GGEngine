@@ -17,6 +17,7 @@ fn drawn(world: &World, view: Option<DVec3>) -> Draws {
         &Placed::of(world, &past, 1.0),
         (1.0, DVec3::ZERO),
         view,
+        gg_core::math::Quat::IDENTITY,
         0,
         &mut draws,
         &mut Shaders::default(),

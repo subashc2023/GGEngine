@@ -28,6 +28,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-12.0, 6.8938895673374, 0.2),
@@ -63,6 +66,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (18.75, 3.5, 0.0),
@@ -98,6 +104,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-6.5, 4.111030311516882, 0.2),
@@ -124,6 +133,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (18.75, 9.6, 0.15),
@@ -150,6 +162,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-18.75, 9.6, 0.15),
@@ -269,6 +284,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-18.75, 3.5, 0.0),
@@ -304,6 +322,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (14.0, 3.455514611539913, 0.2),
@@ -339,6 +360,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (4.5, 5.473367292846689, 0.2),
@@ -392,6 +416,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (0.0, -2.5, 0.0),
@@ -527,6 +554,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-1.0, 3.8754082652388835, 0.2),
@@ -562,6 +592,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (9.5, 3.9363986390638734, 0.2),

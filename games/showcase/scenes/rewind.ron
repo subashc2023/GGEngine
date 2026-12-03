@@ -28,6 +28,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (1.0, 2.0, 0.0),
@@ -71,6 +74,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-14.0, 1.0, 0.2),
@@ -122,6 +128,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-20.5, 9.5, 0.0),
@@ -157,6 +166,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (17.0, 1.0, 0.15),
@@ -192,6 +204,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-10.0, 4.5, 0.0),
@@ -245,6 +260,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (8.0, 7.5, 0.0),
@@ -280,6 +298,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (0.0, -0.5, 0.0),
@@ -315,6 +336,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (20.5, 9.5, 0.0),

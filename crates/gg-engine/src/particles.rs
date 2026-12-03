@@ -610,6 +610,7 @@ mod tests {
             &Placed::of(world, &past, 1.0),
             (1.0, DVec3::ZERO),
             None,
+            gg_core::math::Quat::IDENTITY,
             ticks,
             &mut draws,
             &mut Shaders::default(),

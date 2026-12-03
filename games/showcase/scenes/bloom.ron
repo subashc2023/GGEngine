@@ -141,6 +141,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-4.2, 1.4, -1.5),
@@ -158,6 +161,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (0.0, 1.9, -1.5),
@@ -175,6 +181,9 @@
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (4.2, 1.4, -1.5),

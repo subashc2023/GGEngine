@@ -17,6 +17,11 @@
 //! - `hierarchy.ron`: children carried by their parents.
 //! - `physics.ron`: 2D boxes and circles, dynamic, kinematic and static.
 //! - `shader.ron`: the game's own shader, `shaders/plasma.slang`, reloading as it's saved.
+//! - `iso.ron`: an isometric plaza at night. Its props are lit billboards of sheets baked from 3D
+//!   models (`gg-cook bake`, at the default 8 directions and a 96-pixel cell), each showing one
+//!   direction's row: `models/crate.gltf`, and a barrel, rock, column and gear from glTF models
+//!   outside the repository. A barrel turns through its rows as a lamp circles (`Spin`), lighting
+//!   the faces turned toward it.
 //!
 //! # UI
 //!

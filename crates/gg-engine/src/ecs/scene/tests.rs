@@ -64,6 +64,9 @@ const GOLDEN: &str = r#"(
                     (1.0, 1.0),
                 ],
                 sampler: NearestClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (-0.9, 0.5, 0.2),

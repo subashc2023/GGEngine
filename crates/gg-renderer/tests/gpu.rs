@@ -58,6 +58,7 @@ fn main() -> ExitCode {
         tests,
         ui_matches_its_reference,
         sprites_match_their_reference,
+        lit_sprites_shade_by_their_normals_and_surfaces,
         batches_match_their_reference,
         circles_match_their_reference,
         text_matches_its_reference,
@@ -852,6 +853,131 @@ fn sprites_match_their_reference() {
         &draws,
     );
     check(renderer, "sprites", WIDTH, HEIGHT);
+}
+
+/// Lit sprites shade by the frame's lights, facing as their normal maps bend them.
+///
+/// - Of three texels tilted left, flat and right, under a light from the right, the right is
+///   brightest and the left darkest.
+/// - A metallic gray of the surface map shades darker than the dielectric under the same light:
+///   a metal diffuses nothing.
+/// - An unlit sprite of the same color shows its color, and a lit one shows it without lights.
+fn lit_sprites_shade_by_their_normals_and_surfaces() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    // Normals tilted 0.6 left, flat, and 0.6 right, as their bytes store them.
+    let tilt = |x: f32| [((x * 0.5 + 0.5) * 255.0).round() as u8, 128, 255, 255];
+    let normals: Vec<u8> = [-0.6, 0.0, 0.6].into_iter().flat_map(tilt).collect();
+    let normals = stores
+        .textures
+        .add("normals", [3, 1], &normals, Mipmaps::None);
+    let normals = normals.expect("a texture");
+    // Unoccluded, half rough, wholly metallic.
+    let metal = stores
+        .textures
+        .add("metal", [1, 1], &[255, 128, 255, 255], Mipmaps::None);
+    let metal = metal.expect("a texture");
+    // White, the normal map's size: the maps are sampled where the texture's texels are.
+    let white = stores
+        .textures
+        .add("white", [3, 1], &[255; 12], Mipmaps::None);
+    let white = white.expect("a texture");
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let lit = Sprite {
+        color: gray,
+        texture: Some(white),
+        lit: true,
+        normal_map: Some(normals),
+        sampler: Sampler::NearestClamp,
+        ..Sprite::default()
+    };
+    let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0))
+            * Mat4::from_scale(Vec3::new(width, height, 1.0))
+    };
+    let mut draws = Draws::default();
+    // Across the top: the three tilts, 20 pixels each, from x -1.5 to 1.5.
+    draws.push_sprite(place([0.0, 1.0], [3.0, 1.0]), lit);
+    // Along the bottom: flat dielectric, flat metal, unlit.
+    let flat = Sprite {
+        normal_map: None,
+        ..lit
+    };
+    draws.push_sprite(place([-2.5, -1.0], [1.0, 1.0]), flat);
+    let metallic = Sprite {
+        surface_map: Some(metal),
+        ..flat
+    };
+    draws.push_sprite(place([-0.5, -1.0], [1.0, 1.0]), metallic);
+    let unlit = Sprite {
+        color: gray,
+        ..Sprite::default()
+    };
+    draws.push_sprite(place([1.5, -1.0], [1.0, 1.0]), unlit);
+    // From the right and in front, shining down and to the left.
+    stores.lights = vec![Light {
+        kind: LightKind::Directional,
+        position: Vec3::ZERO,
+        direction: Vec3::new(-1.0, 0.0, -1.0).normalize(),
+        color: Vec3::splat(PI),
+        range: None,
+        shadow_distance: None,
+    }];
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let frame = |renderer: &mut Renderer| {
+        renderer
+            .read_back()
+            .expect("the frame's pixels")
+            .expect("a headless renderer's frame can be read back")
+    };
+    let pixels = frame(&mut renderer);
+    // A unit's middle: pixel x 80 + 20 * x, y 40 - 20 * y.
+    let at = |x: f32, y: f32| {
+        pixel_at(
+            &pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    let [left, middle, right] = [-1.0, 0.0, 1.0].map(|x| at(x, 1.0)[0]);
+    assert!(left < middle && middle < right, "{left} {middle} {right}");
+    let [dielectric, metallic, unlit] = [-2.5, -0.5, 1.5].map(|x| at(x, -1.0));
+    // A byte of 128 is 1/255 off flat.
+    let flat_like = dielectric[0].abs_diff(middle) <= 1;
+    assert!(
+        flat_like,
+        "a flat sprite shades as a flat normal: {dielectric:?} {middle}"
+    );
+    assert!(metallic[0] < dielectric[0], "{metallic:?} {dielectric:?}");
+    let half = encoded(0.5);
+    assert!(close(unlit, [half, half, half, 255]), "{unlit:?}");
+    // Without lights, a lit sprite shows its color as an unlit one does.
+    stores.lights.clear();
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    }
+    let pixels = frame(&mut renderer);
+    let at = |x: f32, y: f32| {
+        pixel_at(
+            &pixels,
+            WIDTH,
+            [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32],
+        )
+    };
+    assert_eq!(at(-2.5, -1.0), at(1.5, -1.0), "unlit without lights");
+    shut_down(renderer);
 }
 
 /// Circles against their reference.

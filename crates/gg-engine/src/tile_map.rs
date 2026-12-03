@@ -221,6 +221,7 @@ impl TileMap {
                     texture: self.sheet,
                     rect: [at / size, (at + Vec2::ONE) / size],
                     sampler: self.sampler,
+                    ..Sprite::default()
                 };
                 let middle = Self::middle(column, row).extend(0.0);
                 Some((matrix * Mat4::from_translation(middle), sprite))

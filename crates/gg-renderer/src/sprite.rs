@@ -15,8 +15,11 @@ pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprit
 ///
 /// `rect`'s top left is at the sprite's top left (+Y up). The draw's transform places, sizes and
 /// turns the sprite. It blends by straight alpha over what's drawn before it. It tests depth
-/// without writing it. `Sprite::default()` shows the engine's white texture untinted, so a plain
-/// color is `Sprite { color, ..Sprite::default() }`.
+/// without writing it. `Sprite::default()` shows the engine's white texture untinted and unlit, so
+/// a plain color is `Sprite { color, ..Sprite::default() }`.
+///
+/// A [`lit`](Self::lit) sprite shades by the frame's lights, as a model's surface does: a sprite
+/// baked from a model, with its normal and surface maps, lights as the model would.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sprite {
     /// Linear RGBA, alpha not premultiplied. It multiplies the texture's colors and alpha. White by
@@ -39,6 +42,27 @@ pub struct Sprite {
     pub rect: [Vec2; 2],
     /// [`Sampler::LinearClamp`] by default.
     pub sampler: Sampler,
+    /// Whether the frame's lights shade it, as a model's surface of its texture's color. False by
+    /// default: it shows its color as it is.
+    ///
+    /// - It faces out of its square, along its transform's +Z, bent by `normal_map`.
+    /// - Its roughness, metalness and occlusion are `surface_map`'s, else rough, not metallic and
+    ///   unoccluded.
+    /// - Where the frame has no lights or sky, it shows its color, as unlit.
+    /// - It takes no shadows of its own, no view's ambient occlusion and no reflections.
+    pub lit: bool,
+    /// A lit sprite's normals, in its own space: red from -1 to 1 across to the right, green up,
+    /// blue out of its face toward the view. Sampled where the texture is, by its sampler, so it
+    /// has the texture's size, as a baked sheet's maps do.
+    ///
+    /// Only red and green count, as a model's normal map's: blue is what makes the normal a unit
+    /// long. A texture loads as sRGB colors, so the sprite encodes each sample back to the file's
+    /// byte.
+    pub normal_map: Option<Texture>,
+    /// A lit sprite's surface, as a glTF model's occlusion and metallic-roughness maps hold it: red
+    /// its occlusion, green its roughness, blue its metalness, each 0 to 1. Sampled and encoded as
+    /// the normal map is.
+    pub surface_map: Option<Texture>,
 }
 
 impl Default for Sprite {
@@ -48,6 +72,9 @@ impl Default for Sprite {
             texture: None,
             rect: [Vec2::ZERO, Vec2::ONE],
             sampler: Sampler::LinearClamp,
+            lit: false,
+            normal_map: None,
+            surface_map: None,
         }
     }
 }
@@ -103,11 +130,28 @@ impl SpriteSheet {
 
 impl Sprite {
     pub(crate) fn params(&self) -> Params {
+        let mut flags = 0;
+        if self.lit {
+            flags |= LIT;
+            flags |= if self.normal_map.is_some() {
+                NORMAL_MAPPED
+            } else {
+                0
+            };
+            flags |= if self.surface_map.is_some() {
+                SURFACE_MAPPED
+            } else {
+                0
+            };
+        }
         Params {
             color: self.color.to_array(),
             rect: self.rect,
             texture: self.texture.unwrap_or(Texture::WHITE),
             sampler: self.sampler.index(),
+            normal_map: self.normal_map.unwrap_or(Texture::WHITE),
+            surface_map: self.surface_map.unwrap_or(Texture::WHITE),
+            flags,
         }
     }
 }
@@ -152,7 +196,18 @@ pub(crate) struct Params {
     rect: [Vec2; 2],
     texture: Texture,
     sampler: u32,
+    normal_map: Texture,
+    surface_map: Texture,
+    /// [`LIT`], [`NORMAL_MAPPED`] and [`SURFACE_MAPPED`], as `shaders/sprite.slang` has them.
+    flags: u32,
 }
+
+/// `Params::flags`: the sprite is lit.
+const LIT: u32 = 1;
+/// `Params::flags`: a lit sprite samples its normal map.
+const NORMAL_MAPPED: u32 = 2;
+/// `Params::flags`: a lit sprite samples its surface map.
+const SURFACE_MAPPED: u32 = 4;
 
 /// The quad, every `Meshes`' first mesh.
 pub(crate) const QUAD: Mesh<Corner> = Mesh::new(0);

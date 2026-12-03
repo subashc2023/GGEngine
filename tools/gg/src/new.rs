@@ -280,6 +280,9 @@ const SCENE: &str = r#"(
                     (1.0, 1.0),
                 ],
                 sampler: LinearClamp,
+                lit: false,
+                normal_map: None,
+                surface_map: None,
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),

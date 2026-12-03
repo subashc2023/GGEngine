@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 55, "{scenes:?}");
+    assert_eq!(scenes.len(), 56, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1818,4 +1818,58 @@ fn the_hitboxes_scenes_fighters_trade_blows() {
     assert!(label(&cx, "CPU  94"));
     run(&mut showcase, &mut cx, 320);
     assert!(health(&cx, player) < 100.0, "the rival hits back");
+}
+
+/// The isometric scene's camera sees the ground as the cooker bakes its props, every prop stands
+/// as a lit billboard of its sheets, and the barrel turns through its rows as the lamp circles.
+#[test]
+fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
+    use gg_engine::cook::Bake;
+    use gg_engine::{Billboard, Name, Sprite};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("iso.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let camera = named(cx.world(), "Camera");
+    let seen = cx
+        .world()
+        .get::<Transform>(camera)
+        .expect("placed")
+        .rotation;
+    assert!(
+        seen.abs_diff_eq(Bake::default().camera(), 1e-6),
+        "{seen} isn't the bake's camera"
+    );
+    let props: Vec<(Sprite, Billboard)> = (cx.world().query::<(&Sprite, &Billboard)>())
+        .map(|(sprite, billboard)| (*sprite, *billboard))
+        .collect();
+    assert_eq!(props.len(), 15);
+    for (sprite, billboard) in &props {
+        assert!(sprite.lit && sprite.normal_map.is_some() && sprite.surface_map.is_some());
+        assert!(billboard.pivot.y <= 0.0, "{}", billboard.pivot);
+    }
+    let (barrel, orbit) = (
+        named(cx.world(), "Turning barrel"),
+        named(cx.world(), "Orbit"),
+    );
+    let row = |cx: &Context| {
+        let sprite = cx.world().get::<Sprite>(barrel).expect("a sprite");
+        (sprite.rect[0].y * 8.0).round() as u32
+    };
+    let turn = |cx: &Context| cx.world().get::<Transform>(orbit).expect("placed").rotation;
+    let (row_before, turn_before) = (row(&cx), turn(&cx));
+    let frame = Duration::from_millis(16);
+    for number in 0..40 {
+        cx.tick_layer(&mut showcase, Tick { number });
+        showcase.update(&mut cx, frame);
+    }
+    assert_ne!(row(&cx), row_before, "the barrel turned");
+    assert!(
+        !turn(&cx).abs_diff_eq(turn_before, 1e-3),
+        "the lamp circled"
+    );
 }

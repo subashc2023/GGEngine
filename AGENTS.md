@@ -86,6 +86,7 @@ cargo gg new <NAME>                              # a new game in games/NAME: a s
 cargo install --locked --path tools/gg           # `gg`, for games of their own
 gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a checkout or URL#REV
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
+cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The

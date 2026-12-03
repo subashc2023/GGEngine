@@ -136,6 +136,10 @@ grows gets a showcase scene, to try in the editor as it lands.
   round craters out of tile maps, and physics rebuilds their colliders at the next step.
 - Deep simulation: done (2026-12-02), `fortress.ron`. `TileRules` make a tile map's characters
   change and move by their neighbors, so fire, water, lava, steam and ash interact as data says.
+- Isometric sorting, sprites baked from 3D models and lit sprites: done (2026-12-02), `iso.ron`.
+  Blended draws sort along a tilted view, `Billboard`s stand facing it, and lit sprites shade by
+  the normal and surface sheets `gg-cook bake` draws of a glTF model.
+- 2D light by Radiance Cascades: next. Until it lands, lit sprites take the 3D lights.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -278,7 +282,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Volumetric fog, lit and shadowed in froxels; local fog volumes; fog that drifts | A game needs shafts or mist |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
-| What blends sorted back to front by view depth (particles too, now by age), and taken by depth of field, AO, reflections, shadows | A game blends in 3D |
+| Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
+| Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; sprites casting and taking shadows; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
 | The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |
 | Particles: soft, lit, colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped | A game's effect needs it |
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
@@ -328,6 +333,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Levels of detail: in dev runs, hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
 | Packages: meshes compressed, compression chosen per texture, one image compressed on several threads, bytes alike on every OS | Size, cook time, art or build caches need it |
 | Import settings in assets' ID files: a part a `.meta` file may add, which older files take the default of | An asset needs settings of its own |
+| Bakes: skinned models posed by their clips, a sheet's description or prefab beside it, `gg bake` through the tool's cooker, normal maps loaded linear or as BC5, a factory's Cycles bake of the same sheets | A game's units walk, or an agent bakes without a shell |
 
 ### ECS, scenes and simulation
 

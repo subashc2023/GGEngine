@@ -1478,11 +1478,14 @@ nothing.
   - Nothing caps a run: the frame's arenas grow, rather than a fixed buffer splitting the run.
 - **Order.** Opaque draws come first, then what blends, then lines, then the canvas.
   - Everything opaque draws in the view's two culled passes.
-  - What blends draws back to front by its z in the world, and by entity ID within one z.
+  - What blends draws back to front by its depth along the view, and by entity ID within one
+    depth. Seen straight down, as a 2D camera sees, the depth is world z, bit for bit.
+  - A tile map sorts by its farthest corner, so what stands on it draws over it.
   - Lines draw over everything except nearer opaque meshes, as debugging wants.
   - The canvas draws at the near plane, over everything.
-  - World z orders blended draws among themselves correctly only for layers parallel to XY seen from
-    in front, as 2D cameras see them. Against opaque draws, the order is always right.
+  - A point per draw orders blended draws among themselves correctly only for draws facing the
+    view and layers parallel to XY, as billboards and tile maps are. Props wider than a tile can
+    sort wrong against each other. Against opaque draws, the order is always right.
   - Of two opaque draws at one depth, the later goes over. The exception is the frame in which the
     earlier one comes into view, because it then draws in the second pass.
 - **Parallax is drawing's alone.** A `Parallax` entity, and what it carries, draws shifted by the
@@ -1492,6 +1495,17 @@ nothing.
   - The editor's own view shifts layers as the game's camera sees them, so placing by eye matches
     play while that camera stays near the layers' anchor.
   - Overlays draw where an entity is, not where it's shifted to.
+- **Isometric views are 2D worlds seen tilted.** Gameplay stays on the XY ground, so tile maps,
+  physics, navigation and fog work unchanged. A camera turned over the ground shows it in
+  isometric.
+  - A `Billboard` sprite, circle or text draws turned to face the view, standing on its pivot.
+    Like parallax, only drawing turns it.
+  - A lit sprite shades by glTF's BRDF under the frame's lights, from normal and surface maps in
+    its texture's layout. It takes no shadows, AO or reflections.
+  - `gg-cook bake` draws a glTF model offscreen through the renderer's shading views into sheets
+    of base color, normals and surface: a row per direction, 4 by 4 samples a pixel, edges bled.
+    Its default camera is the isometric one, pitched 30° and turned 45°, whose tiles are 2:1
+    diamonds. Another renderer, such as Blender's Cycles, may write the same sheets.
 - **Minimaps draw on the canvas from the world.** A `Minimap` draws each tile map's tiles shrunk,
   the fog, each `MapMarker` and the camera's view, in a corner of the view.
   - It reads the world as drawn and keeps no state, so it's a component a scene places, without a

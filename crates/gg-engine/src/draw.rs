@@ -2,10 +2,10 @@
 
 use std::ops::Range;
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec4};
+use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
 use gg_renderer::{Circle, Draws, MeshDraw, Shaders, Sprite};
 
-use crate::ecs::ComponentId;
+use crate::ecs::{ComponentId, Table};
 use crate::fog_of_war::Fogs;
 use crate::font::Fonts;
 use crate::interpolation::{self, Past};
@@ -16,7 +16,8 @@ use crate::placed::Placed;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
-    Emissive, Entity, EntityId, Flipbook, Parent, Text, Tick, TileMap, Tint, Transform, World,
+    Billboard, Emissive, Entity, EntityId, Flipbook, Parent, Text, Tick, TileMap, Tint, Transform,
+    World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -25,7 +26,7 @@ use crate::{
 /// entity's row and no z reuses the last frame's ID order.
 #[derive(Default)]
 pub(crate) struct Scratch {
-    /// This frame's runs of rows at one z, back to front.
+    /// This frame's runs of rows at one depth, back to front.
     segments: Vec<Segment>,
     /// The segments `items` were sorted from, compared with each frame's.
     last: Vec<Segment>,
@@ -48,12 +49,14 @@ pub(crate) struct Scratch {
     shifts: Shifts,
     /// The fog this frame, which the minimaps read too.
     pub(crate) fogs: Fogs,
+    /// The rotation this frame's view sees from, which billboards turn to.
+    facing: Quat,
 }
 
-/// A run of one table's rows at one z and kind.
+/// A run of one table's rows at one depth and kind.
 #[derive(Clone)]
 struct Segment {
-    /// As [`depth`] gives it.
+    /// How far toward the view, as [`depth`] gives it: its z, seen straight down.
     z: f64,
     /// The order the segment was found in: tables in creation order, then a table's sprites,
     /// circles, texts and meshes, then its rows in order.
@@ -78,7 +81,7 @@ impl PartialEq for Segment {
     }
 }
 
-/// What a row draws. The variants are in draw order at one z.
+/// What a row draws. The variants are in draw order at one depth.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Tiles,
@@ -109,9 +112,13 @@ struct Group {
 /// blends, or [`ParticleEmitter`]. These draw after the renderer's scene draw. The scene draw holds the
 /// depth-writing meshes, as [`OpaqueMeshes`] has them.
 ///
-/// - Order: back to front by z as the latest tick left it. -0.0 and 0.0 are one z. At one z: tile
-///   maps, sprites, circles, text, meshes, then particles. Each z goes in entity ID order, so
-///   overlapping entities keep their stacking as others come and go.
+/// - Order: back to front along the view, where the latest tick left each entity. An entity goes
+///   by how far its origin is toward `facing`'s view, which seen straight down, as 2D cameras
+///   see, is its z. A tile map lies flat, so it goes by its farthest corner, and a floor draws
+///   before what stands on it. -0.0 and 0.0 are one depth. At one depth: tile maps, sprites,
+///   circles, text, meshes, then particles. Each depth goes in entity ID order, so overlapping
+///   entities keep their stacking as others come and go.
+/// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
 ///   last, until they die ([`Emitters::finish`]).
@@ -133,14 +140,14 @@ struct Group {
 /// - An entity a [`Parallax`](crate::Parallax) shifts draws shifted as seen from `view`, the
 ///   game's viewpoint in the world's space. Without one, nothing shifts.
 ///
-/// Every frame it sorts runs of consecutive rows at one z. So it's quick while a table's rows at
-/// one z stay together. Spawning at mixed z's splits runs. Despawning splits runs too, because it
-/// moves the table's last row into the gap. At worst, with a z per sprite (as sorting by y gives),
-/// it sorts every sprite every frame.
+/// Every frame it sorts runs of consecutive rows at one depth. So it's quick while a table's rows
+/// at one depth stay together. Spawning at mixed depths splits runs. Despawning splits runs too,
+/// because it moves the table's last row into the gap. At worst, with a depth per sprite (as a
+/// tilted view's ground gives), it sorts every sprite every frame.
 ///
-/// Each z's rows stay sorted by ID in `scratch` while no entity's row and no z changes. A frame
-/// that changes them re-sorts every row of a shared z, O(n log n). The swarm's 100,000 sprites at
-/// one z are such a case. Every frame then draws in that order, reading tables' rows out of order.
+/// Each depth's rows stay sorted by ID in `scratch` while no entity's row and no depth changes. A
+/// frame that changes them re-sorts every row of a shared depth, O(n log n). The swarm's 100,000
+/// sprites at one z are such a case. Every frame then draws in that order, reading tables' rows out of order.
 /// A radix sort, or tables kept in ID order, waits for a game whose frames need the time.
 ///
 /// [`OpaqueMeshes`]: crate::opaque::OpaqueMeshes
@@ -154,6 +161,7 @@ pub(crate) fn draw_world(
     placed: &Placed,
     (alpha, origin): (f32, DVec3),
     view: Option<DVec3>,
+    facing: Quat,
     ticks: u64,
     draws: &mut Draws,
     shaders: &mut Shaders,
@@ -162,6 +170,7 @@ pub(crate) fn draw_world(
 ) {
     let _zone = gg_core::zone!();
     draws.draw_scene();
+    scratch.facing = facing;
     scratch.emitters.begin(origin);
     let clock = Clock::new(ticks, alpha);
     scratch.segments.clear();
@@ -207,8 +216,12 @@ impl Scratch {
             blends,
             blending,
             meshes_seen,
+            facing,
             ..
         } = self;
+        // The way toward the view. Seen straight down, depths are z's as they are.
+        let back = (*facing * Vec3::Z).as_dvec3();
+        let straight = back == DVec3::Z;
         let since = match *meshes_seen {
             Some((serial, tick)) if serial == world.serial() => Some(tick),
             _ => None,
@@ -254,25 +267,46 @@ impl Scratch {
             let len = transforms.len();
             let children = parent.is_some_and(|id| rows.has(id));
             let entities = rows.entities();
-            // Each row's z. A child's z is where it's placed, as the latest tick left it.
-            let z = |row: usize| match children {
+            // Each row's matrix as the latest tick left it. A child's is where it's placed.
+            let kept = |row: usize| match children {
                 true => {
-                    (placed
-                        .kept(world, entities[row])
-                        .expect("a drawn entity is placed"))
-                    .matrix
-                    .translation
-                    .z
+                    (placed.kept(world, entities[row]))
+                        .expect("a drawn entity is placed")
+                        .matrix
                 }
-                false => transforms[row].translation.z,
+                false => transforms[row].matrix(),
+            };
+            // How far toward the view each row's origin is. Seen straight down, it's the z bit for
+            // bit, without the matrix: a product with the axis would make an infinite x's NaN.
+            let toward = |row: usize| match (straight, children) {
+                (true, true) => kept(row).translation.z,
+                (true, false) => transforms[row].translation.z,
+                (false, _) => back.dot(kept(row).translation),
+            };
+            // A tile map's farthest corner. Its tiles run from its origin along +X and -Y. Seen
+            // straight down, a map flat in its XY plane adds 0.
+            let maps = tile_map.and_then(|id| rows.column::<TileMap>(id));
+            let farthest = |row: usize| {
+                let map = &maps.expect("it has tile maps")[row];
+                let across = map.tiles.iter().map(|tiles| tiles.chars().count()).max();
+                let [across, down] = [across.unwrap_or(0) as f64, map.tiles.len() as f64];
+                let matrix = kept(row);
+                let toward = match straight {
+                    true => matrix.translation.z,
+                    false => back.dot(matrix.translation),
+                };
+                let x = back.dot(matrix.matrix3.x_axis);
+                let y = back.dot(matrix.matrix3.y_axis);
+                toward + (across * x).min(0.0) + (-down * y).min(0.0)
             };
             for (kind, _) in drawn.into_iter().filter(|&(_, drawn)| drawn) {
                 match kind {
                     Kind::Mesh => {
                         let rows = blending_rows.iter().map(|&row| row as usize);
-                        cut(segments, rows, z, kind, table, children);
+                        cut(segments, rows, toward, kind, table, children);
                     }
-                    _ => cut(segments, 0..len, z, kind, table, children),
+                    Kind::Tiles => cut(segments, 0..len, farthest, kind, table, children),
+                    _ => cut(segments, 0..len, toward, kind, table, children),
                 }
             }
             if !children {
@@ -351,6 +385,7 @@ impl Scratch {
             emitter,
             tint,
             emissive,
+            billboard,
             ..
         } = columns;
         let Self {
@@ -362,8 +397,10 @@ impl Scratch {
             emitters,
             shifts,
             fogs,
+            facing,
             ..
         } = self;
+        let facing = *facing;
         let tables = world.tables();
         // A segment's table, transforms, what its rows draw by, and its tints if it has them. Only
         // meshes read emissives.
@@ -412,6 +449,19 @@ impl Scratch {
             true => Mat4::ZERO,
             false => shifted(item, unshifted(transforms, drawn, item)),
         };
+        // As `matrix`, turned to face the view where the row is a billboard.
+        let turned =
+            |transforms: &[Transform],
+             drawn: Drawn<'_>,
+             item: &Item,
+             billboards: Option<&[Billboard]>| match (hidden(item), billboards) {
+                (true, _) => Mat4::ZERO,
+                (false, None) => shifted(item, unshifted(transforms, drawn, item)),
+                (false, Some(billboards)) => {
+                    let at = unshifted(transforms, drawn, item);
+                    shifted(item, billboards[item.row as usize].turn(at, facing))
+                }
+            };
         // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
         // read from the table's column, so a table without tints costs a multiply by white.
         let tinted = |tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize| match drawn {
@@ -451,11 +501,12 @@ impl Scratch {
                         let (table, transforms, drawn, tints) = placing(index);
                         let sprites = table.column::<Sprite>(sprite).expect("it has sprites");
                         let flipbooks = flipbook.and_then(|id| table.column::<Flipbook>(id));
-                        (transforms, (sprites, flipbooks), drawn, tints)
+                        let billboards = billboards_of(table, billboard);
+                        (transforms, (sprites, flipbooks, billboards), drawn, tints)
                     };
                     draws.extend_sprites(items.iter().map(|item| {
                         let found = found(&mut sprites_at, item.segment, columns);
-                        let (transforms, (sprites, flipbooks), drawn, tints) = found;
+                        let (transforms, (sprites, flipbooks, billboards), drawn, tints) = found;
                         let row = item.row as usize;
                         let mut sprite = sprites[row];
                         // The flipbook's cell, which a tick would set. A stopped game has had none.
@@ -463,7 +514,8 @@ impl Scratch {
                             sprite.rect = flipbooks[row].shown(sprite.rect);
                         }
                         sprite.color *= tinted(tints, drawn, row);
-                        (matrix(transforms, drawn, item), sprite, item.id.get())
+                        let at = turned(transforms, drawn, item, billboards);
+                        (at, sprite, item.id.get())
                     }));
                 }
                 Kind::Circle => {
@@ -471,15 +523,21 @@ impl Scratch {
                     let columns = |index: u32| {
                         let (table, transforms, drawn, tints) = placing(index);
                         let circles = table.column::<Circle>(circle).expect("it has circles");
-                        (transforms, circles, drawn, tints)
+                        (
+                            transforms,
+                            (circles, billboards_of(table, billboard)),
+                            drawn,
+                            tints,
+                        )
                     };
                     let circles = items.iter().map(|item| {
                         let found = found(&mut circles_at, item.segment, columns);
-                        let (transforms, circles, drawn, tints) = found;
+                        let (transforms, (circles, billboards), drawn, tints) = found;
                         let row = item.row as usize;
                         let mut circle = circles[row];
                         circle.color *= tinted(tints, drawn, row);
-                        (matrix(transforms, drawn, item), circle, item.id.get())
+                        let at = turned(transforms, drawn, item, billboards);
+                        (at, circle, item.id.get())
                     });
                     draws.extend_circles(shaders, circles);
                 }
@@ -488,13 +546,18 @@ impl Scratch {
                     let columns = |index: u32| {
                         let (table, transforms, drawn, tints) = placing(index);
                         let texts = table.column::<Text>(text).expect("it has texts");
-                        (transforms, texts, drawn, tints)
+                        (
+                            transforms,
+                            (texts, billboards_of(table, billboard)),
+                            drawn,
+                            tints,
+                        )
                     };
                     for item in items {
                         let found = found(&mut texts_at, item.segment, columns);
-                        let (transforms, texts, drawn, tints) = found;
+                        let (transforms, (texts, billboards), drawn, tints) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, item);
+                        let at = turned(transforms, drawn, item, billboards);
                         let shown = &texts[row];
                         let mut style = shown.style();
                         style.color *= tinted(tints, drawn, row);
@@ -584,6 +647,7 @@ struct Columns {
     parent: Option<ComponentId>,
     tint: Option<ComponentId>,
     emissive: Option<ComponentId>,
+    billboard: Option<ComponentId>,
 }
 
 impl Columns {
@@ -599,6 +663,7 @@ impl Columns {
             parent: world.component::<Parent>(),
             tint: world.component::<Tint>(),
             emissive: world.component::<Emissive>(),
+            billboard: world.component::<Billboard>(),
         }
     }
 }
@@ -754,6 +819,11 @@ fn blend(out: &mut [Mat4], from: &[Transform], to: &[Transform], (alpha, origin)
     );
 }
 
+/// A table's billboards, if it has them.
+fn billboards_of(table: &Table, billboard: Option<ComponentId>) -> Option<&[Billboard]> {
+    billboard.and_then(|id| table.column::<Billboard>(id))
+}
+
 /// Adds to `segments` the runs of consecutive `rows` of `table` at one `z`, of `kind`.
 fn cut(
     segments: &mut Vec<Segment>,
@@ -858,7 +928,7 @@ fn found<T: Copy>(
 
 #[cfg(test)]
 mod tests {
-    use std::f32::consts::FRAC_PI_2;
+    use std::f32::consts::{FRAC_PI_2, FRAC_PI_3, FRAC_PI_4};
     use std::iter;
     use std::path::Path;
 
@@ -891,6 +961,7 @@ mod tests {
             emitters: _,
             shifts: _,
             fogs: _,
+            facing: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -1006,6 +1077,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1054,6 +1126,7 @@ mod tests {
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
+                Quat::IDENTITY,
                 0,
                 &mut draws,
                 shaders,
@@ -1185,6 +1258,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             shaders,
@@ -1200,6 +1274,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut again,
             shaders,
@@ -1263,6 +1338,7 @@ mod tests {
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
+                Quat::IDENTITY,
                 0,
                 &mut draws,
                 shaders,
@@ -1276,6 +1352,7 @@ mod tests {
                 &Placed::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
+                Quat::IDENTITY,
                 0,
                 &mut fresh,
                 &mut Shaders::default(),
@@ -1427,6 +1504,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1475,6 +1553,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut shaders,
@@ -1552,6 +1631,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1611,6 +1691,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1680,6 +1761,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1751,6 +1833,7 @@ mod tests {
             &Placed::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1776,6 +1859,7 @@ mod tests {
             &Placed::of(world, past, alpha),
             (alpha, DVec3::ZERO),
             None,
+            Quat::IDENTITY,
             0,
             &mut draws,
             &mut Shaders::default(),
@@ -1986,5 +2070,75 @@ mod tests {
             let draws = between_ticks(&world, &mut past, alpha, &mut Scratch::default());
             assert_eq!(bits(&draws), bits(&want), "at {alpha}");
         }
+    }
+
+    /// Seen from a tilted view, a floor draws before what stands on it, and billboards draw back
+    /// to front along the view, turned to face it.
+    #[test]
+    fn a_tilted_view_draws_back_to_front_along_it() {
+        let facing = Quat::from_rotation_z(FRAC_PI_4) * Quat::from_rotation_x(FRAC_PI_3);
+        let mut world = World::default();
+        let floor = TileMap {
+            tiles: vec!["....".into(); 3],
+            legend: vec![crate::Tile::new('.', 0)],
+            ..TileMap::default()
+        };
+        // Turned half a turn, the floor's origin is its corner nearest the view, after every
+        // billboard's: its farthest corner draws it first.
+        let floor_at = Transform {
+            translation: DVec3::new(4.0, -3.0, 0.0),
+            rotation: Quat::from_rotation_z(std::f32::consts::PI),
+            ..Transform::IDENTITY
+        };
+        let floor_entity = world.spawn((floor_at, floor.clone()));
+        let feet = Billboard {
+            pivot: Vec2::new(0.0, -0.5),
+        };
+        // Spawned front to back, so neither table nor ID order is the draw order.
+        let mut standing = Vec::new();
+        for (i, [x, y]) in [[3.5, -2.5], [2.0, -1.0], [1.0, -2.5], [0.5, -0.5]]
+            .into_iter()
+            .enumerate()
+        {
+            let at = Transform {
+                translation: DVec3::new(x, y, 0.0),
+                rotation: Quat::from_rotation_z(1.0),
+                ..Transform::IDENTITY
+            };
+            let sprite = Sprite {
+                color: Vec4::splat(i as f32),
+                ..Sprite::default()
+            };
+            standing.push((world.spawn((at, sprite, feet)), at, sprite));
+        }
+        let back = (facing * Vec3::Z).as_dvec3();
+        standing.sort_by(|a, b| {
+            back.dot(a.1.translation)
+                .total_cmp(&back.dot(b.1.translation))
+        });
+        let mut want = Draws::default();
+        want.draw_scene();
+        let id = |entity: Entity| world.id(entity).expect("alive").get();
+        let tiles = floor.sprites(floor_at.matrix_from(DVec3::ZERO), Vec4::ONE, 0.0);
+        want.extend_sprites(tiles.map(|(at, sprite)| (at, sprite, id(floor_entity))));
+        for (entity, at, sprite) in standing {
+            let turned = feet.turn(at.matrix_from(DVec3::ZERO), facing);
+            sprite_of(&mut want, turned, sprite, world.id(entity).expect("alive"));
+        }
+        let mut draws = Draws::default();
+        draw_world(
+            &world,
+            &Past::default(),
+            &Placed::of(&world, &Past::default(), 1.0),
+            (1.0, DVec3::ZERO),
+            None,
+            facing,
+            0,
+            &mut draws,
+            &mut Shaders::default(),
+            &mut Fonts::new(&mut Textures::default()),
+            &mut Scratch::default(),
+        );
+        assert_eq!(draws, want);
     }
 }

@@ -74,6 +74,30 @@ impl Reflect for Sprite {
                     Some(base.sampler.to_value()),
                     "How the texture is sampled.",
                 ),
+                field(
+                    "lit",
+                    bool::describe(types)?,
+                    Show::Plain,
+                    Some(base.lit.to_value()),
+                    "Whether the frame's lights shade it, as a model's surface facing out of its \
+                     square.",
+                ),
+                field(
+                    "normal_map",
+                    <Option<Texture>>::describe(types)?,
+                    Show::Plain,
+                    Some(base.normal_map.to_value()),
+                    "A lit sprite's normals in its own space, by the texture's path: red across, \
+                     green up, blue toward the view, -1 to 1 as 0 to 1.",
+                ),
+                field(
+                    "surface_map",
+                    <Option<Texture>>::describe(types)?,
+                    Show::Plain,
+                    Some(base.surface_map.to_value()),
+                    "A lit sprite's occlusion in red, roughness in green and metalness in blue, \
+                     by the texture's path.",
+                ),
             ];
             Ok(Shape::Struct {
                 fields,
@@ -88,12 +112,18 @@ impl Reflect for Sprite {
             texture,
             rect,
             sampler,
+            lit,
+            normal_map,
+            surface_map,
         } = self;
         Value::Struct(vec![
             ("color".into(), color.to_value()),
             ("texture".into(), texture.to_value()),
             ("rect".into(), rect.to_value()),
             ("sampler".into(), sampler.to_value()),
+            ("lit".into(), lit.to_value()),
+            ("normal_map".into(), normal_map.to_value()),
+            ("surface_map".into(), surface_map.to_value()),
         ])
     }
 
@@ -107,15 +137,28 @@ impl Reflect for Sprite {
             texture,
             rect,
             sampler,
+            lit,
+            normal_map,
+            surface_map,
         } = self;
-        let [new_color, new_texture, new_rect, new_sampler] =
-            reflect::fields(value, SPRITE_FIELDS)?;
+        let [
+            new_color,
+            new_texture,
+            new_rect,
+            new_sampler,
+            new_lit,
+            new_normal_map,
+            new_surface_map,
+        ] = reflect::fields(value, SPRITE_FIELDS)?;
         let at = |name| move |error: Error| reflect::within(error, name);
         Ok(Sprite {
             color: color.with_value(new_color).map_err(at("color"))?,
             texture: texture.with_value(new_texture).map_err(at("texture"))?,
             rect: rect.with_value(new_rect).map_err(at("rect"))?,
             sampler: sampler.with_value(new_sampler).map_err(at("sampler"))?,
+            lit: lit.with_value(new_lit).map_err(at("lit"))?,
+            normal_map: (normal_map.with_value(new_normal_map)).map_err(at("normal_map"))?,
+            surface_map: (surface_map.with_value(new_surface_map)).map_err(at("surface_map"))?,
         })
     }
 
@@ -130,12 +173,18 @@ impl Reflect for Sprite {
             texture,
             rect,
             sampler,
+            lit,
+            normal_map,
+            surface_map,
         } = self;
         match index {
             0 => Some(color),
             1 => Some(texture),
             2 => Some(rect),
             3 => Some(sampler),
+            4 => Some(lit),
+            5 => Some(normal_map),
+            6 => Some(surface_map),
             _ => None,
         }
     }
@@ -146,12 +195,18 @@ impl Reflect for Sprite {
             texture,
             rect,
             sampler,
+            lit,
+            normal_map,
+            surface_map,
         } = self;
         match index {
             0 => Some(color),
             1 => Some(texture),
             2 => Some(rect),
             3 => Some(sampler),
+            4 => Some(lit),
+            5 => Some(normal_map),
+            6 => Some(surface_map),
             _ => None,
         }
     }
@@ -162,17 +217,42 @@ impl Reflect for Sprite {
             texture,
             rect,
             sampler,
+            lit,
+            normal_map,
+            surface_map,
         } = self;
         color.digest(to);
         texture.digest(to);
         rect.digest(to);
         sampler.digest(to);
+        // Hashed only when set, each after its index, as a derived `hashed_when_set` field is: an
+        // unlit sprite hashes as before these fields were.
+        if *lit {
+            4u32.digest(to);
+            lit.digest(to);
+        }
+        if normal_map.is_some() {
+            5u32.digest(to);
+            normal_map.digest(to);
+        }
+        if surface_map.is_some() {
+            6u32.digest(to);
+            surface_map.digest(to);
+        }
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
 }
 
-const SPRITE_FIELDS: [&str; 4] = ["color", "texture", "rect", "sampler"];
+const SPRITE_FIELDS: [&str; 7] = [
+    "color",
+    "texture",
+    "rect",
+    "sampler",
+    "lit",
+    "normal_map",
+    "surface_map",
+];
 
 impl Component for Circle {}
 impl Writable for Circle {}

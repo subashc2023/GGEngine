@@ -214,6 +214,7 @@ impl Context {
             world.register::<crate::Tint>()?;
             world.register::<crate::Emissive>()?;
             world.register::<crate::Parallax>()?;
+            world.register::<crate::Billboard>()?;
             world.register::<crate::Hitboxes>()?;
             world.register::<crate::FogOfWar>()?;
             world.register::<crate::Sight>()?;

@@ -7,8 +7,13 @@
 // Only the texels the rectangle covers are sampled, so a sheet's cells packed edge to edge don't
 // bleed: Godot's region filter clip, which Godot makes optional and insets by half a texel. Fogged
 // at its corners, as fog.slang says.
+//
+// A lit sprite shades by shading.slang's `lit`, as a blending model's surface: its color, facing
+// along its transform's +Z, bent by its normal map, with its surface map's occlusion, roughness and
+// metalness. Its maps load as sRGB colors, as every sprite texture does, so their samples are
+// encoded back to the bytes the files hold.
 
-#include "mesh.slang"
+#include "shading.slang"
 #include "fog.slang"
 
 struct Sprite {
@@ -19,7 +24,16 @@ struct Sprite {
     float2 bottom_right;
     uint texture;
     uint sampler;
+    uint normal_map;
+    uint surface_map;
+    // `LIT`, `NORMAL_MAP` and `SURFACE_MAP`.
+    uint flags;
 };
+
+// `Params::flags` in src/sprite.rs.
+static const uint LIT = 1;
+static const uint NORMAL_MAP = 2;
+static const uint SURFACE_MAP = 4;
 
 [[vk::push_constant]] ConstantBuffer<Push<Corner, Sprite>> push;
 
@@ -32,7 +46,18 @@ struct Varyings {
     nointerpolation float4 inside;
     nointerpolation uint instance;
     nointerpolation uint2 id;
+    // For a lit sprite: where the fragment is, which way the sprite faces, and its +X with the
+    // sign that mirrors its +Y, as a glTF tangent's W.
+    float3 world;
+    nointerpolation float3 normal;
+    nointerpolation float4 tangent;
 };
+
+// `value`, each channel 0 to 1 and linear, as the sRGB-encoded byte over 255 that decoded to it.
+float3 encoded(float3 value) {
+    float3 v = saturate(value);
+    return select(v <= 0.0031308, v * 12.92, 1.055 * pow(v, 1.0 / 2.4) - 0.055);
+}
 
 // How far a texture coordinate times its texture's size can round off, in texels: about a
 // thousandth at 8,192. An edge that near a texel's is taken as on it, and the bounds keep that far
@@ -62,6 +87,15 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     out.inside = float4(least + nudge, max(least, most) - nudge) / float4(size, size);
     out.instance = instance;
     out.id = push.ids[instance];
+    out.world = world.xyz;
+    float3x3 turn = (float3x3)push.transforms[instance];
+    float3 across = mul(turn, float3(1.0, 0.0, 0.0));
+    float3 up = mul(turn, float3(0.0, 1.0, 0.0));
+    float3 out_of = mul(turn, float3(0.0, 0.0, 1.0));
+    // A mirroring transform's +Z is still the face's normal, and its bitangent is its +Y.
+    float mirrored = dot(cross(across, up), out_of) < 0.0 ? -1.0 : 1.0;
+    out.normal = normalize(cross(across, up)) * mirrored;
+    out.tangent = float4(across, mirrored);
     return out;
 }
 
@@ -73,12 +107,47 @@ MarkedTargets fragment_main(Varyings input) {
     Texture2D texture = textures[NonUniformResourceIndex(sprite.texture)];
     SamplerState sampler = samplers[NonUniformResourceIndex(sprite.sampler)];
     float2 uv = clamp(input.uv, input.inside.xy, input.inside.zw);
+    // Before any branch, for a lit sprite's maps to sample at the texture's level.
+    float2 across = ddx(uv);
+    float2 down = ddy(uv);
     float4 color = texture.Sample(sampler, uv) * sprite.color;
     // Its ID would hide what's behind from picks. With no depth written, discarding keeps early
     // depth tests.
     if (color.a == 0.0) {
         discard;
     }
-    // Marked by its alpha, so TAA follows what it shows as it moves or animates.
-    return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
+    if ((sprite.flags & LIT) == 0) {
+        // Marked by its alpha, so TAA follows what it shows as it moves or animates.
+        return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
+    }
+    Material material;
+    material.base_color = float4(1.0);
+    material.emissive = float3(0.0);
+    // Times the surface's blue and green, as a glTF material's factors.
+    material.metallic = 1.0;
+    material.roughness = 1.0;
+    material.normal_scale = 1.0;
+    material.occlusion_strength = 1.0;
+    material.cutoff = 0.0;
+    material.flags = 0;
+    material.specular = float3(0.0);
+    material.glossiness = 0.0;
+    float2 mapped = float2(0.0);
+    if ((sprite.flags & NORMAL_MAP) != 0) {
+        Texture2D normals = textures[NonUniformResourceIndex(sprite.normal_map)];
+        mapped = encoded(normals.SampleGrad(sampler, uv, across, down).rgb).xy * 2.0 - 1.0;
+        material.flags = NORMAL_MAPPED;
+    }
+    // Rough, not metallic and unoccluded without a map.
+    float4 surface = float4(1.0, 1.0, 0.0, 1.0);
+    if ((sprite.flags & SURFACE_MAP) != 0) {
+        Texture2D surfaces = textures[NonUniformResourceIndex(sprite.surface_map)];
+        surface.rgb = encoded(surfaces.SampleGrad(sampler, uv, across, down).rgb);
+    }
+    // Loaded whole for its lights' address, as model.slang's fragments load it.
+    Frame whole = loadAligned<8>(push.frame);
+    float4 shaded = lit(push.frame, whole.lights, material, input.world, input.normal,
+                        input.tangent, true, color, surface, roughness_of(material, surface),
+                        mapped, surface.r, float3(0.0), float4(0.0));
+    return marked(fogged(input.fog, shaded), input.id);
 }
