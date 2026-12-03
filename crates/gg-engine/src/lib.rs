@@ -319,7 +319,7 @@ pub use animation::{
 };
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
-pub use audio::{DecodedSound, SoundImage, SoundSpan, spectrogram};
+pub use audio::{Comparison, DecodedSound, SoundImage, SoundSpan, spectrogram};
 pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use billboard::Billboard;
 pub use camera::{

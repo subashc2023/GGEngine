@@ -1020,12 +1020,29 @@ const TOOLS: &[Tool] = &[
                       for silence), `clipped` (samples at full scale: more than a few is \
                       clipping), `silent` (seconds before and after the sound), `loudest_hz`, \
                       `centroid_hz` (higher is brighter) and `bands` (shares of energy below \
-                      250 Hz, to 4 kHz, and above).",
+                      250 Hz, to 4 kHz, and above). With `against`, compares it with a target: \
+                      both drawn from 0 to the longer's end over the frequencies both have, the \
+                      PNG orange where the sound is louder, cyan where quieter (full at 30 dB), \
+                      gray where they match. `compared` then holds the target's facts, \
+                      `distance_db` (mean difference a pixel: smaller is closer, 0 the same) and \
+                      the 8 `regions` that differ most, most first: `seconds`, `hz`, `level_db` \
+                      (positive where the sound is louder), `share` of the difference, each \
+                      sound's `loudest_hz` there and the `cents` between them. Draw a region again \
+                      with its `seconds` and `hz` to see it finer: fewer octaves see pitch finer.",
         properties: || {
             json!({
                 "sound": {"type": "string",
                           "description": "The file, from the asset root as `sounds/hit.wav`, or \
                                           absolute: WAV, Ogg Vorbis, FLAC or MP3"},
+                "against": {"type": "string",
+                            "description": "A target's file to compare the sound with, named the \
+                                            same way"},
+                "seconds": {"type": "array", "items": {"type": "number"},
+                            "minItems": 2, "maxItems": 2,
+                            "description": "From and to, in seconds: all of it unless given"},
+                "hz": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0},
+                       "minItems": 2, "maxItems": 2,
+                       "description": "From and to in Hz: 20 Hz to half the rate unless given"},
                 "width": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[0],
                           "default": 512, "description": "Columns: time"},
                 "height": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[1],

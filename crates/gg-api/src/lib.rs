@@ -173,8 +173,10 @@
 //!   `most_side`. Fails with `api.bad_params` for an image name that `viewport` refuses, a `rect`
 //!   of no area or a `most_side` of 0. Fails with `api.no_view` for a `rect` with none of the view.
 //! - `spectrogram`: decodes a sound's file whole and writes its spectrogram as a PNG, off the main
-//!   thread, and answers what it measured ([`SoundFacts`]). Fails with:
-//!   - `api.bad_params`: a `path` that isn't absolute, or a size outside [`MOST_SPECTROGRAM`];
+//!   thread, and answers what it measured ([`SoundFacts`]). With `against`, the PNG shows where the
+//!   two sounds differ, and the answer says by how much ([`Compared`]). Fails with:
+//!   - `api.bad_params`: a `path` that isn't absolute, a size outside [`MOST_SPECTROGRAM`], or
+//!     `seconds` or `hz` not finite, in order and apart, with `hz` above 0;
 //!   - `engine.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
 //!     Ogg Vorbis, FLAC or MP3 of at most some 6 minutes at 48 kHz;
 //!   - `api.capture_file`: a PNG it can't write.
@@ -1218,15 +1220,24 @@ pub struct Captured {
 /// The most pixels across and down a `spectrogram`'s PNG has.
 pub const MOST_SPECTROGRAM: [u32; 2] = [4096, 2048];
 
-/// What `spectrogram` takes: the sound, and where its PNG goes.
+/// What `spectrogram` takes: the sound, what to compare it with, and where its PNG goes.
 ///
-/// The PNG's columns are time, left to right, over the whole sound. Its rows are frequency, low at
-/// the bottom, spaced evenly in octaves from [`SoundFacts::low_hz`] to [`SoundFacts::high_hz`].
-/// Colors run from black at -80 dBFS or less, through purple and orange, to pale yellow at
-/// 0 dBFS, for the louder channel's mean.
+/// The PNG's columns are time, left to right, over the whole sound or `seconds`. Its rows are
+/// frequency, low at the bottom, spaced evenly in octaves from [`SoundFacts::low_hz`] to
+/// [`SoundFacts::high_hz`]. Colors run from black at -80 dBFS or less, through purple and orange,
+/// to pale yellow at 0 dBFS, for the louder channel's mean.
 ///
 /// - Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz.
 /// - A red strip along the top marks the columns with a clipped sample.
+///
+/// With `against`, both sounds are drawn over the same time and frequencies: from 0 to the longer
+/// one's end, over the frequencies both have. The PNG then shows where they differ.
+///
+/// - Orange where the sound is louder than `against`, cyan where it's quieter: full at 30 dB of
+///   difference.
+/// - Gray where they match, lighter where the louder is louder; black where both are at -80 dBFS
+///   or quieter.
+/// - The dashed lines as above, and no strip for clipping.
 ///
 /// `path` is an absolute path in a directory that exists. Without it, the PNG goes in `captures`
 /// beside the executable like a capture's, as `sandbox-4242-8.png`.
@@ -1235,6 +1246,15 @@ pub const MOST_SPECTROGRAM: [u32; 2] = [4096, 2048];
 pub struct Spectrogram {
     /// The sound's file: a path from the asset root, as `sounds/hit.wav`, or an absolute one.
     pub sound: PathBuf,
+    /// Another sound's file to compare it with, named the same way: the target it should match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<PathBuf>,
+    /// From and to, in seconds from the start: all of it unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<[f64; 2]>,
+    /// From and to in Hz: 20 Hz to half the rate unless given. Both are kept within the sound's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hz: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathBuf>,
     /// Columns: 512 unless given.
@@ -1245,7 +1265,8 @@ pub struct Spectrogram {
     pub height: Option<u32>,
 }
 
-/// What `spectrogram` answers: the PNG's `path` and size, and what it measured of the sound.
+/// What `spectrogram` answers: the PNG's `path` and size, what it measured of the sound, and how
+/// it differs from `against`'s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Heard {
     pub path: PathBuf,
@@ -1253,6 +1274,56 @@ pub struct Heard {
     pub height: u32,
     #[serde(flatten)]
     pub facts: SoundFacts,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compared: Option<Compared>,
+}
+
+/// The most regions a [`Compared`] names.
+pub const MOST_REGIONS: usize = 8;
+
+/// How a sound differs from another, `against`, over the time and frequencies drawn.
+///
+/// Each sound's level at a pixel of the spectrogram counts as -80 dBFS where it's quieter. Pixels
+/// where both are that quiet don't count.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Compared {
+    /// What `against` measures, over the same time and frequencies.
+    pub against: SoundFacts,
+    /// The mean difference in level over the pixels that count, in dB: 0 for the same sound. A
+    /// smaller distance is a closer match.
+    pub distance_db: f32,
+    /// The regions that differ most, most first, at most [`MOST_REGIONS`].
+    pub regions: Vec<SoundRegion>,
+    /// How many more regions differ, past [`MOST_REGIONS`].
+    pub more: u32,
+}
+
+/// Where two sounds differ, by 6 dB or more a pixel on average.
+///
+/// The spectrogram is split into 16 stretches of time and into octaves centered on 31.25 Hz,
+/// 62.5 Hz and on up by octaves through 1 kHz to 16 kHz. A region is neighboring parts that differ
+/// the same way: the sound louder by more than 3 dB on average, quieter, or as loud with its
+/// energy elsewhere, as at another pitch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoundRegion {
+    /// From and to, in seconds from the start.
+    pub seconds: [f64; 2],
+    /// From and to in Hz, its octaves' edges within what's drawn.
+    pub hz: [f32; 2],
+    /// The mean difference in level: positive where the sound is louder than `against`.
+    pub level_db: f32,
+    /// Its share of the whole difference, from 0 to 1.
+    pub share: f32,
+    /// The frequency each sound is loudest at in it, the sound's and then `against`'s, placed
+    /// between rows. 0 for one at -80 dBFS or quieter throughout.
+    ///
+    /// It's as fine as the spectrogram's window. Over the whole sound that's about 23 Hz, a third
+    /// of a semitone at 1 kHz. Over fewer octaves the window widens, so `hz` round a region sees
+    /// its pitch finer.
+    pub loudest_hz: [f32; 2],
+    /// How far the sound's loudest frequency is above `against`'s, in cents (1,200 an octave). 0
+    /// where either is 0.
+    pub cents: f32,
 }
 
 /// What a sound measures, as a game decodes it: both channels, at the file's rate.

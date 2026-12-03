@@ -21,7 +21,7 @@ mod spectrogram;
 pub(crate) use decode::MAX_MUSIC;
 pub(crate) use decode::{Encoded, decode, read_music};
 #[cfg(feature = "dev")]
-pub use spectrogram::{DecodedSound, SoundImage, SoundSpan, spectrogram};
+pub use spectrogram::{Comparison, DecodedSound, SoundImage, SoundSpan, spectrogram};
 
 use std::mem;
 use std::sync::Arc;

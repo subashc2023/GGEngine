@@ -2792,7 +2792,8 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
 }
 
 /// A spectrogram of a sound under the root is written where asked and measures the sound. One of
-/// a file that isn't there fails as a sound would.
+/// a file that isn't there fails as a sound would. Compared with itself over a span, it measures
+/// that span and differs nowhere.
 #[test]
 fn a_client_sees_a_sounds_spectrogram() {
     let (mut api, session) = started("Api Spectrogram");
@@ -2810,15 +2811,26 @@ fn a_client_sees_a_sounds_spectrogram() {
     let mut cx = Context::seeded(2).root(dir.0.clone());
     let png = dir.0.join("buzz.png");
     let asked = json!({"sound": "sounds/buzz.wav", "path": png, "width": 40, "height": 30});
+    let compared = dir.0.join("compared.png");
+    let against = json!({
+        "sound": "sounds/buzz.wav",
+        "against": "sounds/buzz.wav",
+        "seconds": [0.05, 0.1],
+        "path": compared,
+        "width": 16,
+        "height": 8,
+    });
     let ask = |mut client: Client| {
         let heard = client.call_as::<Heard>("spectrogram", asked);
         let missing = client.call_as::<Heard>("spectrogram", json!({"sound": "sounds/gone.wav"}));
+        let compared = client.call_as::<Heard>("spectrogram", against);
         (
             heard.expect("a spectrogram"),
             missing.expect_err("no sound"),
+            compared.expect("a comparison"),
         )
     };
-    let (heard, missing) = serving(
+    let (heard, missing, compared) = serving(
         &mut api,
         &mut cx,
         &mut Stack::default(),
@@ -2840,6 +2852,13 @@ fn a_client_sees_a_sounds_spectrogram() {
     let decoded = crate::decode_rgba8(fs::read(&png).expect("the PNG")).expect("a PNG");
     assert_eq!(decoded.0, [40, 30]);
     assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
+    assert!(heard.compared.is_none());
+    assert!((compared.facts.seconds - 0.05).abs() < 1e-9, "{compared:?}");
+    let same = compared.compared.expect("compared");
+    assert_eq!((same.distance_db, same.regions.len()), (0.0, 0));
+    assert_eq!(same.against, compared.facts);
+    let decoded = crate::decode_rgba8(fs::read(&compared.path).expect("the PNG")).expect("a PNG");
+    assert_eq!(decoded.0, [16, 8]);
 }
 
 /// An `assets` waiting for a look at the root is answered as frames pause, from the database as is.
@@ -5501,6 +5520,16 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         (
             "spectrogram",
             json!({"sound": "a.wav", "height": 2049}),
+            "api.bad_params",
+        ),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "seconds": [1.0, 0.5]}),
+            "api.bad_params",
+        ),
+        (
+            "spectrogram",
+            json!({"sound": "a.wav", "hz": [0.0, 1000.0]}),
             "api.bad_params",
         ),
         ("capture", json!({"bare": true}), "api.bad_params"),

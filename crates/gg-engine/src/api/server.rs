@@ -1095,7 +1095,14 @@ impl Api {
                 }
             }
             Call::Ui => reply.result(&cx.ui_list()),
-            Call::Spectrogram { sound, path, size } => {
+            Call::Spectrogram {
+                sound,
+                against,
+                seconds,
+                hz,
+                path,
+                size,
+            } => {
                 let named = path.is_none();
                 let path = path.unwrap_or_else(|| {
                     self.numbered += 1;
@@ -1104,6 +1111,9 @@ impl Api {
                 });
                 let hearing = Hearing {
                     sound: cx.resolve_path(sound),
+                    against: against.map(|against| cx.resolve_path(against)),
+                    seconds,
+                    hz,
                     files: cx.files.clone(),
                     path,
                     size,

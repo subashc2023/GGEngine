@@ -950,20 +950,29 @@ and the ID files left without their assets.
             },
             Help {
                 name: "spectrogram",
-                usage: "spectrogram <SOUND> [--width <N>] [--height <N>] [PATH]",
-                summary: "Write a sound's spectrogram as a PNG, and print what the sound measures",
+                usage: "spectrogram <SOUND> [--against <SOUND>] [--seconds <FROM,TO>] [--hz <LOW,HIGH>] [--width <N>] [--height <N>] [PATH]",
+                summary: "Write a sound's spectrogram as a PNG, and print what the sound measures; or where it differs from another",
                 details: "\
 To see a sound, which an agent can't hear. SOUND is its file, from the asset root as
 `sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC or MP3. The game decodes it whole and writes
 the PNG at PATH, or in `captures` beside the game like a capture.
-- The image: time left to right over the whole sound, 512 columns unless `--width`; frequency up,
-  spaced evenly in octaves from `low_hz` to `high_hz`, 256 rows unless `--height`. Black is -80
-  dBFS or quieter, through purple and orange to pale yellow at 0 dBFS. Dashed gray lines mark
-  100 Hz, 1 kHz and 10 kHz, and a red strip along the top marks columns with a clipped sample.
+- The image: time left to right over the whole sound or `--seconds`, 512 columns unless
+  `--width`; frequency up, spaced evenly in octaves from `low_hz` to `high_hz` (`--hz`), 256 rows
+  unless `--height`. Black is -80 dBFS or quieter, through purple and orange to pale yellow at 0
+  dBFS. Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz, and a red strip along the top marks
+  columns with a clipped sample. Fewer octaves see pitch finer, a shorter stretch time.
 - What it prints: `seconds`, `rate`, `peak_db` and `rms_db` (dBFS, -120 for silence), `clipped`
   (samples at full scale: more than a few is clipping), `silent` (seconds before and after the
   sound), `loudest_hz`, `centroid_hz` (higher is brighter), and `bands` (the shares of energy
   below 250 Hz, to 4 kHz, and above).
+- `--against`: compares SOUND with another, the target, both drawn from 0 to the longer one's end
+  over the frequencies both have. The image shows SOUND orange where it's louder, cyan where it's
+  quieter (full at 30 dB), and gray where they match. `compared` holds the target's facts,
+  `distance_db` (the mean difference a pixel, 0 for the same sound: smaller is closer), and the 8
+  `regions` that differ most, most first: their `seconds`, `hz`, `level_db` (positive where SOUND
+  is louder), `share` of the whole difference, each sound's `loudest_hz` there, and the `cents`
+  between them (1,200 an octave). Draw a region again with its `--seconds` and `--hz` to see it
+  finer.
 ",
             },
             Help {
@@ -1413,7 +1422,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 36] = [
+const VALUED: [&str; 39] = [
     "--parent",
     "--name",
     "--children",
@@ -1450,6 +1459,9 @@ const VALUED: [&str; 36] = [
     "--off",
     "--width",
     "--height",
+    "--against",
+    "--seconds",
+    "--hz",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -2332,11 +2344,28 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
             )?
         }
         "spectrogram" => {
-            let usage = "spectrogram <SOUND> [--width <N>] [--height <N>] [PATH]";
+            let usage = "spectrogram <SOUND> [--against <SOUND>] [--seconds <FROM,TO>] \
+                         [--hz <LOW,HIGH>] [--width <N>] [--height <N>] [PATH]";
             let given = parsed.positional(1, 2, usage)?;
             let mut params = json!({"sound": given[0]});
             if let Some(path) = given.get(1) {
                 params["path"] = json!(absolute(path)?);
+            }
+            if let Some(against) = parsed.value("--against") {
+                params["against"] = json!(against);
+            }
+            for range in ["seconds", "hz"] {
+                if let Some(given) = parsed.value(&format!("--{range}")) {
+                    let numbers = (given.split(','))
+                        .map(|number| number.trim().parse::<f64>().ok())
+                        .collect::<Option<Vec<f64>>>();
+                    let pair = numbers.and_then(|numbers| <[f64; 2]>::try_from(numbers).ok());
+                    params[range] = json!(pair.ok_or_else(|| {
+                        bad(format!(
+                            "`--{range}` takes two numbers, FROM,TO, not `{given}`"
+                        ))
+                    })?);
+                }
             }
             for side in ["width", "height"] {
                 if let Some(pixels) = parsed.value(&format!("--{side}")) {
@@ -3102,6 +3131,19 @@ mod tests {
             ),
             (
                 &[
+                    "spectrogram",
+                    "sounds/hit.wav",
+                    "--against",
+                    "sounds/target.wav",
+                    "--seconds",
+                    "0.1, 0.4",
+                    "--hz=500,2000",
+                ],
+                json!({"sound": "sounds/hit.wav", "against": "sounds/target.wav",
+                       "seconds": [0.1, 0.4], "hz": [500.0, 2000.0]}),
+            ),
+            (
+                &[
                     "input",
                     r#"[{"key":{"key":"KeyW","pressed":true}},"cursor_left"]"#,
                 ],
@@ -3353,6 +3395,8 @@ mod tests {
             &["spectrogram", "a.wav", "a.png", "b.png"],
             &["spectrogram", "a.wav", "--width", "0"],
             &["spectrogram", "a.wav", "--height", "tall"],
+            &["spectrogram", "a.wav", "--seconds", "1"],
+            &["spectrogram", "a.wav", "--hz", "low,high"],
             // JSON with a typo isn't sent as a string.
             &["set", "Player", "Transform", "translation", "[0, 2 0]"],
             &["set", "Player", "Health", "1e"],

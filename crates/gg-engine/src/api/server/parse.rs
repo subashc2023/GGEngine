@@ -88,9 +88,13 @@ pub(super) enum Call {
     /// An entity, or a finite world point, to find in the view.
     WorldToScreen(WorldToScreenTarget),
     Images,
-    /// A sound's file to draw the spectrogram of, as given, and where its PNG goes, how large.
+    /// A sound's file to draw the spectrogram of, and one to compare it with, as given; what of
+    /// it to draw; and where its PNG goes, how large.
     Spectrogram {
         sound: PathBuf,
+        against: Option<PathBuf>,
+        seconds: Option<[f64; 2]>,
+        hz: Option<[f32; 2]>,
         path: Option<PathBuf>,
         size: [u32; 2],
     },
@@ -495,10 +499,22 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
         "spectrogram" => {
             let gg_api::Spectrogram {
                 sound,
+                against,
+                seconds,
+                hz,
                 path,
                 width,
                 height,
             } = take(method, params)?;
+            if seconds.is_some_and(|[from, to]| !(from.is_finite() && to.is_finite() && from < to))
+            {
+                let what = "takes `seconds` as two finite numbers, the first the smaller";
+                return Err(bad_params(method, what));
+            }
+            if hz.is_some_and(|[low, high]| !(low > 0.0 && high.is_finite() && low < high)) {
+                let what = "takes `hz` as two finite numbers above 0, the first the smaller";
+                return Err(bad_params(method, what));
+            }
             if path.as_deref().is_some_and(|path| !path.is_absolute()) {
                 let what = "takes an absolute path, since the game's working directory may not be \
                             the tool's";
@@ -513,7 +529,14 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 );
                 return Err(bad_params(method, what));
             }
-            Call::Spectrogram { sound, path, size }
+            Call::Spectrogram {
+                sound,
+                against,
+                seconds,
+                hz,
+                path,
+                size,
+            }
         }
         "frames" => {
             let gg_api::Frames {

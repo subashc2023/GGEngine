@@ -14,6 +14,11 @@
 //! - Below the image: the time, frequency and level under the cursor.
 //! - The image draws again for what's shown, at the window's pixels, on a thread. Until then the
 //!   last image stretches to fit.
+//! - Compared with another sound (Compare with shown, in a sound's menu in the Assets panel), it
+//!   shows either sound or where they differ, as the tool API's `spectrogram` with `against` does,
+//!   over the time and frequencies both cover. F flips between the two sounds. The zoom, the
+//!   selection and the marker stay as it flips, and Play plays the sound shown. Below the
+//!   difference: the distance and the regions that differ most, each with a button to zoom to it.
 
 use std::fs;
 use std::io::Read as _;
@@ -22,12 +27,12 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
-use gg_api::SoundFacts;
+use gg_api::{Compared, SoundFacts, SoundRegion};
 use gg_engine::egui::{
     self, Align2, Color32, FontId, Grid, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, pos2, vec2,
 };
 use gg_engine::math::libm::{floor, log2f, log10, pow, powf};
-use gg_engine::{Context, DecodedSound, SoundImage, SoundSpan};
+use gg_engine::{Comparison, Context, DecodedSound, SoundImage, SoundSpan};
 use tracing::warn;
 
 /// The first image's columns and rows, drawn before the window's size is known.
@@ -49,6 +54,9 @@ const LEAST_HEIGHT: f32 = 160.0;
 /// The shortest stretch of time shown, in frames, and the fewest octaves.
 const SHORTEST: f64 = 64.0;
 const FEWEST_OCTAVES: f32 = 1.0 / 12.0;
+
+/// The quietest level a comparison tells apart, in dBFS, as gg-engine's spectrograms draw it.
+const QUIETEST: f32 = -80.0;
 
 /// The colors of the selection, the marker and the line that follows what plays.
 const SELECTED: Color32 = Color32::from_rgba_premultiplied(40, 60, 90, 60);
@@ -96,6 +104,8 @@ impl Ears for Context {
 #[derive(Default)]
 pub struct Spectrograms {
     shown: Option<Shown>,
+    /// A sound to compare the shown one with, decoding on its thread.
+    comparing: Option<(PathBuf, Receiver<Result<DecodedSound, String>>)>,
     /// Whether to stop what plays at the next frame, because its sound is no longer shown.
     stop: bool,
 }
@@ -115,11 +125,16 @@ enum State {
 /// A sound decoded and drawn, as the window looks at it.
 struct Looked {
     sound: DecodedSound,
-    /// What the window shows, kept within the sound.
+    /// The sound it's compared with, if any.
+    against: Option<Against>,
+    /// Why the last sound to compare it with couldn't be, which was logged.
+    unmatched: Option<String>,
+    view: View,
+    /// What the window shows, kept within the sound, or within what both cover while comparing.
     span: SoundSpan,
     drawn: Drawn,
     /// The image drawing again, on its thread.
-    redrawing: Option<Receiver<SoundImage>>,
+    redrawing: Option<Receiver<Picture>>,
     /// Seconds from and to, in order.
     selection: Option<[f64; 2]>,
     marker: Option<f64>,
@@ -128,20 +143,84 @@ struct Looked {
     held: Option<f64>,
 }
 
-/// The last image drawn, its pixels taken to its texture.
+/// A sound a spectrogram is compared with.
+struct Against {
+    path: PathBuf,
+    sound: DecodedSound,
+}
+
+/// What a compared spectrogram shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// The sound, as it shows uncompared.
+    Sound,
+    /// The sound it's compared with.
+    Against,
+    /// Where they differ.
+    Difference,
+}
+
+/// A sound drawn, or two compared.
+enum Picture {
+    One(SoundImage),
+    Two(Box<Comparison>),
+}
+
+/// The last picture drawn, its pixels taken to its textures.
 struct Drawn {
-    texture: egui::TextureHandle,
-    image: SoundImage,
+    /// The sound's image and texture, then the other's and the difference's while comparing.
+    images: Vec<SoundImage>,
+    textures: Vec<egui::TextureHandle>,
+    compared: Option<Compared>,
 }
 
 impl Drawn {
-    fn new(ctx: &egui::Context, path: &Path, mut image: SoundImage) -> Self {
-        let size = image.size.map(|side| side as usize);
-        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &image.pixels);
-        image.pixels = Vec::new();
-        let name = format!("spectrogram {}", path.display());
-        let texture = ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR);
-        Self { texture, image }
+    fn new(ctx: &egui::Context, path: &Path, picture: Picture) -> Self {
+        let texture = |pixels: &[u8], size: [u32; 2], part: &str| {
+            let size = size.map(|side| side as usize);
+            let pixels = egui::ColorImage::from_rgba_unmultiplied(size, pixels);
+            let name = format!("spectrogram {} {part}", path.display());
+            ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR)
+        };
+        let (mut images, pixels, compared) = match picture {
+            Picture::One(image) => (vec![image], None, None),
+            Picture::Two(comparison) => {
+                let Comparison {
+                    images,
+                    pixels,
+                    compared,
+                } = *comparison;
+                (Vec::from(images), Some(pixels), Some(compared))
+            }
+        };
+        let mut textures: Vec<_> = (images.iter_mut().zip(["sound", "against"]))
+            .map(|(image, part)| texture(&mem::take(&mut image.pixels), image.size, part))
+            .collect();
+        if let Some(pixels) = pixels {
+            textures.push(texture(&pixels, images[0].size, "difference"));
+        }
+        Self {
+            images,
+            textures,
+            compared,
+        }
+    }
+
+    /// The image of `view`, or the sound's until a comparison is drawn.
+    fn image(&self, view: View) -> &SoundImage {
+        match view {
+            View::Against if self.images.len() > 1 => &self.images[1],
+            _ => &self.images[0],
+        }
+    }
+
+    fn texture(&self, view: View) -> &egui::TextureHandle {
+        let at = match view {
+            View::Sound => 0,
+            View::Against => 1,
+            View::Difference => 2,
+        };
+        self.textures.get(at).unwrap_or(&self.textures[0])
     }
 }
 
@@ -183,9 +262,28 @@ impl Axes {
 
 impl Spectrograms {
     /// The sound whose spectrogram is open.
-    #[cfg(test)]
     pub fn shown(&self) -> Option<&Path> {
         self.shown.as_ref().map(|shown| shown.path.as_path())
+    }
+
+    /// The sound decoding to compare the shown one with.
+    #[cfg(test)]
+    pub fn comparing(&self) -> Option<&Path> {
+        self.comparing.as_ref().map(|(path, _)| path.as_path())
+    }
+
+    /// Starts decoding the sound at `path` to compare the shown one with, in place of any it's
+    /// compared with. Nothing happens while none is shown.
+    pub fn compare(&mut self, path: PathBuf) {
+        if self.shown.is_none() {
+            return;
+        }
+        let (send, decoded) = mpsc::channel();
+        let read = path.clone();
+        thread::spawn(move || {
+            let _ = send.send(read_sound(&read));
+        });
+        self.comparing = Some((path, decoded));
     }
 
     /// Starts drawing the spectrogram of the sound at `path`, in place of any shown, whose sound
@@ -197,6 +295,7 @@ impl Spectrograms {
             let _ = send.send(decode(&read));
         });
         self.stop |= self.shown.is_some();
+        self.comparing = None;
         self.shown = Some(Shown {
             path,
             state: State::Decoding(drawn),
@@ -232,12 +331,30 @@ impl Spectrograms {
                 }
             }
         }
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
+        if let (State::Looking(looked), Some((against, decoding))) = (&mut *state, &self.comparing)
+        {
+            match decoding.try_recv() {
+                Err(TryRecvError::Empty) => ctx.request_repaint(),
+                done => {
+                    let against = against.clone();
+                    self.comparing = None;
+                    looked.compared_with(against, done);
+                }
+            }
+        }
+        let title = match state {
+            State::Looking(looked) => match &looked.against {
+                Some(against) => format!(
+                    "Spectrogram: {} against {}",
+                    name(path),
+                    name(&against.path)
+                ),
+                None => format!("Spectrogram: {}", name(path)),
+            },
+            _ => format!("Spectrogram: {}", name(path)),
+        };
         let mut open = true;
-        egui::Window::new(format!("Spectrogram: {name}"))
+        egui::Window::new(title)
             .id(Id::unique("gg editor spectrogram"))
             .open(&mut open)
             .default_width(720.0)
@@ -256,17 +373,27 @@ impl Spectrograms {
             });
         if !open {
             self.shown = None;
+            self.comparing = None;
             ears.stop_listening();
         }
     }
+}
+
+/// `path`'s file name.
+fn name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
 }
 
 impl Looked {
     fn new(ctx: &egui::Context, path: &Path, sound: DecodedSound, image: SoundImage) -> Self {
         Self {
             span: image.span,
-            drawn: Drawn::new(ctx, path, image),
+            drawn: Drawn::new(ctx, path, Picture::One(image)),
             sound,
+            against: None,
+            unmatched: None,
+            view: View::Sound,
             redrawing: None,
             selection: None,
             marker: None,
@@ -275,12 +402,68 @@ impl Looked {
         }
     }
 
+    /// Compares the sound with the one at `path`, as decoded, or says why it can't. A window
+    /// showing all it may goes on showing all it may.
+    fn compared_with(
+        &mut self,
+        path: PathBuf,
+        decoded: Result<Result<DecodedSound, String>, TryRecvError>,
+    ) {
+        match decoded {
+            Ok(Ok(sound)) => {
+                let whole = self.span == self.whole();
+                self.against = Some(Against { path, sound });
+                self.unmatched = None;
+                self.view = View::Difference;
+                self.span = if whole {
+                    self.whole()
+                } else {
+                    self.within(self.span)
+                };
+            }
+            done => {
+                let why = match done {
+                    Ok(Err(why)) => why,
+                    _ => "its thread panicked".to_owned(),
+                };
+                let shown = path.display();
+                warn!(code = "editor.no_spectrogram", path = %shown, "{why}");
+                self.unmatched = Some(why);
+            }
+        }
+    }
+
+    /// What the window may show: the sound, or what both cover while comparing.
+    fn whole(&self) -> SoundSpan {
+        match &self.against {
+            Some(against) => self.sound.shared(&against.sound),
+            None => self.sound.whole(),
+        }
+    }
+
+    /// `span`, kept within [`whole`](Self::whole).
+    fn within(&self, span: SoundSpan) -> SoundSpan {
+        match &self.against {
+            Some(against) => self.sound.within_shared(&against.sound, span),
+            None => self.sound.within(span),
+        }
+    }
+
+    /// The sound Play plays: the one compared with while it shows, else the sound.
+    fn heard(&self) -> &DecodedSound {
+        match (&self.against, self.view) {
+            (Some(against), View::Against) => &against.sound,
+            _ => &self.sound,
+        }
+    }
+
     fn show(&mut self, ui: &mut egui::Ui, path: &Path, ears: &mut dyn Ears) {
         let window = ui.max_rect();
         let playing = ears.listening();
-        let space = ui.rect_contains_pointer(window)
-            && !ui.ctx().egui_wants_keyboard_input()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
+        let keys = ui.rect_contains_pointer(window) && !ui.ctx().egui_wants_keyboard_input();
+        let space = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
+        let flip = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F));
+        self.comparison(ui, path, flip, ears);
         self.controls(ui, playing, space, ears);
         let width = (ui.available_width() - LABELS).max(64.0);
         let height = (width * TALL).max(LEAST_HEIGHT);
@@ -313,7 +496,63 @@ impl Looked {
         self.paint(ui, rect, axes, playing, response.hover_pos());
         self.readout(ui, axes, response.hover_pos());
         ui.add_space(6.0);
-        measured(ui, &self.drawn.image);
+        match (self.view, &self.drawn.compared) {
+            (View::Difference, Some(compared)) => {
+                if let Some(region) = differences(ui, compared) {
+                    self.span = self.within(SoundSpan {
+                        seconds: region.seconds,
+                        hz: region.hz,
+                    });
+                }
+            }
+            (view, _) => measured(ui, self.drawn.image(view)),
+        }
+    }
+
+    /// While comparing: which to show, and Stop comparing; or why the last sound couldn't be
+    /// compared. F flips between the two sounds.
+    fn comparison(&mut self, ui: &mut egui::Ui, path: &Path, flip: bool, ears: &mut dyn Ears) {
+        if let Some(why) = &self.unmatched {
+            ui.colored_label(ui.visuals().error_fg_color, why.as_str());
+        }
+        let Some(against) = &self.against else {
+            return;
+        };
+        let before = self.view;
+        if flip {
+            self.view = match self.view {
+                View::Sound => View::Against,
+                View::Against | View::Difference => View::Sound,
+            };
+        }
+        let mut stop = false;
+        ui.horizontal(|ui| {
+            let tip = "F flips between the two sounds";
+            for (view, label) in [
+                (View::Sound, name(path)),
+                (View::Against, name(&against.path)),
+                (View::Difference, "Difference".to_owned()),
+            ] {
+                ui.selectable_value(&mut self.view, view, label)
+                    .on_hover_text(tip);
+            }
+            ui.separator();
+            stop = ui.button("Stop comparing").clicked();
+        });
+        if stop {
+            let whole = self.span == self.whole();
+            self.against = None;
+            self.view = View::Sound;
+            self.span = if whole {
+                self.whole()
+            } else {
+                self.within(self.span)
+            };
+        }
+        // What plays is the sound shown.
+        if self.view != before && ears.listening().is_some() {
+            ears.stop_listening();
+        }
     }
 
     /// Play or Stop, Loop, and what's selected, with buttons to zoom to it and to reset the zoom.
@@ -359,7 +598,7 @@ impl Looked {
                     ui.weak("Drag to select, click to mark");
                 }
             }
-            let whole = self.sound.whole();
+            let whole = self.whole();
             if ui
                 .add_enabled(self.span != whole, egui::Button::new("Reset zoom"))
                 .on_hover_text("Shows the whole sound. A double click on it does too")
@@ -374,9 +613,9 @@ impl Looked {
     fn play(&self, ears: &mut dyn Ears) {
         let seconds = self.selection.unwrap_or_else(|| {
             let from = self.marker.unwrap_or(self.span.seconds[0]);
-            [from, self.sound.seconds()]
+            [from, self.heard().seconds()]
         });
-        ears.listen(&self.sound, seconds, self.looping);
+        ears.listen(self.heard(), seconds, self.looping);
     }
 
     /// Zooms, pans, marks and selects from the image's input.
@@ -388,7 +627,7 @@ impl Looked {
         playing: Option<f64>,
         ears: &mut dyn Ears,
     ) {
-        let length = self.sound.seconds();
+        let length = self.whole().seconds[1];
         let at = |x: f32| axes.seconds(x).clamp(0.0, length);
         if let Some(pointer) = response.hover_pos() {
             let (zoom, scroll, alt) = ui.input(|input| {
@@ -425,7 +664,7 @@ impl Looked {
             self.held = None;
         }
         if response.double_clicked() {
-            self.span = self.sound.whole();
+            self.span = self.whole();
         } else if response.clicked()
             && let Some(pointer) = response.interact_pointer_pos()
         {
@@ -441,7 +680,7 @@ impl Looked {
     fn zoom_time(&mut self, by: f64, about: f64) {
         let [from, to] = self.span.seconds;
         let shortest = SHORTEST / f64::from(self.sound.rate());
-        let length = ((to - from) / by).clamp(shortest, self.sound.seconds().max(shortest));
+        let length = ((to - from) / by).clamp(shortest, self.whole().seconds[1].max(shortest));
         let start = about - (about - from) * length / (to - from);
         self.span = self.kept_in_time([start, start + length]);
     }
@@ -449,7 +688,7 @@ impl Looked {
     /// Zooms frequency by `by` about `about` Hz, which stays where it shows.
     fn zoom_pitch(&mut self, by: f32, about: f32) {
         let [low, high] = self.span.hz;
-        let whole = self.sound.whole().hz;
+        let whole = self.whole().hz;
         let octaves = log2f(high / low);
         let most = log2f(whole[1] / whole[0]);
         let zoomed = (octaves / by).clamp(FEWEST_OCTAVES.min(most), most);
@@ -460,10 +699,10 @@ impl Looked {
 
     /// The span shown from and to `seconds`, moved within the sound but as long.
     fn kept_in_time(&self, [from, to]: [f64; 2]) -> SoundSpan {
-        let end = self.sound.seconds();
+        let end = self.whole().seconds[1];
         let length = (to - from).min(end);
         let from = from.clamp(0.0, (end - length).max(0.0));
-        self.sound.within(SoundSpan {
+        self.within(SoundSpan {
             seconds: [from, from + length],
             hz: self.span.hz,
         })
@@ -471,21 +710,22 @@ impl Looked {
 
     /// The span shown from and to `hz`, moved within the sound's frequencies but as many octaves.
     fn kept_in_pitch(&self, [low, high]: [f32; 2]) -> SoundSpan {
-        let whole = self.sound.whole().hz;
+        let whole = self.whole().hz;
         let octaves = log2f(high / low).min(log2f(whole[1] / whole[0]));
         let most = whole[1] / powf(2.0, octaves);
         let low = low.clamp(whole[0], most.max(whole[0]));
-        self.sound.within(SoundSpan {
+        self.within(SoundSpan {
             seconds: self.span.seconds,
             hz: [low, low * powf(2.0, octaves)],
         })
     }
 
-    /// Takes the image drawn again, or starts drawing it again for what's shown at `size`.
+    /// Takes the picture drawn again, or starts drawing it again for what's shown at `size`, of
+    /// the sound or of both compared.
     fn redraw(&mut self, ctx: &egui::Context, path: &Path, size: [u32; 2]) {
         if let Some(drawing) = &self.redrawing {
             match drawing.try_recv() {
-                Ok(image) => self.drawn = Drawn::new(ctx, path, image),
+                Ok(picture) => self.drawn = Drawn::new(ctx, path, picture),
                 Err(TryRecvError::Empty) => {
                     ctx.request_repaint();
                     return;
@@ -495,14 +735,20 @@ impl Looked {
             }
             self.redrawing = None;
         }
-        let image = &self.drawn.image;
-        if image.span == self.span && image.size == size {
+        let image = &self.drawn.images[0];
+        let compared = self.drawn.compared.is_some();
+        if image.span == self.span && image.size == size && compared == self.against.is_some() {
             return;
         }
         let (send, drawn) = mpsc::channel();
         let (sound, span) = (self.sound.clone(), self.span);
+        let against = self.against.as_ref().map(|against| against.sound.clone());
         thread::spawn(move || {
-            let _ = send.send(sound.draw(size, span));
+            let picture = match against {
+                Some(against) => Picture::Two(Box::new(sound.compare(&against, size, span))),
+                None => Picture::One(sound.draw(size, span)),
+            };
+            let _ = send.send(picture);
         });
         self.redrawing = Some(drawn);
         ctx.request_repaint();
@@ -521,13 +767,14 @@ impl Looked {
         let shown = axes.rect;
         let painter = ui.painter_at(shown);
         painter.rect_filled(shown, 0.0, Color32::BLACK);
-        let drawn = &self.drawn.image.span;
+        let drawn = &self.drawn.images[0].span;
         let placed = Rect::from_min_max(
             pos2(axes.x(drawn.seconds[0]), axes.y(drawn.hz[1])),
             pos2(axes.x(drawn.seconds[1]), axes.y(drawn.hz[0])),
         );
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-        painter.image(self.drawn.texture.id(), placed, whole, Color32::WHITE);
+        let texture = self.drawn.texture(self.view).id();
+        painter.image(texture, placed, whole, Color32::WHITE);
         let across = |seconds: f64, color: Color32| {
             let x = axes.x(seconds);
             painter.line_segment(
@@ -588,17 +835,29 @@ impl Looked {
         };
         let (seconds, hz) = (axes.seconds(pointer.x), axes.hz(pointer.y));
         let digits = digits(axes.length()) + 2;
-        let level = match self.level(seconds, hz) {
+        let said = |level: Option<f32>| match level {
             Some(db) if db > SoundFacts::FLOOR_DB => format!("{db:.1} dBFS"),
             Some(_) => "silent".to_owned(),
             None => "drawing".to_owned(),
         };
+        let compared = self.drawn.images.len() > 1;
+        let level = match self.view {
+            View::Difference if compared => {
+                let [ours, theirs] = [0, 1].map(|at| self.level(at, seconds, hz));
+                let difference = ours.zip(theirs).map_or(String::new(), |(ours, theirs)| {
+                    format!(": {:+.1} dB", ours.max(QUIETEST) - theirs.max(QUIETEST))
+                });
+                format!("{} against {}{difference}", said(ours), said(theirs))
+            }
+            View::Against if compared => said(self.level(1, seconds, hz)),
+            _ => said(self.level(0, seconds, hz)),
+        };
         ui.label(format!("{seconds:.digits$} s   {}   {level}", hertz(hz)));
     }
 
-    /// The level the image drawn shows at `seconds` and `hz`, if it shows them.
-    fn level(&self, seconds: f64, hz: f32) -> Option<f32> {
-        let image = &self.drawn.image;
+    /// The level image `at` of the picture drawn shows at `seconds` and `hz`, if it shows them.
+    fn level(&self, at: usize, seconds: f64, hz: f32) -> Option<f32> {
+        let image = &self.drawn.images[at];
         let drawn = Axes {
             rect: Rect::from_min_size(Pos2::ZERO, vec2(image.size[0] as f32, image.size[1] as f32)),
             span: image.span,
@@ -613,6 +872,13 @@ impl Looked {
 
 /// Reads and decodes the sound at `path`, and draws it whole, or says why it can't.
 fn decode(path: &Path) -> Result<(DecodedSound, SoundImage), String> {
+    let sound = read_sound(path)?;
+    let image = sound.draw(FIRST, sound.whole());
+    Ok((sound, image))
+}
+
+/// Reads and decodes the sound at `path`, or says why it can't.
+fn read_sound(path: &Path) -> Result<DecodedSound, String> {
     let file =
         fs::File::open(path).map_err(|error| format!("Can't read {}: {error}", path.display()))?;
     let mut bytes = Vec::new();
@@ -626,9 +892,7 @@ fn decode(path: &Path) -> Result<(DecodedSound, SoundImage), String> {
             MOST_BYTES >> 20
         ));
     }
-    let sound = DecodedSound::decode(path, bytes).map_err(|error| error.to_string())?;
-    let image = sound.draw(FIRST, sound.whole());
-    Ok((sound, image))
+    DecodedSound::decode(path, bytes).map_err(|error| error.to_string())
 }
 
 /// Round values from `from` to `to`, at least `least` apart: steps of 1, 2 or 5 times a power of
@@ -777,6 +1041,60 @@ fn measured(ui: &mut egui::Ui, image: &SoundImage) {
         });
 }
 
+/// How two sounds differ: the distance, then the regions that differ most, each with a button to
+/// zoom to it. Gives the region whose button was clicked.
+fn differences<'a>(ui: &mut egui::Ui, compared: &'a Compared) -> Option<&'a SoundRegion> {
+    let mut zoomed = None;
+    ui.horizontal(|ui| {
+        ui.weak("Distance");
+        ui.label(format!("{:.1} dB a pixel", compared.distance_db))
+            .on_hover_text("The mean difference in level where either sounds: 0 is the same sound");
+    });
+    if compared.regions.is_empty() {
+        ui.weak("No region differs by 6 dB or more");
+        return None;
+    }
+    Grid::new("gg editor spectrogram regions")
+        .num_columns(5)
+        .show(ui, |ui| {
+            for heading in ["Where", "Level", "Share", "Loudest", ""] {
+                ui.weak(heading);
+            }
+            ui.end_row();
+            for region in &compared.regions {
+                let [from, to] = region.seconds;
+                let digits = digits(to - from) + 1;
+                let [low, high] = region.hz.map(hertz);
+                ui.label(format!(
+                    "{from:.digits$} s to {to:.digits$} s, {low} to {high}"
+                ));
+                ui.label(format!("{:+.1} dB", region.level_db));
+                ui.label(format!("{:.0}%", region.share * 100.0));
+                let loudest = region.loudest_hz.map(|hz| {
+                    if hz > 0.0 {
+                        hertz(hz)
+                    } else {
+                        "silent".to_owned()
+                    }
+                });
+                let cents = if region.cents == 0.0 {
+                    String::new()
+                } else {
+                    format!(", {:+.0} cents", region.cents)
+                };
+                ui.label(format!("{} against {}{cents}", loudest[0], loudest[1]));
+                if ui.button("Zoom to it").clicked() {
+                    zoomed = Some(region);
+                }
+                ui.end_row();
+            }
+        });
+    if compared.more > 0 {
+        ui.weak(format!("{} more differ less", compared.more));
+    }
+    zoomed
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use gg_engine::egui::{Event, PointerButton, RawInput};
@@ -812,8 +1130,19 @@ pub(crate) mod tests {
 
     /// A WAV file of a 1 kHz square wave, 16-bit mono at 48 kHz, a tenth of a second.
     fn buzz() -> Vec<u8> {
-        let samples: Vec<i16> = (0..4_800)
-            .map(|at| if at % 48 < 24 { 8_000 } else { -8_000 })
+        square(48, 4_800)
+    }
+
+    /// A WAV file of `frames` of a square wave `period` frames long, 16-bit mono at 48 kHz.
+    fn square(period: usize, frames: usize) -> Vec<u8> {
+        let samples: Vec<i16> = (0..frames)
+            .map(|at| {
+                if at % period < period / 2 {
+                    8_000
+                } else {
+                    -8_000
+                }
+            })
             .collect();
         let data = (samples.len() * 2) as u32;
         let mut bytes = Vec::new();
@@ -1114,7 +1443,7 @@ pub(crate) mod tests {
         let span = run.looked().expect("drawn").span;
         assert_eq!(span.seconds[0], 0.0);
         assert!((span.seconds[1] - 0.025).abs() < 1e-9, "{span:?}");
-        let drawn = run.looked().expect("drawn").drawn.image.span;
+        let drawn = run.looked().expect("drawn").drawn.images[0].span;
         assert_eq!(drawn, span, "drawn again for what's shown");
         run.frame(vec![Event::PointerMoved(at)]);
         for pressed in [true, false, true, false] {
@@ -1126,6 +1455,66 @@ pub(crate) mod tests {
             }]);
         }
         assert_eq!(run.looked().expect("drawn").span, whole);
+    }
+
+    /// Compared with another sound, the window shows where they differ over both's length, and
+    /// names the regions. F flips between the sounds, Play plays the one shown, a region's button
+    /// zooms to it, and Stop comparing shows the sound alone.
+    #[test]
+    fn a_comparison_flips_between_the_sounds() {
+        let scratch = Scratch::new("spectrogram-compare");
+        let mut run = Run::new();
+        run.buzzing(&scratch);
+        let hum = scratch.0.join("hum.wav");
+        // 250 Hz, a fifth of a second.
+        fs::write(&hum, square(192, 9_600)).expect("written");
+        run.spectrograms.compare(hum);
+        let drawn = run.until(has("Distance"));
+        for text in [
+            "Spectrogram: buzz.wav against hum.wav",
+            "buzz.wav",
+            "hum.wav",
+            "Difference",
+            "Stop comparing",
+            "Zoom to it",
+        ] {
+            assert!(has(text)(&drawn), "{text}: {drawn:?}");
+        }
+        let looked = run.looked().expect("drawn");
+        assert_eq!(
+            (looked.view, looked.span.seconds),
+            (View::Difference, [0.0, 0.2])
+        );
+        let compared = looked.drawn.compared.as_ref().expect("compared");
+        assert!(compared.distance_db > 1.0, "{compared:?}");
+        let f = Event::Key {
+            key: Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run.frame(vec![Event::PointerMoved(find(&drawn, "Distance").center())]);
+        run.frame(vec![f.clone()]);
+        assert_eq!(run.looked().expect("drawn").view, View::Sound);
+        run.frame(vec![f]);
+        assert_eq!(run.looked().expect("drawn").view, View::Against);
+        let drawn = run.frame(Vec::new());
+        run.click(find(&drawn, "Play").center());
+        assert_eq!(run.ears.asked, [([0.0, 0.2], false)], "the hum plays");
+        run.click(find(&drawn, "Difference").center());
+        assert_eq!(run.ears.stops, 1, "what played isn't shown");
+        let drawn = run.until(has("Zoom to it"));
+        run.click(find(&drawn, "Zoom to it").center());
+        let looked = run.looked().expect("drawn");
+        assert_ne!(looked.span, looked.whole());
+        let drawn = run.frame(Vec::new());
+        run.click(find(&drawn, "Stop comparing").center());
+        let looked = run.looked().expect("drawn");
+        assert!(looked.against.is_none() && looked.view == View::Sound);
+        assert!(looked.span.seconds[1] <= 0.1, "{:?}", looked.span);
+        let drawn = run.until(has("Loudest"));
+        assert!(has("Spectrogram: buzz.wav")(&drawn), "{drawn:?}");
     }
 
     /// Round steps are 1, 2 or 5 times a power of 10, and labels say Hz or kHz as round values

@@ -78,8 +78,12 @@ pub(super) struct Png {
 
 /// A `spectrogram` for the PNG thread, which reads and decodes the sound's file too.
 pub(super) struct Hearing {
-    /// The sound's file, resolved from the asset root.
+    /// The sound's file, and the one to compare it with, resolved from the asset root.
     pub(super) sound: PathBuf,
+    pub(super) against: Option<PathBuf>,
+    /// What of it to draw: all of it where not given.
+    pub(super) seconds: Option<[f64; 2]>,
+    pub(super) hz: Option<[f32; 2]>,
     pub(super) files: Files,
     pub(super) path: PathBuf,
     pub(super) size: [u32; 2],
@@ -170,39 +174,74 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
     }
 }
 
-/// Reads, decodes and draws `hearing`'s sound, and writes its PNG.
+/// Reads, decodes and draws `hearing`'s sound, or compares it with its `against`, and writes its
+/// PNG.
 ///
 /// Fails with `engine.bad_sound` for a file that can't be read or decoded, and `api.capture_file`
 /// for a PNG that can't be written.
 fn heard(hearing: &Hearing) -> Result<Heard> {
-    let sound = &hearing.sound;
+    let sound = decoded(&hearing.files, &hearing.sound)?;
+    let against = (hearing.against.as_deref())
+        .map(|against| decoded(&hearing.files, against))
+        .transpose()?;
+    let whole = match &against {
+        Some(against) => sound.shared(against),
+        None => sound.whole(),
+    };
+    let span = crate::SoundSpan {
+        seconds: hearing.seconds.unwrap_or(whole.seconds),
+        hz: hearing.hz.unwrap_or(whole.hz),
+    };
+    let (shot, facts, compared) = match &against {
+        Some(against) => {
+            let comparison = sound.compare(against, hearing.size, span);
+            let [ours, _] = comparison.images;
+            let shot = Shot {
+                size: ours.size,
+                pixels: comparison.pixels,
+            };
+            (shot, ours.facts, Some(comparison.compared))
+        }
+        None => {
+            let image = sound.draw(hearing.size, span);
+            let shot = Shot {
+                size: image.size,
+                pixels: image.pixels,
+            };
+            (shot, image.facts, None)
+        }
+    };
+    write_png(&hearing.path, &shot, hearing.named)?;
+    let [width, height] = shot.size;
+    Ok(Heard {
+        path: hearing.path.clone(),
+        width,
+        height,
+        facts,
+        compared,
+    })
+}
+
+/// Reads and decodes the sound's file at `path`.
+///
+/// Fails with `engine.bad_sound` for a file that can't be read, is past the most music's file may
+/// hold, or doesn't decode.
+fn decoded(files: &Files, path: &Path) -> Result<crate::DecodedSound> {
     let most = crate::audio::MAX_MUSIC;
     // One byte past the most, so a longer file is refused.
-    let bytes = hearing.files.read(sound, most + 1).map_err(|error| {
-        let message = format!("the sound {} can't be read", sound.display());
+    let bytes = files.read(path, most + 1).map_err(|error| {
+        let message = format!("the sound {} can't be read", path.display());
         Error::new("engine.bad_sound", message).with_source(error)
     })?;
     if bytes.len() as u64 > most {
         let message = format!(
             "the sound {} is more than {} MiB",
-            sound.display(),
+            path.display(),
             most >> 20
         );
         return Err(Error::new("engine.bad_sound", message));
     }
-    let image = crate::spectrogram(sound, bytes, hearing.size)?;
-    let shot = Shot {
-        size: image.size,
-        pixels: image.pixels,
-    };
-    write_png(&hearing.path, &shot, hearing.named)?;
-    let [width, height] = image.size;
-    Ok(Heard {
-        path: hearing.path.clone(),
-        width,
-        height,
-        facts: image.facts,
-    })
+    crate::DecodedSound::decode(path, bytes)
 }
 
 /// The PNG's RGBA bytes of the pixel `at` falls in (`[x, y]` from the view's top left). `None`

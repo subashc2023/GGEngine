@@ -218,8 +218,9 @@ Its milestones:
 1. **Listening**, done (2026-12-03): the editor's spectrogram window plays a sound, a selection
    or from a marker, looping if asked, and zooms and pans time and frequency, drawing what's shown
    again at its pixels; the cursor reads time, frequency and level.
-2. **Comparing**: `gg spectrogram A --against B` draws where two sounds differ and names the
-   regions that differ most, by time, band, level and pitch; the editor flips between them.
+2. **Comparing**, done (2026-12-03): `gg spectrogram A --against B` draws where two sounds
+   differ, measures their distance and names the regions that differ most, by time, octave, level
+   and pitch; any span draws finer; the editor flips between the sounds and their difference.
 3. **Sound files**: a `.sound` file of oscillators, noise, filters, envelopes, FM, curves over time
    and recordings, rendered at load from a seed, reloaded as it's saved, with ranges for variants.
 4. **Fitting a recording**: `gg sound fit` tracks a recording's partials and noise into a short
@@ -366,6 +367,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play; over 128 at once; pausing minimized | A game needs it |
 | Music: loop points, layers, resuming, following the time scale; buses with effects; volumes kept per user; a real-time audio thread; decoding whole to check it | A game mixes audio |
 | Sounds seen: a live view of the mix, spectrograms of one channel | Someone mixes a game |
+| Comparing sounds: aligning onsets or stretching time first; a distance weighted as ears hear (A-weighting, masking) | Fitting a recording trips on a late onset, or matches by numbers but not by ear |
 | A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 
 ### Input

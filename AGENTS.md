@@ -147,7 +147,8 @@ that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell. The r
   [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
 - **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
 - **Sound.** An agent can't hear it. `gg spectrogram <SOUND>` shows a sound's file as a PNG and
-  prints its levels, clipping, silences and spectrum. Each sound or music started logs
+  prints its levels, clipping, silences and spectrum. `--against <TARGET>` shows where the two
+  differ and names the regions that differ most. Each sound or music started logs
   `Sound started` or `Music started` at the debug level, with `silent` in a headless run. None
   starts while paused, as in the ticks `gg step` runs.
 

@@ -2138,6 +2138,16 @@ thread: what plays follows from the world, and never feeds it.
   - Frequencies are spaced in octaves, as ears hear them, with levels from -80 dBFS as Audacity
     shows them. The answer's numbers say what the image can't: peak, RMS, clipping, silences and
     the spectrum's centroid and bands.
+- **A sound is judged by its distance from a target**, because an agent can't hear whether it's
+  right.
+  - The distance is the mean difference in dB between the two spectrograms' pixels, each floored
+    at -80 dBFS, over the pixels where either is louder. It's 0 for the same sound, and a search
+    over a sound's numbers brings it down.
+  - Both are drawn over one span and one window, so their pixels pair. Neither is aligned or
+    stretched to the other: a sound late by a frame of the spectrum differs.
+  - Regions name where it differs, by time, octave, level and pitch, so an agent knows what to
+    change. Pitch is each sound's loudest frequency in a region, as fine as the window: a region
+    drawn again over fewer octaves sees it finer.
 - **Windowed and embedded runs play sound**, the editor's game among them.
   - They open the system's default output when their first sound or music loads.
   - Headless runs, replays and tests play none.

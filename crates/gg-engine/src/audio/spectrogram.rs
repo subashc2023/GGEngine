@@ -2,17 +2,20 @@
 //!
 //! The tool API's `spectrogram` writes it for agents, which can't hear (gg-api's [`Spectrogram`]
 //! says how to read it). Tools such as the editor decode a file's bytes ([`DecodedSound`]), draw
-//! any span of it in time and frequency, and listen to it ([`Context::listen`]).
+//! any span of it in time and frequency, and listen to it ([`Context::listen`]). Two sounds
+//! drawn over the same span compare ([`DecodedSound::compare`]): where they differ, by how much,
+//! and the regions that differ most.
 //!
 //! [`Spectrogram`]: gg_api::Spectrogram
 //! [`Context::listen`]: crate::Context::listen
 
 use std::fmt;
+use std::ops::RangeInclusive;
 use std::path::Path;
 
-use gg_api::SoundFacts;
+use gg_api::{Compared, MOST_REGIONS, SoundFacts, SoundRegion};
 use gg_core::Result;
-use gg_core::math::libm::{cosf, log2, log2f, log10f, powf, sinf};
+use gg_core::math::libm::{cosf, log2, log2f, log10f, powf, roundf, sinf};
 use kira::Frame;
 use kira::sound::static_sound::StaticSoundData;
 
@@ -58,6 +61,26 @@ const LOWEST: f32 = 20.0;
 /// Where the bands of [`SoundFacts::bands`] meet.
 const BANDS: [f32; 2] = [250.0, 4_000.0];
 
+/// The stretches of time a comparison splits the spectrogram into, at most.
+const STRETCHES: usize = 16;
+
+/// The octaves a comparison splits frequency into: centered on 1 kHz times 2 to these powers,
+/// 31.25 Hz to 16 kHz. Rows beyond them count in the nearest.
+const OCTAVES: RangeInclusive<i32> = -5..=4;
+
+/// The mean difference, in dB, at which a part of a comparison differs.
+const DIFFERS_DB: f32 = 6.0;
+
+/// The difference, in dB, that colors a pixel of a comparison fully.
+const FULL_DIFFERENCE: f32 = 30.0;
+
+/// A comparison's colors where the sound is louder than the one it's compared with, and quieter.
+const LOUDER: [f32; 3] = [255.0, 150.0, 40.0];
+const QUIETER: [f32; 3] = [40.0, 190.0, 255.0];
+
+/// The brightest gray of a comparison's pixels that match, at full scale.
+const MATCHED_GRAY: f32 = 60.0;
+
 /// A sound's spectrogram: RGBA8 pixels, rows top first, and what the sound measures.
 ///
 /// gg-api's [`Spectrogram`](gg_api::Spectrogram) says how the image reads.
@@ -84,6 +107,17 @@ pub struct SoundSpan {
     pub seconds: [f64; 2],
     /// From and to in Hz, bottom to top, spaced evenly in octaves.
     pub hz: [f32; 2],
+}
+
+/// Two sounds drawn over the same span, and where they differ ([`DecodedSound::compare`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparison {
+    /// The sound's spectrogram and the one it's compared with, of the same span, size and window.
+    pub images: [SoundImage; 2],
+    /// Where they differ, RGBA8 pixels, rows top first: gg-api's
+    /// [`Spectrogram`](gg_api::Spectrogram) says how they read.
+    pub pixels: Vec<u8>,
+    pub compared: Compared,
 }
 
 /// A sound's file decoded whole, to see and listen to. Clones share its frames.
@@ -136,19 +170,23 @@ impl DecodedSound {
 
     /// `span`, kept within [`whole`](Self::whole): at least a frame long and a cent high.
     pub fn within(&self, span: SoundSpan) -> SoundSpan {
-        let whole = self.whole();
-        let frame = 1.0 / f64::from(self.rate());
-        let length = whole.seconds[1].max(frame);
-        let from = span.seconds[0].clamp(0.0, length - frame);
-        let to = span.seconds[1].clamp(from + frame, length);
-        // A cent is 1/1200 of an octave.
-        let cent = powf(2.0, 1.0 / 1_200.0);
-        let low = span.hz[0].clamp(whole.hz[0], whole.hz[1] / cent);
-        let high = span.hz[1].clamp(low * cent, whole.hz[1]);
+        kept(span, self.whole(), self.rate())
+    }
+
+    /// What this sound and `against` both cover: from 0 to the longer one's end, over the
+    /// frequencies both have.
+    pub fn shared(&self, against: &Self) -> SoundSpan {
+        let [ours, theirs] = [self.whole(), against.whole()];
         SoundSpan {
-            seconds: [from, to],
-            hz: [low, high],
+            seconds: [0.0, ours.seconds[1].max(theirs.seconds[1])],
+            hz: [ours.hz[0].max(theirs.hz[0]), ours.hz[1].min(theirs.hz[1])],
         }
+    }
+
+    /// `span`, kept within what this sound and `against` both cover ([`shared`](Self::shared)):
+    /// at least a frame of the faster rate long and a cent high.
+    pub fn within_shared(&self, against: &Self, span: SoundSpan) -> SoundSpan {
+        kept(span, self.shared(against), self.rate().max(against.rate()))
     }
 
     /// Draws `span` of it (kept [`within`](Self::within) it) `size` pixels across and down.
@@ -169,18 +207,85 @@ impl DecodedSound {
             "a spectrogram of no area"
         );
         let span = self.within(span);
-        let whole = self.whole();
-        let length = |span: &SoundSpan| span.seconds[1] - span.seconds[0];
-        let octaves = |span: &SoundSpan| f64::from(log2f(span.hz[1] / span.hz[0]));
-        let time = whole.seconds[1].max(length(&span)) / length(&span);
-        let pitch = octaves(&whole) / octaves(&span);
-        let samples = WINDOW as f64 * pitch / time;
-        // At least a window a column.
-        let widest = (MOST_SAMPLES / size[0] as usize).max(WINDOWS[0]);
-        let most = WINDOWS[1].min(1 << widest.ilog2());
-        let [fewest, most] = [WINDOWS[0], most].map(|n| f64::from(n.trailing_zeros()));
-        let window = 1 << log2(samples).round().clamp(fewest, most) as u32;
+        let window = window(self.whole(), size, span);
         draw(&self.data.frames, self.rate(), size, span, window)
+    }
+
+    /// Draws `span` of this sound and of `against`, kept within what both cover
+    /// ([`within_shared`](Self::within_shared)), `size` pixels across and down, and compares them.
+    ///
+    /// Both take the same window as [`draw`](Self::draw) would for the span both cover, and read
+    /// silence past their ends. gg-api's [`Compared`] says what the comparison measures.
+    ///
+    /// # Panics
+    ///
+    /// - A side of `size` is 0.
+    pub fn compare(&self, against: &Self, size: [u32; 2], span: SoundSpan) -> Comparison {
+        let zone = gg_core::zone!();
+        zone.text("two sounds' spectrograms compared");
+        assert!(
+            size.iter().all(|&side| side > 0),
+            "a spectrogram of no area"
+        );
+        let span = self.within_shared(against, span);
+        let window = window(self.shared(against), size, span);
+        let images =
+            [self, against].map(|sound| draw(&sound.data.frames, sound.rate(), size, span, window));
+        let (pixels, compared) = differ(&images);
+        Comparison {
+            images,
+            pixels,
+            compared,
+        }
+    }
+}
+
+/// `span`, kept within `whole`: at least a frame at `rate` long and a cent high.
+fn kept(span: SoundSpan, whole: SoundSpan, rate: u32) -> SoundSpan {
+    let frame = 1.0 / f64::from(rate);
+    let length = whole.seconds[1].max(frame);
+    let from = span.seconds[0].clamp(0.0, length - frame);
+    let to = span.seconds[1].clamp(from + frame, length);
+    // A cent is 1/1200 of an octave.
+    let cent = powf(2.0, 1.0 / 1_200.0);
+    let low = span.hz[0].clamp(whole.hz[0], whole.hz[1] / cent);
+    let high = span.hz[1].clamp(low * cent, whole.hz[1]);
+    SoundSpan {
+        seconds: [from, to],
+        hz: [low, high],
+    }
+}
+
+/// The samples a frame of the spectrum takes for `span` of a sound that covers `whole`, drawn
+/// `size` pixels across and down.
+fn window(whole: SoundSpan, size: [u32; 2], span: SoundSpan) -> usize {
+    let length = |span: &SoundSpan| span.seconds[1] - span.seconds[0];
+    let octaves = |span: &SoundSpan| f64::from(log2f(span.hz[1] / span.hz[0]));
+    let time = whole.seconds[1].max(length(&span)) / length(&span);
+    let pitch = octaves(&whole) / octaves(&span);
+    let samples = WINDOW as f64 * pitch / time;
+    // At least a window a column.
+    let widest = (MOST_SAMPLES / size[0] as usize).max(WINDOWS[0]);
+    let most = WINDOWS[1].min(1 << widest.ilog2());
+    let [fewest, most] = [WINDOWS[0], most].map(|n| f64::from(n.trailing_zeros()));
+    1 << log2(samples).round().clamp(fewest, most) as u32
+}
+
+/// The rows, top first, of an image `height` rows high over `hz` that the dashed lines mark.
+fn guide_rows([low_hz, high_hz]: [f32; 2], height: usize) -> Vec<usize> {
+    let octaves = log2f(high_hz / low_hz);
+    (GUIDES.iter())
+        .filter(|&&guide| (low_hz..high_hz).contains(&guide))
+        .map(|&guide| height - 1 - (log2f(guide / low_hz) / octaves * height as f32) as usize)
+        .collect()
+}
+
+/// A guide's dash dims `color` at `column`: dashes 4 pixels long.
+fn dashed(color: [u8; 3], column: usize) -> [u8; 3] {
+    if (column / 4).is_multiple_of(2) {
+        color.map(|channel| channel / 2 + 64)
+    } else {
+        color
     }
 }
 
@@ -228,10 +333,7 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) 
             (from.min(n / 2), to.clamp(from.min(n / 2) + 1, n / 2 + 1))
         })
         .collect();
-    let guides: Vec<usize> = (GUIDES.iter())
-        .filter(|&&guide| (low_hz..high_hz).contains(&guide))
-        .map(|&guide| height - 1 - (log2f(guide / low_hz) / octaves * height as f32) as usize)
-        .collect();
+    let guides = guide_rows(span.hz, height);
     let mut pixels = vec![0; width * height * 4];
     let mut levels = vec![SoundFacts::FLOOR_DB; width * height];
     // Energy by bin over every window drawn, for the spectrum's facts.
@@ -275,9 +377,8 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) 
             let level = decibels(amplitude);
             levels[shown * width + column] = level;
             let mut color = colormap((level - QUIETEST) / -QUIETEST);
-            // Dashes 4 pixels long.
-            if guides.contains(&shown) && column / 4 % 2 == 0 {
-                color = color.map(|channel| channel / 2 + 64);
+            if guides.contains(&shown) {
+                color = dashed(color, column);
             }
             if clipped && shown < 2 {
                 color = [255, 0, 0];
@@ -296,6 +397,187 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) 
         window: n as f64 / rate_f,
         facts,
     }
+}
+
+/// A part of a comparison: a stretch of time over an octave.
+#[derive(Clone, Copy, Default)]
+struct Part {
+    /// The differences' sum, and their sizes', over the pixels that count.
+    sum: f64,
+    size: f64,
+    count: usize,
+    /// Where each sound is loudest in it, louder than [`QUIETEST`]: its level, column and row.
+    loudest: [Option<(f32, usize, usize)>; 2],
+}
+
+impl Part {
+    fn mean(&self) -> f32 {
+        (self.sum / self.count.max(1) as f64) as f32
+    }
+
+    /// How it differs, if it does: 1 where the sound is louder, -1 quieter, and 0 as loud with
+    /// its energy elsewhere, as at another pitch.
+    fn differs(&self) -> Option<i8> {
+        let size = (self.size / self.count.max(1) as f64) as f32;
+        let mean = self.mean();
+        (self.count > 0 && size >= DIFFERS_DB).then_some(if mean > DIFFERS_DB / 2.0 {
+            1
+        } else if mean < -DIFFERS_DB / 2.0 {
+            -1
+        } else {
+            0
+        })
+    }
+
+    /// Adds `other`'s pixels.
+    fn add(&mut self, other: &Self) {
+        self.sum += other.sum;
+        self.size += other.size;
+        self.count += other.count;
+        for (ours, theirs) in self.loudest.iter_mut().zip(other.loudest) {
+            if theirs.is_some_and(|theirs| ours.is_none_or(|ours| theirs.0 > ours.0)) {
+                *ours = theirs;
+            }
+        }
+    }
+}
+
+/// Where two spectrograms of one span and size differ: the pixels that show it, and what it
+/// measures.
+fn differ(images: &[SoundImage; 2]) -> (Vec<u8>, Compared) {
+    let [ours, theirs] = images;
+    let [width, height] = ours.size.map(|side| side as usize);
+    let span = ours.span;
+    let octaves = log2f(span.hz[1] / span.hz[0]);
+    // Each row's middle frequency, from its position up, as a fraction of a row.
+    let hz_at = |up: f32| span.hz[0] * powf(2.0, octaves * (up + 0.5) / height as f32);
+    let stretches = STRETCHES.min(width);
+    let octave_of = |shown: usize| {
+        let octave = roundf(log2f(hz_at((height - 1 - shown) as f32) / 1_000.0)) as i32;
+        (octave.clamp(*OCTAVES.start(), *OCTAVES.end()) - OCTAVES.start()) as usize
+    };
+    let mut parts = vec![Part::default(); stretches * OCTAVES.count()];
+    let guides = guide_rows(span.hz, height);
+    let mut pixels = vec![0; width * height * 4];
+    let (mut total, mut counted) = (0.0, 0);
+    for shown in 0..height {
+        let octave = octave_of(shown);
+        for column in 0..width {
+            let at = shown * width + column;
+            let levels = [ours.levels[at], theirs.levels[at]].map(|level| level.max(QUIETEST));
+            let louder = levels[0].max(levels[1]);
+            let difference = levels[0] - levels[1];
+            let gray = MATCHED_GRAY * (louder - QUIETEST) / -QUIETEST;
+            let toward = if difference >= 0.0 { LOUDER } else { QUIETER };
+            let full = (difference.abs() / FULL_DIFFERENCE).min(1.0);
+            let mut color = [0, 1, 2].map(|c| roundf(gray + (toward[c] - gray) * full) as u8);
+            if guides.contains(&shown) {
+                color = dashed(color, column);
+            }
+            pixels[at * 4..at * 4 + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
+            if louder <= QUIETEST {
+                continue;
+            }
+            total += f64::from(difference.abs());
+            counted += 1;
+            let part = &mut parts[octave * stretches + column * stretches / width];
+            part.sum += f64::from(difference);
+            part.size += f64::from(difference.abs());
+            part.count += 1;
+            for (loudest, level) in part.loudest.iter_mut().zip(levels) {
+                if level > QUIETEST && loudest.is_none_or(|(most, ..)| level > most) {
+                    *loudest = Some((level, column, shown));
+                }
+            }
+        }
+    }
+    // Neighboring parts that differ the same way join in a region.
+    let mut joined = vec![false; parts.len()];
+    let mut regions = Vec::new();
+    for first in 0..parts.len() {
+        let way = parts[first].differs();
+        if joined[first] || way.is_none() {
+            continue;
+        }
+        let mut region = Part::default();
+        let [mut stretch, mut octave] = [[usize::MAX, 0]; 2];
+        let mut next = vec![first];
+        joined[first] = true;
+        while let Some(at) = next.pop() {
+            region.add(&parts[at]);
+            let [s, o] = [at % stretches, at / stretches];
+            stretch = [stretch[0].min(s), stretch[1].max(s)];
+            octave = [octave[0].min(o), octave[1].max(o)];
+            let neighbors = [
+                (s > 0).then(|| at - 1),
+                (s + 1 < stretches).then_some(at + 1),
+                (o > 0).then(|| at - stretches),
+                (at + stretches < parts.len()).then_some(at + stretches),
+            ];
+            for near in neighbors.into_iter().flatten() {
+                let part = &parts[near];
+                if !joined[near] && part.differs() == way {
+                    joined[near] = true;
+                    next.push(near);
+                }
+            }
+        }
+        let length = span.seconds[1] - span.seconds[0];
+        let seconds = [stretch[0], stretch[1] + 1].map(|stretch| {
+            let column = (stretch * width).div_ceil(stretches);
+            span.seconds[0] + length * column as f64 / width as f64
+        });
+        let edge = |octave: usize, side: f32| {
+            let power = (octave as i32 + OCTAVES.start()) as f32 + side;
+            (1_000.0 * powf(2.0, power)).clamp(span.hz[0], span.hz[1])
+        };
+        let loudest_hz = [0, 1].map(|which| {
+            region.loudest[which].map_or(0.0, |(_, column, shown)| {
+                let levels = &images[which].levels;
+                let level = |shown: usize| levels[shown * width + column];
+                let up = (height - 1 - shown) as f32;
+                // A parabola through the row and its neighbors places the peak between rows.
+                let between = if shown > 0 && shown + 1 < height {
+                    let [above, middle, below] = [shown - 1, shown, shown + 1].map(level);
+                    let curve = below - 2.0 * middle + above;
+                    if curve < 0.0 {
+                        (0.5 * (below - above) / curve).clamp(-0.5, 0.5)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                hz_at(up + between)
+            })
+        });
+        let cents = match loudest_hz {
+            [ours, theirs] if ours > 0.0 && theirs > 0.0 => 1_200.0 * log2f(ours / theirs),
+            _ => 0.0,
+        };
+        regions.push(SoundRegion {
+            seconds,
+            hz: [edge(octave[0], -0.5), edge(octave[1], 0.5)],
+            level_db: region.mean(),
+            share: if total > 0.0 {
+                (region.size / total) as f32
+            } else {
+                0.0
+            },
+            loudest_hz,
+            cents,
+        });
+    }
+    regions.sort_by(|a, b| b.share.total_cmp(&a.share));
+    let more = regions.len().saturating_sub(MOST_REGIONS);
+    regions.truncate(MOST_REGIONS);
+    let compared = Compared {
+        against: theirs.facts.clone(),
+        distance_db: (total / counted.max(1) as f64) as f32,
+        regions,
+        more: more as u32,
+    };
+    (pixels, compared)
 }
 
 /// What `frames` at `rate` measure, with `energy` by bin of windows of `n` samples over the
@@ -609,6 +891,82 @@ mod tests {
         });
         assert_eq!(flat.seconds, [0.1, 0.1 + frame]);
         assert!(flat.hz[1] > 440.0 && flat.hz[1] < 440.3, "{flat:?}");
+    }
+
+    /// `a` and `b` mixed, frame by frame.
+    fn mixed(a: &[Frame], b: &[Frame]) -> Vec<Frame> {
+        a.iter().zip(b).map(|(a, b)| *a + *b).collect()
+    }
+
+    /// A sound compared with itself differs nowhere: no distance, no regions, and its pixels gray.
+    #[test]
+    fn a_sound_matches_itself() {
+        let sound = decoded(&sine(440.0, 0.5, 0.5));
+        let comparison = sound.compare(&sound, [32, 64], sound.whole());
+        let compared = &comparison.compared;
+        assert_eq!((compared.distance_db, compared.regions.len()), (0.0, 0));
+        assert_eq!(compared.against, comparison.images[0].facts);
+        let gray = comparison.pixels.as_chunks::<4>().0;
+        assert!(gray.iter().all(|p| p[0] == p[1] && p[1] == p[2]));
+    }
+
+    /// A tone only the sound has is a region where it's louder, at its time and octave, colored
+    /// orange; the shared tone matches. Two sounds share the longer one's length.
+    #[test]
+    fn a_tone_only_one_has_is_named() {
+        let both = sine(1_000.0, 0.25, 1.0);
+        let mut extra = vec![Frame::ZERO; 24_000];
+        extra.extend(sine(4_000.0, 0.25, 0.5));
+        let ours = decoded(&mixed(&both, &extra));
+        let theirs = decoded(&both);
+        let short = decoded(&both[..36_000]);
+        assert_eq!(short.shared(&ours).seconds, [0.0, 1.0]);
+        let size = [64, 128];
+        let comparison = ours.compare(&theirs, size, ours.shared(&theirs));
+        let compared = &comparison.compared;
+        let region = &compared.regions[0];
+        assert!(region.level_db > 20.0 && region.share > 0.5, "{compared:?}");
+        assert!(
+            (region.seconds[0] - 0.5).abs() < 0.07 && region.seconds[1] == 1.0,
+            "{region:?}"
+        );
+        assert!(
+            region.hz[0] < 4_000.0 && region.hz[1] > 4_000.0,
+            "{region:?}"
+        );
+        assert!((region.loudest_hz[0] - 4_000.0).abs() < 100.0, "{region:?}");
+        assert!(compared.distance_db > 1.0, "{compared:?}");
+        let facts = &comparison.images[0].facts;
+        let pixel = |column: usize, hz: f32| {
+            let at = (row_of(facts, 128, hz) * 64 + column) * 4;
+            comparison.pixels[at..at + 3].to_vec()
+        };
+        let louder = pixel(50, 4_000.0);
+        assert!(louder[0] > 200 && louder[2] < 100, "orange: {louder:?}");
+        // Column 50 is between the 1 kHz line's dashes.
+        let matched = pixel(10, 1_000.0);
+        assert!(
+            matched[0] == matched[2] && matched[0] > 30,
+            "gray: {matched:?}"
+        );
+    }
+
+    /// A tone a semitone apart differs as loud, by pitch: its cents, seen finer over fewer
+    /// octaves.
+    #[test]
+    fn a_tone_off_pitch_is_named_by_its_cents() {
+        let ours = decoded(&sine(1_000.0, 0.5, 1.0));
+        let theirs = decoded(&sine(1_059.46, 0.5, 1.0));
+        let close = SoundSpan {
+            seconds: [0.0, 1.0],
+            hz: [800.0, 1_300.0],
+        };
+        let comparison = ours.compare(&theirs, [32, 200], close);
+        assert_eq!(comparison.images[0].window, 16_384.0 / 48_000.0);
+        let region = &comparison.compared.regions[0];
+        assert!(region.level_db.abs() < 3.0, "{region:?}");
+        assert!((region.cents + 100.0).abs() < 10.0, "{region:?}");
+        assert!(region.share > 0.9, "{region:?}");
     }
 
     /// A file decodes and draws, and one that isn't audio fails as a sound would.

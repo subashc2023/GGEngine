@@ -66,7 +66,8 @@ type Run = Box<dyn FnMut(Shell, &Path) + Send>;
 ///   cursor. A double click on a sound shows its spectrogram ([`sound`](crate::sound)). Other
 ///   files show dimmed, because nothing in the editor opens or drags them.
 /// - A right click opens an entry's menu. Reveal shows the entry in the OS's file manager. Open
-///   opens a file with the OS's app for its kind ([`Shell`]). Spectrogram shows a sound's.
+///   opens a file with the OS's app for its kind ([`Shell`]). Spectrogram shows a sound's, and
+///   Compare with shown compares the spectrogram shown with another sound's.
 /// - An asset's ID file, `<file>.meta` beside it, doesn't show, unless the game lists a problem
 ///   with it, such as `asset.bad_meta` or `asset.duplicate_id`. That ID file shows in the warning
 ///   color, with the problem under the pointer.
@@ -123,6 +124,8 @@ enum Chosen {
     Shell(Shell, PathBuf),
     /// A sound whose spectrogram to show.
     Spectrogram(PathBuf),
+    /// A sound to compare the spectrogram shown with.
+    Compare(PathBuf),
 }
 
 impl Assets {
@@ -205,7 +208,8 @@ impl Assets {
                 }
                 Ok(entries) => {
                     // Drawn whether or not Back chose a folder.
-                    let clicked = cells(ui, &self.folder, searching, entries);
+                    let shown = self.spectrograms.shown();
+                    let clicked = cells(ui, &self.folder, searching, entries, shown);
                     chosen = chosen.or(clicked);
                 }
             }
@@ -218,6 +222,7 @@ impl Assets {
             }
             Some(Chosen::Shell(shell, path)) => (self.run)(shell, &path),
             Some(Chosen::Spectrogram(path)) => self.spectrograms.open(path),
+            Some(Chosen::Compare(path)) => self.spectrograms.compare(path),
             None => {}
         }
         self.spectrograms.show(ui.ctx(), ears);
@@ -459,10 +464,16 @@ fn id_file(root: &Path, path: &str) -> PathBuf {
 }
 
 /// Draws `folder`'s `entries`, or a search's if `searching`, in rows of as many as fit across,
-/// scrolling down.
+/// scrolling down. `shown` is the sound whose spectrogram is shown, if any.
 ///
 /// Returns the folder a double click chose, or what an entry's menu chose.
-fn cells(ui: &mut egui::Ui, folder: &Path, searching: bool, entries: &[Entry]) -> Option<Chosen> {
+fn cells(
+    ui: &mut egui::Ui,
+    folder: &Path,
+    searching: bool,
+    entries: &[Entry],
+    shown: Option<&Path>,
+) -> Option<Chosen> {
     let gap = ui.spacing().item_spacing.x;
     let across = (ui.available_width() + gap) / (CELL + gap);
     let across = across.floor().max(1.0) as usize;
@@ -482,7 +493,7 @@ fn cells(ui: &mut egui::Ui, folder: &Path, searching: bool, entries: &[Entry]) -
                 let end = (start + across).min(entries.len());
                 ui.horizontal(|ui| {
                     for entry in &entries[start..end] {
-                        if let Some(clicked) = cell(ui, entry) {
+                        if let Some(clicked) = cell(ui, entry, shown) {
                             chosen = Some(clicked);
                         }
                     }
@@ -498,8 +509,9 @@ fn cells(ui: &mut egui::Ui, folder: &Path, searching: bool, entries: &[Entry]) -
 /// - The tooltip is a found entry's path, or else a name cut short, whole. A problem shows below
 ///   it.
 /// - A right click opens the menu: Reveal for any entry, Open for a file, and Spectrogram for a
-///   sound.
-fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<Chosen> {
+///   sound. Compare with shown is for a sound other than `shown`, the one whose spectrogram is
+///   shown.
+fn cell(ui: &mut egui::Ui, entry: &Entry, shown: Option<&Path>) -> Option<Chosen> {
     // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
     let (response, cut) = match entry.kind {
@@ -544,6 +556,10 @@ fn cell(ui: &mut egui::Ui, entry: &Entry) -> Option<Chosen> {
         }
         if sound(entry) && ui.button("Spectrogram").clicked() {
             chosen = Some(Chosen::Spectrogram(entry.path.clone()));
+        }
+        let other = shown.is_some_and(|shown| shown != entry.path);
+        if sound(entry) && other && ui.button("Compare with shown").clicked() {
+            chosen = Some(Chosen::Compare(entry.path.clone()));
         }
     });
     let opened = response.double_clicked().then(|| match entry.kind {
@@ -1074,11 +1090,12 @@ pub(crate) mod tests {
     }
 
     /// A double click on a sound, or its menu's Spectrogram, shows its spectrogram. Other files'
-    /// menus have no Spectrogram.
+    /// menus have no Spectrogram. Another sound's menu compares it with the one shown, and the
+    /// shown sound's menu doesn't.
     #[test]
     fn a_sound_shows_its_spectrogram() {
         let scratch = Scratch::new("assets-sound");
-        make(&scratch.0, &["hit.wav", "notes.txt"]);
+        make(&scratch.0, &["hit.wav", "miss.wav", "notes.txt"]);
         let mut assets = Assets::new(scratch.0.clone());
         let ctx = egui::Context::default();
         frame(&ctx, &mut assets, Vec::new());
@@ -1097,7 +1114,26 @@ pub(crate) mod tests {
         click(&ctx, &mut assets, Pos2::new(390.0, 290.0), 1);
         right_click(&ctx, &mut assets, find(&shown, "hit.wav").center());
         let menu = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+        assert!(
+            !menu.iter().any(|(text, _)| text == "Compare with shown"),
+            "{menu:?}"
+        );
         click(&ctx, &mut assets, find(&menu, "Spectrogram").center(), 1);
+        assert_eq!(assets.spectrograms.shown(), Some(hit.as_path()));
+        // The window would cover the cell, and the menu goes over the window.
+        assets.spectrograms = Spectrograms::default();
+        frame(&ctx, &mut assets, Vec::new());
+        right_click(&ctx, &mut assets, find(&shown, "miss.wav").center());
+        assets.spectrograms.open(hit.clone());
+        let menu = (0..10).fold(Vec::new(), |_, _| frame(&ctx, &mut assets, Vec::new()));
+        click(
+            &ctx,
+            &mut assets,
+            find(&menu, "Compare with shown").center(),
+            1,
+        );
+        let miss = scratch.0.join("miss.wav");
+        assert_eq!(assets.spectrograms.comparing(), Some(miss.as_path()));
         assert_eq!(assets.spectrograms.shown(), Some(hit.as_path()));
     }
 
