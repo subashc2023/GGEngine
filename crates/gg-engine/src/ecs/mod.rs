@@ -13,6 +13,7 @@
 
 mod authored;
 mod by_name;
+mod copies;
 mod declared;
 mod deferred;
 mod diff;
@@ -48,6 +49,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use gg_core::{Error, Result};
 
 pub use by_name::Entities;
+pub(crate) use copies::PrefabCopies;
 pub(crate) use declared::{Declared, Kind, Slot};
 pub use deferred::Deferred;
 pub use diff::Difference;

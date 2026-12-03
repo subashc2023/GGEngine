@@ -1246,6 +1246,21 @@ Physics is rapier's, in gg-engine's `physics` module.
   - Its juice is drawn only: `MotorJuice` squashes, stretches and trails afterimages from the
     motor's tick counters and the frame's alpha, so the hash never sees it. Dust and shake are the
     particle and camera components' own, which a script sets on the motor's events.
+- **A horde's foe is a `Swarmer2D`, a circle without a body**, which `step_physics` moves first.
+  - A rapier body each would cost too much: tens of thousands of foes must step in a few
+    milliseconds.
+  - A uniform grid, navigation's neighbor grid, keeps them apart and finds them for hits. Bullets
+    sweep it beside rapier, and `Strike2D`s (auras, blades) and `strike_swarm` query it.
+  - A foe heads for its target straight or by a flow field over the flat navmesh. It stops once
+    heaped, against the target or a heaped foe nearer it, so a crowd settles without crushing.
+  - Each reads the others as the tick found them, so threads steer them alike. Hits, deaths and
+    drops go in the order of entity IDs. So peers and replays step alike.
+  - Hits are counts and pushes on the component, and events are opt-in (`events`), because an
+    event allocates and a horde's hits are thousands a tick.
+  - A foe dies when a step leaves it without health. Its `drop`, such as a gem's `Pickup2D`,
+    flies to the nearest `Collector2D` within its pull.
+  - `SwarmSpawner2D`s spawn foes round a view's edge. A spawn copies the prefab's root row,
+    kept once, so a steady horde allocates nothing.
 
 ## Animation
 

@@ -43,6 +43,8 @@
 //! - Windowed runs keep the pipeline cache's file.
 //! - A [`Clock`] keeps the game's time of day, day, weekday and season, and the daylight they
 //!   make. A [`Schedule`] walks its entity to places at times of day, by weekday and season.
+//! - Hordes of tens of thousands of [`Swarmer2D`]s seek a target, keep apart on a grid, take
+//!   bullets' and [`Strike2D`]s' hits, die and drop [`Pickup2D`]s, without a body each.
 //!
 //! Development builds (`dev`) add:
 //!
@@ -169,6 +171,7 @@ mod gltf;
 pub mod grant;
 pub mod grid;
 mod hitboxes;
+mod horde;
 #[cfg(feature = "dev")]
 mod hot_reload;
 mod image;
@@ -345,6 +348,10 @@ pub use gg_renderer::{
 #[doc(inline)]
 pub use grant::Grant;
 pub use hitboxes::{Hit, Hitbox, HitboxKind, Hitboxes};
+pub use horde::{
+    Collector2D, Horde2D, Pickup2D, Strike2D, SwarmContact, SwarmHit, SwarmSpawner2D, Swarmer2D,
+    nearest_swarmer, strike_swarm,
+};
 pub use image::decode_rgba8;
 pub use input::Input;
 #[doc(inline)]

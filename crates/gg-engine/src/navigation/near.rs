@@ -3,9 +3,11 @@
 //! The grid is filled each tick, in time linear in the crowd. An agent looks over the cells in
 //! rings round its own, until every agent left is farther than its nearest found, or than any
 //! neighbor can reach. So a crowd of thousands costs each agent its neighborhood, not the crowd.
+//! A horde's swarmers share it ([`Swarmer2D`](crate::Swarmer2D)), and its hits find them in it.
 
 use gg_core::math::Vec2;
 use std::cmp::Ordering;
+use std::ops::Range;
 
 /// At most how many cells the grid has for each agent: cells grow wider past it, so a spread
 /// crowd costs no more than a packed one.
@@ -15,11 +17,11 @@ const CELLS_PER_AGENT: f32 = 4.0;
 ///
 /// It's kept between ticks, so filling it allocates nothing once it has room.
 #[derive(Default)]
-pub(super) struct Grid {
+pub(crate) struct Grid {
     /// The lowest corner of the cells, across.
     min: Vec2,
     /// The cells' width, in units.
-    pub(super) size: f32,
+    pub(crate) size: f32,
     /// Cells along X and along Z.
     width: u32,
     depth: u32,
@@ -38,7 +40,7 @@ impl Grid {
     ///
     /// Cells grow wider than `size` so there are at most [`CELLS_PER_AGENT`] for each agent. An
     /// agent not at a finite place is in no cell.
-    pub(super) fn fill(&mut self, count: usize, at: impl Fn(usize) -> Vec2, size: f32) {
+    pub(crate) fn fill(&mut self, count: usize, at: impl Fn(usize) -> Vec2, size: f32) {
         let mut low = Vec2::splat(f32::INFINITY);
         let mut high = Vec2::splat(f32::NEG_INFINITY);
         for i in 0..count {
@@ -113,7 +115,22 @@ impl Grid {
     /// gives whether any such cell is in the grid. An agent in no cell has no ring.
     ///
     /// Every agent in a cell past ring `ring` is at least `ring` cells' width from agent `i`.
-    pub(super) fn ring(&self, i: usize, ring: u32, mut each: impl FnMut(usize)) -> bool {
+    pub(crate) fn ring(&self, i: usize, ring: u32, mut each: impl FnMut(usize)) -> bool {
+        self.ring_places(i, ring, |places| {
+            for &agent in &self.agents[places] {
+                each(agent as usize);
+            }
+        })
+    }
+
+    /// Like [`ring`](Self::ring), giving `each` each cell's agents as their places in
+    /// [`order`](Self::order).
+    pub(crate) fn ring_places(
+        &self,
+        i: usize,
+        ring: u32,
+        mut each: impl FnMut(Range<usize>),
+    ) -> bool {
         let Some(&cell) = self.cells.get(i).filter(|&&cell| cell != u32::MAX) else {
             return false;
         };
@@ -138,15 +155,56 @@ impl Grid {
                 if x >= 0 && x < width {
                     any = true;
                     let cell = (z * width + x) as usize;
-                    let range = self.starts[cell] as usize..self.starts[cell + 1] as usize;
-                    for &agent in &self.agents[range] {
-                        each(agent as usize);
-                    }
+                    each(self.starts[cell] as usize..self.starts[cell + 1] as usize);
                 }
                 dx += step;
             }
         }
         any
+    }
+
+    /// The agents in the grid, cell by cell, each cell's in their order.
+    pub(crate) fn order(&self) -> &[u32] {
+        &self.agents
+    }
+}
+
+impl Grid {
+    /// Gives `each` the agents in the cells that the square of half-width `reach` round `at`
+    /// touches, cell by cell along X, then along Z.
+    ///
+    /// Every agent within `reach` of `at` is among them. A `reach` that isn't finite gives none.
+    pub(crate) fn around(&self, at: Vec2, reach: f32, mut each: impl FnMut(usize)) {
+        if self.width == 0 || !reach.is_finite() || !at.is_finite() {
+            return;
+        }
+        let low = ((at - reach - self.min) / self.size).floor();
+        let high = ((at + reach - self.min) / self.size).floor();
+        let (width, depth) = (self.width as f32, self.depth as f32);
+        if high.x < 0.0 || high.y < 0.0 || low.x >= width || low.y >= depth {
+            return;
+        }
+        // Clamped by comparisons, because `f32::max`'s zeros' signs are the platform's.
+        let clamp = |at: f32, cells: f32| {
+            if at < 0.0 {
+                0
+            } else if at >= cells {
+                cells as u32 - 1
+            } else {
+                at as u32
+            }
+        };
+        let (x0, x1) = (clamp(low.x, width), clamp(high.x, width));
+        let (z0, z1) = (clamp(low.y, depth), clamp(high.y, depth));
+        for z in z0..=z1 {
+            for x in x0..=x1 {
+                let cell = (z * self.width + x) as usize;
+                let range = self.starts[cell] as usize..self.starts[cell + 1] as usize;
+                for &agent in &self.agents[range] {
+                    each(agent as usize);
+                }
+            }
+        }
     }
 }
 
@@ -191,5 +249,37 @@ mod tests {
             assert_eq!(seen[200..], [0, 0], "not at a finite place");
         }
         assert!(!grid.ring(200, 0, |_| {}), "in no cell");
+    }
+
+    /// Every agent within reach comes once, and none from outside the cells the square touches.
+    #[test]
+    fn around_gives_every_agent_within_reach_once() {
+        let places: Vec<Vec2> = (0..300)
+            .map(|i| {
+                let i = i as f32;
+                Vec2::new((i * 5.7) % 31.0 - 9.0, (i * 2.3) % 19.0 - 3.0)
+            })
+            .collect();
+        let mut grid = Grid::default();
+        grid.fill(places.len(), |i| places[i], 1.25);
+        for (at, reach) in [(Vec2::new(3.0, 4.0), 2.5), (Vec2::new(-12.0, -6.0), 4.0)] {
+            let mut seen = vec![0; places.len()];
+            grid.around(at, reach, |agent| seen[agent] += 1);
+            for (agent, place) in places.iter().enumerate() {
+                let apart = (*place - at).abs().max_element();
+                if apart <= reach {
+                    assert_eq!(seen[agent], 1, "{agent} within reach");
+                }
+                assert!(seen[agent] <= 1);
+                assert!(
+                    seen[agent] == 0 || apart <= reach + 2.0 * grid.size,
+                    "{agent} far"
+                );
+            }
+        }
+        let mut none = 0;
+        grid.around(Vec2::new(500.0, 0.0), 3.0, |_| none += 1);
+        grid.around(Vec2::ZERO, f32::INFINITY, |_| none += 1);
+        assert_eq!(none, 0);
     }
 }

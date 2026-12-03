@@ -80,6 +80,10 @@ pub enum BodyType {
 /// Last, it resolves [`Hitboxes`](crate::Hitboxes) into hits, where entities and their flipbooks'
 /// cells are as the tick leaves them.
 ///
+/// A horde steps around those ([`Swarmer2D`](crate::Swarmer2D)). Its spawners spawn, its
+/// swarmers move and its strikes strike first, so bullets hit swarmers where they moved to. Its
+/// swarmers left without health die after hitboxes resolve, and then its pickups fly.
+///
 /// A world that holds bodies, characters, bullets or hitboxes that no layer steps warns
 /// `physics.unstepped`, once.
 pub fn step_physics(world: &mut World) {
@@ -88,9 +92,11 @@ pub fn step_physics(world: &mut World) {
         world.insert_resource(Stepped);
     }
     dim2::step_motors(world);
+    crate::horde::step(world);
     dim2::step(world);
     dim3::step(world);
     crate::hitboxes::step(world);
+    crate::horde::settle(world);
 }
 
 /// Marks a world whose physics a layer has stepped, so the engine warns of bodies where none does
@@ -120,6 +126,8 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
         Some("CharacterController3D")
     } else if world.query::<&crate::Hitboxes>().next().is_some() {
         Some("Hitboxes")
+    } else if world.query::<&crate::Swarmer2D>().next().is_some() {
+        Some("Swarmer2D")
     } else {
         None
     }

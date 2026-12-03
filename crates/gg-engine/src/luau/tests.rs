@@ -3033,3 +3033,60 @@ fn a_chunk_neither_saves_loads_quits_nor_plays_music() {
         assert_eq!(refused(name, &text).code(), "script.loading", "{call}");
     }
 }
+
+/// `gg.strike` hits the swarmers in a circle and says how many, and `gg.nearest_swarmer` finds
+/// the nearest. A bad number is refused, and a mod needs a grant for each.
+#[test]
+fn a_script_strikes_swarmers_and_finds_the_nearest() {
+    use crate::grant::Grant;
+    use crate::{Swarmer2D, Transform};
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let swarmer = |world: &mut World, x: f64| {
+        let swarmer = Swarmer2D {
+            health: 3,
+            ..Swarmer2D::default()
+        };
+        world.spawn((Transform::from_xyz(x, 0.0, 0.0), swarmer))
+    };
+    let near = swarmer(&mut world, 1.0);
+    let far = swarmer(&mut world, 4.0);
+    let text = "return gg.strike(vector.create(0, 0, 0), 2, 2), \
+                gg.nearest_swarmer(vector.create(5, 0, 0))";
+    let (struck, found) = called::<(u32, Lua_)>(&mut host, &mut world, text).expect("struck");
+    assert_eq!(struck, 1);
+    let health = |world: &World, entity| world.get::<Swarmer2D>(entity).map(|s| s.health);
+    assert_eq!(health(&world, near), Some(1));
+    assert_eq!(health(&world, far), Some(3));
+    let found = found.as_light_userdata().map(super::fields::bits);
+    assert_eq!(found, Some(far.to_bits()));
+    let none = "return gg.nearest_swarmer(vector.create(0, 0, 0), 0.5)";
+    let none = called::<Lua_>(&mut host, &mut world, none).expect("found");
+    assert!(none.is_nil());
+    for text in [
+        "gg.strike(vector.create(0, 0, 0), -1, 1)",
+        "gg.strike(vector.create(0, 0, 0), 1, 0 / 0)",
+        "gg.strike(vector.create(0, 0, 0), \"wide\", 1)",
+    ] {
+        let ran = called::<()>(&mut host, &mut world, text);
+        assert!(ran.is_err(), "{text}");
+    }
+    let ran = called::<()>(
+        &mut host,
+        &mut world,
+        "gg.strike(vector.create(0, 0, 0), -1, 1)",
+    );
+    assert_eq!(code_of(&ran), Some("script.bad_argument"));
+
+    let grant = Grant::parse(["read:Swarmer2D"]).expect("a grant");
+    let held = Held::new("aimer".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    let aim = "return gg.nearest_swarmer(vector.create(0, 0, 0))";
+    let aimed = called::<Lua_>(&mut modded, &mut world, aim).expect("granted");
+    assert!(aimed.as_light_userdata().is_some());
+    let strike = "return gg.strike(vector.create(0, 0, 0), 9, 1)";
+    let ran = called::<u32>(&mut modded, &mut world, strike);
+    assert_eq!(code_of(&ran), Some("mod.ungranted"));
+    assert_eq!(health(&world, near), Some(1), "a refused strike hits none");
+}

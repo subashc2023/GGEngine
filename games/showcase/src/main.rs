@@ -141,6 +141,11 @@
 //!   HUD shows its time (`scripts/climber.luau`). `MotorJuice` squashes and stretches the climber
 //!   and trails its dashes; landings raise dust, and hard ones shake the camera. `Walk` runs,
 //!   `Jump` jumps, `Dash` dashes and `Roll` rolls.
+//! - `horde.ron`: a hero beset by a horde that grows to 30,000 foes over two minutes
+//!   (`scripts/waves.luau`), spawning past the view's edge (`prefabs/foe.prefab`). Its aura and
+//!   two orbiting blades strike the foes round it, and its gun fires at the nearest
+//!   (`scripts/aim.luau`). Foes drop gems (`prefabs/gem.prefab`) that fly to the hero as it comes
+//!   near. `Walk` walks, and the HUD shows the foes, the gems and what the horde's step costs.
 //!
 //! # Sponza and Bistro
 //!
@@ -173,20 +178,21 @@ use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
 use gg_engine::{Cell, CursorGrab, FogOfWar, Grab, Look, MeshDraw, Music, Rewind};
+use gg_engine::{Collector2D, Horde2D, SwarmSpawner2D};
 
 #[cfg(doc)]
 use components::Plasma;
 use components::{Dialogue, Hud, Jukebox, Menu, Tone, Widgets, register};
 use systems::apply;
 use ui::{
-    draw_clock, draw_hud, draw_rewind, drive_menu, drive_widgets, on_button, said, write_changed,
-    write_clock,
+    HordeShown, draw_clock, draw_horde, draw_hud, draw_rewind, drive_menu, drive_widgets,
+    on_button, said, write_changed, write_clock,
 };
 
 #[cfg(test)]
@@ -469,6 +475,8 @@ struct Showcase {
     scenes: Vec<String>,
     /// Where the mouse last pointed in the world, as queued for the diggers.
     aimed: Option<Vec2>,
+    /// How long the last tick took, which the horde's HUD shows.
+    ticked: Duration,
 }
 
 impl Showcase {
@@ -595,6 +603,7 @@ impl Showcase {
             grab: CursorGrab::default(),
             scenes: Vec::new(),
             aimed: None,
+            ticked: Duration::ZERO,
         }
     }
 }
@@ -646,6 +655,7 @@ impl Layer for Showcase {
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
+        let start = Instant::now();
         for command in self.commands.drain(..) {
             apply(world, &command);
         }
@@ -671,6 +681,7 @@ impl Layer for Showcase {
         self.tether(world);
         self.shade(world);
         self.label(world);
+        self.ticked = start.elapsed();
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -715,6 +726,22 @@ impl Layer for Showcase {
         if let Some(clock) = cx.world().clock() {
             write_clock(clock, scale, &mut self.text);
             draw_clock(cx, font, &self.text);
+        }
+        if cx.world().query::<&SwarmSpawner2D>().next().is_some() {
+            let world = cx.world();
+            let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
+            let horde = world
+                .resource::<Horde2D>()
+                .map_or(Duration::ZERO, Horde2D::time);
+            let gems = world.query::<&Collector2D>().map(|c| c.collected).sum();
+            let tick = self.ticked;
+            let shown = HordeShown {
+                foes,
+                gems,
+                horde,
+                tick,
+            };
+            draw_horde(cx, &shown, font, &mut self.text);
         }
         let (ui, widgets_ui) = (assets.menu, assets.widgets);
         let menu = cx.world().query::<&Menu>().next().cloned();

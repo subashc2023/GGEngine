@@ -37,8 +37,8 @@ use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, TileMap, 
 mod bullet;
 mod character;
 mod joint;
-mod tiles;
 mod motor;
+mod tiles;
 
 pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
 use character::Character;
@@ -46,9 +46,9 @@ pub use character::CharacterController2D;
 pub(super) use joint::joint_lines;
 pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
-use tiles::TileColliders;
 pub(super) use motor::step as step_motors;
 pub use motor::{MotorEvent, PlatformerMotor};
+use tiles::TileColliders;
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
 ///
