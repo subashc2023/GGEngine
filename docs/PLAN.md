@@ -151,6 +151,13 @@ grows gets a showcase scene, to try in the editor as it lands.
 - Tens of thousands of foes: done (2026-12-03), `horde.ron`. `Swarmer2D` foes without bodies seek,
   keep apart on a grid, take bullets', `Strike2D`s' and `gg.strike`'s hits, and drop `Pickup2D`s;
   30,000 step in about 3 ms.
+- Sprites in a lit 3D world (HD-2D): done (2026-12-03), `diorama.ron`. Sprites with a `cutoff`
+  draw opaque, write depth and cast the sun's shadows, `snap` holds pixel art to whole texels, and
+  depth of field has a tilt-shift band.
+- Sand where every pixel falls: done (2026-12-03), `sand.ron`. A `Sand` grid's materials fall,
+  flow, burn and react as data says, in 64 by 64 chunks that sleep once settled. It is hashed and
+  saved, draws as a texture written where it changed, collides by chunk, and `gg.paint_sand`
+  paints it.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -262,7 +269,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Visibility buffer for dev runs' models, skinned meshes, games' opaque shaders (and in the pyramid); shading by material | A profile shows the cost |
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
-| Depth modes: draws that ignore it, skyboxes that test it, decals, alpha-cut sprites that write it | Each with its first user |
+| Depth modes: draws that ignore it, skyboxes that test it, decals | Each with its first user |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
 | Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
@@ -289,15 +296,16 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bloom's radius and threshold, lens dirt and flares, `.cube` LUTs, curves, lens distortion, grain, moving dither | A look needs them |
 | Depth of field: bokeh shapes, autofocus, a camera's sensor and focal length, faster gathers for 4K | A look or its cost needs it |
 | Motion blur: inner edges and tile neighbors as later filters do, a shutter in time, objects kept sharp | Edges look wrong, or high refresh rates |
-| Shadows from point and spot lights and several suns, blended cascades, size and count settings, soft and contact shadows | A game needs them |
+| Shadows from point and spot lights and several suns, for models and sprites alike; blended cascades, size and count settings, soft and contact shadows | A game needs them |
 | Shadow cascades cached or staggered: four 2048x2048 maps take 2.2 ms of an M3 Pro's Retina frame, redrawn every frame. Caster culling ties each map to the view, so caching helps mainly still cameras | A still or slow 3D camera's frame needs the time |
 | A model's lights left out where a scene places it: the 16 Bistros shine 16 suns | A scene places a sun-holding model more than once |
 | Skies: clouds, night, space, sunlight dimmed at each point, haze on unlit draws; image skies turned, mipped, prefiltered over frames | A sky needs it |
 | Volumetric fog, lit and shadowed in froxels; local fog volumes; fog that drifts | A game needs shafts or mist |
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
+| HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
-| Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; sprites casting and taking shadows; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
+| Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
 | The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |
 | Particles: soft, lit, colliding, forced, ribbons, curves over life, drawn by layers or on the canvas, playing while stopped | A game's effect needs it |
 | Particle pools that shrink, and bursts faster than a lifetime | A game's peak or burst rate needs it |
@@ -405,6 +413,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Schedules: a walk clip while walking, places that move mid-walk, entities set at their places after a clock jump, entries by day of the month | A village game needs one |
 | A platformer motor's jump out of a dash, ground pound, and a dash freeze that stops the world | A game's movement needs them |
 | Hordes: piercing bullets, knockback per bullet, sweeps and whips past circles, kills by `strike_swarm` credited, copies of prefabs of several entities, flow fields past one field's reach, faster steering round a moving target (8 ms at 30,000) | A survivors game's weapons or maps need them |
+| Sand: chunks stepped on job threads in a checkerboard; cells falling faster than one a tick; bodies floating in liquids; cells breaking off into bodies; collision groups on a grid's colliders; temperature and other fields per cell; only the seen chunks of huge grids drawn | A grid past 512 by 512, a game's sand needs the feel, or a body should float |
 | Recast's regions, a navmesh per agent size, partial paths, a neighbor grid, agents facing where they go | Paths bend, sizes differ, or hundreds of agents |
 
 ### Networking and worlds
