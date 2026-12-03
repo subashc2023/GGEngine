@@ -2417,6 +2417,33 @@ fn a_folder_s_modules_load_beside_its_scripts_and_one_added_loads_through_an_edi
     assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 1);
 }
 
+/// Files loaded as a list, as the player loads its package's, take a module that declares no
+/// component beside the scripts, and load a module a script before it required only once.
+#[test]
+fn listed_files_load_modules_beside_scripts() {
+    let dir = Scratch::new("luau-files");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(scripts.join("lib")).expect("a directory");
+    fs::write(scripts.join("lib/add.luau"), ADD).expect("written");
+    // `tuned.luau` requires `tuning.luau`, which comes after it.
+    fs::write(scripts.join("aaa.luau"), "return { unused = true }\n").expect("written");
+    fs::write(scripts.join("tuned.luau"), TUNED).expect("written");
+    fs::write(scripts.join("tuning.luau"), tuning(2)).expect("written");
+    let mut host = Scripts::new().expect("Luau starts");
+    let files = [
+        "scripts/aaa.luau",
+        "scripts/tuned.luau",
+        "scripts/tuning.luau",
+    ];
+    let declared = host.load_files(&mut cx, files).expect("loaded");
+    assert_eq!(declared, ["Tuned"]);
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Tuned").expect("added");
+    host.run(cx.world_mut());
+    assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 2);
+}
+
 /// A development build's watch loads a module a saved script newly requires, before the script.
 /// A script saved before its module is there loads once the module is saved.
 #[cfg(feature = "dev")]

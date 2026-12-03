@@ -777,18 +777,38 @@ impl Scripts {
                 format!("can't read the scripts in {}: {error}", folder.display()),
             )
         })?;
-        let mut components = Vec::with_capacity(scripts.len());
-        for path in scripts {
+        let components = self.load_files(cx, scripts)?;
+        #[cfg(feature = "dev")]
+        if !cx.reads_package() {
+            cx.dev.scripts.watch_folder(name.to_string(), folder);
+        }
+        Ok(components)
+    }
+
+    /// Loads each file of `paths`, in their order, as [`load_folder`](Self::load_folder) loads a
+    /// folder's, and returns the component type names they declare.
+    ///
+    /// A file whose chunk declares no component is a module ([`Scripts`]). A file a script before
+    /// it required as a module isn't loaded again. A game reading its package's files, as the
+    /// player does, loads them so.
+    ///
+    /// # Errors
+    ///
+    /// - Any error of [`load`](Self::load), at the first file that fails.
+    pub fn load_files(
+        &mut self,
+        cx: &mut Context,
+        paths: impl IntoIterator<Item = impl AsRef<Path>>,
+    ) -> Result<Vec<String>> {
+        let mut components = Vec::new();
+        for path in paths {
+            let path = cx.resolve_path(path);
             // A module a script before it required.
             let name = crate::assets::name_of(cx.root.as_deref(), &path);
             if cx.hosts.store.borrow().contains_key(&*name) {
                 continue;
             }
             components.extend(self.load_any(cx, &path, true)?);
-        }
-        #[cfg(feature = "dev")]
-        if !cx.reads_package() {
-            cx.dev.scripts.watch_folder(name.to_string(), folder);
         }
         Ok(components)
     }

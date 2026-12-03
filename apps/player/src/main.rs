@@ -25,8 +25,9 @@ fn main() -> ExitCode {
 /// It adds the package's `sounds` and `music` folders under the asset root, as `gg new`'s games
 /// name them, so scripts play them by name. It adds every prefab the package holds before the
 /// scripts load, so scripts spawn prefabs no scene names, by path or ID. Scripts load in path
-/// order. The layer has no panels and no components of a game's own, so a scene that names a
-/// component no script declares doesn't load. A failure ends the run.
+/// order, and a file that declares no component is a module. The layer has no panels and no
+/// components of a game's own, so a scene that names a component no script declares doesn't
+/// load. A failure ends the run.
 #[derive(Default)]
 struct Player {
     /// Set once the scripts load.
@@ -42,12 +43,15 @@ impl Layer for Player {
         }
         let mut scripts = Scripts::new()?;
         let files = cx.package_files().into_iter();
+        // A `.d.luau` file declares types for luau-lsp, such as `gg types --luau` writes: no script.
         let luau = files.filter(|path| {
-            (path.extension()).is_some_and(|extension| extension.eq_ignore_ascii_case("luau"))
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase());
+            name.is_some_and(|name| name.ends_with(".luau") && !name.ends_with(".d.luau"))
         });
-        for path in luau {
-            scripts.load(cx, path)?;
-        }
+        // A file that declares no component is a module, such as one a script requires.
+        scripts.load_files(cx, luau)?;
         self.scripts = Some(scripts);
         Ok(())
     }
