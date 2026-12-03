@@ -16,7 +16,8 @@
 //! - the world's hash, which lockstep peers compare: computed afresh, kept after a tick that
 //!   changed every row, and kept after 1% of rows changed;
 //! - a snapshot (a clone) and one into a kept copy (`clone_from`);
-//! - a snapshot file's world, written (`save_whole`) and read back (`load_whole`), with its size.
+//! - a snapshot file's world, written (`save_packed`) and read back (`load_packed`) on every core,
+//!   with its size.
 //!
 //! The example `scale` draws such a world.
 //!
@@ -224,18 +225,20 @@ fn scale_probe() {
         let clone = least(3, || drop(std::hint::black_box(world.clone())));
         let mut kept = world.clone();
         let clone_in = least(3, || kept.clone_from(&world));
-        let mut text = String::new();
-        let save = least(2, || {
-            text.clear();
-            world.save_whole(&mut text).expect("saved");
+        let mut bytes = Vec::new();
+        let (save, load) = jobs::on_threads(cores, || {
+            let save = least(3, || {
+                bytes.clear();
+                world.save_packed(&mut bytes, None).expect("saved");
+            });
+            let load = least(3, || {
+                let mut loaded = registered();
+                loaded.load_packed(&bytes, true).expect("loaded");
+                std::hint::black_box(loaded);
+            });
+            (save, load)
         });
-        let load = least(2, || {
-            let mut loaded = registered();
-            let lines = (1..).zip(text.lines());
-            loaded.load_whole(lines, true).expect("loaded");
-            std::hint::black_box(loaded);
-        });
-        let megabytes = text.len() as f64 / 1e6;
+        let megabytes = bytes.len() as f64 / 1e6;
         println!(
             "{size:>9} {spawned:>8.1} {one:>8.2} {all:>8.2} {churn:>8.2} {afresh:>8.2} \
              {after_all:>8.2} {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} \
@@ -365,27 +368,29 @@ fn factory_probe() {
         let clone = least(3, || drop(std::hint::black_box(world.clone())));
         let mut kept = world.clone();
         let clone_in = least(3, || kept.clone_from(&world));
-        let mut text = String::new();
-        let save = least(2, || {
-            text.clear();
-            world.save_whole(&mut text).expect("saved");
-        });
+        let mut bytes = Vec::new();
         let mut loaded = None;
-        let load = least(2, || {
-            let mut fresh = World::default();
-            fresh
-                .register_all::<(Crafter, Belt, Asleep)>()
-                .expect("registered");
-            let lines = (1..).zip(text.lines());
-            fresh.load_whole(lines, true).expect("loaded");
-            loaded = Some(fresh);
+        let (save, load) = jobs::on_threads(cores, || {
+            let save = least(3, || {
+                bytes.clear();
+                world.save_packed(&mut bytes, None).expect("saved");
+            });
+            let load = least(3, || {
+                let mut fresh = World::default();
+                fresh
+                    .register_all::<(Crafter, Belt, Asleep)>()
+                    .expect("registered");
+                fresh.load_packed(&bytes, true).expect("loaded");
+                loaded = Some(fresh);
+            });
+            (save, load)
         });
         // A loaded world's first tick looks at every sleeper and line afresh.
         let mut loaded = loaded.expect("loaded");
         let start = Instant::now();
         factory_tick(&mut loaded, &mut number.clone());
         let first = start.elapsed().as_secs_f64() * 1_000.0;
-        let megabytes = text.len() as f64 / 1e6;
+        let megabytes = bytes.len() as f64 / 1e6;
         println!(
             "{items:>9} {busy:>8} {one:>8.2} {all:>8.2} {afresh:>8.2} {after_tick:>8.2} \
              {after_some:>8.2} {clone:>8.2} {clone_in:>8.2} {save:>8.1} {megabytes:>8.1} \

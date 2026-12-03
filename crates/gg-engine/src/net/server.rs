@@ -15,14 +15,15 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 6\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
+//! hello\tgg-server 7\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
 //!                                                    the client: its app, engine, build, layers
 //!                                                      and the port its packets come from
 //! refused <why>                                      the server, refusing it, before it closes
 //! world 1234 1 50124 159034                          the server's world at tick 1234, with the
 //! KLUv/WBGbB0...                                       client's player, the port the server's
 //! ...                                                  packets come from, and the bytes of its
-//! end                                                  snapshot file's text; the text packed
+//! end                                                  snapshot file, whose world is bytes; the
+//!                                                      file packed
 //!                                                      ([`pack_world`](super::pack_world)), to
 //!                                                      `end`
 //! joined 1234                                        the client, once it has restored it
@@ -85,7 +86,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 6";
+pub(super) const PROTOCOL: &str = "gg-server 7";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///
@@ -330,7 +331,7 @@ impl Server {
     pub(crate) fn send_world(
         &mut self,
         world: &World,
-        write: &mut dyn FnMut(Option<&Seen>) -> Option<String>,
+        write: &mut dyn FnMut(Option<&Seen>) -> Option<Vec<u8>>,
         next: u64,
     ) {
         for client in &mut self.clients {

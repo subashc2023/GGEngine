@@ -1621,26 +1621,41 @@ fn killed(pid: u32, waiting: &str, latest: Option<&Snapshotted>) -> Value {
 
 /// The snapshot at `path`, if written whole since `since`, such as by a game that ended without
 /// answering.
+///
+/// Its living entities are its first `world` line's count, or for a file whose worlds are text
+/// (`gg-snapshot 2`), its `row` lines before what follows the world.
 pub(crate) fn written_since(path: &Path, since: SystemTime) -> Option<Snapshotted> {
     let metadata = fs::metadata(path).ok()?;
     if metadata.modified().ok()? < since {
         return None;
     }
-    let text = fs::read_to_string(path).ok()?;
-    let mut lines = text.lines();
-    if !lines.next()?.starts_with("gg-snapshot ") || text.lines().last() != Some("end") {
+    let file = fs::read(path).ok()?;
+    if !file.starts_with(b"gg-snapshot ") || !file.ends_with(b"\nend\n") {
         return None;
     }
-    let ticks = text.lines().find_map(|line| line.strip_prefix("ticks "))?;
-    // The world's rows, before what follows them.
-    let ends = ["stopped", "paused", "end"];
-    let world = text
-        .lines()
-        .take_while(|line| !ends.contains(line) && !line.starts_with("edited "));
+    let (mut ticks, mut rows, mut counted) = (None, 0, None);
+    let mut rest = &file[..];
+    while let Some(end) = rest.iter().position(|&byte| byte == b'\n') {
+        let line = std::str::from_utf8(&rest[..end]).ok()?;
+        rest = &rest[end + 1..];
+        if ["stopped", "paused", "end"].contains(&line) || line.starts_with("edited ") {
+            break;
+        }
+        if let Some(count) = line.strip_prefix("ticks ") {
+            ticks = Some(count.parse().ok()?);
+        }
+        rows += usize::from(line.starts_with("row "));
+        // The run's world line: `world`, its byte count and its living entities' count.
+        if let Some(counts) = line.strip_prefix("world ") {
+            let (_, entities) = counts.split_once(' ')?;
+            counted = Some(entities.parse().ok()?);
+            break;
+        }
+    }
     Some(Snapshotted {
         path: path.to_owned(),
-        ticks: ticks.parse().ok()?,
-        entities: world.filter(|line| line.starts_with("row ")).count(),
+        ticks: ticks?,
+        entities: counted.unwrap_or(rows),
         bytes: metadata.len(),
     })
 }
@@ -2556,10 +2571,17 @@ mod tests {
         let late = written_since(&path, SystemTime::now() + Duration::from_secs(60));
         fs::write(&path, &text[..text.len() - 4]).expect("written");
         let cut = written_since(&path, before);
+        // A world's bytes may hold what reads as lines, which aren't counted.
+        let mut packed = b"gg-snapshot 3\napp Sandbox\nticks 43\nworld 11 3\n".to_vec();
+        packed.extend_from_slice(b"\x01\nrow 5\nend\n\nedited 9 0 0\nworld 1 7\n\x00\nend\n");
+        fs::write(&path, &packed).expect("written");
+        let bytes = written_since(&path, before);
         let _ = fs::remove_dir_all(&dir);
         let whole = whole.expect("whole");
         assert_eq!((whole.ticks, whole.entities), (42, 2));
         assert!(late.is_none() && cut.is_none());
+        let bytes = bytes.expect("whole");
+        assert_eq!((bytes.ticks, bytes.entities), (43, 3));
     }
 
     #[test]

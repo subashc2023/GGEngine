@@ -1567,11 +1567,11 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
     let text = snapshot::write(&of, &run, "Tested", &[], 3).expect("written");
     assert_eq!(stack.stop(&mut cx), Some(0));
     assert_eq!(cx.scenes.open, played, "what the copy made passed through");
-    let restore = |text: &str| {
+    let restore = |file: &[u8]| {
         let mut restored = Context::seeded(6)
             .project(&dir.0)
             .expect("the project reads");
-        let snapshot = Snapshot::parse(text.to_owned(), "kept".to_owned(), "Tested");
+        let snapshot = Snapshot::parse(file.to_vec(), "kept".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
         let restoring = Stack::default().restore(&mut restored, &snapshot, true);
         restoring.expect("restored");
@@ -1583,11 +1583,29 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
         restored.dev.edited.as_ref().map(|held| &held.open),
         Some(&edited)
     );
-    let older: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.starts_with("open "))
-        .collect();
-    let restored = restore(&format!("{}\n", older.join("\n")));
+    // The file without its `open` lines, as written before snapshots held the open scene. A
+    // world's bytes are copied whole after their `world` line.
+    let mut older = Vec::new();
+    let mut rest = &text[..];
+    while !rest.is_empty() {
+        let end = rest.iter().position(|&byte| byte == b'\n');
+        let (line, after) = rest.split_at(end.map_or(rest.len(), |end| end + 1));
+        rest = after;
+        if line.starts_with(b"open ") {
+            continue;
+        }
+        older.extend_from_slice(line);
+        let count = std::str::from_utf8(line).ok().and_then(|line| {
+            let counts = line.trim_end().strip_prefix("world ")?;
+            counts.split(' ').next()?.parse::<usize>().ok()
+        });
+        if let Some(count) = count {
+            let (bytes, after) = rest.split_at(count + 1);
+            older.extend_from_slice(bytes);
+            rest = after;
+        }
+    }
+    let restored = restore(&older);
     let start = Open {
         author: Some("scenes/main.ron".to_owned()),
         made: Vec::new(),

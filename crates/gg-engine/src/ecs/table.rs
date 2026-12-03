@@ -648,6 +648,12 @@ impl Table {
         from.move_row(0, &mut *self.columns[position]);
     }
 
+    /// Moves every row of `from`, a column of its type, onto the column at `position`, for the rows
+    /// [`push_entity`](Self::push_entity) makes, before or after.
+    pub(super) fn append(&mut self, position: usize, from: &mut dyn AnyColumn) {
+        self.columns[position].append(from);
+    }
+
     /// Pushes a copy of row `row` of `from`, a column of its type, onto the column at `position`,
     /// for the row [`push_entity`](Self::push_entity) makes, before or after.
     pub(super) fn push_copy(&mut self, position: usize, from: &dyn AnyColumn, row: usize) {
@@ -880,6 +886,9 @@ pub trait AnyColumn: Any + Send + Sync {
     /// It allocates only where the value's `Clone` does, or where the column grows.
     fn push_copy(&mut self, from: &dyn AnyColumn, row: usize);
 
+    /// Moves every row of `from`, a column of the same type, onto its end, in order.
+    fn append(&mut self, from: &mut dyn AnyColumn);
+
     /// The sum of its values' terms of the world's hash.
     ///
     /// Its type's key is `key`. Each value's entity is the entity of `rows` at its row. Entities a
@@ -965,6 +974,10 @@ impl<T: Component> AnyColumn for Vec<T> {
 
     fn push_copy(&mut self, from: &dyn AnyColumn, row: usize) {
         self.push(from.vec::<T>()[row].clone());
+    }
+
+    fn append(&mut self, from: &mut dyn AnyColumn) {
+        Vec::append(self, from.vec_mut::<T>());
     }
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {

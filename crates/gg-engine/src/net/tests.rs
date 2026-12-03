@@ -3961,7 +3961,7 @@ fn a_world_goes_packed() {
         text.push_str(&line);
     }
     text.push_str("end\n");
-    let packed = pack_world(&text).expect("packed");
+    let packed = pack_world(text.as_bytes()).expect("packed");
     assert!(
         packed.len() * 4 < text.len(),
         "{} {}",
@@ -3973,14 +3973,17 @@ fn a_world_goes_packed() {
     let (last, whole) = lines.split_last().expect("lines");
     assert!(whole.iter().all(|line| line.len() == PACKED_LINE));
     assert!(last.len().is_multiple_of(4) && last.len() <= PACKED_LINE);
-    assert_eq!(unpack_world(&packed, text.len()).expect("unpacked"), text);
+    assert_eq!(
+        unpack_world(&packed, text.len()).expect("unpacked"),
+        text.as_bytes()
+    );
     for size in [text.len() - 1, text.len() + 1] {
         assert!(unpack_world(&packed, size).is_err(), "{size}");
     }
     let changed = packed.replacen(|c: char| c.is_ascii_alphanumeric(), "*", 1);
     assert!(unpack_world(&changed, text.len()).is_err());
-    let tiny = pack_world("end\n").expect("packed");
-    assert_eq!(unpack_world(&tiny, 4).expect("unpacked"), "end\n");
+    let tiny = pack_world(b"end\n").expect("packed");
+    assert_eq!(unpack_world(&tiny, 4).expect("unpacked"), b"end\n");
 }
 
 /// A joiner that joins after its host's texture was renamed loads it from where its file is.

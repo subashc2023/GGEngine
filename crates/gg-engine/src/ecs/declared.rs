@@ -5,6 +5,7 @@
 //! through [`Components::declare`](super::table::Components::declare)'s descriptions.
 
 use std::any::Any;
+use std::mem;
 use std::sync::Arc;
 
 use gg_core::math::Vec3;
@@ -301,6 +302,21 @@ impl AnyColumn for Column {
                 .fit(&from.declared, from.row(row), &mut self.slots);
         }
         self.len += 1;
+    }
+
+    fn append(&mut self, from: &mut dyn AnyColumn) {
+        let from = Self::of(from);
+        if same(&self.declared, &from.declared) {
+            self.slots.append(&mut from.slots);
+        } else {
+            // `from` was kept from before the type's fields changed.
+            for row in 0..from.len {
+                self.declared
+                    .fit(&from.declared, from.row(row), &mut self.slots);
+            }
+            from.slots.clear();
+        }
+        self.len += mem::take(&mut from.len);
     }
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {

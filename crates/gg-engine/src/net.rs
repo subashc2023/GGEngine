@@ -12,10 +12,10 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 10\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
+//! hello\tgg-lockstep 11\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t50123
 //!                                                    the joiner, as it connects: its app, engine,
 //!                                                      build, layers, and the port its packets
-//!                                                      come from; `gg-rollback 10` if rollback
+//!                                                      come from; `gg-rollback 11` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
 //!                                                      write, while its frames count on or are
@@ -26,8 +26,9 @@
 //! world 1234 1238 2 50124 159034                     the host's world at tick 1234, the first
 //! KLUv/WBGbB0...                                       tick it needs the joiner's inputs for, its
 //! ...                                                  code 2 patches on, its packets' port, and
-//! end                                                  the bytes of its snapshot file's text; the
-//!                                                      text packed ([`pack_world`]), to `end`
+//! end                                                  the bytes of its snapshot file, whose
+//!                                                      world is bytes; the file packed
+//!                                                      ([`pack_world`]), to `end`
 //! joined 1234                                        the joiner, once it has restored it
 //! c 1238 0 Variant("Move", [...])                    a command for tick 1238, of layer 0
 //! e 1238 Variant("Apply", [...])                     an edit before tick 1238, or a script's
@@ -520,8 +521,8 @@ pub(crate) enum Turn {
     None,
     /// The host owes its joiner its world, or the server a client its own.
     Send,
-    /// The joiner has its host's world, or the client its server's: its tick and text.
-    Restore((u64, String)),
+    /// The joiner has its host's world, or the client its server's: its tick and snapshot file.
+    Restore((u64, Vec<u8>)),
 }
 
 /// A run's session as a game's UI shows it ([`Context::session`]): code, player and phase.
@@ -880,12 +881,12 @@ impl Session {
 
     /// Sends `world` at tick `next` to the joiner or clients owed it.
     ///
-    /// `write` writes it as a snapshot file's text: whole for a joiner, and only what each sees for
-    /// a client. `write` gives nothing for a world that can't be written. That world stays owed.
+    /// `write` writes it as a snapshot file: whole for a joiner, and only what each sees for a
+    /// client. `write` gives nothing for a world that can't be written. That world stays owed.
     pub(crate) fn send_world(
         &mut self,
         world: &World,
-        write: &mut dyn FnMut(Option<&Seen>) -> Option<String>,
+        write: &mut dyn FnMut(Option<&Seen>) -> Option<Vec<u8>>,
         next: u64,
     ) {
         match self {
@@ -1034,17 +1035,17 @@ const PACKING: i32 = 3;
 /// The most characters of a packed world's line: 64 KiB, a multiple of four.
 const PACKED_LINE: usize = 1 << 16;
 
-/// Packs `text`, a world's snapshot file's text, for the stream.
+/// Packs `file`, a world's snapshot file, for the stream.
 ///
-/// The text is compressed by zstd, then written as padded base64 (RFC 4648) in lines of at most
+/// The file is compressed by zstd, then written as padded base64 (RFC 4648) in lines of at most
 /// [`PACKED_LINE`] characters, each with its line break. Each line but the last holds a multiple of
 /// four characters, so the lines joined are base64 too. Base64 costs a third more than the bytes,
 /// and lets the stream stay lines of text.
 ///
 /// Fails like zstd does.
-fn pack_world(text: &str) -> io::Result<String> {
+fn pack_world(file: &[u8]) -> io::Result<String> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let bytes = zstd::bulk::compress(text.as_bytes(), PACKING)?;
+    let bytes = zstd::bulk::compress(file, PACKING)?;
     let characters = bytes.len().div_ceil(3) * 4;
     let mut packed = String::with_capacity(characters + characters / PACKED_LINE + 1);
     let mut line = 0;
@@ -1071,19 +1072,18 @@ fn pack_world(text: &str) -> io::Result<String> {
     Ok(packed)
 }
 
-/// The text of `packed`, the lines of a world [`pack_world`] packed, given the text's `size`.
+/// The snapshot file of `packed`, the lines of a world [`pack_world`] packed, given its `size`.
 ///
-/// The text takes no more memory than its bytes unpack to, like a state's
+/// The file takes no more memory than its bytes unpack to, like a state's
 /// ([`decompress`](client::decompress)).
 ///
-/// Fails with `InvalidData` for lines that aren't base64, or text that isn't `size` bytes of
-/// UTF-8, and like zstd does.
-fn unpack_world(packed: &str, size: usize) -> io::Result<String> {
+/// Fails with `InvalidData` for lines that aren't base64, or a file that isn't `size` bytes, and
+/// like zstd does.
+fn unpack_world(packed: &str, size: usize) -> io::Result<Vec<u8>> {
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
     let joined: String = packed.lines().collect();
     let bytes = crate::gltf::base64(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;
-    let text = client::decompress(&bytes, None, size)?;
-    String::from_utf8(text).map_err(|_| invalid("its text isn't UTF-8"))
+    client::decompress(&bytes, None, size)
 }
 
 #[cfg(test)]

@@ -32,6 +32,7 @@ use gg_core::{Error, Result};
 use super::MAX_DEPTH;
 use super::hierarchy::Links;
 use super::id::IdStream;
+use super::packed::{Columns, Schema};
 use super::scene::NO_HINTS;
 use super::table::ComponentId;
 use super::{Component, Deferred, Entity, EntityId, Meta, Parent, World, next_serial};
@@ -71,21 +72,72 @@ impl Changes {
     pub(crate) fn redrawn(&self) -> u64 {
         self.redrawn
     }
+
+    /// Adds `other`'s changes and counts to these.
+    pub(super) fn merge(&mut self, other: Self) {
+        for (change, count) in other.noted {
+            *self.noted.entry(change).or_default() += count;
+        }
+        self.redrawn += other.redrawn;
+    }
 }
 
-struct ReadTable<'t> {
-    line: usize,
-    types: Vec<&'t str>,
-    rows: Vec<ReadRow<'t>>,
+/// A world as a load reads it from text or bytes, before it's built ([`World::build_world`]).
+pub(super) struct Read<'t> {
+    pub(super) stream: u64,
+    pub(super) slots: usize,
+    /// Each slot's generation other than the least, with where it was given.
+    pub(super) generations: Vec<(usize, u32, NonZeroU32)>,
+    pub(super) free: Vec<(usize, u32)>,
+    pub(super) vacant: Vec<(usize, u32)>,
+    pub(super) tables: Vec<ReadTable<'t>>,
+    /// Each parent's ID and its children's, in order.
+    pub(super) children: Vec<(usize, EntityId, Vec<EntityId>)>,
+    /// Each saved resource's name and text.
+    pub(super) resources: Vec<(usize, &'t str, &'t str)>,
+    /// What a place in the read is counted in, for errors: `line` or `byte`.
+    pub(super) unit: &'static str,
+    /// The types bytes describe their values by; empty for text.
+    pub(super) schema: Schema,
+}
+
+pub(super) struct ReadTable<'t> {
+    pub(super) line: usize,
+    pub(super) types: Vec<&'t str>,
+    pub(super) rows: Vec<ReadRow<'t>>,
+    /// Its rows column by column, if read from bytes.
+    pub(super) packed: Option<Columns<'t>>,
+}
+
+impl ReadTable<'_> {
+    /// Each row's place in the read, slot and ID.
+    fn entries(&self) -> impl Iterator<Item = (usize, u32, EntityId)> + '_ {
+        let rows = self.rows.iter().map(|row| (row.line, row.slot, row.id));
+        let packed = self.packed.iter().flat_map(|packed| {
+            let entries = packed.slots.iter().zip(&packed.ids);
+            entries.map(|(&slot, &id)| (self.line, slot, id))
+        });
+        rows.chain(packed)
+    }
+
+    fn len(&self) -> usize {
+        self.rows.len() + self.packed.as_ref().map_or(0, |packed| packed.slots.len())
+    }
+}
+
+/// What a load's rows changed to match the types, and the opaque state they left out.
+pub(super) struct Built<'c, 't> {
+    pub(super) changes: &'c mut Changes,
+    pub(super) unnamed: &'c mut Vec<(Entity, ComponentId, &'t str)>,
 }
 
 /// A row as a load reads it: values in table order, and opaque state by column place.
-struct ReadRow<'t> {
-    line: usize,
-    slot: u32,
-    id: EntityId,
-    values: Vec<Text>,
-    opaque: Vec<(usize, &'t str)>,
+pub(super) struct ReadRow<'t> {
+    pub(super) line: usize,
+    pub(super) slot: u32,
+    pub(super) id: EntityId,
+    pub(super) values: Vec<Text>,
+    pub(super) opaque: Vec<(usize, &'t str)>,
 }
 
 impl World {
@@ -334,6 +386,7 @@ impl World {
                     line,
                     types: rest.split_whitespace().collect(),
                     rows: Vec::new(),
+                    packed: None,
                 }),
                 "row" => {
                     let mut parts = rest.splitn(3, ' ');
@@ -394,8 +447,43 @@ impl World {
                 "it has no `stream` or no `slots`",
             ));
         };
+        let read = Read {
+            stream,
+            slots,
+            generations,
+            free,
+            vacant,
+            tables,
+            children,
+            resources,
+            unit: "line",
+            schema: Schema::default(),
+        };
+        self.build_world(read, opaque)
+    }
+
+    /// Replaces this world's entities, resources and ID stream with the world `read` gives, like
+    /// [`load_whole`](Self::load_whole).
+    ///
+    /// Fails, changing nothing, like `load_whole`.
+    pub(super) fn build_world(&mut self, read: Read<'_>, opaque: bool) -> Result<Changes> {
+        let Read {
+            stream,
+            slots,
+            generations,
+            free,
+            vacant,
+            tables,
+            children,
+            resources,
+            unit,
+            schema,
+        } = read;
+        let bad = |line: usize, what: String| {
+            Error::new("snapshot.bad", format!("{unit} {line}: {what}"))
+        };
         // Checks that the slots are as many as the lines name, before any slot is made.
-        let rows: usize = tables.iter().map(|table| table.rows.len()).sum();
+        let rows: usize = tables.iter().map(ReadTable::len).sum();
         let named = free.len() + vacant.len() + rows;
         if named != slots {
             return Err(Error::new(
@@ -462,18 +550,19 @@ impl World {
                 Ok(index)
             })
             .collect::<Result<_>>()?;
-        for row in tables.iter().flat_map(|table| &table.rows) {
-            let index = slot(row.line, row.slot)?;
+        world.by_id.reserve(rows);
+        for (line, index, id) in tables.iter().flat_map(ReadTable::entries) {
+            let index = slot(line, index)?;
             if std::mem::replace(&mut taken[index as usize], true) {
-                return Err(bad(row.line, format!("slot {index} is given twice")));
+                return Err(bad(line, format!("slot {index} is given twice")));
             }
             let entity = Entity {
                 index,
                 generation: world.meta[index as usize].generation,
             };
-            world.entity_ids[index as usize] = Some(row.id);
-            if world.find_by_id(row.id, entity).is_some() {
-                return Err(bad(row.line, format!("entity {} is given twice", row.id)));
+            world.entity_ids[index as usize] = Some(id);
+            if world.find_by_id(id, entity).is_some() {
+                return Err(bad(line, format!("entity {id} is given twice")));
             }
         }
         // Makes each table in place, empty ones too, so tables made later (of rows that lost a
@@ -497,47 +586,14 @@ impl World {
         }
         for (table, ids) in tables.iter().zip(&mapped) {
             for row in &table.rows {
-                let entity = Entity {
-                    index: row.slot,
-                    generation: world.meta[row.slot as usize].generation,
+                world.build_row(table, ids, row, opaque, &mut changes, &mut unnamed);
+            }
+            if let Some(packed) = &table.packed {
+                let mut built = Built {
+                    changes: &mut changes,
+                    unnamed: &mut unnamed,
                 };
-                let mut built = Vec::with_capacity(ids.len());
-                for (at, (&name, id)) in table.types.iter().zip(ids).enumerate() {
-                    let Some(id) = *id else {
-                        changes.note(format!("`{name}`: left out, since no type has its name"));
-                        continue;
-                    };
-                    let mut column = world.components.new_column(id);
-                    let ty = world.components.ty(id);
-                    let made = if ty.is_opaque(world.components.types()) {
-                        let state = row.opaque.iter().find(|&&(column, _)| column == at);
-                        match state {
-                            Some((_, state)) if opaque => column
-                                .push_opaque(state)
-                                .map_err(|error| format!("{error:#}")),
-                            Some(_) => {
-                                unnamed.push((entity, id, name));
-                                continue;
-                            }
-                            None => Err("it's opaque, and keeps nothing".to_owned()),
-                        }
-                    } else {
-                        let value = &row.values[at];
-                        migrate(&world, &ty, &NO_HINTS, value, name, &mut changes).and_then(
-                            |value| {
-                                column
-                                    .push_value(&value)
-                                    .map_err(|error| format!("{error:#}"))
-                            },
-                        )
-                    };
-                    match made {
-                        Ok(()) => built.push((id, column)),
-                        Err(why) => changes.note(format!("`{name}`: {why}, so it's left out")),
-                    }
-                }
-                built.sort_unstable_by_key(|&(id, _)| id);
-                world.place(entity, row.id, built);
+                world.build_packed(table, ids, packed, &schema, opaque, &mut built)?;
             }
         }
         for (line, parent, kids) in children {
@@ -557,7 +613,11 @@ impl World {
                 world.append(parent.index, child.index);
             }
         }
-        for table in &world.tables {
+        // Only rows with a `Parent` have a parent, so only their tables are looked through.
+        let parented = world.components.get(TypeId::of::<Parent>());
+        let parented =
+            |table: &&super::table::Table| parented.is_some_and(|id| table.position(id).is_some());
+        for table in world.tables.iter().filter(parented) {
             for &entity in table.entities() {
                 let parent = world.get::<Parent>(entity).map(|up| up.0);
                 if parent.is_some() && world.parent(entity)? != parent {
@@ -570,7 +630,8 @@ impl World {
         // Each entity's parents must end at one without a parent, or a walk up would never end.
         // Each slot is unseen (0), on the current walk (1), or known to reach the top (2).
         let (mut walked, mut walk) = (vec![0u8; slots], Vec::new());
-        for &entity in world.tables.iter().flat_map(|table| table.entities()) {
+        let tables = world.tables.iter().filter(parented);
+        for &entity in tables.flat_map(|table| table.entities()) {
             let mut at = Some(entity);
             while let Some(up) = at
                 && walked[up.slot()] != 2
@@ -630,6 +691,60 @@ impl World {
         Ok(changes)
     }
 
+    /// Places `row`, a row of `table` read from text, whose component types are `ids`.
+    ///
+    /// A component whose value can't be given, or whose type is gone, is left out and noted in
+    /// `changes`. Opaque state left out goes in `unnamed`.
+    pub(super) fn build_row<'t>(
+        &mut self,
+        table: &ReadTable<'t>,
+        ids: &[Option<ComponentId>],
+        row: &ReadRow<'t>,
+        opaque: bool,
+        changes: &mut Changes,
+        unnamed: &mut Vec<(Entity, ComponentId, &'t str)>,
+    ) {
+        let entity = Entity {
+            index: row.slot,
+            generation: self.meta[row.slot as usize].generation,
+        };
+        let mut built = Vec::with_capacity(ids.len());
+        for (at, (&name, id)) in table.types.iter().zip(ids).enumerate() {
+            let Some(id) = *id else {
+                changes.note(format!("`{name}`: left out, since no type has its name"));
+                continue;
+            };
+            let mut column = self.components.new_column(id);
+            let ty = self.components.ty(id);
+            let made = if ty.is_opaque(self.components.types()) {
+                let state = row.opaque.iter().find(|&&(column, _)| column == at);
+                match state {
+                    Some((_, state)) if opaque => column
+                        .push_opaque(state)
+                        .map_err(|error| format!("{error:#}")),
+                    Some(_) => {
+                        unnamed.push((entity, id, name));
+                        continue;
+                    }
+                    None => Err("it's opaque, and keeps nothing".to_owned()),
+                }
+            } else {
+                let value = &row.values[at];
+                migrate(self, &ty, &NO_HINTS, value, name, changes).and_then(|value| {
+                    column
+                        .push_value(&value)
+                        .map_err(|error| format!("{error:#}"))
+                })
+            };
+            match made {
+                Ok(()) => built.push((id, column)),
+                Err(why) => changes.note(format!("`{name}`: {why}, so it's left out")),
+            }
+        }
+        built.sort_unstable_by_key(|&(id, _)| id);
+        self.place(entity, row.id, built);
+    }
+
     /// The `T` that `text` gives.
     ///
     /// `text` is a recording-style value written for `T` as it was. It is matched to `T` as it is,
@@ -661,7 +776,7 @@ impl World {
 /// to a type is noted once, however many values it changed.
 ///
 /// Fails, saying why, where `text` gives no value, such as for a variant the type no longer has.
-fn migrate(
+pub(super) fn migrate(
     world: &World,
     ty: &Type,
     hints: &Hints,
@@ -991,6 +1106,39 @@ mod tests {
         world
     }
 
+    /// Panics unless `saved` loads from its bytes ([`World::save_packed`]) as from its text, into
+    /// worlds `into` makes: the same changes, slots, tables, rows, values and hash.
+    fn packed_alike(saved: &World, into: impl Fn() -> World, opaque: bool) {
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None).expect("saved");
+        let mut from_text = into();
+        let text_changes = from_text.load_whole(lines(&text), opaque).expect("loaded");
+        let mut from_bytes = into();
+        let changes = from_bytes.load_packed(&bytes, opaque).expect("loaded");
+        let notes = |changes: &Changes| -> Vec<(String, u64)> {
+            let notes = changes.iter();
+            notes
+                .map(|(change, count)| (change.to_owned(), count))
+                .collect()
+        };
+        assert_eq!(notes(&changes), notes(&text_changes));
+        assert_eq!(changes.redrawn(), text_changes.redrawn());
+        let [from_text_text, from_bytes_text] = [&from_text, &from_bytes].map(|world| {
+            let mut text = String::new();
+            world.save_whole(&mut text).expect("saved");
+            text
+        });
+        assert_eq!(from_bytes_text, from_text_text);
+        assert_eq!(from_bytes.meta, from_text.meta, "the slots");
+        assert_eq!(from_bytes.free, from_text.free, "the free slots");
+        assert_eq!(from_bytes.hash(), from_text.hash());
+        assert_eq!(from_bytes.hash_afresh(None), from_text.hash());
+        check_ids(&from_bytes);
+        check_links(&from_bytes);
+    }
+
     #[derive(Clone, Debug, PartialEq)]
     struct Count(u32);
 
@@ -1027,6 +1175,16 @@ mod tests {
         x.world.insert_resource(Count(3));
         let mut text = String::new();
         x.world.save_whole(&mut text).expect("saved");
+        packed_alike(
+            &x.world,
+            || {
+                let mut world = fixture_types(99, &x.world);
+                world.insert_resource(Count(0));
+                world.insert_resource("loaded");
+                world
+            },
+            true,
+        );
         let mut loaded = fixture_types(99, &x.world);
         // Resources as layers make them. The file's resource replaces the world's of its type, and
         // others stay.
@@ -1078,6 +1236,7 @@ mod tests {
         assert!(kept > 0, "the delete keeps slots");
         let mut text = String::new();
         x.world.save_whole(&mut text).expect("saved");
+        packed_alike(&x.world, || fixture_types(1, &x.world), true);
         let mut loaded = fixture_types(1, &x.world);
         loaded.load_whole(lines(&text), true).expect("loaded");
         assert_eq!(vacated(&loaded), 0);
@@ -1168,6 +1327,26 @@ mod tests {
         ));
         let mut text = String::new();
         saved.save_whole(&mut text).expect("saved");
+        let changed = || {
+            let mut world = World::seeded(4);
+            world.register::<After>().expect("registered");
+            world.register::<Transform>().expect("registered");
+            world
+        };
+        packed_alike(&saved, changed, true);
+        let unchanged = || {
+            let mut world = World::seeded(4);
+            world.register::<Before>().expect("registered");
+            world.register::<Transform>().expect("registered");
+            world
+        };
+        packed_alike(&saved, unchanged, true);
+        let without = || {
+            let mut world = World::seeded(5);
+            world.register::<Transform>().expect("registered");
+            world
+        };
+        packed_alike(&saved, without, true);
         let mut loaded = World::seeded(4);
         loaded.register::<After>().expect("registered");
         loaded.register::<Transform>().expect("registered");
@@ -1273,6 +1452,8 @@ mod tests {
             world.register::<Sealed>().expect("registered");
             world
         };
+        packed_alike(&saved, registered, true);
+        packed_alike(&saved, registered, false);
         let mut same = registered();
         let changes = same.load_whole(lines(&text), true).expect("loaded");
         assert_eq!(same.get::<Kept>(entity), Some(&Kept(42)));
@@ -1294,6 +1475,56 @@ mod tests {
                 .iter()
                 .any(|(change, _)| change.starts_with("`Kept`: the layers added other assets"))
         );
+    }
+
+    /// Worlds of random edits load from their bytes as from their text, in chunks of rows.
+    #[test]
+    fn bytes_load_as_text_does() {
+        let mut x = fixture();
+        for n in 0..5_000 {
+            let at = Transform::from_translation(DVec3::splat(f64::from(n)));
+            x.world.spawn((at, Sprite::default()));
+        }
+        let mut log = Log::default();
+        let mut rng = crate::ecs::tests::Rng(5);
+        for step in 0..300 {
+            let operation = crate::ecs::log::tests::random(&x.world, &mut rng, step);
+            let _ = log.apply(&mut x.world, operation);
+            if step % 60 == 0 {
+                packed_alike(&x.world, || fixture_types(2, &x.world), true);
+                packed_alike(&x.world, || fixture_types(2, &x.world), false);
+            }
+        }
+    }
+
+    /// Bytes that don't make a world are refused, changing nothing.
+    #[test]
+    fn bytes_that_dont_make_a_world_are_refused() {
+        let mut x = fixture();
+        // Opaque as a whole, and keeps nothing, so a load leaves it out.
+        x.world.despawn(x.g).expect("alive");
+        let mut bytes = Vec::new();
+        x.world.save_packed(&mut bytes, None).expect("saved");
+        let mut other_version = bytes.clone();
+        other_version[0] = 0;
+        let mut longer = bytes.clone();
+        longer.push(0);
+        for (bytes, code) in [
+            (&bytes[..bytes.len() - 1], "snapshot.syntax"),
+            (&bytes[..bytes.len() / 2], "snapshot.syntax"),
+            (&other_version[..], "snapshot.syntax"),
+            (&longer[..], "snapshot.syntax"),
+            (&[][..], "snapshot.syntax"),
+        ] {
+            let mut world = fixture_types(3, &x.world);
+            let serial = world.serial;
+            let error = world.load_packed(bytes, true).expect_err("refused");
+            assert_eq!(error.code(), code, "{error}");
+            assert_eq!(world.serial, serial, "unchanged");
+        }
+        let mut world = fixture_types(3, &x.world);
+        world.load_packed(&bytes, true).expect("loaded");
+        assert_eq!(world.hash(), x.world.hash());
     }
 
     /// Lines that don't make a world are refused, changing nothing.

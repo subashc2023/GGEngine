@@ -2977,8 +2977,8 @@ fn a_restart_in_place_snapshots_first_and_is_refused_unless_the_game_can() {
         ask(path.clone()),
         |api, _, stepper| {
             if let Some(restart) = api.take_restart() {
-                let text = std::fs::read_to_string(&restart.snapshot).expect("written first");
-                assert!(text.starts_with("gg-snapshot "), "{text}");
+                let file = std::fs::read(&restart.snapshot).expect("written first");
+                assert!(file.starts_with(b"gg-snapshot "));
                 held = Some(restart.snapshot);
                 let restarted = gg_api::Restarted {
                     snapshot_ms: restart.snapshot_ms,

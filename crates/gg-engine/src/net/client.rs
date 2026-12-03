@@ -373,7 +373,7 @@ impl Client {
 
     /// Takes `line` from the server. Returns its world's tick and text once the last line has come
     /// and it has unpacked.
-    fn read(&mut self, line: &str, now: Instant) -> Option<(u64, String)> {
+    fn read(&mut self, line: &str, now: Instant) -> Option<(u64, Vec<u8>)> {
         if line == "end"
             && let Some((tick, size, packed)) = self.coming.take()
         {

@@ -28,6 +28,7 @@ mod id;
 mod log;
 mod nodes;
 mod ops;
+mod packed;
 mod prefab;
 mod query;
 mod resources;

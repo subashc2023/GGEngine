@@ -778,8 +778,18 @@ A snapshot is the world copied (`World` is `Clone`).
     outlive a restore.
   - State kept about a world is kept by its serial.
   - Rollback's `World::rewind` keeps the serial.
-- A snapshot file holds the world as text, for a restart in another process
+- A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
+  - The world is bytes, column by column ([packed.rs](crates/gg-engine/src/ecs/packed.rs)): a
+    million entities write in about 20 ms and read in about 90, against about 1 s and 6 s as
+    text, which spends its time formatting and parsing numbers and field names.
+  - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
+    system's threads. A column whose type changed goes through the text path's matching by name,
+    so a load from bytes makes the world a load from text makes, changes and warnings alike.
+  - The bytes carry the types they were written by, so a load needs nothing of the run that wrote
+    them to match.
+  - Text stays where people and diffs read it: scenes, a server's states and a desync's parted
+    world. Version 2 files, whose worlds are text, still load.
 - The world's hash reads its entities by ID. It reads neither slots, handles nor resources. So a
   scene loaded into another world keeps its content hash
   ([hash.rs](crates/gg-engine/src/ecs/hash.rs)).
@@ -891,8 +901,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     joiner's. The next save would then apply differently on each peer.
   - Only development builds take edits and saves from a peer. A build without `dev` drops a peer
     that sends one, because both peers would apply a forged edit alike, unseen by the hashes.
-- **A joiner starts from the host's world**, sent as a snapshot file's text compressed by zstd. So
-  a restarted peer rejoins.
+- **A joiner starts from the host's world**, sent as a snapshot file compressed by zstd. So a
+  restarted peer rejoins.
   - A joiner that loses its host waits for it.
   - A host that loses its joiner plays on alone. The joiner's player stays in the world.
   - A peer is lost once nothing comes from it for 10 s. Its link says it's there only while its

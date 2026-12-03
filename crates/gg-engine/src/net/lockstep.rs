@@ -43,8 +43,8 @@ use crate::{Context, Sound, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 10";
-const ROLLBACK: &str = "gg-rollback 10";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 11";
+const ROLLBACK: &str = "gg-rollback 11";
 
 /// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
 ///
@@ -602,7 +602,7 @@ impl Lockstep {
 
     /// Takes `line` from the other peer. Returns the host's world's tick and text once its last
     /// line has come and it has unpacked.
-    fn read(&mut self, line: &str) -> Option<(u64, String)> {
+    fn read(&mut self, line: &str) -> Option<(u64, Vec<u8>)> {
         if line == "end"
             && let Some((tick, size, packed)) = self.coming.take()
         {
@@ -887,7 +887,7 @@ impl Lockstep {
     /// reaches. Those before are none, because the world replaces them, predicted ones included.
     ///
     /// Loses the joiner if the world can't be packed.
-    pub(crate) fn send_world(&mut self, world: &str, assets: Counts, next: u64) {
+    pub(crate) fn send_world(&mut self, world: &[u8], assets: Counts, next: u64) {
         let packed = match pack_world(world) {
             Ok(packed) => packed,
             Err(error) => {

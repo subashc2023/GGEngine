@@ -484,7 +484,7 @@ impl Stack {
                     // Assets renamed since they loaded go by their files' paths now, which the
                     // other run's disk may name without ID files.
                     #[cfg(feature = "dev")]
-                    let text = text.map(|text| crate::snapshot::follow_text(text, cx.catalog()));
+                    let text = text.map(|file| crate::snapshot::follow_file(file, cx.catalog()));
                     let unsent = |error: Error| {
                         error!(
                             code = error.code(),
