@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 62, "{scenes:?}");
+    assert_eq!(scenes.len(), 63, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1167,6 +1167,59 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
         .translation = to;
     run(world, 2400);
     assert_eq!(settled(world, to, 14.0), 400);
+}
+
+/// The factory scene's machines make ore and plates that ride the lines, turning corners and
+/// side-loading, to the sink. The smelter sleeps between crafts, power runs short, and the pipes
+/// fill. A copy, which looks at the lines, sleepers and networks afresh, goes on alike.
+#[test]
+fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
+    use gg_engine::{Asleep, Belt, Name, PipeNetwork, PowerNetwork};
+
+    use crate::components::Crafter;
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("factory.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let (smelter, sink) = (named(world, "Smelter"), named(world, "Sink"));
+    let made = |world: &World, entity| world.get::<Crafter>(entity).expect("a crafter").made;
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut slept = 0;
+    for tick in ticks.by_ref().take(1200) {
+        showcase.tick(world, tick);
+        slept += usize::from(world.get::<Asleep>(smelter).is_some());
+    }
+    assert!(made(world, smelter) >= 10, "{}", made(world, smelter));
+    assert!(made(world, sink) >= 20, "{}", made(world, sink));
+    assert!(slept > 1000, "the smelter slept {slept} of 1,200 ticks");
+    let lines = world.query::<&Belt>();
+    assert!(
+        lines.map(Belt::len).sum::<usize>() > 5,
+        "items on the lines"
+    );
+    let power: Vec<&PowerNetwork> = world.query::<&PowerNetwork>().collect();
+    assert_eq!(power.len(), 1, "one grid");
+    let grid = (power[0].produce, power[0].consume, power[0].pieces);
+    assert_eq!(grid, (120, 140, 8));
+    let pipes: Vec<&PipeNetwork> = world.query::<&PipeNetwork>().collect();
+    assert_eq!(pipes.len(), 1, "one row of pipes");
+    assert_eq!(
+        (pipes[0].capacity, pipes[0].contents),
+        (1300, 1200),
+        "2 in and 1 out a tick"
+    );
+
+    let mut copy = world.clone();
+    for tick in ticks.take(600) {
+        showcase.tick(world, tick);
+        showcase.tick(&mut copy, tick);
+        assert_eq!(world.hash(), copy.hash(), "{tick:?}");
+    }
 }
 
 /// The rewind scene's cannon fires balls for ten seconds; holding R plays them back into the cannon

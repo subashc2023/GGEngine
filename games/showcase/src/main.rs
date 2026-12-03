@@ -157,6 +157,12 @@
 //!   (`scripts/aim.luau`). Foes drop gems (`prefabs/gem.prefab`) that fly to the hero as it comes
 //!   near. `Walk` walks, and the HUD shows the foes, the gems and what the horde's step costs.
 //!
+//! - `factory.ron`: a factory whose items ride transport lines (`Belt`): miners put ore on, a
+//!   line turns two corners, and another side-loads onto it. The smelter (`Crafter`) sleeps
+//!   (`Asleep`) while it crafts, and until ore arrives at its line's front while it starves. A
+//!   generator's power reaches the machines through poles (`Power`), short of what they ask, so
+//!   they craft slower. A pump fills a row of pipes (`Pipe`), which shade as their network fills.
+//!
 //! # Sponza and Bistro
 //!
 //! These need `cargo gg fetch` first.
@@ -491,6 +497,8 @@ struct Showcase {
     aimed: Option<Vec2>,
     /// How long the last tick took, which the horde's HUD shows.
     ticked: Duration,
+    /// The crafters awake at a tick, kept for its memory.
+    busy: Vec<Entity>,
 }
 
 impl Showcase {
@@ -618,6 +626,7 @@ impl Showcase {
             scenes: Vec::new(),
             aimed: None,
             ticked: Duration::ZERO,
+            busy: Vec::new(),
         }
     }
 }
@@ -672,7 +681,7 @@ impl Layer for Showcase {
         Ok(())
     }
 
-    fn tick(&mut self, world: &mut World, _: Tick) {
+    fn tick(&mut self, world: &mut World, tick: Tick) {
         let start = Instant::now();
         for command in self.commands.drain(..) {
             apply(world, &command);
@@ -691,6 +700,7 @@ impl Layer for Showcase {
             menu.ticks = menu.ticks.saturating_add(1);
         }
         Self::launch(world);
+        systems::craft(world, tick, &mut self.busy);
         step_animation(world);
         step_navigation(world);
         step_physics(world);

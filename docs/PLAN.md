@@ -179,9 +179,9 @@ Its milestones, in the order the scale probe set:
    memory don't.
 2. **Drawing at scale**, done (2026-12-03): root sprites seen straight down are culled by chunk,
    their quads built across threads and kept while still, and zoomed out they draw as a map.
-3. **Simulation at scale**: a grid of chunks indexing what's where, only busy things ticked, belts
-   as lines whose items aren't entities, pipes and power as networks. Items as lines cut a
-   factory's entities about tenfold.
+3. **Simulation at scale**, done (2026-12-03), `factory.ron`: `ChunkIndex` answers what's where,
+   `Asleep` rows skip ticks until woken, `Belt` lines hold items as gaps, and pipes and power solve
+   per network. A million items on lines with 100,000 machines tick in under 1 ms.
 4. **The world's state at scale**: a hash by chunk of only what changed, since lockstep compares
    one every tick; snapshot files that write and read in a fraction of a second; memory per entity
    accounted for.
@@ -363,8 +363,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 |---|---|
 | Deferred edits queued from `par_for_each`, applied in row order | A system spawns from a parallel loop |
 | The time scale in `gg status` | An agent debugs slow motion |
-| Query filters (`With`, `Without`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |
+| Query filters (`With`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |
 | ECS speed: systems in parallel, scripts on jobs, cached query matches, sparse storage, resolved paths, children spawned in place | A profile shows it |
+| Simulation at scale: lines, sleep and networks in Luau and in `apps/player`'s tick; belts' items drawn between ticks; ticks on every core faster than one, past the serial sleep, wake and hand-off work; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |
