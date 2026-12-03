@@ -52,8 +52,8 @@ Lifecycle, in order:
    - The chunk runs again where its changes are already made. So these fail in it with
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
      `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.change_scene`,
-     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random` and
-     field writes.
+     `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`,
+     `gg.clock`, `gg.set_clock` and field writes.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
@@ -450,6 +450,26 @@ end
 An agent's destination steers it: `entity[NavAgent.destination] = to`, nil to stop. The agent moves
 at ticks where a layer runs `step_navigation`.
 
+The world's `Clock` keeps the game's day and time of day, and a `Schedule` walks its entity's agent
+to places at times of day. Scripts read and set the clock:
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.clock()` | table or nil | The world's clock: `day` from 1, `hour`, `minute`, `hours` with their fraction, `weekday`, `season`, `day_of_season` from 1, and `daylight`, the color its curve gives now. nil without a clock. A new table each call. |
+| `gg.set_clock(day, hour, minute?)` | boolean | Sets the clock to `hour` and `minute` of `day`, as sleeping to the morning does: `gg.set_clock(gg.clock().day + 1, 6)`. Returns false without a clock. A day that isn't a whole number from 1, or an hour or minute that isn't a finite number, is `script.bad_argument`. |
+
+- Both are refused in a chunk (`script.loading`).
+- A schedule's entity receives `Arrived` on reaching an entry's place, with `hour`, the entry's,
+  `place`, the name it went to or "" for a point, and `at`, the point.
+
+```lua
+function Villager.received(entity, name, event)
+    if name == "Arrived" and event.place == "Shop" then
+        entity[Villager.open] = true
+    end
+end
+```
+
 ## Cameras
 
 A camera follows and shakes through its components, at ticks where a layer runs `step_cameras`,
@@ -794,6 +814,8 @@ What a mod's scripts need:
 | `gg.set_param` | `write:AnimationStates` |
 | `gg.tile` | `read:TileMap` |
 | `gg.set_tile` | `write:TileMap` |
+| `gg.clock` | `read:Clock` |
+| `gg.set_clock` | `write:Clock` |
 
 A call without what it needs fails with `mod.ungranted`, naming the capability.
 
@@ -842,8 +864,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
-| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_clock`; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send` or `gg.play_sound` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |

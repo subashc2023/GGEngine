@@ -348,6 +348,9 @@ impl Clone for Navigation {
 /// what sets destinations (such as scripts) and before physics. Physics moves characters as their
 /// agents set.
 ///
+/// Each [`Schedule`](crate::Schedule) sends its agent to its entry's place before agents step, and
+/// marks its arrival after.
+///
 /// Last, each [`FogOfWar`](crate::FogOfWar) marks the tiles its sights see as explored.
 ///
 /// A world that holds agents that no layer steps warns `navigation.unstepped`, once.
@@ -357,7 +360,9 @@ pub fn step_navigation(world: &mut World) {
         world.insert_resource(Stepped);
     }
     refresh(world);
+    crate::schedule::plan(world);
     world.resource_scope(|world, navigation: &mut Navigation| agents::step(navigation, world));
+    crate::schedule::arrive(world);
     crate::fog_of_war::explore(world);
 }
 

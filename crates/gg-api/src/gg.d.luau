@@ -77,6 +77,18 @@ type UiSetters = {
     set_focus: (ui: string, node: string) -> (),
 }
 
+--- The world's clock as `gg.clock` reads it: `hours` has its fraction, and `daylight` is a color.
+type Clock = {
+    day: number,
+    hour: number,
+    minute: number,
+    hours: number,
+    weekday: string,
+    season: string,
+    day_of_season: number,
+    daylight: vector,
+}
+
 --- The engine's calls.
 declare gg: {
     --- A read-only table of component type `name`'s field handles.
@@ -212,6 +224,10 @@ declare gg: {
         --- that player if it did.
         released: (action: string, player: number?) -> number?,
     },
+    --- The world's clock, or nil without one.
+    clock: () -> Clock?,
+    --- Sets the world's clock to `hour` and `minute` of `day`; false without a clock.
+    set_clock: (day: number, hour: number, minute: number?) -> boolean,
 }
 
 --- Luau's `vector` library as the engine has it: four-wide, and without `vector.angle`.

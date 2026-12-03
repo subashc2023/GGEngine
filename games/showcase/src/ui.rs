@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
-use gg_engine::{GameUi, UiValue};
+use gg_engine::{Clock, GameUi, UiValue};
 
 use crate::components::{Hud, Menu, Widgets};
 
@@ -189,4 +189,29 @@ pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String
     let hint =
         "PLAY COUNTS THE TICKS AND THE CLICKS: THE LABELS KEEP TO THE VIEW'S EDGES AS IT RESIZES";
     canvas.draw_text(at(0.0, -260.0), hint, &style(24.0, dim, middle));
+}
+
+/// Writes the clock's day, weekday, season and time, and the time scale, into `text`, for
+/// [`draw_clock`], allocating nothing once `text` has room.
+pub(crate) fn write_clock(clock: &Clock, scale: f32, text: &mut String) {
+    text.clear();
+    write!(text, "DAY {}  ", clock.day).expect("a string takes any text");
+    text.extend(clock.weekday().chars().flat_map(char::to_uppercase));
+    text.push_str("  ");
+    text.extend(clock.season().chars().flat_map(char::to_uppercase));
+    let (hour, minute) = (clock.hour(), clock.minute_of_hour());
+    write!(text, "   {hour:02}:{minute:02}   x{scale}").expect("a string takes any text");
+}
+
+/// Draws `text`, which [`write_clock`] wrote, at the top left of the view's canvas, in `font`.
+pub(crate) fn draw_clock(cx: &mut Context, font: Font, text: &str) {
+    let style = TextStyle {
+        font: Some(font),
+        size: 40.0,
+        color: Vec4::new(0.96, 0.93, 0.8, 1.0),
+        align: [Align::Start, Align::Start],
+    };
+    let at = Mat4::from_translation(Vec3::new(HUD_INSET, -HUD_INSET, 0.0));
+    cx.canvas([Align::Start, Align::Start])
+        .draw_text(at, text, &style);
 }

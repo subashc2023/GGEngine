@@ -49,9 +49,9 @@ pub(crate) struct Stepped;
 /// Run it after what starts tweens, plays clips and sets state machines' parameters, such as
 /// scripts. Run it before physics, because physics takes in bodies where animation put them. It
 /// fills [`TileGen`](crate::TileGen)s' maps, steps [`TileRules`](crate::TileRules), then
-/// [`Flipbook`]s, then [`Tweens`], then [`AnimationStates`] (which set their animation players'
-/// plays), then [`AnimationPlayer`]s. Last, it despawns the one-shot particle effects
-/// that are done ([`DespawnWhenDone`](crate::DespawnWhenDone)).
+/// [`Flipbook`]s, then [`Clock`](crate::Clock)s, then [`Tweens`], then [`AnimationStates`] (which
+/// set their animation players' plays), then [`AnimationPlayer`]s. Last, it despawns the one-shot
+/// particle effects that are done ([`DespawnWhenDone`](crate::DespawnWhenDone)).
 pub fn step_animation(world: &mut World) {
     let _zone = gg_core::zone!();
     if world.resource::<Stepped>().is_none() {
@@ -60,6 +60,7 @@ pub fn step_animation(world: &mut World) {
     crate::tile_gen::fill(world);
     crate::tile_rules::step(world);
     flipbook::step(world);
+    crate::clock::step(world);
     tween::step(world);
     let spare = world.resource_mut::<SpareNames>().map(mem::take);
     let mut spare = spare.unwrap_or_default();

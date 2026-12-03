@@ -1325,6 +1325,21 @@ promises the same bits on every platform.
   - Navigation uses plain `f32` arithmetic, libm's trigonometry and order by entities' IDs, as
     [navigation's root](crates/gg-engine/src/navigation/mod.rs) says.
   - A reference hash in `navigation/` checks every bit on every platform.
+- **Schedules walk entities by the game's clock**, as farming and village games' folk keep their
+  days.
+  - A `Clock` is a component on an entity of its own, like `Environment`, not a resource. So
+    hashes, snapshots, rewinds, peers and scene files carry it, and a scene sets its day's length,
+    weekdays, seasons and daylight curve as data. `step_animation` moves it a tick of the game at
+    each tick, so it follows the time scale as ticks do.
+  - Its minutes are an `f64`, because a tick's step added to an `f32` day drifts within hours.
+  - Daylight is a color the clock's curve gives at each time of day. Games and scripts tint with
+    it; the clock lights nothing itself.
+  - A `Schedule` picks its entry from the clock in `step_navigation`, before agents step, and sets
+    its agent's destination when the entry changes. So the walking is the agents' own, and a
+    schedule adds no path search. After agents step, it marks arrivals and sends `Arrived`.
+  - The most specific of a day's entries replace the rest for the whole day, as such games'
+    schedules for a weekday or a season replace the everyday one. Mixing them hour by hour would
+    send a villager from a Saturday's beach back to a weekday's lunch.
 
 ## Rendering
 

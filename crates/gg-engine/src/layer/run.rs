@@ -231,6 +231,8 @@ impl Context {
             world.register::<crate::TileGen>()?;
             world.register::<crate::TileLight>()?;
             world.register::<crate::TileLamp>()?;
+            world.register::<crate::Clock>()?;
+            world.register::<crate::Schedule>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;
