@@ -266,6 +266,8 @@ mod snapshot;
 mod sync_test;
 #[cfg(test)]
 mod testing;
+#[cfg(feature = "dev")]
+mod thumbnail;
 mod tile_gen;
 mod tile_light;
 mod tile_map;
@@ -429,6 +431,8 @@ pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 pub use sleep::{Asleep, wake_due};
 use snapshot::Snapshot;
+#[cfg(feature = "dev")]
+pub use thumbnail::{Thumbnail, Thumbnails, has_thumbnail};
 pub use tile_gen::TileGen;
 pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_tile};

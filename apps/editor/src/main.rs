@@ -14,6 +14,7 @@ mod paint;
 mod scenes;
 mod shortcuts;
 mod sound;
+mod thumbnails;
 mod view;
 mod viewport;
 

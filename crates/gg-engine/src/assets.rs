@@ -1391,7 +1391,7 @@ impl Print {
 
 /// `hash` with `bytes` mixed into it, as little-endian words of 8, the last padded with zeros.
 #[cfg(feature = "dev")]
-fn mixed(hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn mixed(hash: u64, bytes: &[u8]) -> u64 {
     bytes.chunks(8).fold(hash, |hash, word| {
         let mut padded = [0; 8];
         padded[..word.len()].copy_from_slice(word);

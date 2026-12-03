@@ -1,5 +1,8 @@
 //! The Assets panel: the project's asset root, one folder at a time, like a content browser, with a
 //! search of the whole root.
+//!
+//! A texture's, a model's or a sound's cell shows its thumbnail in place of its icon once the
+//! [`thumbnails`](crate::thumbnails) thread draws it.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
@@ -19,6 +22,7 @@ use gg_engine::egui::{
 use tracing::warn;
 
 use crate::sound::{Ears, Spectrograms, is_sound};
+use crate::thumbnails::Thumbnails;
 
 /// The width of an entry's cell, in points.
 const CELL: f32 = 88.0;
@@ -86,6 +90,7 @@ pub struct Assets {
     problems: HashMap<PathBuf, String>,
     run: Run,
     spectrograms: Spectrograms,
+    thumbnails: Thumbnails,
 }
 
 struct Listed {
@@ -141,6 +146,7 @@ impl Assets {
             problems: HashMap::new(),
             run: Box::new(|shell, path| shell.run(path)),
             spectrograms: Spectrograms::default(),
+            thumbnails: Thumbnails::default(),
         }
     }
 
@@ -183,6 +189,7 @@ impl Assets {
             self.list(now, search);
         }
         let searching = (self.listed.as_ref()).is_some_and(|listed| !listed.search.is_empty());
+        self.thumbnails.take(ui.ctx());
         let mut chosen = None;
         ui.horizontal(|ui| {
             let above = self.folder.parent();
@@ -209,7 +216,8 @@ impl Assets {
                 Ok(entries) => {
                     // Drawn whether or not Back chose a folder.
                     let shown = self.spectrograms.shown();
-                    let clicked = cells(ui, &self.folder, searching, entries, shown);
+                    let thumbnails = &mut self.thumbnails;
+                    let clicked = cells(ui, &self.folder, searching, entries, shown, thumbnails);
                     chosen = chosen.or(clicked);
                 }
             }
@@ -225,6 +233,7 @@ impl Assets {
             Some(Chosen::Compare(path)) => self.spectrograms.compare(path),
             None => {}
         }
+        self.thumbnails.ask(ui.ctx());
         self.spectrograms.show(ui.ctx(), ears);
     }
 
@@ -259,6 +268,8 @@ impl Assets {
             &self.root
         };
         let entries = listed.map_err(|error| format!("Can't list {}: {error}", folder.display()));
+        let listed = entries.iter().flatten().map(|entry| entry.path.as_path());
+        self.thumbnails.keep(listed);
         if let Err(why) = &entries {
             let before = (self.listed.as_ref()).and_then(|listed| listed.entries.as_ref().err());
             if before != Some(why) {
@@ -464,7 +475,8 @@ fn id_file(root: &Path, path: &str) -> PathBuf {
 }
 
 /// Draws `folder`'s `entries`, or a search's if `searching`, in rows of as many as fit across,
-/// scrolling down. `shown` is the sound whose spectrogram is shown, if any.
+/// scrolling down. `shown` is the sound whose spectrogram is shown, if any. A cell shows its
+/// file's thumbnail from `thumbnails` once it has one.
 ///
 /// Returns the folder a double click chose, or what an entry's menu chose.
 fn cells(
@@ -473,6 +485,7 @@ fn cells(
     searching: bool,
     entries: &[Entry],
     shown: Option<&Path>,
+    thumbnails: &mut Thumbnails,
 ) -> Option<Chosen> {
     let gap = ui.spacing().item_spacing.x;
     let across = (ui.available_width() + gap) / (CELL + gap);
@@ -493,7 +506,7 @@ fn cells(
                 let end = (start + across).min(entries.len());
                 ui.horizontal(|ui| {
                     for entry in &entries[start..end] {
-                        if let Some(clicked) = cell(ui, entry, shown) {
+                        if let Some(clicked) = cell(ui, entry, shown, thumbnails) {
                             chosen = Some(clicked);
                         }
                     }
@@ -511,14 +524,21 @@ fn cells(
 /// - A right click opens the menu: Reveal for any entry, Open for a file, and Spectrogram for a
 ///   sound. Compare with shown is for a sound other than `shown`, the one whose spectrogram is
 ///   shown.
-fn cell(ui: &mut egui::Ui, entry: &Entry, shown: Option<&Path>) -> Option<Chosen> {
+fn cell(
+    ui: &mut egui::Ui,
+    entry: &Entry,
+    shown: Option<&Path>,
+    thumbnails: &mut Thumbnails,
+) -> Option<Chosen> {
     // The ID comes from the path, so no two cells share one, however alike they look.
     let id = Id::unique(("gg editor asset", &entry.path));
     let (response, cut) = match entry.kind {
         Kind::Asset(kind) => {
             let path = entry.path.clone();
             let dragged = ui.ctx().is_being_dragged(id);
-            let source = ui.dnd_drag_source(id, Dragged { path, kind }, |ui| draw(ui, entry).1);
+            let source = ui.dnd_drag_source(id, Dragged { path, kind }, |ui| {
+                draw(ui, entry, thumbnails).1
+            });
             // The drag source senses only drags. The menu needs clicks, except while the cell is
             // dragged, when it's drawn on a layer of its own.
             let response = if dragged {
@@ -530,7 +550,7 @@ fn cell(ui: &mut egui::Ui, entry: &Entry, shown: Option<&Path>) -> Option<Chosen
             (response, source.inner)
         }
         Kind::Folder | Kind::File => {
-            let (rect, cut) = draw(ui, entry);
+            let (rect, cut) = draw(ui, entry, thumbnails);
             (ui.interact(rect, id, Sense::CLICK), cut)
         }
     };
@@ -582,9 +602,10 @@ fn cell_height(ui: &egui::Ui) -> f32 {
 
 /// Places and paints `entry`'s cell.
 ///
-/// The cell is lit under the pointer, then shows its icon and its name. A name wider than the cell
-/// is cut short with an ellipsis. Returns the cell's rect and whether the name was cut.
-fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
+/// The cell is lit under the pointer, then shows its thumbnail from `thumbnails`, or else its icon,
+/// and its name. A name wider than the cell is cut short with an ellipsis. Returns the cell's rect
+/// and whether the name was cut.
+fn draw(ui: &mut egui::Ui, entry: &Entry, thumbnails: &mut Thumbnails) -> (Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(vec2(CELL, cell_height(ui)), Sense::hover());
     let width = CELL - 2.0 * PAD;
     let name = WidgetText::from(entry.name.as_str());
@@ -607,7 +628,17 @@ fn draw(ui: &mut egui::Ui, entry: &Entry) -> (Rect, bool) {
             pos2(rect.center().x - ICON / 2.0, rect.min.y + PAD),
             Vec2::splat(ICON),
         );
-        paint(painter, icon, entry.kind, color);
+        match thumbnails.of(&entry.path) {
+            Some((texture, [width, height])) => {
+                // Fitted in the icon's square, centered.
+                let scale = ICON / width.max(height) as f32;
+                let size = vec2(width as f32, height as f32) * scale;
+                let fitted = Rect::from_center_size(icon.center(), size);
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                painter.image(texture.id(), fitted, uv, Color32::WHITE);
+            }
+            None => paint(painter, icon, entry.kind, color),
+        }
         let at = pos2(rect.center().x - galley.size().x / 2.0, icon.max.y + PAD);
         painter.galley(at, galley, color);
     }
@@ -812,6 +843,68 @@ pub(crate) mod tests {
         // Like the renderer would.
         output.textures_delta.clear();
         texts(&output.shapes)
+    }
+
+    /// Runs frames of `assets` until the thumbnails' thread is drawing nothing and nothing is
+    /// asked for, for up to 10 s. Returns the last frame's shapes.
+    fn drawn(ctx: &egui::Context, assets: &mut Assets) -> Vec<egui::epaint::ClippedShape> {
+        let start = Instant::now();
+        loop {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0))),
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| assets.show(ui, &mut Heard::default()));
+            output.textures_delta.clear();
+            if !assets.thumbnails.busy() {
+                return output.shapes;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "still drawing");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// How many images `shapes` draw, other than text.
+    fn images(shapes: &[egui::epaint::ClippedShape]) -> usize {
+        fn count(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().map(count).sum(),
+                egui::Shape::Mesh(mesh) => {
+                    usize::from(mesh.texture_id != egui::TextureId::default())
+                }
+                _ => 0,
+            }
+        }
+        shapes.iter().map(|clipped| count(&clipped.shape)).sum()
+    }
+
+    /// A texture's cell shows its thumbnail once the thread draws it, and one whose file doesn't
+    /// decode keeps its icon. A thumbnail is drawn again once its file changes.
+    #[test]
+    fn a_textures_cell_shows_its_thumbnail() {
+        let scratch = Scratch::new("assets-thumbnails");
+        let red = scratch.0.join("red.png");
+        let png = gg_engine::cook::png;
+        fs::write(&red, png(&[255, 0, 0, 255].repeat(4), [2, 2])).expect("written");
+        let bad = scratch.0.join("bad.png");
+        fs::write(&bad, "not a PNG").expect("written");
+        let ctx = egui::Context::default();
+        let mut assets = Assets::new(scratch.0.clone());
+        frame(&ctx, &mut assets, Vec::new());
+        // One drawn a frame, the first asked for first.
+        drawn(&ctx, &mut assets);
+        let shapes = drawn(&ctx, &mut assets);
+        assert!(assets.thumbnails.has(&red));
+        assert!(!assets.thumbnails.has(&bad));
+        assert_eq!(images(&shapes), 1);
+
+        fs::write(&red, png(&[0, 0, 255, 255].repeat(16), [4, 4])).expect("written");
+        assets.listed = None;
+        frame(&ctx, &mut assets, Vec::new());
+        assert!(!assets.thumbnails.has(&red), "forgotten as it changed");
+        let shapes = drawn(&ctx, &mut assets);
+        assert!(assets.thumbnails.has(&red));
+        assert_eq!(images(&shapes), 1);
     }
 
     /// Clicks at `at`, `times` times, one event a frame.

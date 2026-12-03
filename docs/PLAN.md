@@ -95,6 +95,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **The play area framed in the editor**: through the game's camera the view shows the game's
   window fitted and centered; Cmd+scroll or a pinch zooms about the cursor, and the readout fits it
   again (2026-12-03)
+- **Asset thumbnails**: the editor's Assets panel shows textures shrunk, models lit from a corner
+  as the bake draws them and sounds' spectrograms, drawn on a thread and kept on disk until a file
+  changes (2026-12-03)
 
 ## Open
 
@@ -490,7 +493,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A pause a game alone can ask for, as its menu opens; asking the other player before a session's New match | Players lose points to a menu, or start matches over each other's |
 | Shards' menu as a UI file | Shards' menu changes |
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
-| Assets: texture thumbnails, loaded on a thread and kept by path and mtime; New Folder, Rename, and New Script and Scene | A project has many textures, or someone files assets from the editor |
+| Assets: thumbnails of fonts, prefabs and UIs; New Folder, Rename, and New Script and Scene | Someone browses those, or files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |
 | Two views on one machine (split screen), a time scale per player | A game for two on one machine |
 | The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |

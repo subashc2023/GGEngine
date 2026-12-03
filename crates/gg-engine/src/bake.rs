@@ -19,6 +19,7 @@ use gg_renderer::{
     ViewMode, Viewpoint, Viewport,
 };
 
+use crate::gltf::Imported;
 use crate::loader::Loader;
 use crate::model::{self, Stores};
 use crate::package::Files;
@@ -127,124 +128,209 @@ pub fn bake(path: &Path, bake: &Bake) -> Result<Baked> {
         let message = format!("{name} has a skin, which baking doesn't pose yet");
         return Err(Error::new("bake.skinned", message));
     }
-    // Each part's place in the model, its parent's first.
-    let mut places: Vec<Mat4> = Vec::with_capacity(imported.parts.len());
-    for part in &imported.parts {
-        let own = matrix_of(&part.transform);
-        let place = match part.parent {
-            Some(parent) => places[parent] * own,
-            None => own,
+    let mut baker = Baker::new("gg-cook bake", bake.cell)?;
+    baker.draw(&name, path, imported, bake, Framing::Pivot)
+}
+
+/// How [`Baker::draw`] frames a model in a cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Framing {
+    /// Centered across on its origin, for [`Baked::pivot`]. A skinned part is refused before.
+    Pivot,
+    /// Centered on what it draws, both ways. A skinned part draws at rest: its vertices as read,
+    /// its node's place ignored, as glTF ignores a skinned mesh's node.
+    #[cfg(feature = "dev")]
+    Centered,
+}
+
+/// A headless renderer and the stores it draws from, kept for many models of one cell size.
+///
+/// Each model's meshes and textures are removed after it's drawn. Its materials stay, because a
+/// renderer's materials are never removed, a few dozen bytes each.
+pub(crate) struct Baker {
+    renderer: Renderer,
+    drawing: Drawing,
+    /// A cell's side, in pixels.
+    pub(crate) cell: u32,
+}
+
+impl Baker {
+    /// Starts a renderer for cells `cell` pixels square, as app `app_name`.
+    pub(crate) fn new(app_name: &'static str, cell: u32) -> Result<Self> {
+        let settings = Settings {
+            app_name,
+            validation: false,
+            gpu: None,
+            vsync: false,
+            uploads: None,
+            mesh_shaders: None,
+            ray_query: None,
+            visibility_buffer: true,
+            half_size_occlusion: None,
+            upload_budget: DEFAULT_UPLOAD_BUDGET,
+            pipeline_cache: None,
+            pipeline_cache_file: None,
+            capture: None,
         };
-        places.push(place);
+        let side = cell * SAMPLES;
+        Ok(Self {
+            renderer: Renderer::headless(&settings, side, side)?,
+            drawing: Drawing::default(),
+            cell,
+        })
     }
-    let drawn: Vec<(usize, usize)> = (imported.parts.iter().enumerate())
-        .filter_map(|(part, at)| at.primitive.map(|primitive| (part, primitive)))
-        .collect();
-    let turns: Vec<Mat4> = (0..bake.directions).map(|k| turn(bake, k)).collect();
-    // The model's reach from its origin, and its extent across and up over every direction.
-    let (mut reach, mut across, mut low, mut high) = (0.0_f32, 0.0_f32, f32::MAX, f32::MIN);
-    for &(part, primitive) in &drawn {
-        for &position in &imported.primitives[primitive].positions {
-            let at = places[part].transform_point3(Vec3::from(position));
-            reach = reach.max(at.length());
-            for turn in &turns {
-                let seen = turn.transform_point3(at);
-                across = across.max(seen.x.abs());
-                (low, high) = (low.min(seen.y), high.max(seen.y));
+
+    /// Draws model `name`, `imported` from `path`, as `bake` says and framed as `framing` says,
+    /// then removes it from the stores.
+    ///
+    /// `bake.cell` is this baker's. Fails as [`bake`] does, except for its options and skins.
+    pub(crate) fn draw(
+        &mut self,
+        name: &str,
+        path: &Path,
+        imported: Imported,
+        bake: &Bake,
+        framing: Framing,
+    ) -> Result<Baked> {
+        assert_eq!(bake.cell, self.cell, "a bake of this baker's cell");
+        // Each part's place in the model, its parent's first.
+        let mut places: Vec<Mat4> = Vec::with_capacity(imported.parts.len());
+        for part in &imported.parts {
+            let own = matrix_of(&part.transform);
+            let place = match part.parent {
+                Some(parent) => places[parent] * own,
+                None => own,
+            };
+            places.push(place);
+        }
+        for (place, part) in places.iter_mut().zip(&imported.parts) {
+            if part.skin.is_some() {
+                *place = Mat4::IDENTITY;
             }
         }
-    }
-    if drawn.is_empty() || reach.is_nan() || reach <= 0.0 {
-        return Err(Error::new("bake.empty", format!("{name} draws nothing")));
-    }
-    // A margin of a pixel and a half on each side, for the averaged edge.
-    let span = (2.0 * across).max(high - low) * (1.0 + 3.0 / bake.cell as f32);
-    let middle = (low + high) / 2.0;
-    let pivot = Vec2::new(0.0, -middle / span);
-
-    let side = bake.cell * SAMPLES;
-    let settings = Settings {
-        app_name: "gg-cook bake",
-        validation: false,
-        gpu: None,
-        vsync: false,
-        uploads: None,
-        mesh_shaders: None,
-        ray_query: None,
-        visibility_buffer: true,
-        half_size_occlusion: None,
-        upload_budget: DEFAULT_UPLOAD_BUDGET,
-        pipeline_cache: None,
-        pipeline_cache_file: None,
-        capture: None,
-    };
-    let mut renderer = Renderer::headless(&settings, side, side)?;
-    let mut drawing = Drawing::default();
-    let stores = Stores {
-        meshes: &mut drawing.meshes,
-        shaders: &mut drawing.shaders,
-        textures: &mut drawing.textures,
-        materials: &mut drawing.materials,
-    };
-    let mut loader = Loader::inline();
-    let (nodes, _) = model::add(&name, path, imported, stores, &mut loader)?;
-    loader.take(&mut drawing.textures);
-    let viewpoint = Viewpoint {
-        position: DVec3::new(0.0, f64::from(middle), 0.0),
-        rotation: Quat::IDENTITY,
-        projection: Projection::Orthographic {
-            height: span,
-            near: -reach * 1.01,
-            far: reach * 1.01,
-        },
-    };
-    let draws_of = |turn: Mat4| {
-        let mut draws = Draws::default();
+        let drawn: Vec<(usize, usize)> = (imported.parts.iter().enumerate())
+            .filter_map(|(part, at)| at.primitive.map(|primitive| (part, primitive)))
+            .collect();
+        let turns: Vec<Mat4> = (0..bake.directions).map(|k| turn(bake, k)).collect();
+        // The model's reach from its origin, and its extent across and up over every direction.
+        let mut reach = 0.0_f32;
+        let (mut left, mut right, mut low, mut high) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
         for &(part, primitive) in &drawn {
-            draws.push_draw(turn * places[part], &nodes.draws[primitive], 0);
+            for &position in &imported.primitives[primitive].positions {
+                let at = places[part].transform_point3(Vec3::from(position));
+                reach = reach.max(at.length());
+                for turn in &turns {
+                    let seen = turn.transform_point3(at);
+                    (left, right) = (left.min(seen.x), right.max(seen.x));
+                    (low, high) = (low.min(seen.y), high.max(seen.y));
+                }
+            }
         }
-        draws
-    };
-    // Everything streamed before the first frame read.
-    let still = draws_of(turns[0]);
-    for frame in 0.. {
-        drawing.render(&mut renderer, side, viewpoint, &still, Channel::BaseColor)?;
-        if renderer.streaming().is_empty() && loader.pending() == 0 {
-            break;
+        if drawn.is_empty() || reach.is_nan() || reach <= 0.0 {
+            return Err(Error::new("bake.empty", format!("{name} draws nothing")));
         }
+        // A margin of a pixel and a half on each side, for the averaged edge.
+        let margin = 1.0 + 3.0 / bake.cell as f32;
+        let (across, wide): (f32, f32) = match framing {
+            Framing::Pivot => (0.0, 2.0 * left.abs().max(right.abs())),
+            #[cfg(feature = "dev")]
+            Framing::Centered => ((left + right) / 2.0, right - left),
+        };
+        let span = wide.max(high - low) * margin;
+        let middle = (low + high) / 2.0;
+        let pivot = Vec2::new(0.0, -middle / span);
+
+        let stores = Stores {
+            meshes: &mut self.drawing.meshes,
+            shaders: &mut self.drawing.shaders,
+            textures: &mut self.drawing.textures,
+            materials: &mut self.drawing.materials,
+        };
+        let mut loader = Loader::inline();
+        let (nodes, made) = model::add(name, path, imported, stores, &mut loader)?;
+        let viewpoint = Viewpoint {
+            position: DVec3::new(f64::from(across), f64::from(middle), 0.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Orthographic {
+                height: span,
+                near: -reach * 1.01,
+                far: reach * 1.01,
+            },
+        };
+        let draws_of = |turn: Mat4| {
+            let mut draws = Draws::default();
+            for &(part, primitive) in &drawn {
+                draws.push_draw(turn * places[part], &nodes.draws[primitive], 0);
+            }
+            draws
+        };
+        let sheets = self.sheets(name, &mut loader, viewpoint, &turns, draws_of);
+        for &mesh in &made.meshes {
+            self.drawing.meshes.remove(mesh);
+        }
+        for &(texture, _) in &made.images {
+            self.drawing.textures.remove(texture);
+        }
+        let (colors, normals, surfaces) = sheets?;
+        Ok(Baked {
+            colors,
+            normals,
+            surfaces,
+            size: [self.cell, self.cell * bake.directions],
+            span,
+            pivot,
+        })
+    }
+
+    /// Streams what `loader` loads, then draws each of `turns`' draws (`draws_of`) seen from
+    /// `viewpoint` into a row of the sheets: colors, normals and surfaces.
+    fn sheets(
+        &mut self,
+        name: &str,
+        loader: &mut Loader,
+        viewpoint: Viewpoint,
+        turns: &[Mat4],
+        draws_of: impl Fn(Mat4) -> Draws,
+    ) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+        let Self {
+            renderer,
+            drawing,
+            cell,
+        } = self;
+        let side = *cell * SAMPLES;
         loader.take(&mut drawing.textures);
-        if frame == 1000 {
-            return Err(Error::new(
-                "bake.streaming",
-                format!("{name} was still streaming after 1,000 frames"),
-            ));
+        // Everything streamed before the first frame read.
+        let still = draws_of(turns[0]);
+        for frame in 0.. {
+            drawing.render(renderer, side, viewpoint, &still, Channel::BaseColor)?;
+            if renderer.streaming().is_empty() && loader.pending() == 0 {
+                break;
+            }
+            loader.take(&mut drawing.textures);
+            if frame == 1000 {
+                return Err(Error::new(
+                    "bake.streaming",
+                    format!("{name} was still streaming after 1,000 frames"),
+                ));
+            }
         }
-    }
-    let cell = bake.cell as usize;
-    let width = cell;
-    let height = cell * bake.directions as usize;
-    let mut sheets = Sheets::new(width, height);
-    for (row, &turn) in turns.iter().enumerate() {
-        let draws = draws_of(turn);
-        let mut views: Vec<Vec<u8>> = Vec::with_capacity(CHANNELS.len());
-        for channel in CHANNELS {
-            drawing.render(&mut renderer, side, viewpoint, &draws, channel)?;
-            let pixels = renderer
-                .read_back()?
-                .expect("a headless renderer reads back");
-            views.push(pixels);
+        let cell = *cell as usize;
+        let mut sheets = Sheets::new(cell, cell * turns.len());
+        for (row, &turn) in turns.iter().enumerate() {
+            let draws = draws_of(turn);
+            let mut views: Vec<Vec<u8>> = Vec::with_capacity(CHANNELS.len());
+            for channel in CHANNELS {
+                drawing.render(renderer, side, viewpoint, &draws, channel)?;
+                let pixels = renderer
+                    .read_back()?
+                    .expect("a headless renderer reads back");
+                views.push(pixels);
+            }
+            sheets.average(&views, row * cell, side as usize);
         }
-        sheets.average(&views, row * cell, side as usize);
+        sheets.bleed();
+        Ok((sheets.colors, sheets.normals, sheets.surfaces))
     }
-    sheets.bleed();
-    Ok(Baked {
-        colors: sheets.colors,
-        normals: sheets.normals,
-        surfaces: sheets.surfaces,
-        size: [width as u32, height as u32],
-        span,
-        pivot,
-    })
 }
 
 /// The turn of row `k`: from the model's space (+Y up, facing +Z) to the view's, its front
@@ -501,7 +587,7 @@ impl Sheets {
 }
 
 /// An sRGB-encoded channel, 0 to 1, decoded.
-fn linear(encoded: f32) -> f32 {
+pub(crate) fn linear(encoded: f32) -> f32 {
     if encoded <= 0.04045 {
         encoded / 12.92
     } else {
@@ -510,7 +596,7 @@ fn linear(encoded: f32) -> f32 {
 }
 
 /// A linear channel, 0 to 1, sRGB-encoded.
-fn encoded(linear: f32) -> f32 {
+pub(crate) fn encoded(linear: f32) -> f32 {
     if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
