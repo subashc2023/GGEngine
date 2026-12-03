@@ -34,7 +34,8 @@ mod tests;
 mod walk;
 mod work;
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use gg_core::math::{DAffine3, DVec2};
 
@@ -54,8 +55,8 @@ use crate::happenings::Happening;
 use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner};
 use crate::{Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, jobs, wake_due};
 
-/// Tile searches' memories: the most threads that search at once. A fixed number, so the work
-/// splits alike on every machine, though a search's result doesn't hang on its memory.
+/// Tile searches' memories: the most threads that search at once. A search's result doesn't hang
+/// on the memory it took.
 const LOWS: usize = 16;
 
 /// Regions a search's corridor holds before its buffer grows.
@@ -300,7 +301,8 @@ pub struct Colony {
     board: Board,
     high: High,
     lows: Vec<Low>,
-    requests: Vec<Request>,
+    /// Each behind a lock only so that the searches' threads can take them one at a time.
+    requests: Vec<Mutex<Request>>,
     waiting: Vec<Waiting>,
     asks: Mutex<Vec<(Entity, Ask)>>,
     sorted: Vec<(EntityId, Entity, Ask)>,
@@ -308,6 +310,9 @@ pub struct Colony {
     placed: Vec<(Entity, DAffine3)>,
     rerouting: Vec<(Entity, bool)>,
     pub(crate) counts: Counts,
+    /// The last step's phases, in seconds, for probes: sync, paths, work, walk, search.
+    #[cfg(test)]
+    pub(crate) phases: [f64; 5],
 }
 
 /// Empty, as nothing kept is the world's state.
@@ -325,7 +330,10 @@ impl Measure for Colony {
         });
         let lows = self.lows.iter().map(Low::bytes).sum::<usize>();
         let requests = self.requests.iter().map(|request| {
-            size_of::<Request>() + request.corridor.capacity() * 12 + request.runs.capacity() * 4
+            let request = request.lock().unwrap_or_else(PoisonError::into_inner);
+            size_of::<Mutex<Request>>()
+                + request.corridor.capacity() * 12
+                + request.runs.capacity() * 4
         });
         grids.sum::<usize>()
             + self.board.bytes()
@@ -373,11 +381,28 @@ pub fn step_colony(world: &mut World, tick: Tick) {
 
 impl Colony {
     fn step(&mut self, world: &mut World, now: u64, default: Entity) {
+        #[cfg(test)]
+        let mut start = std::time::Instant::now();
+        #[cfg(test)]
+        let mut timed = |phases: &mut [f64; 5], at: usize| {
+            phases[at] = start.elapsed().as_secs_f64();
+            start = std::time::Instant::now();
+        };
         self.sync(world);
+        #[cfg(test)]
+        timed(&mut self.phases, 0);
         self.check_paths(world, now, default);
+        #[cfg(test)]
+        timed(&mut self.phases, 1);
         self.work(world, now, default);
+        #[cfg(test)]
+        timed(&mut self.phases, 2);
         self.walk(world, now, default);
+        #[cfg(test)]
+        timed(&mut self.phases, 3);
         self.search(world, default);
+        #[cfg(test)]
+        timed(&mut self.phases, 4);
         for state in &mut self.grids {
             let most = world
                 .get::<PathGrid>(state.entity)
@@ -651,13 +676,14 @@ impl Colony {
             let taken = &self.waiting[next..next + served];
             next += run;
             if self.requests.len() < served {
-                self.requests.resize_with(served, Request::default);
+                self.requests.resize_with(served, Mutex::default);
             }
             let requests = &mut self.requests[..served];
             let Some(source) = Source::of(world, state.entity, Some(state.width)) else {
                 continue;
             };
             for (request, &(.., entity)) in requests.iter_mut().zip(taken) {
+                let request = request.get_mut().unwrap_or_else(PoisonError::into_inner);
                 let walker = world.get::<Walker>(entity).expect("found");
                 request.entity = entity;
                 request.ends = [walker.from(), walker.planned.unwrap_or(walker.from())];
@@ -671,8 +697,17 @@ impl Colony {
                         &mut request.corridor,
                     );
             }
-            solve(requests, &mut self.lows, &state.regions, &source);
-            for request in requests.iter() {
+            let used = self.lows.len().min(requests.len());
+            let first_left = AtomicUsize::new(0);
+            solve(
+                requests,
+                &first_left,
+                &mut self.lows[..used],
+                &state.regions,
+                &source,
+            );
+            for request in requests.iter_mut() {
+                let request = request.get_mut().unwrap_or_else(PoisonError::into_inner);
                 self.counts.searched += 1;
                 self.counts.found += u64::from(request.found);
                 let walker = world.get_mut::<Walker>(request.entity).expect("found");
@@ -682,18 +717,21 @@ impl Colony {
     }
 }
 
-/// Finds each request's path over its corridor, the requests split among `lows` on the job
-/// system's threads.
-fn solve(requests: &mut [Request], lows: &mut [Low], regions: &Regions, source: &Source<'_>) {
-    if requests.is_empty() {
-        return;
-    }
-    // The first lows take the searches, so each grows to what searches need soon.
-    let used = lows.len().min(requests.len());
-    let lows = &mut lows[..used];
-    if lows.len() == 1 {
-        let low = &mut lows[0];
-        for request in requests {
+/// Finds each request's path over its corridor, `lows` split among the job system's threads.
+///
+/// Each low takes the next request `next` names until none is left, so a long search holds up only
+/// the low that took it.
+fn solve(
+    requests: &[Mutex<Request>],
+    next: &AtomicUsize,
+    lows: &mut [Low],
+    regions: &Regions,
+    source: &Source<'_>,
+) {
+    if let [low] = lows {
+        while let Some(request) = requests.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let mut request = request.lock().unwrap_or_else(PoisonError::into_inner);
+            let request = &mut *request;
             request.found = request.planned
                 && low.path(
                     regions,
@@ -706,13 +744,13 @@ fn solve(requests: &mut [Request], lows: &mut [Low], regions: &Regions, source: 
         }
         return;
     }
-    let half = lows.len() / 2;
-    let cut = (requests.len() * half).div_ceil(lows.len());
-    let (first, rest) = requests.split_at_mut(cut);
-    let (low, high) = lows.split_at_mut(half);
+    if lows.is_empty() {
+        return;
+    }
+    let (low, high) = lows.split_at_mut(lows.len() / 2);
     jobs::join(
-        || solve(first, low, regions, source),
-        || solve(rest, high, regions, source),
+        || solve(requests, next, low, regions, source),
+        || solve(requests, next, high, regions, source),
     );
 }
 

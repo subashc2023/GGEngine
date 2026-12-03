@@ -5,7 +5,6 @@ use std::collections::HashMap;
 
 use super::search::octile;
 use crate::ecs::Writable;
-use crate::tile_gen::mix;
 use crate::tile_world::{ChunkKey, SIDE, chunk_of};
 use crate::{Component, Entity, EntityId, Reflect, World};
 
@@ -139,7 +138,6 @@ pub(crate) struct Info {
     pub(crate) entity: Entity,
     /// Its grid's entity, resolved.
     pub(crate) grid: Entity,
-    pub(crate) kind: u32,
     pub(crate) at: [i64; 2],
     pub(crate) touch: bool,
     pub(crate) work: u32,
@@ -147,26 +145,58 @@ pub(crate) struct Info {
     pub(crate) claimant: Option<Entity>,
 }
 
-/// A job in the board's index.
+/// A job in a cell of the board's index, linked to the cell's others.
 #[derive(Clone, Copy)]
 struct Entry {
     entity: Entity,
     id: EntityId,
     kind: u32,
     at: [i64; 2],
+    /// The cell's entries before and after it in `Board::entries`, or [`NO_ENTRY`].
+    links: [u32; 2],
 }
 
-/// Where a job sorts in the board's index: by grid, highest priority first, then chunk row and
-/// column, then ID.
-type Order = (Entity, i32, i32, i32, EntityId);
+/// No entry: a cell's list's end.
+const NO_ENTRY: u32 = u32::MAX;
 
-/// The jobs of one grid and priority, as a run of the index's entries.
+/// A cell of the board's index: a grid, a priority and a chunk.
+type Cell = (Entity, i32, ChunkKey);
+
+/// A job as the board's index holds it, by its entity's slot.
+#[derive(Clone, Copy)]
+struct Indexed {
+    /// [`Entity::DEAD`] for none.
+    entity: Entity,
+    /// Its cell; `None` past the chunks a grid holds.
+    cell: Option<Cell>,
+    /// Its entry in `Board::entries`, if it has a cell.
+    entry: u32,
+    kind: u32,
+    at: [i64; 2],
+    /// The last scan that found it.
+    seen: u64,
+}
+
+impl Indexed {
+    const NONE: Self = Self {
+        entity: Entity::DEAD,
+        cell: None,
+        entry: NO_ENTRY,
+        kind: 0,
+        at: [0, 0],
+        seen: 0,
+    };
+}
+
+/// The jobs of one grid and priority in the board's index.
 struct Level {
     grid: Entity,
     priority: i32,
-    /// The kinds among them, a bit each.
+    /// How many jobs it holds.
+    jobs: u32,
+    /// The kinds among its jobs, a bit each, and its jobs' least and most chunk keys each way.
+    /// Each holds what its jobs have, and may hold more: they only grow.
     kinds: u64,
-    /// The least and most chunk keys among them, each way.
     least: ChunkKey,
     most: ChunkKey,
 }
@@ -174,23 +204,29 @@ struct Level {
 /// The world's jobs, scanned as each tick starts, and indexed by grid, priority and chunk for
 /// workers to pick from.
 ///
-/// It's made again from the jobs, so a copy starts empty and indexes afresh. The index is made
-/// again only when a job joins, leaves, moves, or changes its grid, kind or priority.
+/// It's made again from the jobs, so a copy starts empty and indexes afresh. A scan moves in the
+/// index only the jobs that joined, left, moved, or changed their grid, kind or priority since the
+/// last, each in place, so a tick costs the jobs, not a sort of them. The cells share one list of
+/// entries, so steady ticks don't allocate.
 #[derive(Default)]
 pub(crate) struct Board {
     /// Each job's place in `infos`, by its entity's slot, or `u32::MAX`.
     slots: Vec<u32>,
     pub(crate) infos: Vec<Info>,
-    /// The wrapping sum of a digest of each job's entity, grid, kind, priority and tile.
-    digest: u64,
-    indexed: bool,
+    /// Each slot's job as indexed, and the slots that hold one.
+    indexed: Vec<Indexed>,
+    held: Vec<u32>,
+    /// Each cell's first entry, while it has one. Looked up, never iterated.
+    cells: HashMap<Cell, u32>,
+    /// The cells' entries in no order, as [`best`](Self::best) picks the same in any. Those of
+    /// `free` hold none.
     entries: Vec<Entry>,
-    /// Each grid, priority and chunk's run of entries. Looked up, never iterated.
-    cells: HashMap<(Entity, i32, ChunkKey), (u32, u32)>,
+    free: Vec<u32>,
+    /// The levels by grid, then highest priority first.
     levels: Vec<Level>,
-    /// Scratch for sorting.
-    sorting: Vec<(Order, u32)>,
-    pub(crate) rebuilt: u64,
+    scans: u64,
+    /// Jobs put in the index and taken out, for tests.
+    pub(crate) moved: u64,
 }
 
 impl Board {
@@ -201,8 +237,8 @@ impl Board {
         (info.entity == entity).then_some(info)
     }
 
-    /// Scans `world`'s jobs, a job without a grid on `default`'s, and indexes them again if they
-    /// changed.
+    /// Scans `world`'s jobs, a job without a grid on `default`'s, and moves in the index those
+    /// that changed.
     pub(crate) fn scan(&mut self, world: &World, default: Entity) {
         for info in &self.infos {
             self.slots[info.entity.slot()] = u32::MAX;
@@ -211,87 +247,141 @@ impl Board {
         if self.slots.len() < world.slots() {
             self.slots.resize(world.slots(), u32::MAX);
         }
-        let mut digest = 0u64;
+        if self.indexed.len() < world.slots() {
+            self.indexed.resize(world.slots(), Indexed::NONE);
+        }
+        self.scans += 1;
+        let scan = self.scans;
         for (entity, job) in world.query::<(Entity, &Job)>() {
             let grid = job.grid.unwrap_or(default);
-            self.slots[entity.slot()] = self.infos.len() as u32;
+            let slot = entity.slot();
+            self.slots[slot] = self.infos.len() as u32;
             self.infos.push(Info {
                 entity,
                 grid,
-                kind: job.kind,
                 at: job.at,
                 touch: job.touch,
                 work: job.work,
                 done: job.done,
                 claimant: job.claimant,
             });
-            let words = [
-                entity.to_bits(),
-                grid.to_bits(),
-                u64::from(job.kind) << 32 | u64::from(job.priority as u32),
-                job.at[0] as u64,
-                job.at[1] as u64,
-            ];
-            let one = words.iter().fold(0x9e37, |state, &word| mix(state ^ word));
-            digest = digest.wrapping_add(one);
+            let cell = chunk_of(job.at).map(|(chunk, _)| (grid, job.priority, chunk));
+            let kept = &mut self.indexed[slot];
+            if kept.entity == entity && kept.cell == cell && kept.kind == job.kind {
+                kept.seen = scan;
+                // A move within its chunk keeps its place among the cell's jobs.
+                if kept.at != job.at {
+                    kept.at = job.at;
+                    if kept.entry != NO_ENTRY {
+                        self.entries[kept.entry as usize].at = job.at;
+                    }
+                }
+                continue;
+            }
+            if kept.entity == Entity::DEAD {
+                self.held.push(slot as u32);
+            } else {
+                self.take_out(slot);
+            }
+            let id = world.id(entity).expect("a job found");
+            let entry = Entry {
+                entity,
+                id,
+                kind: job.kind,
+                at: job.at,
+                links: [NO_ENTRY; 2],
+            };
+            self.indexed[slot] = Indexed {
+                entity,
+                cell,
+                entry: self.put_in(cell, entry),
+                kind: job.kind,
+                at: job.at,
+                seen: scan,
+            };
         }
-        if self.indexed && digest == self.digest {
-            return;
+        // Jobs no longer found leave.
+        let mut at = 0;
+        while at < self.held.len() {
+            let slot = self.held[at] as usize;
+            if self.indexed[slot].seen == scan {
+                at += 1;
+                continue;
+            }
+            self.take_out(slot);
+            self.indexed[slot] = Indexed::NONE;
+            self.held.swap_remove(at);
         }
-        self.digest = digest;
-        self.indexed = true;
-        self.index(world);
     }
 
-    /// Makes the index again from the jobs scanned.
-    fn index(&mut self, world: &World) {
-        self.rebuilt += 1;
-        self.sorting.clear();
-        self.entries.clear();
-        self.cells.clear();
-        self.levels.clear();
-        for (at, info) in (0..).zip(&self.infos) {
-            let job = world.get::<Job>(info.entity).expect("scanned");
-            let Some((chunk, _)) = chunk_of(info.at) else {
-                continue;
-            };
-            let id = world.id(info.entity).expect("scanned");
-            let key = (info.grid, -job.priority, chunk[1], chunk[0], id);
-            self.sorting.push((key, at));
+    /// Puts `entry` first in `cell`'s list, and in its level. Returns its place in `entries`, or
+    /// [`NO_ENTRY`] for no cell.
+    fn put_in(&mut self, cell: Option<Cell>, mut entry: Entry) -> u32 {
+        let Some(cell) = cell else { return NO_ENTRY };
+        self.moved += 1;
+        let first = self.cells.get(&cell).copied().unwrap_or(NO_ENTRY);
+        entry.links = [NO_ENTRY, first];
+        let at = match self.free.pop() {
+            Some(at) => {
+                self.entries[at as usize] = entry;
+                at
+            }
+            None => {
+                self.entries.push(entry);
+                u32::try_from(self.entries.len() - 1).expect("fewer than 2^32 jobs")
+            }
+        };
+        if first != NO_ENTRY {
+            self.entries[first as usize].links[0] = at;
         }
-        self.sorting.sort_unstable_by_key(|&(key, _)| key);
-        for &((grid, priority, y, x, id), at) in &self.sorting {
-            let info = &self.infos[at as usize];
-            let priority = -priority;
-            let index = self.entries.len() as u32;
-            self.entries.push(Entry {
-                entity: info.entity,
-                id,
-                kind: info.kind,
-                at: info.at,
-            });
-            let chunk = [x, y];
-            let cell = self
-                .cells
-                .entry((grid, priority, chunk))
-                .or_insert((index, index));
-            cell.1 = index + 1;
-            let bit = 1u64.checked_shl(info.kind).unwrap_or(0);
-            match self.levels.last_mut() {
-                Some(level) if level.grid == grid && level.priority == priority => {
-                    level.kinds |= bit;
-                    level.least = [level.least[0].min(x), level.least[1].min(y)];
-                    level.most = [level.most[0].max(x), level.most[1].max(y)];
-                }
-                _ => self.levels.push(Level {
+        self.cells.insert(cell, at);
+        let (grid, priority, chunk) = cell;
+        let order = |level: &Level| (level.grid, -level.priority);
+        let found = self.levels.binary_search_by_key(&(grid, -priority), order);
+        let level = match found {
+            Ok(at) => &mut self.levels[at],
+            Err(at) => {
+                let level = Level {
                     grid,
                     priority,
-                    kinds: bit,
+                    jobs: 0,
+                    kinds: 0,
                     least: chunk,
                     most: chunk,
-                }),
+                };
+                self.levels.insert(at, level);
+                &mut self.levels[at]
             }
+        };
+        level.jobs += 1;
+        level.kinds |= 1u64.checked_shl(entry.kind).unwrap_or(0);
+        level.least = [level.least[0].min(chunk[0]), level.least[1].min(chunk[1])];
+        level.most = [level.most[0].max(chunk[0]), level.most[1].max(chunk[1])];
+        at
+    }
+
+    /// Takes slot `slot`'s indexed job out of its cell and level. A cell left empty leaves the
+    /// map, so the map holds only the cells that have jobs.
+    fn take_out(&mut self, slot: usize) {
+        let Indexed { cell, entry, .. } = self.indexed[slot];
+        let Some(cell) = cell else { return };
+        self.moved += 1;
+        let [before, after] = self.entries[entry as usize].links;
+        if after != NO_ENTRY {
+            self.entries[after as usize].links[0] = before;
         }
+        if before != NO_ENTRY {
+            self.entries[before as usize].links[1] = after;
+        } else if after != NO_ENTRY {
+            self.cells.insert(cell, after);
+        } else {
+            self.cells.remove(&cell);
+        }
+        self.free.push(entry);
+        let (grid, priority, _) = cell;
+        let order = |level: &Level| (level.grid, -level.priority);
+        let found = self.levels.binary_search_by_key(&(grid, -priority), order);
+        self.levels[found.expect("an indexed job's level")].jobs -= 1;
     }
 
     /// The best job for a worker on `tile` of `grid`'s grid among kinds `kinds`, a bit each,
@@ -312,7 +402,7 @@ impl Board {
         let [hx, hy] = home.map(i64::from);
         let side = i64::from(SIDE);
         for level in self.levels.iter().filter(|level| level.grid == grid) {
-            if level.kinds & kinds == 0 {
+            if level.jobs == 0 || level.kinds & kinds == 0 {
                 continue;
             }
             let [lx, ly] = level.least.map(i64::from);
@@ -338,20 +428,22 @@ impl Board {
                     while x <= xs.1 {
                         if x >= lx && x <= mx {
                             let key = (level.grid, level.priority, [x as i32, y as i32]);
-                            if let Some(&(from, to)) = self.cells.get(&key) {
-                                for entry in &self.entries[from as usize..to as usize] {
-                                    if kinds & 1u64.checked_shl(entry.kind).unwrap_or(0) == 0
-                                        || Some(entry.entity) == skip
-                                    {
-                                        continue;
-                                    }
-                                    let cost = octile(tile, entry.at);
-                                    if best.is_some_and(|(b, id, _)| (b, id) <= (cost, entry.id)) {
-                                        continue;
-                                    }
-                                    if open(entry.entity) {
-                                        best = Some((cost, entry.id, entry.entity));
-                                    }
+                            let mut at = self.cells.get(&key).copied().unwrap_or(NO_ENTRY);
+                            while at != NO_ENTRY {
+                                let entry = &self.entries[at as usize];
+                                at = entry.links[1];
+                                if kinds & 1u64.checked_shl(entry.kind).unwrap_or(0) == 0
+                                    || Some(entry.entity) == skip
+                                {
+                                    continue;
+                                }
+                                // The least cost, then ID, of the open jobs, whatever the order.
+                                let cost = octile(tile, entry.at);
+                                if best.is_some_and(|(b, id, _)| (b, id) <= (cost, entry.id)) {
+                                    continue;
+                                }
+                                if open(entry.entity) {
+                                    best = Some((cost, entry.id, entry.entity));
                                 }
                             }
                         }
@@ -370,10 +462,12 @@ impl Board {
     pub(crate) fn bytes(&self) -> usize {
         self.slots.capacity() * 4
             + self.infos.capacity() * size_of::<Info>()
+            + self.indexed.capacity() * size_of::<Indexed>()
+            + self.held.capacity() * 4
             + self.entries.capacity() * size_of::<Entry>()
-            + self.cells.capacity() * 40
+            + self.free.capacity() * 4
+            + self.cells.capacity() * (size_of::<(Cell, u32)>() + 1)
             + self.levels.capacity() * size_of::<Level>()
-            + self.sorting.capacity() * 48
     }
 }
 

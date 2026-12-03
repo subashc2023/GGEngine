@@ -22,6 +22,11 @@ const REGIONS_MOST: usize = 16_384;
 /// The most tiles a path's search closes.
 const TILES_MOST: u32 = 262_144;
 
+/// The tiles a path's search closes before it settles for the path to the closed tile nearest the
+/// goal, if that isn't the start. The walker walks it and searches on from its end, as it does
+/// past [`RUNS_MOST`] runs. So a trip across a colony costs a tick a part of its search, not all.
+const TILES_A_SEARCH: u32 = 4_096;
+
 /// The most runs a walker keeps of a path: it searches again from where they end.
 pub(crate) const RUNS_MOST: usize = 64;
 
@@ -406,6 +411,7 @@ impl Low {
         let Some((key, place)) = chunk_of(from) else {
             return false;
         };
+        let start_place = place;
         let start = match (self.block(key), regions.slot(key)) {
             (Some(block), _) => block,
             (None, Some(slot)) => self.take(key, slot),
@@ -428,6 +434,9 @@ impl Low {
         let class = |tile: [i64; 2]| regions.class(tile, source);
         let s = i64::from(SIDE);
         let mut closed = 0u32;
+        // The closed tile nearest the goal by octile distance, then by row and column, with its
+        // block and place.
+        let mut nearest: Option<((u32, i64, i64), usize, usize)> = None;
         while let Some(Reverse((_, _, at))) = self.open.pop() {
             let (block, place) = ((at / AREA as u32) as usize, (at % AREA as u32) as usize);
             let here = &mut self.blocks[block];
@@ -447,6 +456,17 @@ impl Low {
             self.closed += 1;
             if closed > TILES_MOST {
                 return false;
+            }
+            let near = (octile(tile, to), tile[1], tile[0]);
+            if nearest.is_none_or(|(best, ..)| near < best) {
+                nearest = Some((near, block, place));
+            }
+            if closed >= TILES_A_SEARCH
+                && let Some((_, block, place)) = nearest
+                    .filter(|&(_, b, p)| (b, p) != (start as usize, usize::from(start_place)))
+            {
+                self.unwind(block, place, runs);
+                return true;
             }
             // The block and place of the tile `dx` and `dy` from here, if the search has its chunk.
             let locate = |dx: i64, dy: i64| {

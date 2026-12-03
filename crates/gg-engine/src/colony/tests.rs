@@ -598,3 +598,69 @@ fn runs_pack_a_direction_and_count() {
     assert_eq!(unrun(packed), (5, 300));
     let _ = VecDeque::<u8>::new();
 }
+
+/// The jobs' board moves in its index only the jobs that changed, and picks as a board that
+/// indexes every job afresh does.
+#[test]
+fn the_board_moves_only_the_jobs_that_changed_and_picks_as_one_made_afresh() {
+    let mut world = World::default();
+    let grid = world.spawn(PathGrid::default());
+    let mut jobs: Vec<Entity> = (0..200i64)
+        .map(|n| {
+            let job = Job {
+                kind: (n % 3) as u32,
+                priority: (n % 4 == 0).into(),
+                at: [(n * 37) % 300, (n * 53) % 300],
+                ..Job::default()
+            };
+            world.spawn(job)
+        })
+        .collect();
+    let mut board = work::Board::default();
+    board.scan(&world, grid);
+    let mut moved = board.moved;
+    assert_eq!(moved, 200);
+    board.scan(&world, grid);
+    assert_eq!(board.moved, moved, "a still board moves nothing");
+    let mut bits = 7u64;
+    for round in 0..40 {
+        bits = crate::tile_gen::mix(bits);
+        let at = (bits % jobs.len() as u64) as usize;
+        let changes = match round % 4 {
+            0 => {
+                world.get_mut::<Job>(jobs[at]).expect("alive").priority += 1;
+                2
+            }
+            1 => {
+                world.get_mut::<Job>(jobs[at]).expect("alive").at = [bits as i64 % 300, 7];
+                2
+            }
+            2 => {
+                world.despawn(jobs.swap_remove(at)).expect("alive");
+                1
+            }
+            _ => {
+                jobs.push(world.spawn(Job {
+                    at: [5, bits as i64 % 300],
+                    ..Job::default()
+                }));
+                1
+            }
+        };
+        board.scan(&world, grid);
+        assert!(board.moved - moved <= changes, "round {round}");
+        moved = board.moved;
+        let mut afresh = work::Board::default();
+        afresh.scan(&world, grid);
+        for tile in [[0, 0], [150, 150], [299, 10], [40, 260]] {
+            for kinds in [1, 2, 4, 7] {
+                let open = |_| true;
+                assert_eq!(
+                    board.best(grid, tile, kinds, None, open),
+                    afresh.best(grid, tile, kinds, None, open),
+                    "round {round}, {tile:?}, {kinds}"
+                );
+            }
+        }
+    }
+}
