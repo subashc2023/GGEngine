@@ -223,6 +223,7 @@ impl Context {
             world.register::<crate::MapMarker>()?;
             world.register::<crate::Rewind>()?;
             world.register::<crate::TileRules>()?;
+            world.register::<crate::Sand>()?;
             world.register::<crate::CameraFollow>()?;
             world.register::<crate::CameraShake>()?;
             world.register::<crate::DespawnWhenDone>()?;

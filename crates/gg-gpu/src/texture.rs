@@ -269,9 +269,41 @@ impl Texture {
         mipmapped: bool,
         name: &str,
     ) -> Result<Self> {
+        Self::with_image(device, None, [width, height], (format, mipmapped), name)
+    }
+
+    /// Makes a texture `name` of `width` by `height` pixels of `format`, one level, in placed slot
+    /// `slot`, with an image of its own at once.
+    ///
+    /// It is [`Texture::new`]'s texture at a known index, so a frame writes it
+    /// ([`Frame::write_texture`](crate::Frame::write_texture)) before any shader samples it.
+    ///
+    /// # Panics
+    ///
+    /// - If a side is 0, or more than [`MAX_TEXTURE_SIZE`].
+    /// - If `slot` isn't placed, or is in use: by a texture, or by one dropped while the GPU may
+    ///   still sample it.
+    pub fn placed_with_image(
+        device: &Arc<Device>,
+        slot: u32,
+        [width, height]: [u32; 2],
+        format: TextureFormat,
+        name: &str,
+    ) -> Result<Self> {
+        Self::with_image(device, Some(slot), [width, height], (format, false), name)
+    }
+
+    /// [`Texture::new`] in `slot`, or in a free unplaced slot for `None`.
+    fn with_image(
+        device: &Arc<Device>,
+        slot: Option<u32>,
+        [width, height]: [u32; 2],
+        (format, mipmapped): (TextureFormat, bool),
+        name: &str,
+    ) -> Result<Self> {
         // The slot first: a refused one leaves no image behind.
         let bindless = device.bindless();
-        let index = bindless.reserve(None, name)?;
+        let index = bindless.reserve(slot, name)?;
         let image = match Image::new(device, width, height, format, mipmapped, name) {
             Ok(image) => image,
             Err(error) => {

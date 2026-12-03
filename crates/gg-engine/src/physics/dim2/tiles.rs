@@ -180,11 +180,16 @@ fn chunk_collider(
         rows: [y, y.saturating_add(CHUNK)],
     };
     map.solid_rects_in(window, rects);
-    boxes_collider(map, rects, scale)
+    boxes_collider(rects, scale, [map.membership, map.filter])
 }
 
-/// The collider of `map`'s rectangles `rects`, scaled by `scale`. `None` for none.
-pub(super) fn boxes_collider(map: &TileMap, rects: &[[UVec2; 2]], scale: Vec3) -> Option<Collider> {
+/// The collider of rectangles `rects` of cells, each a unit along +X and -Y from the origin, scaled
+/// by `scale`, in collision groups `[membership, filter]`. `None` for none.
+pub(super) fn boxes_collider(
+    rects: &[[UVec2; 2]],
+    scale: Vec3,
+    [membership, filter]: [u32; 2],
+) -> Option<Collider> {
     if rects.is_empty() {
         return None;
     }
@@ -200,7 +205,7 @@ pub(super) fn boxes_collider(map: &TileMap, rects: &[[UVec2; 2]], scale: Vec3) -
     let shape = ColliderBuilder::compound(boxes.collect())
         .density(0.0)
         .friction(0.0);
-    Some(met(shape, false, map.membership, map.filter).build())
+    Some(met(shape, false, membership, filter).build())
 }
 
 #[cfg(test)]

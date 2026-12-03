@@ -301,6 +301,8 @@ struct Submission {
 struct Scratch {
     /// The regions of a buffer's write, as [`Frame::write_buffer_pieces`] copies them.
     copies: Vec<vk::BufferCopy>,
+    /// The regions of a texture's write, as [`Frame::write_texture_regions`] copies them.
+    image_copies: Vec<vk::BufferImageCopy>,
     waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
     signals: Vec<vk::SemaphoreSubmitInfo<'static>>,
     commands: Vec<vk::CommandBufferSubmitInfo<'static>>,

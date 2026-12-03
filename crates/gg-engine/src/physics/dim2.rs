@@ -32,12 +32,15 @@ use super::{
 use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::recording::text;
-use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, TileMap, Transform, World};
+use crate::{
+    Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, Transform, World,
+};
 
 mod bullet;
 mod character;
 mod joint;
 mod motor;
+mod sand;
 mod tiles;
 
 pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
@@ -48,6 +51,7 @@ pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
 pub(super) use motor::step as step_motors;
 pub use motor::{MotorEvent, PlatformerMotor};
+use sand::SandColliders;
 use tiles::TileColliders;
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
@@ -359,6 +363,8 @@ struct Linked {
     /// took it in.
     tiles: TileColliders,
     tile_map: Option<TileMap>,
+    /// The colliders of its `Sand` grid's solid cells, a chunk's each.
+    sand: SandColliders,
     /// The body's turn as rapier gave it. The next step writes the change into the transform.
     angle: f64,
 }
@@ -517,6 +523,12 @@ struct SavedLinked {
     /// is written once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     map_as_saved: bool,
+    /// Its sand grid's colliders, and their solid cells unless they are the grid's own, as they
+    /// are after a step. A body without a grid saves neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sand: Option<SandColliders>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sand_solid: Option<Vec<u64>>,
 }
 
 /// Saved through rapier's own serialization as RON, so a world restored in another process steps
@@ -552,6 +564,14 @@ impl Saved for Physics2D {
             chunks: (!linked.tiles.chunks.is_empty()).then(|| linked.tiles.clone()),
             map_as_saved: (linked.tile_map.as_ref())
                 .is_some_and(|map| Some(map) == world.get::<TileMap>(linked.entity)),
+            sand: (!linked.sand.chunks.is_empty()).then(|| linked.sand.clone()),
+            sand_solid: (!linked.sand.chunks.is_empty())
+                .then_some(&linked.sand.solid)
+                .filter(|&solid| {
+                    let grid = world.get::<Sand>(linked.entity);
+                    grid.is_none_or(|grid| *solid != SandColliders::solid_of(grid))
+                })
+                .cloned(),
         });
         let characters = (self.characters.linked.iter()).map(|character| SavedCharacter {
             entity: id(character.entity),
@@ -642,6 +662,17 @@ impl Saved for Physics2D {
                         .map(|text| world.component_from_text(text))
                         .transpose()?,
                 },
+                sand: match body.sand {
+                    Some(mut sand) => {
+                        // Words left out are the grid's own.
+                        let grid = world.get::<Sand>(entity(body.entity));
+                        sand.solid = (body.sand_solid)
+                            .or_else(|| grid.map(SandColliders::solid_of))
+                            .unwrap_or_default();
+                        sand
+                    }
+                    None => SandColliders::default(),
+                },
                 angle: body.angle,
             });
         }
@@ -678,7 +709,9 @@ impl Saved for Physics2D {
             (
                 it.entity,
                 it.body,
-                colliders.chain(it.tiles.handles()).collect(),
+                (colliders.chain(it.tiles.handles()))
+                    .chain(it.sand.handles())
+                    .collect(),
             )
         };
         let character_of = |it: &Character| (it.entity, it.body, vec![it.collider]);
@@ -1147,12 +1180,15 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     // The chunks' colliders hold while the map does. Else the whole map's is made afresh in their
     // place, only where it's needed, because merging a map's rows costs more than a box.
     let chunks = (linked.tiles.handles()).map(|handle| (Some(handle), same_tiles, None));
+    // A sand grid's chunks hold, but for a new scale.
+    let sand = (linked.sand.handles()).map(|handle| (Some(handle), !rescaled, None));
     let whole = (!same_tiles || rescaled)
         .then(|| tile_map.and_then(|map| tiles_collider(map, scale)))
         .flatten();
     let slots = slots
         .into_iter()
         .chain(chunks)
+        .chain(sand)
         .chain(whole.map(|made| (None, false, Some(made))));
     Changed::of(rapier, (entity, linked.body), (transform, was), slots)
 }
@@ -1297,6 +1333,10 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     if let Some(map) = &tile_map {
         tiles.build(rapier, map, transform.scale, body);
     }
+    let mut sand = SandColliders::default();
+    if let Some(grid) = world.get::<Sand>(entity) {
+        sand.build(rapier, grid, transform.scale, body);
+    }
     Linked {
         entity,
         body,
@@ -1307,6 +1347,7 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
         circle_collider,
         tiles,
         tile_map,
+        sand,
         angle,
     }
 }
@@ -1411,6 +1452,14 @@ fn take_changes(
         }
         (None, None) => {}
     }
+    match world.get::<Sand>(entity) {
+        Some(grid) => {
+            let scaled = (transform.scale, rescaled);
+            (linked.sand).take(rapier, grid, scaled, linked.body);
+        }
+        None if !linked.sand.chunks.is_empty() => linked.sand.clear(rapier, linked.body),
+        None => {}
+    }
     linked.rigid_body = rigid_body;
     linked.transform = transform;
     linked.box_collider = box_collider;
@@ -1475,7 +1524,7 @@ fn body_type(body_type: BodyType) -> RigidBodyType {
 /// be, and as wide. It has no density, like a static body's, and no friction, like a wall's.
 #[cfg(feature = "dev")]
 fn tiles_collider(map: &TileMap, scale: Vec3) -> Option<Collider> {
-    tiles::boxes_collider(map, &map.solid_rects(), scale)
+    tiles::boxes_collider(&map.solid_rects(), scale, [map.membership, map.filter])
 }
 
 fn replace(

@@ -135,6 +135,11 @@
 //!   columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and `Jump` jumps;
 //!   `Dig` digs where the mouse points and `Place` places a torch, within reach
 //!   (`scripts/digger.luau`).
+//! - `sand.ron`: a cave of 384 by 216 cells of falling sand (`Sand`), each a material that falls,
+//!   flows, rises, burns or eats. Sand pours through an hourglass onto crates, oil rises through
+//!   water in a basin and floats on it, a torch sets a wooden frame burning to smoke, and acid eats
+//!   through a shelf of rock. Solid cells collide with the crates. `Dig` paints a brush where the
+//!   mouse points and `Place` takes the next (`scripts/painter.luau`).
 //! - `village.ron`: a village of houses, a shop, a square and a field under a `Clock` whose day
 //!   lasts three minutes. Five villagers keep `Schedule`s, walking round walls to work, meals and
 //!   bed, some otherwise on weekends or in winter (`scripts/villager.luau`). The daylight tints the
@@ -218,9 +223,9 @@ fn app() -> App {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, change the time scale
-/// in `village.ron`, and dash and roll in `climb.ron`. The layer shares them, so the scripts and
-/// motors read them by name (`gg.action`, `PlatformerMotor`).
+/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`, paint in `sand.ron`,
+/// change the time scale in `village.ron`, and dash and roll in `climb.ron`. The layer shares
+/// them, so the scripts and motors read them by name (`gg.action`, `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
@@ -248,10 +253,14 @@ enum Command {
     Change { widget: String, value: String },
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
-    /// Sets each `Digger`'s `aim` to `at`, where the mouse points in the world
-    /// (`scripts/digger.luau`).
+    /// Sets the `aim` of each entity of [`AIMED`]'s types to `at`, where the mouse points in the
+    /// world.
     Aim { at: Vec2 },
 }
+
+/// The scripts' types whose `aim` follows the mouse: `scripts/digger.luau`'s and
+/// `scripts/painter.luau`'s.
+const AIMED: [&str; 2] = ["Digger", "Painter"];
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]
@@ -556,10 +565,10 @@ impl Showcase {
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
         let dig = "In `caves.ron`, held, digs out the tile where the mouse points, within the \
-                   digger's reach";
+                   digger's reach. In `sand.ron`, held, paints the brush where the mouse points";
         actions.describe(Act::Dig, dig);
         let place = "In `caves.ron`, places a torch where the mouse points, in open air within \
-                     the digger's reach";
+                     the digger's reach. In `sand.ron`, takes the next brush";
         actions.describe(Act::Place, place);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \
@@ -614,11 +623,15 @@ impl Showcase {
 }
 
 impl Showcase {
-    /// Queues where the mouse points in the world, on the plane z 0, while the world has a
-    /// `Digger`. Each frame looks again, because the camera moves under a still mouse.
+    /// Queues where the mouse points in the world, on the plane z 0, while the world has an entity
+    /// of [`AIMED`]'s types. Each frame looks again, because the camera moves under a still mouse.
     fn aim(&mut self, cx: &Context) {
-        let diggers = cx.world().entities(Some("Digger"));
-        if !diggers.is_ok_and(|mut diggers| diggers.next().is_some()) {
+        let world = cx.world();
+        let aimed = AIMED.iter().any(|&kind| {
+            let found = world.entities(Some(kind));
+            found.is_ok_and(|mut found| found.next().is_some())
+        });
+        if !aimed {
             self.aimed = None;
             return;
         }

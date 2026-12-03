@@ -618,8 +618,10 @@ impl Context {
     /// the entities, a development build draws the viewport's grid, unless the frame is bare. The
     /// grid is drawn as seen from the viewpoint the frame sees from so far.
     pub(crate) fn draw_world(&mut self, alpha: f32, time: f32, ticks: u64) {
-        // A stopped game's generated maps show too.
+        // A stopped game's generated maps and grids show too.
         crate::tile_gen::fill(&mut self.world);
+        crate::sand::fill(&mut self.world);
+        (self.scratch.sand).prepare(&self.world, &mut self.textures);
         self.past.resolve(&self.world);
         let held = self.world.component::<MeshDraw>();
         self.placed.place(&self.world, held);

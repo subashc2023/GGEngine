@@ -329,6 +329,55 @@ pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<
     })
 }
 
+/// `gg.sand(at)`: [`world_sand`](crate::world_sand) at `at`'s x and y: the name of the material
+/// there, or nil where no `Sand` grid's cells reach.
+pub(super) fn sand(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+    shared(|shared| {
+        shared.needs(
+            || Capability::Read(Some("Sand".to_owned())),
+            || "reading sand, which reads `Sand` grids,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let world = shared.world.borrow();
+        Ok(crate::world_sand(&world, at).map(String::from))
+    })
+}
+
+/// `gg.paint_sand(at, radius, material, over)`: [`paint_sand`](crate::paint_sand) at `at`'s x and
+/// y. Returns how many cells changed.
+///
+/// Fails with `script.bad_argument` for a radius that isn't a finite number of at least 0.
+pub(super) fn paint_sand(
+    _: &Lua,
+    (at, radius, material, over): (Vector, f64, String, Option<String>),
+) -> mlua::Result<u32> {
+    shared(|shared| {
+        entities::ticking(shared, "paints sand")?;
+        if !radius.is_finite() || radius < 0.0 {
+            let message =
+                format!("`gg.paint_sand`'s radius is a finite number of at least 0, not {radius}");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        }
+        shared.needs(
+            || Capability::Write(Some("Sand".to_owned())),
+            || "painting sand, which changes every `Sand` grid's cells,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let mut world = shared.world.borrow_mut();
+        let over = over.as_deref();
+        Ok(crate::paint_sand(
+            &mut world,
+            at,
+            radius as f32,
+            &material,
+            over,
+        ))
+    })
+}
+
 /// `gg.strike(at, radius, damage, knockback, by)`: [`strike_swarm`](crate::strike_swarm) at
 /// `at`'s x and y. Returns how many swarmers it hit.
 ///

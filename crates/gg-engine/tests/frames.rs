@@ -10,6 +10,7 @@
 //! - A UI from its file, laid out again each frame, with input that changes nothing.
 //! - A second UI with a list scrolled and a drop-down open.
 //! - Particles, and an outline.
+//! - A sand grid that never settles, its texture written where its cells change.
 //!
 //! A pivot carries a camera round. The camera sees the scene under an environment with every effect
 //! on: temporal antialiasing, bloom, color grading, ambient occlusion, fog, reflections, auto
@@ -60,8 +61,9 @@ use gg_engine::{
     BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component, Context,
     DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, Key, Layer, Lens, Light, Mesh,
     MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter, Pick, Play,
-    Projection, Reflections, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture,
-    Tick, Transform, World, step_animation,
+    Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape,
+    Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform, World,
+    step_animation,
 };
 use serde_json::json;
 
@@ -365,6 +367,11 @@ impl Layer for Scene {
             ..ParticleEmitter::default()
         };
         self.sparks = Some(world.spawn((at(3.0, -3.0, 0.0), sparks)));
+        let grid = Transform {
+            scale: Vec3::new(0.05, 0.05, 1.0),
+            ..at(-5.0, 4.0, -1.0)
+        };
+        world.spawn((grid, busy_sand()));
         let children = [(glass, parent), (sprite, parent), (grandchild, sprite)];
         let more = [(label, parent), (fountain, parent)];
         for (child, parent) in children.into_iter().chain(more) {
@@ -844,5 +851,46 @@ fn main() {
         assert!(found > 0, "no pick at the middle found an entity");
         assert_eq!(outside, frames - 2, "the picks outside the view answered");
         println!("{found} picks of {} found an entity", found + missed);
+    }
+}
+
+/// A sand grid that never settles: a spout pours sand onto a drain that takes it, round a pool, and
+/// a torch's fire burns to smoke that clears.
+fn busy_sand() -> Sand {
+    let color = Vec4::ONE;
+    let materials = vec![
+        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
+        SandMaterial::new("rock", SandMotion::Static, 3.0, color),
+        SandMaterial::new("spout", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("sand")),
+        SandMaterial::new("sand", SandMotion::Powder, 1.6, color),
+        SandMaterial::new("drain", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("sand", "", 1.0).other("air")),
+        SandMaterial::new("water", SandMotion::Liquid, 1.0, color),
+        SandMaterial::new("torch", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("fire")),
+        SandMaterial::new("fire", SandMotion::Gas, 0.1, color).decaying(0.1, "smoke"),
+        SandMaterial::new("smoke", SandMotion::Gas, 0.3, color).decaying(0.05, "air"),
+    ];
+    let rect = |material: &str, [x, y]: [i32; 2], [width, height]: [u32; 2]| SandShape {
+        material: material.to_owned(),
+        form: SandForm::Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        ..SandShape::default()
+    };
+    Sand {
+        shapes: vec![
+            rect("rock", [0, 0], [96, 64]),
+            rect("air", [1, 1], [94, 62]),
+            rect("spout", [10, 1], [6, 1]),
+            rect("drain", [1, 62], [40, 1]),
+            rect("water", [50, 50], [30, 12]),
+            rect("torch", [86, 60], [4, 2]),
+        ],
+        ..Sand::new(96, 64, materials)
     }
 }

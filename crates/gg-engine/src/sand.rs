@@ -1,0 +1,840 @@
+//! Falling sand: a grid where every cell is a material that falls, flows, burns or stays, stepped
+//! each tick.
+
+mod cells;
+mod drawn;
+mod step;
+#[cfg(test)]
+mod tests;
+
+use gg_core::math::{UVec2, Vec2, Vec4};
+
+pub(crate) use cells::Rect;
+pub use cells::SandCells;
+pub(crate) use drawn::SandTextures;
+pub(crate) use step::step;
+
+use crate::ecs::ComponentId;
+use crate::reflect::Value;
+use crate::{Component, Entity, EntityId, Reflect, World};
+
+/// Cells across and down a chunk. Settled chunks cost a step nothing, and physics rebuilds the
+/// collider of each chunk whose solid cells changed. It's a word's bits, so a chunk's row of solid
+/// cells is one word.
+pub(crate) const CHUNK: u32 = 64;
+
+/// A grid of cells, each a material that falls, flows, burns or stays: a falling-sand world, as
+/// Noita's.
+///
+/// - **Cells.** The grid is `width` by `height` cells, a unit each in its entity's space, from its
+///   origin along +X and -Y, as a [`TileMap`](crate::TileMap)'s tiles are. Its `Transform`'s scale
+///   sizes them. Cell `x` of row `y` counts from the top left.
+/// - **Materials.** `materials` say how each moves, weighs, burns and looks. The first is what an
+///   empty cell is, air, whatever its fields say. A grid holds up to 256 materials; cells name them
+///   by index, scripts and shapes by name.
+/// - **A step.** Each tick [`step_animation`](crate::step_animation) steps every grid that isn't
+///   `paused` once, before physics. See [`SandMotion`] and [`SandReaction`].
+/// - **Shapes.** An empty grid, or one whose shapes or size changed since they made it (`made`),
+///   is made from `shapes`, painted in order over air. A scene saves a grid with shapes without its
+///   cells, as [`TileGen`](crate::TileGen)'s maps save: a scene is where play starts. Snapshots keep
+///   the cells.
+/// - **Drawing.** The grid draws as a texture of a pixel a cell, sampled nearest, at its entity's
+///   depth among sprites. A frame writes only the chunks that changed since the last.
+/// - **Colliding.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), static and powder
+///   cells collide, as a compound of boxes per chunk of 64 by 64 cells. A step rebuilds only the
+///   chunks whose solid cells changed.
+/// - **Determinism.** A step reads only integers, `f32` comparisons and hashes of `seed`, `steps`
+///   and each cell's place. So every platform, replay and peer steps alike, and the world's random
+///   numbers aren't drawn.
+#[derive(Clone, Debug, PartialEq, Component)]
+pub struct Sand {
+    /// Cells across. A change keeps the cells at their places, unless shapes make the grid again.
+    #[reflect(min = 1, max = 4096, default = 256)]
+    pub width: u32,
+    /// Cells down, at most 4,096 like `width`.
+    #[reflect(min = 1, max = 4096, default = 256)]
+    pub height: u32,
+    /// The materials, by index: the first is air.
+    pub materials: Vec<SandMaterial>,
+    /// What the grid is made of, painted in order over air.
+    pub shapes: Vec<SandShape>,
+    /// Picks each step's rolls and each shape's scatter: another seed steps another way.
+    pub seed: u64,
+    /// Whether steps leave it as it is.
+    pub paused: bool,
+    /// Steps taken, which pick each step's rolls.
+    pub steps: u64,
+    /// The digest of the shapes and size that last made the grid, 0 before they have.
+    pub made: u64,
+    /// The cells.
+    pub cells: SandCells,
+}
+
+impl Default for Sand {
+    fn default() -> Self {
+        Self {
+            width: 256,
+            height: 256,
+            materials: Vec::new(),
+            shapes: Vec::new(),
+            seed: 0,
+            paused: false,
+            steps: 0,
+            made: 0,
+            cells: SandCells::default(),
+        }
+    }
+}
+
+/// How a [`SandMaterial`]'s cells move at each step.
+///
+/// A cell moves by swapping with the cell it moves into. Air takes anything. A liquid or gas takes
+/// what falls into it if lighter (`density`), and what rises into it if heavier. Powders and static
+/// cells take nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+pub enum SandMotion {
+    /// Stays, as rock and wood do.
+    #[default]
+    Static,
+    /// Falls down, else down to a side, so it piles at 45°, as sand does.
+    Powder,
+    /// Falls like a powder, else flows up to `flow` cells to a side, to a place it can fall from.
+    /// So a pool levels out to within a cell.
+    Liquid,
+    /// Rises up, else up to a side, else drifts up to `flow` cells to a side, to a place it can
+    /// rise from, as smoke does.
+    Gas,
+}
+
+/// A material of a [`Sand`] grid: how its cells move, weigh, change and look.
+///
+/// Each step, a cell first decays, by chance, else reacts with a neighbor, by chance, else moves.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct SandMaterial {
+    /// What shapes, reactions and scripts call it.
+    pub name: String,
+    pub motion: SandMotion,
+    /// How heavy it is, in any unit: a liquid or gas lets a heavier one fall through it, and a
+    /// lighter one rise.
+    #[reflect(default = 1.0)]
+    pub density: f32,
+    /// Cells a liquid or gas looks to each side for a place to fall or rise from, each step.
+    #[reflect(min = 0, max = 32, default = 4)]
+    pub flow: u32,
+    /// Its color, linear, alpha not multiplied in. Air's alpha 0 shows what's behind the grid.
+    #[reflect(color, default = Vec4::ONE)]
+    pub color: Vec4,
+    /// How much its cells' shades darken their color, from 0 for none to 1 for down to black.
+    #[reflect(min = 0.0, max = 1.0, default = 0.1)]
+    pub shade: f32,
+    /// The chance a step that a cell becomes `decays_into`, as fire burns out and smoke clears.
+    #[reflect(min = 0.0, max = 1.0)]
+    pub decay: f32,
+    /// What it decays into, by name: air by default.
+    pub decays_into: String,
+    /// How it changes beside other materials, the first that happens counting.
+    pub reactions: Vec<SandReaction>,
+}
+
+impl Default for SandMaterial {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            motion: SandMotion::Static,
+            density: 1.0,
+            flow: 4,
+            color: Vec4::ONE,
+            shade: 0.1,
+            decay: 0.0,
+            decays_into: String::new(),
+            reactions: Vec::new(),
+        }
+    }
+}
+
+impl SandMaterial {
+    /// A material `name` that moves by `motion`, of `density` and `color`.
+    pub fn new(name: &str, motion: SandMotion, density: f32, color: Vec4) -> Self {
+        Self {
+            name: name.to_owned(),
+            motion,
+            density,
+            color,
+            ..Self::default()
+        }
+    }
+
+    /// This material, reacting as `reaction` says, after its other reactions.
+    #[must_use]
+    pub fn reacting(mut self, reaction: SandReaction) -> Self {
+        self.reactions.push(reaction);
+        self
+    }
+
+    /// This material, decaying into `into` at `chance` a step.
+    #[must_use]
+    pub fn decaying(self, chance: f32, into: &str) -> Self {
+        Self {
+            decay: chance,
+            decays_into: into.to_owned(),
+            ..self
+        }
+    }
+
+    /// Whether its cells collide: static and powder cells do.
+    pub fn solid(&self) -> bool {
+        matches!(self.motion, SandMotion::Static | SandMotion::Powder)
+    }
+}
+
+/// How a [`SandMaterial`]'s cell changes beside a neighbor of another: wood beside fire catches,
+/// and acid eats rock.
+///
+/// A cell looks at its eight neighbors, from one its roll picks, for one of material `with`. With
+/// one there, the reaction happens at `chance` a step: the cell becomes `becomes` and the neighbor
+/// `other_becomes`. A name left empty keeps that cell as it is. A material without one of `with`
+/// round it reacts with nothing, so it settles.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct SandReaction {
+    /// The neighbor's material, by name.
+    pub with: String,
+    /// What the cell becomes, by name, or empty to stay.
+    pub becomes: String,
+    /// What the neighbor becomes, by name, or empty to stay.
+    pub other_becomes: String,
+    /// The chance a step that it happens, with such a neighbor there.
+    #[reflect(min = 0.0, max = 1.0, default = 1.0)]
+    pub chance: f32,
+}
+
+impl Default for SandReaction {
+    fn default() -> Self {
+        Self {
+            with: String::new(),
+            becomes: String::new(),
+            other_becomes: String::new(),
+            chance: 1.0,
+        }
+    }
+}
+
+impl SandReaction {
+    /// Beside `with`, the cell becomes `becomes` at `chance` a step.
+    pub fn new(with: &str, becomes: &str, chance: f32) -> Self {
+        Self {
+            with: with.to_owned(),
+            becomes: becomes.to_owned(),
+            chance,
+            ..Self::default()
+        }
+    }
+
+    /// This reaction, also making the neighbor `other_becomes`.
+    #[must_use]
+    pub fn other(self, other_becomes: &str) -> Self {
+        Self {
+            other_becomes: other_becomes.to_owned(),
+            ..self
+        }
+    }
+}
+
+/// Cells of one material painted as a [`Sand`] grid is made.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct SandShape {
+    /// What it paints, by name. A name no material has paints nothing.
+    pub material: String,
+    /// The cells it covers.
+    pub form: SandForm,
+    /// The share of the cells it covers that it paints, picked by the grid's seed: 1 paints all,
+    /// less scatters.
+    #[reflect(min = 0.0, max = 1.0, default = 1.0)]
+    pub fill: f32,
+    /// The material whose cells it paints over, by name. Empty paints over every cell.
+    pub over: String,
+}
+
+impl Default for SandShape {
+    fn default() -> Self {
+        Self {
+            material: String::new(),
+            form: SandForm::default(),
+            fill: 1.0,
+            over: String::new(),
+        }
+    }
+}
+
+/// The cells a [`SandShape`] covers, in cells from the grid's top left, `y` down.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub enum SandForm {
+    /// `width` by `height` cells from cell `x` of row `y`.
+    Rect {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+    /// The cells whose middles are within `radius` of cell `x` of row `y`'s middle.
+    Circle { x: i32, y: i32, radius: u32 },
+    /// The cells whose middles are inside the polygon through `points`, each an x and a y down,
+    /// by the even-odd rule.
+    Polygon { points: Vec<Vec2> },
+}
+
+impl Default for SandForm {
+    fn default() -> Self {
+        Self::Rect {
+            x: 0,
+            y: 0,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+impl SandForm {
+    /// Whether it covers the cell at `x`, `y`.
+    fn covers(&self, x: u32, y: u32) -> bool {
+        let (x, y) = (i64::from(x), i64::from(y));
+        match *self {
+            Self::Rect {
+                x: left,
+                y: top,
+                width,
+                height,
+            } => {
+                let (left, top) = (i64::from(left), i64::from(top));
+                (left..left + i64::from(width)).contains(&x)
+                    && (top..top + i64::from(height)).contains(&y)
+            }
+            Self::Circle {
+                x: cx,
+                y: cy,
+                radius,
+            } => {
+                let (dx, dy) = (x - i64::from(cx), y - i64::from(cy));
+                dx * dx + dy * dy <= i64::from(radius) * i64::from(radius)
+            }
+            Self::Polygon { ref points } => {
+                // The cell's middle, against each edge by the even-odd rule: IEEE products and
+                // sums, the same on every platform.
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let mut inside = false;
+                let mut last = match points.last() {
+                    Some(&last) => last,
+                    None => return false,
+                };
+                for &point in points {
+                    if (point.y > py) != (last.y > py) {
+                        let t = (py - point.y) / (last.y - point.y);
+                        if px < point.x + t * (last.x - point.x) {
+                            inside = !inside;
+                        }
+                    }
+                    last = point;
+                }
+                inside
+            }
+        }
+    }
+
+    /// The rows and columns it may cover, clipped to a grid of `width` by `height`: least, then
+    /// past the most.
+    fn bounds(&self, width: u32, height: u32) -> [u32; 4] {
+        let clip = |least: i64, most: i64, side: u32| {
+            [
+                least.clamp(0, i64::from(side)) as u32,
+                most.clamp(0, i64::from(side)) as u32,
+            ]
+        };
+        let ([x0, x1], [y0, y1]) = match *self {
+            Self::Rect {
+                x,
+                y,
+                width: w,
+                height: h,
+            } => (
+                clip(i64::from(x), i64::from(x) + i64::from(w), width),
+                clip(i64::from(y), i64::from(y) + i64::from(h), height),
+            ),
+            Self::Circle { x, y, radius } => {
+                let r = i64::from(radius);
+                (
+                    clip(i64::from(x) - r, i64::from(x) + r + 1, width),
+                    clip(i64::from(y) - r, i64::from(y) + r + 1, height),
+                )
+            }
+            Self::Polygon { ref points } => {
+                let (mut least, mut most) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+                for &point in points {
+                    least = least.min(point);
+                    most = most.max(point);
+                }
+                if points.is_empty() || !least.is_finite() || !most.is_finite() {
+                    return [0; 4];
+                }
+                let floor = |v: f32| v.floor() as i64;
+                (
+                    clip(floor(least.x), floor(most.x) + 1, width),
+                    clip(floor(least.y), floor(most.y) + 1, height),
+                )
+            }
+        };
+        [x0, y0, x1, y1]
+    }
+}
+
+impl Sand {
+    /// A grid of `width` by `height` cells of air, of `materials`.
+    pub fn new(width: u32, height: u32, materials: Vec<SandMaterial>) -> Self {
+        Self {
+            width,
+            height,
+            materials,
+            cells: SandCells::air(width, height),
+            ..Self::default()
+        }
+    }
+
+    /// The index of the material named `name`: the first of that name, of the first 256.
+    pub fn material(&self, name: &str) -> Option<u8> {
+        index_of(&self.materials, name)
+    }
+
+    /// The name of the material at `x` of row `y`, if the grid reaches it. Air's is its own, or
+    /// empty if the grid has no materials.
+    pub fn name_at(&self, x: u32, y: u32) -> Option<&str> {
+        let material = self.cells.material(x, y)?;
+        Some(
+            self.materials
+                .get(usize::from(material))
+                .map_or("", |m| m.name.as_str()),
+        )
+    }
+
+    /// The cell holding `point`, in the entity's space, if any: cell `x` of row `y` covers `x` to
+    /// `x + 1` across and `-y - 1` to `-y` up. The grid may not reach it.
+    pub fn cell_at(point: Vec2) -> Option<UVec2> {
+        crate::TileMap::tile_at(point)
+    }
+
+    /// Makes the grid if it isn't made: from its shapes if it has none or they changed since they
+    /// made it, and to its size. Steps and frames make every grid first, so code needs this only
+    /// before reading a grid nothing has stepped or drawn.
+    pub fn make(&mut self) {
+        let digest = self.shapes_digest();
+        if !self.shapes.is_empty() && (self.cells.is_empty() || self.made != digest) {
+            self.cells = self.painted();
+            self.made = digest;
+        } else if (self.cells.width, self.cells.height) != (self.width, self.height) {
+            self.cells.resize(self.width, self.height);
+        }
+    }
+
+    /// Puts material `material` at `x` of row `y`, and returns whether the cell changed. The cell
+    /// keeps its shade. Outside the grid, or of a material index past its materials, nothing
+    /// changes.
+    pub fn set(&mut self, x: u32, y: u32, material: u8) -> bool {
+        self.make();
+        let Some(was) = self.cells.material(x, y) else {
+            return false;
+        };
+        if was == material || usize::from(material) >= self.materials.len().max(1) {
+            return false;
+        }
+        let i = y as usize * self.cells.width as usize + x as usize;
+        let cell = (self.cells.cells[i] & 0xff00) | u16::from(material);
+        self.changed(x, y, cell);
+        true
+    }
+
+    /// Puts material `material` in every cell whose middle is within `radius` cells of `at`, in
+    /// cells from the grid's top left, `y` down. Only cells of `over` change, if given. Returns
+    /// how many changed.
+    pub fn paint(&mut self, at: Vec2, radius: f32, material: u8, over: Option<u8>) -> u32 {
+        self.make();
+        if !(radius.is_finite() && at.is_finite()) || radius < 0.0 {
+            return 0;
+        }
+        if usize::from(material) >= self.materials.len().max(1) {
+            return 0;
+        }
+        let (width, height) = (self.cells.width, self.cells.height);
+        let clip = |v: f32, side: u32| v.clamp(0.0, side as f32) as u32;
+        let [x0, x1] = [
+            clip((at.x - radius).floor(), width),
+            clip((at.x + radius).ceil() + 1.0, width),
+        ];
+        let [y0, y1] = [
+            clip((at.y - radius).floor(), height),
+            clip((at.y + radius).ceil() + 1.0, height),
+        ];
+        let mut painted = 0;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let middle = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                if middle.distance_squared(at) > radius * radius {
+                    continue;
+                }
+                let i = y as usize * width as usize + x as usize;
+                let was = self.cells.cells[i] as u8;
+                if was == material || over.is_some_and(|over| over != was) {
+                    continue;
+                }
+                let roll = mix(self.seed ^ self.steps.rotate_left(17) ^ i as u64);
+                let cell = u16::from(material) | cells::shade_of(roll) << 8;
+                self.changed(x, y, cell);
+                painted += 1;
+            }
+        }
+        painted
+    }
+
+    /// Puts `cell` at `x`, `y`, waking what's round it for the next step and keeping the solid
+    /// cells known.
+    fn changed(&mut self, x: u32, y: u32, cell: u16) {
+        let cells = &mut self.cells;
+        let i = y as usize * cells.width as usize + x as usize;
+        cells.cells[i] = cell;
+        let [across, _] = cells.chunks();
+        let chunk = (y / CHUNK * across + x / CHUNK) as usize;
+        if !cells.solid.is_empty() {
+            let material = cell & 0xff;
+            let solid = cells.solid_of[usize::from(material >> 6)] >> (material & 63) & 1;
+            let word = &mut cells.solid[chunk * CHUNK as usize + (y % CHUNK) as usize];
+            *word = (*word & !(1 << (x % CHUNK))) | solid << (x % CHUNK);
+        }
+        if !cells.awake.is_empty() {
+            let reach = reach(&self.materials);
+            let around = Rect {
+                x0: x.saturating_sub(reach),
+                y0: y.saturating_sub(1),
+                x1: (x + reach + 1).min(cells.width),
+                y1: (y + 2).min(cells.height),
+            };
+            for cy in around.y0 / CHUNK..=(around.y1 - 1) / CHUNK {
+                for cx in around.x0 / CHUNK..=(around.x1 - 1) / CHUNK {
+                    let within = Rect {
+                        x0: around.x0.max(cx * CHUNK),
+                        y0: around.y0.max(cy * CHUNK),
+                        x1: around.x1.min((cx + 1) * CHUNK),
+                        y1: around.y1.min((cy + 1) * CHUNK),
+                    };
+                    cells.awake[(cy * across + cx) as usize].add(within);
+                }
+            }
+        }
+    }
+
+    /// The cells its shapes make, painted in order over air.
+    fn painted(&self) -> SandCells {
+        let _zone = gg_core::zone!();
+        let mut cells = SandCells::air(self.width, self.height);
+        let width = self.width as usize;
+        for (index, shape) in (0u64..).zip(&self.shapes) {
+            let Some(material) = self.material(&shape.material) else {
+                continue;
+            };
+            let over = (!shape.over.is_empty()).then(|| self.material(&shape.over));
+            // A shape over a material no grid has paints nothing.
+            if over == Some(None) {
+                continue;
+            }
+            let over = over.flatten();
+            let share = chance(shape.fill);
+            let [x0, y0, x1, y1] = shape.form.bounds(self.width, self.height);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = y as usize * width + x as usize;
+                    let was = cells.cells[i] as u8;
+                    if over.is_some_and(|over| over != was) || !shape.form.covers(x, y) {
+                        continue;
+                    }
+                    let roll = mix(self.seed ^ (index << 40) ^ i as u64);
+                    if ((roll >> 40) as u32) < share {
+                        cells.cells[i] = u16::from(material) | cells::shade_of(roll) << 8;
+                    }
+                }
+            }
+        }
+        cells
+    }
+
+    /// A digest of what makes the grid: its size and shapes.
+    fn shapes_digest(&self) -> u64 {
+        let mut digest = Digester::default();
+        digest.word(u64::from(self.width));
+        digest.word(u64::from(self.height));
+        digest.word(self.seed);
+        for shape in &self.shapes {
+            digest.text(&shape.material);
+            digest.text(&shape.over);
+            digest.word(u64::from(shape.fill.to_bits()));
+            match &shape.form {
+                SandForm::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    digest.word(1);
+                    digest.word(*x as u64);
+                    digest.word(*y as u64);
+                    digest.word(u64::from(*width) << 32 | u64::from(*height));
+                }
+                SandForm::Circle { x, y, radius } => {
+                    digest.word(2);
+                    digest.word(*x as u64);
+                    digest.word(*y as u64);
+                    digest.word(u64::from(*radius));
+                }
+                SandForm::Polygon { points } => {
+                    digest.word(3);
+                    for point in points {
+                        digest.word(
+                            u64::from(point.x.to_bits()) << 32 | u64::from(point.y.to_bits()),
+                        );
+                    }
+                }
+            }
+        }
+        // Never 0, which is a grid not yet made.
+        digest.0 | 1
+    }
+}
+
+/// The index of the material named `name` among `materials`: the first of that name, of the
+/// first 256. None for an empty name.
+fn index_of(materials: &[SandMaterial], name: &str) -> Option<u8> {
+    if name.is_empty() {
+        return None;
+    }
+    let found = materials.iter().take(256).position(|m| m.name == name);
+    found.map(|index| index as u8)
+}
+
+/// How far a change reaches in a step, across: the farthest flow and the neighbor beside it.
+fn reach(materials: &[SandMaterial]) -> u32 {
+    let flow = materials.iter().take(256).map(|m| m.flow.min(32)).max();
+    flow.unwrap_or(0) + 1
+}
+
+/// A chance from 0 to 1 as a threshold that a roll's 24 bits fall under: never at 0 or NaN,
+/// always at 1. IEEE products and casts, the same on every platform.
+fn chance(chance: f32) -> u32 {
+    (chance.clamp(0.0, 1.0) * (1u32 << 24) as f32) as u32
+}
+
+/// splitmix64's finalizer: a hash the same on every platform.
+pub(crate) fn mix(x: u64) -> u64 {
+    let mut x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Hashes words and text into one word.
+#[derive(Default)]
+struct Digester(u64);
+
+impl Digester {
+    fn word(&mut self, word: u64) {
+        self.0 = mix(self.0 ^ word);
+    }
+
+    fn text(&mut self, text: &str) {
+        self.word(text.len() as u64);
+        for chunk in text.as_bytes().chunks(8) {
+            let mut word = [0; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.word(u64::from_le_bytes(word));
+        }
+    }
+}
+
+/// A digest of `materials`, which tells the step when they changed.
+fn materials_digest(materials: &[SandMaterial]) -> u64 {
+    let mut digest = Digester::default();
+    for material in materials.iter().take(256) {
+        digest.text(&material.name);
+        digest.word(material.motion as u64);
+        digest.word(u64::from(material.density.to_bits()));
+        digest.word(u64::from(material.flow));
+        digest.word(u64::from(material.decay.to_bits()));
+        digest.text(&material.decays_into);
+        for reaction in &material.reactions {
+            digest.text(&reaction.with);
+            digest.text(&reaction.becomes);
+            digest.text(&reaction.other_becomes);
+            digest.word(u64::from(reaction.chance.to_bits()));
+        }
+        digest.word(u64::MAX);
+    }
+    digest.0 | 1
+}
+
+/// Which of `materials` are solid, a bit each by index.
+pub(crate) fn solid_of(materials: &[SandMaterial]) -> [u64; 4] {
+    let mut solid = [0u64; 4];
+    // Air never is.
+    for (index, material) in materials.iter().enumerate().take(256).skip(1) {
+        if material.solid() {
+            solid[index >> 6] |= 1 << (index & 63);
+        }
+    }
+    solid
+}
+
+impl Sand {
+    /// The solid cells of chunk `chunk`, by index row by row, a word per row from the least bit,
+    /// into `out`: from what the step keeps if that's known, else found afresh.
+    pub(crate) fn solid_chunk(&self, chunk: usize, out: &mut [u64; CHUNK as usize]) {
+        let cells = &self.cells;
+        let solid = solid_of(&self.materials);
+        let words = &cells.solid;
+        if !words.is_empty() && cells.solid_of == solid {
+            out.copy_from_slice(&words[chunk * CHUNK as usize..][..CHUNK as usize]);
+            return;
+        }
+        let [across, _] = cells.chunks();
+        let (cx, cy) = (chunk as u32 % across, chunk as u32 / across);
+        for (row, word) in out.iter_mut().enumerate() {
+            *word = 0;
+            let y = cy * CHUNK + row as u32;
+            if y >= cells.height {
+                continue;
+            }
+            let x0 = cx * CHUNK;
+            let x1 = (x0 + CHUNK).min(cells.width);
+            let start = y as usize * cells.width as usize;
+            for (bit, &cell) in (0..).zip(&cells.cells[start + x0 as usize..start + x1 as usize]) {
+                let m = cell & 0xff;
+                *word |= (solid[usize::from(m >> 6)] >> (m & 63) & 1) << bit;
+            }
+        }
+    }
+}
+
+/// Makes each grid that isn't made ([`Sand::make`]).
+///
+/// It allocates nothing while every grid is made.
+pub(crate) fn fill(world: &mut World) {
+    if world.component::<Sand>().is_none() {
+        return;
+    }
+    let unmade = |sand: &Sand| {
+        (!sand.shapes.is_empty() && (sand.cells.is_empty() || sand.made != sand.shapes_digest()))
+            || (sand.cells.width, sand.cells.height) != (sand.width, sand.height)
+    };
+    if !world.query::<&Sand>().any(unmade) {
+        return;
+    }
+    for sand in world.query_mut::<&mut Sand>() {
+        if unmade(sand) {
+            sand.make();
+        }
+    }
+}
+
+/// `value`, the value of `entity`'s `component`, as a scene saves it: a grid made from shapes
+/// without its cells, which its shapes make again as the scene loads, and `made` 0. So a scene
+/// saves alike before and after its grid is made.
+pub(crate) fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
+    if Some(component) != world.component::<Sand>() {
+        return value;
+    }
+    let shaped = world
+        .get::<Sand>(entity)
+        .is_some_and(|sand| !sand.shapes.is_empty());
+    match value {
+        Value::Struct(mut fields) if shaped => {
+            for (name, field) in &mut fields {
+                match &**name {
+                    "cells" => *field = Value::String(String::new()),
+                    "made" => *field = Value::UInt(0),
+                    _ => {}
+                }
+            }
+            Value::Struct(fields)
+        }
+        value => value,
+    }
+}
+
+/// The grid whose cells reach `at`, in the world, with the cell there: of several, the one of the
+/// lowest entity ID.
+fn grid_at(world: &World, at: Vec2) -> Option<(Entity, UVec2)> {
+    let mut found: Option<(EntityId, Entity, UVec2)> = None;
+    for (entity, sand) in world.query::<(Entity, &Sand)>() {
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let local = (placed.matrix.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let Some(cell) = Sand::cell_at(local).filter(|c| c.x < sand.width && c.y < sand.height)
+        else {
+            continue;
+        };
+        let id = world.id(entity).expect("alive");
+        if found.is_none_or(|(lowest, ..)| id < lowest) {
+            found = Some((id, entity, cell));
+        }
+    }
+    found.map(|(_, entity, cell)| (entity, cell))
+}
+
+/// The name of the material at `at`, in the world, on the [`Sand`] grid whose cells reach it: of
+/// several, the one of the lowest entity ID. `None` where no grid's cells reach.
+///
+/// It reads the grid as it is now, as [`paint_sand`] left it. A grid nothing has made yet reads as
+/// air.
+pub fn world_sand(world: &World, at: Vec2) -> Option<&str> {
+    let (entity, cell) = grid_at(world, at)?;
+    let sand = world.get::<Sand>(entity).expect("found");
+    let air = sand.materials.first().map_or("", |air| air.name.as_str());
+    Some(sand.name_at(cell.x, cell.y).unwrap_or(air))
+}
+
+/// Paints material `material` over every cell of every [`Sand`] grid whose middle is within
+/// `radius` of `at`, in the world, and returns how many cells changed.
+///
+/// Only cells of material `over` change, if given. A grid without a material of either name is
+/// left as it is. It's how a game pours, digs and builds: the next step moves what it painted, and
+/// physics takes in its solid cells.
+pub fn paint_sand(
+    world: &mut World,
+    at: Vec2,
+    radius: f32,
+    material: &str,
+    over: Option<&str>,
+) -> u32 {
+    let grids: Vec<Entity> = (world.query::<(Entity, &Sand)>()).map(|(e, _)| e).collect();
+    let mut painted = 0;
+    for entity in grids {
+        let placed = world.global_transform(entity).expect("alive").matrix;
+        let scale = placed.matrix3.x_axis.length();
+        let local = (placed.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let sand = world.get_mut::<Sand>(entity).expect("queried");
+        let Some(index) = sand.material(material) else {
+            continue;
+        };
+        let over = match over {
+            Some(over) => match sand.material(over) {
+                Some(over) => Some(over),
+                None => continue,
+            },
+            None => None,
+        };
+        // Cells run down as the entity's y runs up.
+        let at = Vec2::new(local.x, -local.y);
+        let radius = (f64::from(radius) / scale) as f32;
+        painted += sand.paint(at, radius, index, over);
+    }
+    painted
+}

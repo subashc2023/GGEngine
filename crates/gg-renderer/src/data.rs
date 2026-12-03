@@ -1,5 +1,6 @@
 //! The plain data a renderer is given each frame and at its start, and what it reports back.
 
+use std::mem;
 use std::num::NonZeroU64;
 use std::path::Path;
 
@@ -79,6 +80,9 @@ pub struct Uploads {
     pub(crate) meshes: Vec<mesh::Change>,
     pub(crate) shaders: Vec<shader::Change>,
     pub(crate) textures: Vec<texture::Change>,
+    /// Writes into written textures, after the changes, and their pixels.
+    pub(crate) writes: Vec<texture::Write>,
+    pub(crate) write_bytes: Vec<u8>,
     pub(crate) materials: Vec<(u32, model::Entry)>,
     pub(crate) scene: Vec<mesh::SceneChange>,
 }
@@ -97,6 +101,38 @@ impl Uploads {
         self.shaders.append(&mut shaders.changes);
         self.textures.append(&mut textures.changes);
         self.materials.append(&mut materials.changes);
+        self.take_writes(textures);
+    }
+
+    /// Takes `textures`' writes after those it holds.
+    ///
+    /// A write of the region a held write writes, in the same texture, takes the held write's
+    /// place. So frames that don't render, as while a window is minimized, hold at most a
+    /// texture's worth of writes for each region written.
+    fn take_writes(&mut self, textures: &mut Textures) {
+        if self.writes.is_empty() {
+            self.write_bytes.clear();
+            mem::swap(&mut self.writes, &mut textures.writes);
+            mem::swap(&mut self.write_bytes, &mut textures.write_bytes);
+            return;
+        }
+        for write in textures.writes.drain(..) {
+            let pixels = &textures.write_bytes[write.start..][..write.bytes()];
+            let held = self.writes.iter().find(|held| {
+                (held.index, held.origin, held.size) == (write.index, write.origin, write.size)
+            });
+            match held {
+                Some(held) => {
+                    self.write_bytes[held.start..][..held.bytes()].copy_from_slice(pixels)
+                }
+                None => {
+                    let start = self.write_bytes.len();
+                    self.write_bytes.extend_from_slice(pixels);
+                    self.writes.push(texture::Write { start, ..write });
+                }
+            }
+        }
+        textures.write_bytes.clear();
     }
 
     /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.

@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 61, "{scenes:?}");
+    assert_eq!(scenes.len(), 62, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -2004,6 +2004,99 @@ fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
         button(&mut showcase, &mut cx, MouseButton::Right, false);
         assert_eq!(field(&cx, "placed"), Some(Value::F64(1.0)));
         assert_eq!(world_tile(cx.world(), torch), Some('*'));
+        run(&mut showcase, &mut cx, 30);
+        cx.world().hash()
+    };
+    assert_eq!(run(), run(), "the same in every run");
+}
+
+/// The sand scene: sand pours through the hourglass, oil rises through the water to float on it,
+/// the torch sets the wood burning to smoke, acid eats the shelf, and the crates rest on the cells.
+/// The mouse paints the brush and changes it. Two runs end alike.
+#[test]
+fn the_sand_scenes_cells_pour_float_burn_and_eat() {
+    use gg_engine::{Name, Sand, Text, world_sand};
+
+    let run = || {
+        let (mut cx, mut showcase) = loaded();
+        let scene = dir().join("scenes").join("sand.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        let named = |world: &World, name: &str| {
+            let mut found = world.query::<(gg_engine::Entity, &Name)>();
+            found.find(|(_, named)| named.0 == name).expect("named").0
+        };
+        let (cave, painter) = (named(cx.world(), "Cave"), named(cx.world(), "Painter"));
+        let crates = ["Crate 1", "Crate 2", "Crate 3"].map(|name| named(cx.world(), name));
+        let frame = Duration::from_millis(16);
+        let mut ticks = (0..).map(|number| Tick { number });
+        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+            for tick in ticks.by_ref().take(count) {
+                cx.tick_layer(showcase, tick);
+                showcase.update(cx, frame);
+            }
+        };
+        // Cells of `name` in columns `x` and rows `y`.
+        let count = |cx: &Context, name: &str, x: [u32; 2], y: [u32; 2]| {
+            let sand = cx.world().get::<Sand>(cave).expect("a grid");
+            let index = sand.material(name).expect("a material");
+            let cells = (x[0]..x[1]).flat_map(|x| (y[0]..y[1]).map(move |y| (x, y)));
+            cells
+                .filter(|&(x, y)| sand.cells.material(x, y) == Some(index))
+                .count()
+        };
+        run(&mut showcase, &mut cx, 1);
+        let wood = count(&cx, "wood", [270, 370], [100, 200]);
+        let shelf = count(&cx, "rock", [240, 360], [52, 60]);
+        assert_eq!(count(&cx, "sand", [40, 124], [84, 200]), 0);
+        run(&mut showcase, &mut cx, 600);
+        let poured = count(&cx, "sand", [40, 124], [84, 200]);
+        assert!(poured > 500, "{poured} grains poured through the hourglass");
+        // Down each column of the basin, the first liquid is oil.
+        let sand = cx.world().get::<Sand>(cave).expect("a grid");
+        let oil = sand.material("oil").expect("oil");
+        let floated = (156..244)
+            .filter(|&x| {
+                let first = (132..196).find_map(|y| sand.cells.material(x, y).filter(|&m| m != 0));
+                first == Some(oil)
+            })
+            .count();
+        assert!(
+            floated > 80,
+            "oil floats on {floated} of the basin's 88 columns"
+        );
+        let burnt = count(&cx, "wood", [270, 370], [100, 200]);
+        assert!(burnt < wood, "the wood burns: {burnt} of {wood} cells left");
+        assert!(count(&cx, "smoke", [0, 384], [0, 216]) > 0, "smoke rises");
+        let eaten = count(&cx, "rock", [240, 360], [52, 60]);
+        assert!(
+            eaten < shelf,
+            "acid eats the shelf: {eaten} of {shelf} cells left"
+        );
+        for entity in crates {
+            let y = cx
+                .world()
+                .get::<Transform>(entity)
+                .expect("placed")
+                .translation
+                .y;
+            assert!(y > -9.2, "a crate rests on the cells: {y}");
+        }
+        // Paints sand in the open air, then takes the next brush, water.
+        let at = Vec2::new(0.0, 8.0);
+        assert_eq!(world_sand(cx.world(), at), Some("air"));
+        showcase.commands.push(Command::Aim { at });
+        let button = |showcase: &mut Showcase, cx: &mut Context, button, pressed| {
+            let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
+        };
+        button(&mut showcase, &mut cx, MouseButton::Left, true);
+        run(&mut showcase, &mut cx, 1);
+        button(&mut showcase, &mut cx, MouseButton::Left, false);
+        assert_eq!(world_sand(cx.world(), at), Some("sand"));
+        button(&mut showcase, &mut cx, MouseButton::Right, true);
+        run(&mut showcase, &mut cx, 2);
+        button(&mut showcase, &mut cx, MouseButton::Right, false);
+        let label = &cx.world().get::<Text>(painter).expect("a label").text;
+        assert!(label.contains("WATER"), "{label}");
         run(&mut showcase, &mut cx, 30);
         cx.world().hash()
     };

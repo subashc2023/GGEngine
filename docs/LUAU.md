@@ -413,6 +413,8 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's colliders at its next step. Needs no step. |
 | `gg.tile(at)` | string or nil | The character at `at`'s x and y on the `TileMap` whose rows reach it: of several, the one of the lowest entity ID. A space past its row's end, and nil where no map's rows reach. Reads the map as it is now. |
 | `gg.set_tile(at, symbol)` | boolean | Digs or builds: puts `symbol`, one character, at `at` on the map `gg.tile` reads, and returns whether the map changed. A short row fills out with spaces as far as the map's widest. Physics takes the change in at its next step, rebuilding only the colliders of the 32-tile chunks it changed. Needs no step. |
+| `gg.sand(at)` | string or nil | The name of the material at `at`'s x and y on the `Sand` grid whose cells reach it: of several, the one of the lowest entity ID. Nil where no grid's cells reach. Reads the grid as it is now. |
+| `gg.paint_sand(at, radius, material, over?)` | integer | Pours, digs and builds: puts `material`, a name, in each cell of every `Sand` grid whose middle is within `radius` world units of `at`'s x and y, and returns how many cells changed. With `over`, only cells of that material change, so `"air"` pours without burying. A grid without materials of those names is left as it is, and `"air"` names its first material only if that is its name. The next step moves what it painted, and physics rebuilds only the colliders of the 64-cell chunks it changed. Needs no step. |
 | `gg.strike(at, radius, damage, knockback?, by?)` | integer | Hits each `Swarmer2D` whose circle touches the circle of `radius` round `at`'s x and y: takes `damage` from its health and pushes it away from `at` at `knockback` units a second. `by` is the attacker its events name. Returns how many it hit. A swarmer left without health dies at the step's end. A radius, damage or knockback that isn't a finite number of at least 0 is `script.bad_argument`. Needs no step. |
 | `gg.nearest_swarmer(at, within?)` | entity or nil | The `Swarmer2D` whose middle is nearest `at`'s x and y, within `within` units, or anywhere without; the lower ID of two as near. Needs no step. |
 
@@ -838,6 +840,8 @@ What a mod's scripts need:
 | `gg.set_param` | `write:AnimationStates` |
 | `gg.tile` | `read:TileMap` |
 | `gg.set_tile` | `write:TileMap` |
+| `gg.sand` | `read:Sand` |
+| `gg.paint_sand` | `write:Sand` |
 | `gg.clock` | `read:Clock` |
 | `gg.set_clock` | `write:Clock` |
 | `gg.strike` | `write:Swarmer2D` |
@@ -891,7 +895,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_clock`; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_clock`; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send` or `gg.play_sound` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
