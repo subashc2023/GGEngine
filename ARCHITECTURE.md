@@ -1635,8 +1635,37 @@ nothing.
   - A compute pass finds the triangle again and shades it with the code the forward model shaders
     share.
   - With `Settings::visibility_buffer` off, draws shade as they draw, for tests.
-- **Tile maps draw only what the view sees.** Seen straight down through an orthographic camera,
-  a map draws the tiles in the view's rectangle and a tile round it. Other views draw every tile.
+- **Views seen straight down draw only what they see.** Through an orthographic camera looking
+  straight down, a tile map draws the tiles in the view's rectangle and a tile round it, and root
+  sprites draw from the chunks the view overlaps. Other views draw every tile and every sprite.
+- **Root sprites are indexed by chunks of 32 by 32 units.** A frame then visits only the chunks
+  its view overlaps, grown by half a chunk ([draw/chunks.rs](crates/gg-engine/src/draw/chunks.rs)).
+  - Only tables whose only drawing is root sprites are indexed: no parent, parallax, motor juice,
+    or other drawn component. Other tables draw every row, as before.
+  - A frame moves only the rows that joined, moved or changed sprite since the last, found on the
+    job system's threads from the ECS's change ticks. A row whose entity differs from the last
+    frame's is looked at afresh, because taking a row out moves the last row in unmarked.
+  - A row that may draw more than half a chunk from its translation, by its scale or by how far it
+    moved in the latest tick, draws every frame. So does a cut sprite, whose shadow can fall in view
+    from outside it.
+  - Culled frames draw what unculled frames draw, minus what's out of view, bit for bit and in the
+    same order. Tests compare the two.
+- **Seen sprites' quads are built on the job system's threads.** A depth's sprites, 2,048 or more,
+  fill room the draws make for them, in runs of 1,024, each sprite in its sorted place. Cut sprites
+  are left out and drawn after, as before.
+- **Still sprites keep their quads.** An indexed row seen keeps the quad it last drew, by row,
+  while its entity, transform, sprite, flipbook, billboard and tint are unchanged and it didn't
+  move in the latest tick.
+  - A change of origin or view rotation, tile light or fog draws every quad afresh.
+- **Zoomed out, root sprites draw as a map.** `Context::set_map_view` names the view pixels per
+  unit below which a straight-down view shows it ([draw/map.rs](crates/gg-engine/src/draw/map.rs)).
+  - Each chunk draws as one sprite of its image, a texel a unit, colored by the topmost sprite over
+    each texel's middle: by color and tint, not texture or light.
+  - Images live in written textures of 2,048 texels a side, 4,096 images a page, 16 pages at most.
+    An image is drawn again, on the job system's threads, only after a member joins, leaves or
+    changes. Without a free slot, the chunk least lately seen gives up its own.
+  - It's drawing's alone, like tile light. The map draws with no entity ID, so picks find nothing on
+    it.
 - **Sand grids draw as a texture, written where cells changed.** Each grid has a texture of a pixel
   a cell, sampled nearest, drawn as one sprite. A frame compares each chunk's cells with those the
   texture shows and writes only the chunks that differ

@@ -98,6 +98,28 @@ impl Context {
         self.render_scale = scale;
     }
 
+    /// The view pixels per world unit below which root sprites draw as a map: see
+    /// [`set_map_view`](Self::set_map_view).
+    pub fn map_view(&self) -> Option<f32> {
+        self.scratch.map.below
+    }
+
+    /// Draws root sprites as a map from this frame on, in views showing fewer than `below` view
+    /// pixels per world unit. `None`, the default, draws them one by one at any zoom.
+    ///
+    /// - Only views seen straight down without perspective show the map, because only they cull
+    ///   sprites by chunk.
+    /// - The map is of the sprites of tables whose only drawing is root sprites. It draws each chunk
+    ///   of 32 by 32 units as an image of a texel a unit, colored by the topmost sprite over each
+    ///   texel's middle: by its color and [`Tint`](crate::Tint), not its texture or light. A chunk's
+    ///   image is drawn again only when a sprite in it joins, leaves or changes.
+    /// - The map draws after the world's other blended draws, with no entity's ID, so picks find
+    ///   nothing on it.
+    /// - Like [`set_render_scale`](Self::set_render_scale), the setting is the run's own.
+    pub fn set_map_view(&mut self, below: Option<f32>) {
+        self.scratch.map.below = below;
+    }
+
     /// The viewpoint a layer set for this frame, if any.
     pub fn viewpoint(&self) -> Option<Viewpoint> {
         self.viewpoint
@@ -680,13 +702,19 @@ impl Context {
         });
         let from = from.or(fitted);
         let facing = from.map_or(Quat::IDENTITY, |from| from.rotation);
-        scratch.view = from.and_then(|from| {
-            let size = self.view.map(|view| view.size);
-            view_rect(&from, size, self.origin)
-        });
+        let size = self.view.map(|view| view.size);
+        scratch.view = from.and_then(|from| view_rect(&from, size, self.origin));
+        scratch.map.scale = (from.zip(size))
+            .filter(|_| scratch.view.is_some())
+            .and_then(|(from, [_, down])| match from.projection {
+                Projection::Orthographic { height, .. } => Some(down as f32 / height),
+                Projection::Perspective { .. } => None,
+            });
+        (scratch.map).prepare(&mut self.textures, scratch.chunks.len());
         draw::draw_world(
             world, past, placed, drawn, view, facing, ticks, draws, shaders, fonts, scratch,
         );
+        (self.scratch.map).flush(&mut self.textures, &self.scratch.chunks);
         let (colliders, navmesh) = (self.colliders_drawn(), self.navmesh_drawn());
         let hitboxes = self.hitboxes_drawn();
         #[cfg(feature = "dev")]

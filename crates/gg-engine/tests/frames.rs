@@ -18,6 +18,11 @@
 //! sun, and its light is prefiltered again each degree. Then the environment switches to SMAA, and
 //! frames are counted again once the switch has settled.
 //!
+//! Last, the view looks straight down without perspective, so it culls sprites by chunk. It sees
+//! part of a still field of sprites, more than one job fills, and the drifters moving between
+//! chunks. Then it shows them as the map, whose chunks' images are drawn again as drifters move.
+//! Frames are counted again after each switch.
+//!
 //! The run is the engine's main loop, headless and without the tool API. Development runs'
 //! watchers of the assets' files allocate as they look. Each frame steps three fifths of a tick, so
 //! frames draw between ticks. Counting starts after the first frames. By then every image the
@@ -62,8 +67,8 @@ use gg_engine::{
     DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, Key, Layer, Lens, Light, Mesh,
     MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter, Pick, Play,
     Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape,
-    Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform, World,
-    step_animation,
+    Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform, Viewpoint,
+    World, step_animation,
 };
 use serde_json::json;
 
@@ -80,8 +85,28 @@ const COUNTED: u64 = 160;
 /// passes and images. Then the frames counted after the switch.
 const SMAA_WARM_UP: u64 = 32;
 const SMAA_COUNTED: u64 = 64;
+/// The frame from which the view looks straight down, its frames run before counting, and those
+/// counted. The frames before counting cover a period of the drifters, whose sprites the view
+/// draws more or fewer of as they cross chunks, so the frame's buffers grow to hold the most.
+const TOP_DOWN_FROM: u64 = WARM_UP + COUNTED + SMAA_WARM_UP + SMAA_COUNTED;
+const TOP_DOWN_WARM_UP: u64 = PERIOD * 5 / 3 + 8;
+const TOP_DOWN_COUNTED: u64 = 64;
+/// The frame from which the view shows the map, its frames run before counting, and those counted.
+/// The first frames make the map's page and draw every chunk's image.
+const MAP_FROM: u64 = TOP_DOWN_FROM + TOP_DOWN_WARM_UP + TOP_DOWN_COUNTED;
+const MAP_WARM_UP: u64 = PERIOD * 5 / 3 + 8;
+const MAP_COUNTED: u64 = 64;
 /// Every frame the app runs. The last frame comes after the last counted.
-const FRAMES: u64 = WARM_UP + COUNTED + SMAA_WARM_UP + SMAA_COUNTED + 1;
+const FRAMES: u64 = MAP_FROM + MAP_WARM_UP + MAP_COUNTED + 1;
+/// The still field's sprites, a unit apart, across and down, from its least corner.
+const STILL: [usize; 2] = [192, 32];
+const STILL_FROM: Vec2 = Vec2::new(20.0, -16.0);
+/// The straight-down view's middle and height. It sees 2,400 of the field's sprites, at one z, so
+/// several jobs fill their quads. It culls the field's chunks past x = 128.
+const TOP_DOWN_AT: DVec3 = DVec3::new(40.0, 0.0, 50.0);
+const TOP_DOWN_HEIGHT: f32 = 64.0;
+/// View pixels per unit below which the view shows the map: more than the straight-down view's.
+const MAP_BELOW: f32 = 4.0;
 /// Ticks a drifter takes to return to its start, the parent to turn round, and the camera to go
 /// round.
 const PERIOD: u64 = 64;
@@ -114,8 +139,9 @@ static MISSED: AtomicU64 = AtomicU64::new(0);
 static OUTSIDE: AtomicU64 = AtomicU64::new(0);
 static ASTRAY: AtomicU64 = AtomicU64::new(0);
 
-/// What the counted frames allocated: antialiased temporally, then by SMAA.
-static ALLOCATED: Mutex<[Option<Counted>; 2]> = Mutex::new([None, None]);
+/// What the counted frames allocated: antialiased temporally, by SMAA, seen straight down, and as
+/// the map.
+static ALLOCATED: Mutex<[Option<Counted>; 4]> = Mutex::new([const { None }; 4]);
 
 /// A drifter: where it starts, how far it goes a tick, and its z. It goes a whole number of fields
 /// in `PERIOD` ticks, so it's back each period.
@@ -338,6 +364,20 @@ impl Layer for Scene {
             };
             world.spawn((drifter.at(0), drifter, sprite));
         }
+        for i in 0..STILL[0] * STILL[1] {
+            let across = Vec2::new((i % STILL[0]) as f32, (i / STILL[0]) as f32);
+            let at = Transform {
+                translation: (STILL_FROM + across).extend(0.05).as_dvec3(),
+                scale: Vec3::splat(0.8),
+                ..Transform::IDENTITY
+            };
+            let shade = (i % 7) as f32 / 7.0;
+            let sprite = Sprite {
+                color: Vec4::new(shade, 0.6, 1.0 - shade, 1.0),
+                ..Sprite::default()
+            };
+            world.spawn((at, sprite));
+        }
         let at = |x: f32, y: f32, z: f32| Transform {
             translation: Vec3::new(x, y, z).as_dvec3(),
             ..Transform::IDENTITY
@@ -502,6 +542,20 @@ impl Layer for Scene {
     }
 
     fn update(&mut self, cx: &mut Context, _: Duration) {
+        if self.frames >= TOP_DOWN_FROM {
+            cx.set_viewpoint(Viewpoint {
+                position: TOP_DOWN_AT,
+                rotation: Quat::IDENTITY,
+                projection: Projection::Orthographic {
+                    height: TOP_DOWN_HEIGHT,
+                    near: 0.1,
+                    far: 100.0,
+                },
+            });
+        }
+        if self.frames == MAP_FROM {
+            cx.set_map_view(Some(MAP_BELOW));
+        }
         let assets = self.assets();
         let (quad, opaque) = (assets.quad, assets.opaque);
         let cell = assets.sheet.sprite([1, 0], [1, 1]);
@@ -610,20 +664,32 @@ impl Layer for Scene {
             });
         let picks = [middle, [-1.0, middle[1]]].map(|at| cx.pick(at).expect("two a frame"));
         self.asked[frame as usize % ASKED] = Some(picks);
+        let stop = |window: usize| {
+            let counted = common::stop();
+            ALLOCATED.lock().expect("no thread panicked holding it")[window] = Some(counted);
+        };
         if self.frames == WARM_UP {
             // The attach's assets must be decoded and streamed, so the counted frames draw all.
             let loading = cx.loading();
             assert!(loading.is_empty(), "still on its way: {loading:?}");
             common::start();
         } else if self.frames == WARM_UP + COUNTED {
-            let counted = common::stop();
-            ALLOCATED.lock().expect("no thread panicked holding it")[0] = Some(counted);
+            stop(0);
             self.smaa = true;
-        } else if self.frames == WARM_UP + COUNTED + SMAA_WARM_UP {
-            common::start();
+        } else if self.frames == TOP_DOWN_FROM {
+            stop(1);
+        } else if self.frames == MAP_FROM {
+            stop(2);
         } else if self.frames == FRAMES - 1 {
-            let counted = common::stop();
-            ALLOCATED.lock().expect("no thread panicked holding it")[1] = Some(counted);
+            stop(3);
+        } else if [
+            WARM_UP + COUNTED + SMAA_WARM_UP,
+            TOP_DOWN_FROM + TOP_DOWN_WARM_UP,
+            MAP_FROM + MAP_WARM_UP,
+        ]
+        .contains(&self.frames)
+        {
+            common::start();
         }
     }
 
@@ -829,6 +895,8 @@ fn main() {
     let windows = [
         (COUNTED, "antialiased temporally"),
         (SMAA_COUNTED, "by SMAA"),
+        (TOP_DOWN_COUNTED, "seen straight down"),
+        (MAP_COUNTED, "as the map"),
     ];
     for (counted, (frames, antialiased)) in allocated.into_iter().zip(windows) {
         let Some(counted) = counted else {

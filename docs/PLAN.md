@@ -177,9 +177,8 @@ Its milestones, in the order the scale probe set:
 1. **A scale probe**, done (2026-12-02): `scale_probe` times the world's costs and the example
    `scale` draws it. At a million entities, ticks fit; drawing, the hash, snapshot files and
    memory don't.
-2. **Drawing at scale**: sprites culled by chunk, the seen ones' quads built across threads, still
-   things' quads kept, a map view zoomed out. Today the main thread builds every sprite's quad
-   each frame, seen or not.
+2. **Drawing at scale**, done (2026-12-03): root sprites seen straight down are culled by chunk,
+   their quads built across threads and kept while still, and zoomed out they draw as a map.
 3. **Simulation at scale**: a grid of chunks indexing what's where, only busy things ticked, belts
    as lines whose items aren't entities, pipes and power as networks. Items as lines cut a
    factory's entities about tenfold.
@@ -304,6 +303,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | AO: bent normals, normal maps' horizons, ortho views, quality settings, a visibility bitmask, ray traced | A look, projection or device needs it |
 | Reflections: probes, rays sampled by roughness, cheaper traces, ortho views, TAA's history reused | Interiors, rough glossy floors, slow devices |
 | HD-2D: sprites in reflections, which needs their normals written; billboards casting turned to the sun, not the view, whose side light now thins their shadows; sprite shadows' and tilt-shift's frame times measured | A scene's water should mirror its sprites, a side sun looks wrong, or a profile asks |
+| Drawing at scale: culling for tilted and perspective views; children, parallax, motor-juiced rows and tables with other drawn kinds indexed; textures, lights and tile maps on the map, and picks on it; the index's scan of moving rows (0.8 ms at a million) and `Placed` visiting every row | A game draws a large world at an angle, a large world's drawn rows aren't plain sprites, or a profile asks |
 | Particles sorted back to front by view depth (now by age); what blends taken by depth of field, AO, reflections, shadows | A game blends in 3D |
 | Isometric views: props wider than a tile sorted by their footprints or per pixel; flat decals sorted by more than their origin; lit tile maps; a sprite's row picked from where it faces | A game's props overlap wrongly, its floor should take light, or its units turn |
 | The clustered light loop walked uniformly across a wave (`WaveActiveBitOr`): 13% slower on an M5 Max, and the model modules' vertex and mesh entry points refuse subgroup ops. It needs fragment and compute shading in modules of their own | A profile on AMD or NVIDIA shows light divergence |

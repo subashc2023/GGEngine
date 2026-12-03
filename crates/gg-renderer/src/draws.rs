@@ -70,6 +70,75 @@ pub(crate) struct Run {
     pub(crate) particles: Option<usize>,
 }
 
+/// Where a [`Draws`] ended, which [`Draws::take_back`] returns it to.
+#[derive(Clone, Copy, Debug)]
+pub struct DrawsMark {
+    runs: usize,
+    /// The last run's ends, in instances and parameter bytes.
+    last: Option<(usize, usize)>,
+    transforms: usize,
+    params: usize,
+    split: bool,
+}
+
+/// Room for sprites at the end of a [`Draws`], from [`Draws::sprite_slots`], to fill on any
+/// thread.
+pub struct SpriteSlots<'a> {
+    transforms: &'a mut [Mat4],
+    ids: &'a mut [[u32; 2]],
+    /// Each slot's [`sprite::Params`], as bytes.
+    params: &'a mut [u8],
+}
+
+impl<'a> SpriteSlots<'a> {
+    /// How many slots there are.
+    pub fn len(&self) -> usize {
+        self.transforms.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.transforms.is_empty()
+    }
+
+    /// The slots before `mid`, and those from it.
+    ///
+    /// # Panics
+    ///
+    /// - If `mid` is past the slots.
+    pub fn split_at(self, mid: usize) -> (SpriteSlots<'a>, SpriteSlots<'a>) {
+        let (transforms, more_transforms) = self.transforms.split_at_mut(mid);
+        let (ids, more_ids) = self.ids.split_at_mut(mid);
+        let (params, more_params) = self.params.split_at_mut(mid * size_of::<sprite::Params>());
+        (
+            SpriteSlots {
+                transforms,
+                ids,
+                params,
+            },
+            SpriteSlots {
+                transforms: more_transforms,
+                ids: more_ids,
+                params: more_params,
+            },
+        )
+    }
+
+    /// Fills slot `slot` with `sprite`, placed by `transform`, with the ID `id`, as
+    /// [`Draws::extend_sprites`] would draw it.
+    ///
+    /// # Panics
+    ///
+    /// - If `slot` is past the slots.
+    pub fn set(&mut self, slot: usize, transform: Mat4, sprite: &Sprite, id: u64) {
+        let bytes = size_of::<sprite::Params>();
+        self.transforms[slot] = transform;
+        self.ids[slot] = halves(id);
+        let params = sprite.params();
+        self.params[slot * bytes..(slot + 1) * bytes].copy_from_slice(bytemuck::bytes_of(&params));
+    }
+}
+
 impl Draws {
     /// Draws `mesh` with `shader`, which reads its vertex type and takes `params`.
     ///
@@ -136,6 +205,64 @@ impl Draws {
     pub fn extend_sprites(&mut self, sprites: impl Iterator<Item = (Mat4, Sprite, u64)>) {
         let sprites = sprites.map(|(transform, sprite, id)| (transform, sprite.params(), id));
         self.extend_quads(sprite::SHADER, sprites);
+    }
+
+    /// Makes room for `count` sprites after the draws so far, drawn like
+    /// [`extend_sprites`](Self::extend_sprites), and returns the room to fill.
+    ///
+    /// The slots can be split and filled on several threads, in any order. A slot left unfilled
+    /// draws a sprite of no size, which shows nothing. [`take_back`](Self::take_back) takes the
+    /// room back.
+    pub fn sprite_slots(&mut self, count: usize) -> SpriteSlots<'_> {
+        let (instance, start) = (self.transforms.len(), self.params.len());
+        self.transforms.resize(instance + count, Mat4::ZERO);
+        self.ids.resize(instance + count, [0; 2]);
+        let bytes = size_of::<sprite::Params>();
+        self.params.resize(start + count * bytes, 0);
+        if count > 0 {
+            let quad = sprite::QUAD.index;
+            self.extend_run(quad, sprite::SHADER.index, Faces::Both, instance, start);
+        }
+        SpriteSlots {
+            transforms: &mut self.transforms[instance..],
+            ids: &mut self.ids[instance..],
+            params: &mut self.params[start..],
+        }
+    }
+
+    /// Where the draws end now, for [`take_back`](Self::take_back).
+    pub fn mark(&self) -> DrawsMark {
+        let last = self.runs.last();
+        DrawsMark {
+            runs: self.runs.len(),
+            last: last.map(|run| (run.instances.end, run.params.end)),
+            transforms: self.transforms.len(),
+            params: self.params.len(),
+            split: self.split,
+        }
+    }
+
+    /// Takes back every draw since `mark`.
+    ///
+    /// The draws since are those of [`sprite_slots`](Self::sprite_slots) and of the calls that push
+    /// or extend meshes and quads. Particles, skins and the scene's place aren't taken back.
+    ///
+    /// # Panics
+    ///
+    /// - If draws were taken back past `mark` since it was made.
+    pub fn take_back(&mut self, mark: DrawsMark) {
+        assert!(
+            self.runs.len() >= mark.runs && self.transforms.len() >= mark.transforms,
+            "draws were taken back past the mark"
+        );
+        self.runs.truncate(mark.runs);
+        if let (Some(run), Some((instances, params))) = (self.runs.last_mut(), mark.last) {
+            (run.instances.end, run.params.end) = (instances, params);
+        }
+        self.transforms.truncate(mark.transforms);
+        self.ids.truncate(mark.transforms);
+        self.params.truncate(mark.params);
+        self.split = mark.split;
     }
 
     /// Draws each of `sprites`, a transform, a sprite and an ID, opaque, cut out below each
@@ -780,5 +907,49 @@ mod tests {
         }
         assert_eq!(faces(&draws), [Faces::Both, Faces::Both]);
         assert_eq!(runs(&draws), [(1, 1, 0..3), (0, 0, 3..6)]);
+    }
+
+    /// Sprite slots filled in any order, in parts, draw as the sprites extended in order do, and
+    /// joining the last run. Taking them back leaves the draws as they were, the last run's end
+    /// too.
+    #[test]
+    fn filled_sprite_slots_draw_as_extended_sprites() {
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let sprites: Vec<_> = (0..5)
+            .map(|n| {
+                let sprite = Sprite {
+                    color: Vec4::new(n as f32 / 5.0, 0.5, 1.0, 1.0),
+                    texture: Some(Texture { index: n }),
+                    ..Sprite::default()
+                };
+                (at(n as f32), sprite, u64::from(n) << 33 | 7)
+            })
+            .collect();
+        let mut extended = Draws::default();
+        extended.push_circle(&mut Shaders::default(), at(-1.0), Circle::default());
+        extended.extend_sprites(sprites[..2].iter().copied());
+        extended.extend_sprites(sprites[2..].iter().copied());
+        let mut filled = Draws::default();
+        filled.push_circle(&mut Shaders::default(), at(-1.0), Circle::default());
+        filled.extend_sprites(sprites[..2].iter().copied());
+        let before = filled.mark();
+        let (mut low, mut high) = filled.sprite_slots(3).split_at(1);
+        for (slot, (transform, sprite, id)) in sprites[3..].iter().enumerate().rev() {
+            high.set(slot, *transform, sprite, *id);
+        }
+        let (transform, sprite, id) = &sprites[2];
+        low.set(0, *transform, sprite, *id);
+        assert_eq!(filled, extended);
+        assert_eq!(runs(&filled), [(0, 1, 0..1), (0, 0, 1..6)]);
+        filled.take_back(before);
+        let mut two = Draws::default();
+        two.push_circle(&mut Shaders::default(), at(-1.0), Circle::default());
+        two.extend_sprites(sprites[..2].iter().copied());
+        assert_eq!(filled, two);
+        // Room for none takes nothing.
+        let before = filled.mark();
+        assert!(filled.sprite_slots(0).is_empty());
+        filled.take_back(before);
+        assert_eq!(filled, two);
     }
 }

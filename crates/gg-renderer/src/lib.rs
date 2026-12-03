@@ -91,7 +91,7 @@ pub use data::{
     DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Uploads, Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
-pub use draws::Draws;
+pub use draws::{Draws, DrawsMark, SpriteSlots};
 pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
 pub use gg_gpu::{

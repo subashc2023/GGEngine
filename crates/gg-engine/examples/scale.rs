@@ -10,12 +10,18 @@
 //!   rate, and the rest items moving along lanes 1,000 tiles long, a sprite each.
 //! - `GG_SCALE_VIEW=play` sees 40 tiles top to bottom, as a player would. By default the camera
 //!   sees the whole world, every sprite in view.
+//! - `GG_SCALE_MAP` sets the view pixels per tile below which sprites draw as the map
+//!   ([`Context::set_map_view`]), 3 by default; 0 draws every sprite at any zoom.
+//! - In a window, the mouse wheel or `=` and `-` zoom, and the arrow keys move the view.
 //!
 //! The test `scale_probe` times the world's own costs: hash, snapshots and snapshot files.
 
+use std::ops::ControlFlow;
 use std::process::ExitCode;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use gg_engine::Viewpoint;
+use gg_engine::math::libm::powf;
 use gg_engine::prelude::*;
 use tracing::info;
 
@@ -43,7 +49,7 @@ struct Item {
 const LANE: f32 = 1_000.0;
 
 fn main() -> ExitCode {
-    gg_engine::run(App::new("Scale").layer(Scale))
+    gg_engine::run(App::new("Scale").layer(Scale::default()))
 }
 
 /// A number in [0, 1) that `index` and `salt` pick: lowbias32, its top 24 bits as a fraction.
@@ -57,7 +63,15 @@ fn pick(index: u32, salt: u32) -> f32 {
     (x >> 8) as f32 / (1 << 24) as f32
 }
 
-struct Scale;
+/// The layer, with where its view looks: its middle, and how many tiles it sees top to bottom.
+#[derive(Default)]
+struct Scale {
+    middle: DVec3,
+    height: f32,
+}
+
+/// How much a wheel's line or a key's frame zooms the view.
+const ZOOM: f32 = 1.1;
 
 impl Layer for Scale {
     fn load(&mut self, cx: &mut Context) -> Result<(), Error> {
@@ -68,6 +82,10 @@ impl Layer for Scale {
         let count: u32 = std::env::var("GG_SCALE")
             .map_or(Ok(1_000_000), |n| n.parse())
             .map_err(|_| Error::new("scale.count", "`GG_SCALE` takes a whole number"))?;
+        let map: f32 = std::env::var("GG_SCALE_MAP")
+            .map_or(Ok(3.0), |pixels| pixels.parse())
+            .map_err(|_| Error::new("scale.map", "`GG_SCALE_MAP` takes a number"))?;
+        cx.set_map_view((map > 0.0).then_some(map));
         let play = std::env::var("GG_SCALE_VIEW").is_ok_and(|view| view == "play");
         let rows = f64::from(count.div_ceil(1_000));
         let height = if play {
@@ -75,8 +93,9 @@ impl Layer for Scale {
         } else {
             rows.max(1_000.0 / 16.0 * 9.0) as f32
         };
-        let world = cx.world_mut();
         let center = DVec3::new(500.0, rows / 2.0, 10.0);
+        (self.middle, self.height) = (center, height);
+        let world = cx.world_mut();
         world.spawn((
             Camera {
                 projection: Projection::Orthographic {
@@ -121,6 +140,35 @@ impl Layer for Scale {
         let spawned = start.elapsed().as_secs_f64() * 1_000.0;
         info!(count, play, spawned, "Spawned the scale probe's world (ms)");
         Ok(())
+    }
+
+    fn update(&mut self, cx: &mut Context, dt: Duration) {
+        let input = cx.input();
+        let held = |key: Key| f32::from(u8::from(input.key_down(key)));
+        let zoom = held(Key::Minus) - held(Key::Equal);
+        self.height *= powf(ZOOM, zoom);
+        let pan = Vec2::new(
+            held(Key::ArrowRight) - held(Key::ArrowLeft),
+            held(Key::ArrowUp) - held(Key::ArrowDown),
+        );
+        let step = pan * self.height * dt.as_secs_f32();
+        self.middle += step.extend(0.0).as_dvec3();
+        cx.set_viewpoint(Viewpoint {
+            position: self.middle,
+            rotation: Quat::IDENTITY,
+            projection: Projection::Orthographic {
+                height: self.height,
+                near: 0.1,
+                far: 100.0,
+            },
+        });
+    }
+
+    fn event(&mut self, _: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        if let Event::Scroll(scroll) = event {
+            self.height *= powf(ZOOM, -scroll.lines(1.0));
+        }
+        ControlFlow::Continue(())
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {

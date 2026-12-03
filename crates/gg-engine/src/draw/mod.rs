@@ -1,9 +1,15 @@
 //! The engine's own system, drawing the world's entities.
 
+mod chunks;
+mod map;
+
 use std::ops::Range;
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
-use gg_renderer::{Circle, Draws, MeshDraw, Sampler, Shaders, Sprite};
+use gg_renderer::{Circle, Draws, MeshDraw, Sampler, Shaders, Sprite, SpriteSlots};
+
+use self::chunks::{Chunks, Kept, ROWS, Still};
+pub(crate) use self::map::Map;
 
 use crate::ecs::{ComponentId, Table};
 use crate::fog_of_war::Fogs;
@@ -20,8 +26,8 @@ use crate::tile_map::Window;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
-    Billboard, Emissive, Entity, EntityId, Flipbook, Parent, Sand, Text, Tick, TileMap, Tint,
-    Transform, World,
+    Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax, Parent, Sand, Text,
+    Tick, TileMap, Tint, Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -51,14 +57,15 @@ pub(crate) struct Scratch {
     meshes_seen: Option<(u64, u64)>,
     emitters: Emitters,
     shifts: Shifts,
-    /// The squash and stretch of juiced motors this frame ([`MotorJuice`](crate::MotorJuice)).
+    /// The squash and stretch of juiced motors this frame ([`MotorJuice`]).
     squashes: Squashes,
     /// The fog this frame, which the minimaps read too.
     pub(crate) fogs: Fogs,
     /// The rotation this frame's view sees from, which billboards turn to.
     facing: Quat,
     /// What this frame's view sees, from the frame's origin, seen straight down: its least and
-    /// most corners. Tile maps draw only the tiles it shows. `None` draws them all.
+    /// most corners. Tile maps draw only the tiles it shows, and indexed sprites only those of
+    /// the chunks it overlaps. `None` draws them all.
     pub(crate) view: Option<[Vec2; 2]>,
     /// The light of the maps lit by tile this frame.
     lights: TileLights,
@@ -66,6 +73,18 @@ pub(crate) struct Scratch {
     cut: Vec<(Mat4, Sprite, u64)>,
     /// The textures sand grids draw with.
     pub(crate) sand: SandTextures,
+    /// Root sprites by the chunk they stand in, and their quads as last drawn.
+    pub(crate) chunks: Chunks,
+    /// The map zoomed-out views draw indexed sprites as.
+    pub(crate) map: Map,
+    /// The rows of indexed tables this frame draws, table by table, each table's ascending.
+    /// Segments of [`By::Listed`] rows index it.
+    listed: Vec<u32>,
+    /// The listed rows `items` were sorted from, compared with each frame's.
+    last_listed: Vec<u32>,
+    /// Whether this frame culls indexed sprites by the view, and whether it draws them as the map.
+    culled: bool,
+    mapped: bool,
 }
 
 /// A run of one table's rows at one depth and kind.
@@ -78,10 +97,21 @@ struct Segment {
     order: u32,
     kind: Kind,
     table: u32,
+    /// Its rows, or for [`By::Listed`], their range in the scratch's listed rows.
     rows: Range<u32>,
-    /// Whether the segment's rows are children. Children draw where placed. Roots draw by their
-    /// transforms, or between ticks by `blended`, starting where `blends` says.
-    children: bool,
+    by: By,
+}
+
+/// What a segment's rows draw by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// Roots, which draw by their transforms, or between ticks by `blended`, starting where
+    /// `blends` says.
+    Roots,
+    /// Children, which draw where placed.
+    Children,
+    /// An indexed table's rows the view sees, which draw their kept quads.
+    Listed,
 }
 
 /// Compares z's by their bits, matching how `total_cmp` tells them apart. So a NaN equals itself.
@@ -92,7 +122,7 @@ impl PartialEq for Segment {
             && self.kind == other.kind
             && self.table == other.table
             && self.rows == other.rows
-            && self.children == other.children
+            && self.by == other.by
     }
 }
 
@@ -155,8 +185,14 @@ struct Group {
 ///   Roots drawing between ticks blend first, in table order, in runs of rows the job system's
 ///   threads take.
 /// - Matrices are from `origin`, the frame's origin, in `f32`.
-/// - An entity a [`Parallax`](crate::Parallax) shifts draws shifted as seen from `view`, the
+/// - An entity a [`Parallax`] shifts draws shifted as seen from `view`, the
 ///   game's viewpoint in the world's space. Without one, nothing shifts.
+/// - With `scratch`'s view, the world's rectangle a straight-down view sees, root sprites draw
+///   only from the chunks it overlaps, by the index in `chunks`. Their quads are kept by row
+///   between frames while nothing they're drawn from changes. With the map shown, the chunks'
+///   images draw in place of their sprites, after the world's other blended draws.
+/// - A depth's sprites, [`ROWS`] twice or more, fill the draws' room for them on the job system's
+///   threads, in their sorted order.
 ///
 /// Every frame it sorts runs of consecutive rows at one depth. So it's quick while a table's rows
 /// at one depth stay together. Spawning at mixed depths splits runs. Despawning splits runs too,
@@ -196,6 +232,7 @@ pub(crate) fn draw_world(
     scratch.blends.resize(world.tables().len(), None);
     if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
         let columns = Columns::of(world);
+        scratch.cull(&drawn_transforms, columns);
         scratch.find(&drawn_transforms, columns);
         scratch.shifts.find(&drawn_transforms, view);
         scratch.squashes.find(&drawn_transforms);
@@ -213,6 +250,23 @@ pub(crate) fn draw_world(
 }
 
 impl Scratch {
+    /// Brings the chunks up to date and lists the indexed rows the view sees, if the view is seen
+    /// straight down without perspective. Other views draw every row, unindexed.
+    fn cull(&mut self, drawn_transforms: &DrawnTransforms<'_>, columns: Columns) {
+        let Some(view) = self.view else {
+            (self.culled, self.mapped) = (false, false);
+            self.chunks.ungather();
+            self.listed.clear();
+            return;
+        };
+        self.culled = true;
+        self.chunks.update(drawn_transforms, columns);
+        self.mapped = self.map.shown();
+        let origin = drawn_transforms.origin.truncate();
+        let view = view.map(|corner| origin + corner.as_dvec2());
+        self.chunks.gather(view, self.mapped, &mut self.listed);
+    }
+
     /// Finds the drawn runs as `segments` and blends the roots' matrices into `blended`.
     fn find(&mut self, drawn_transforms: &DrawnTransforms<'_>, columns: Columns) {
         let (world, placed, alpha, origin) = (
@@ -240,6 +294,9 @@ impl Scratch {
             blending,
             meshes_seen,
             facing,
+            chunks,
+            listed,
+            culled,
             ..
         } = self;
         // The way toward the view. Seen straight down, depths are z's as they are.
@@ -327,14 +384,26 @@ impl Scratch {
                 let [across, down] = [across.unwrap_or(0) as f64, map.tiles.len() as f64];
                 toward + (across * x).min(0.0) + (-down * y).min(0.0)
             };
+            // An indexed table's rows the view sees, which draw their kept quads, by where they are
+            // in the listed rows.
+            if *culled && let Some(seen) = chunks.listed(index) {
+                let seen = seen.start as usize..seen.end as usize;
+                let z = |at: usize| toward(listed[at] as usize);
+                cut(segments, seen, z, Kind::Sprite, table, By::Listed);
+                continue;
+            }
+            let by = match children {
+                true => By::Children,
+                false => By::Roots,
+            };
             for (kind, _) in drawn.into_iter().filter(|&(_, drawn)| drawn) {
                 match kind {
                     Kind::Mesh => {
                         let rows = blending_rows.iter().map(|&row| row as usize);
-                        cut(segments, rows, toward, kind, table, children);
+                        cut(segments, rows, toward, kind, table, by);
                     }
-                    Kind::Tiles => cut(segments, 0..len, farthest, kind, table, children),
-                    _ => cut(segments, 0..len, toward, kind, table, children),
+                    Kind::Tiles => cut(segments, 0..len, farthest, kind, table, by),
+                    _ => cut(segments, 0..len, toward, kind, table, by),
                 }
             }
             if !children {
@@ -374,6 +443,8 @@ impl Scratch {
             items,
             groups,
             sorted,
+            listed,
+            last_listed,
             ..
         } = self;
         // Back to front, then by kind, then as they were found.
@@ -381,10 +452,12 @@ impl Scratch {
             let z = a.z.total_cmp(&b.z);
             z.then(a.kind.cmp(&b.kind)).then(a.order.cmp(&b.order))
         });
-        if *sorted != Some(world.version()) || segments != last {
-            sort(world, segments, items, groups);
+        if *sorted != Some(world.version()) || segments != last || listed != last_listed {
+            let _zone = gg_core::zone!("sort");
+            sort(world, segments, listed, items, groups);
             *sorted = Some(world.version());
             last.clone_from(segments);
+            last_listed.clone_from(listed);
         }
     }
 
@@ -432,11 +505,129 @@ impl Scratch {
             squashes,
             cut,
             sand,
+            chunks,
+            map,
+            listed,
+            culled,
+            mapped,
             ..
         } = self;
         let facing = *facing;
         let (view, lights) = (*view, &*lights);
         let tables = world.tables();
+        // Row `row` of table `table`'s matrix as the tick or `drawn` has it, shifted by parallax
+        // and squashed by a motor's juice if at all.
+        let shifted_at = |table: u32, row: usize, matrix: Mat4| match shifts.any() || squashes.any()
+        {
+            false => matrix,
+            true => {
+                let entity = tables[table as usize].entities()[row];
+                squashes.on(entity, shifts.on(entity, matrix))
+            }
+        };
+        // Whether fog hides row `row` of table `table`'s entity this frame.
+        let hidden_at = |table: u32, row: usize| {
+            fogs.any_hidden() && fogs.hides(tables[table as usize].entities()[row])
+        };
+        // The kept quads of the rows the view sees in indexed tables, brought up to date on the
+        // job system's threads.
+        if *culled {
+            let _zone = gg_core::zone!("keep quads");
+            let now = world.change_tick();
+            let (alpha, quat) = (drawn_transforms.alpha, facing.to_array());
+            let from_bits = [
+                origin.x.to_bits(),
+                origin.y.to_bits(),
+                origin.z.to_bits(),
+                u64::from(quat[0].to_bits()) << 32 | u64::from(quat[1].to_bits()),
+                u64::from(quat[2].to_bits()) << 32 | u64::from(quat[3].to_bits()),
+            ];
+            // What changes a quad without changing its row. Two views of one change tick, from two
+            // origins, keep no quads for each other.
+            if chunks.kept_from != Some(from_bits) || lights.any() || fogs.any_hidden() {
+                chunks.kept_epoch += 1;
+                chunks.kept_from = Some(from_bits);
+            }
+            let epoch = chunks.kept_epoch;
+            let sprite = sprite.expect("an indexed table has sprites");
+            for (index, indexed) in chunks.tables.iter_mut().enumerate() {
+                if !indexed.on || indexed.listed.is_empty() {
+                    continue;
+                }
+                let seen = &listed[indexed.listed.start as usize..indexed.listed.end as usize];
+                let rows = &tables[index];
+                let transforms = rows.column::<Transform>(transform).expect("indexed");
+                let sprites = rows.column::<Sprite>(sprite).expect("indexed");
+                let flipbooks = flipbook.and_then(|id| rows.column::<Flipbook>(id));
+                let billboards = billboards_of(rows, billboard);
+                let tints = tint.and_then(|id| rows.column::<Tint>(id));
+                let from = drawn_transforms.from(index);
+                let changed = |id: Option<ComponentId>| id.and_then(|id| rows.changed(id));
+                let marks = [
+                    Some(rows.joined()),
+                    changed(Some(transform)),
+                    changed(Some(sprite)),
+                    changed(flipbook),
+                    changed(billboard),
+                    changed(tint),
+                ];
+                let table = index as u32;
+                let keep = |row: usize, kept: &mut Kept| {
+                    let local = &transforms[row];
+                    let still = match from {
+                        Some(from) => match from[row] == *local {
+                            true => Still::Always,
+                            false => Still::Not,
+                        },
+                        None => Still::AtTicks,
+                    };
+                    let fresh = kept.epoch == epoch
+                        && match (kept.still, from) {
+                            (Still::Always, _) | (Still::AtTicks, None) => true,
+                            (Still::Not, _) | (Still::AtTicks, Some(_)) => false,
+                        }
+                        && marks
+                            .iter()
+                            .flatten()
+                            .all(|marks| !marks.since(kept.stamp) || marks.row(row) <= kept.stamp);
+                    if fresh {
+                        return;
+                    }
+                    // As a root's quad is drawn in a frame that doesn't cull.
+                    let drawn = match from {
+                        Some(from) => interpolation::between(&from[row], local, alpha),
+                        None => *local,
+                    };
+                    let unshifted = drawn.matrix_from(origin);
+                    let at = match (hidden_at(table, row), billboards) {
+                        (true, _) => Mat4::ZERO,
+                        (false, None) => shifted_at(table, row, unshifted),
+                        (false, Some(billboards)) => {
+                            shifted_at(table, row, billboards[row].turn(unshifted, facing))
+                        }
+                    };
+                    let mut sprite = sprites[row];
+                    if let Some(flipbooks) = flipbooks {
+                        sprite.rect = flipbooks[row].shown(sprite.rect);
+                    }
+                    sprite.color *= tints.map_or(Vec4::ONE, |tints| tints[row].0);
+                    if lights.any()
+                        && let Some(light) = lights.at(at.w_axis.truncate().truncate())
+                    {
+                        sprite.color *= light.extend(1.0);
+                    }
+                    *kept = Kept {
+                        at,
+                        sprite,
+                        stamp: now,
+                        epoch,
+                        still,
+                    };
+                };
+                keep_quads(&mut indexed.kept, 0, seen, &keep);
+            }
+        }
+        let indexed = &chunks.tables;
         // A segment's table, transforms, what its rows draw by, and its tints if it has them. Only
         // meshes read emissives.
         let placing = |index: u32| {
@@ -444,37 +635,31 @@ impl Scratch {
             let table = &tables[segment.table as usize];
             let transforms = table.column::<Transform>(transform);
             let transforms = transforms.expect("it has transforms");
-            let drawn = match (segment.children, blends[segment.table as usize]) {
-                (true, _) => Drawn::Placed(table.entities()),
-                (false, Some(start)) => Drawn::Blended(&blended[start..]),
-                (false, None) => Drawn::Transforms,
+            let drawn = match (segment.by, blends[segment.table as usize]) {
+                (By::Children, _) => Drawn::Placed(table.entities()),
+                (By::Listed, _) => Drawn::Kept(&indexed[segment.table as usize].kept),
+                (By::Roots, Some(start)) => Drawn::Blended(&blended[start..]),
+                (By::Roots, None) => Drawn::Transforms,
             };
             let tints = tint.and_then(|id| table.column::<Tint>(id));
             (table, transforms, drawn, tints)
         };
         // An item's matrix as the tick or `drawn` has it, shifted by parallax and squashed by a
         // motor's juice if at all.
-        let shifted = |item: &Item, matrix: Mat4| match shifts.any() || squashes.any() {
-            false => matrix,
-            true => {
-                let table = &tables[segments[item.segment as usize].table as usize];
-                let entity = table.entities()[item.row as usize];
-                squashes.on(entity, shifts.on(entity, matrix))
-            }
+        let shifted = |item: &Item, matrix: Mat4| {
+            let table = segments[item.segment as usize].table;
+            shifted_at(table, item.row as usize, matrix)
         };
         // Whether fog hides an item's entity this frame.
-        let hidden = |item: &Item| {
-            fogs.any_hidden() && {
-                let table = &tables[segments[item.segment as usize].table as usize];
-                fogs.hides(table.entities()[item.row as usize])
-            }
-        };
+        let hidden =
+            |item: &Item| hidden_at(segments[item.segment as usize].table, item.row as usize);
         // An item's matrix as drawn, before parallax shifts it.
         let unshifted = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| {
             let row = item.row as usize;
             match drawn {
                 Drawn::Transforms => transforms[row].matrix_from(origin),
                 Drawn::Blended(blended) => blended[row],
+                Drawn::Kept(kept) => kept[row].at,
                 Drawn::Placed(entities) => {
                     let place = placed.drawn(world, entities[row]);
                     from_origin(place.expect("a drawn entity is placed").matrix, origin)
@@ -503,7 +688,9 @@ impl Scratch {
         // read from the table's column, so a table without tints costs a multiply by white.
         let tinted = |tints: Option<&[Tint]>, drawn: Drawn<'_>, row: usize| match drawn {
             Drawn::Placed(entities) => placed.shade(world, entities[row]).tint,
-            Drawn::Transforms | Drawn::Blended(_) => tints.map_or(Vec4::ONE, |tints| tints[row].0),
+            Drawn::Transforms | Drawn::Blended(_) | Drawn::Kept(_) => {
+                tints.map_or(Vec4::ONE, |tints| tints[row].0)
+            }
         };
         // Kept across groups. Each group's segments have different indices.
         let (mut tiles_at, mut sprites_at) = ([None; AT_HAND], [None; AT_HAND]);
@@ -584,10 +771,14 @@ impl Scratch {
                         let billboards = billboards_of(table, billboard);
                         (transforms, (sprites, flipbooks, billboards), drawn, tints)
                     };
-                    draws.extend_sprites(items.iter().filter_map(|item| {
-                        let found = found(&mut sprites_at, item.segment, columns);
+                    // An item's matrix and sprite as drawn.
+                    let quad = |at_hand: &mut [_; AT_HAND], item: &Item| {
+                        let found = found(at_hand, item.segment, columns);
                         let (transforms, (sprites, flipbooks, billboards), drawn, tints) = found;
                         let row = item.row as usize;
+                        if let Drawn::Kept(kept) = drawn {
+                            return (kept[row].at, kept[row].sprite);
+                        }
                         let mut sprite = sprites[row];
                         // The flipbook's cell, which a tick would set. A stopped game has had none.
                         if let Some(flipbooks) = flipbooks {
@@ -601,6 +792,19 @@ impl Scratch {
                         {
                             sprite.color *= light.extend(1.0);
                         }
+                        (at, sprite)
+                    };
+                    // Many sprites are drawn on the job system's threads, unless one is cut.
+                    if items.len() >= 2 * ROWS {
+                        let mark = draws.mark();
+                        let slots = draws.sprite_slots(items.len());
+                        if fill_sprites(items, slots, &quad) == 0 {
+                            continue;
+                        }
+                        draws.take_back(mark);
+                    }
+                    draws.extend_sprites(items.iter().filter_map(|item| {
+                        let (at, sprite) = quad(&mut sprites_at, item);
                         if sprite.cutoff.is_some() {
                             cut.push((at, sprite, item.id.get()));
                             return None;
@@ -671,10 +875,11 @@ impl Scratch {
                         // As `tinted`, with the row's emissive.
                         let shade = match drawn {
                             Drawn::Placed(entities) => placed.shade(world, entities[row]),
-                            Drawn::Transforms | Drawn::Blended(_) => Shade::NONE.under(
-                                tints.map(|tints| &tints[row]),
-                                emissives.map(|emissives| &emissives[row]),
-                            ),
+                            Drawn::Transforms | Drawn::Blended(_) | Drawn::Kept(_) => Shade::NONE
+                                .under(
+                                    tints.map(|tints| &tints[row]),
+                                    emissives.map(|emissives| &emissives[row]),
+                                ),
                         };
                         if shade == Shade::NONE {
                             draws.push_draw(at, &meshes[row], item.id.get());
@@ -708,7 +913,7 @@ impl Scratch {
                                         origin,
                                     )
                                 }
-                                Drawn::Transforms | Drawn::Blended(_) => {
+                                Drawn::Transforms | Drawn::Blended(_) | Drawn::Kept(_) => {
                                     transforms[row].matrix_from(origin)
                                 }
                             },
@@ -720,6 +925,9 @@ impl Scratch {
                     }
                 }
             }
+        }
+        if *mapped {
+            map.draw(chunks, world, columns, origin, draws);
         }
     }
 }
@@ -739,6 +947,8 @@ struct Columns {
     tint: Option<ComponentId>,
     emissive: Option<ComponentId>,
     billboard: Option<ComponentId>,
+    parallax: Option<ComponentId>,
+    motor_juice: Option<ComponentId>,
 }
 
 impl Columns {
@@ -756,17 +966,20 @@ impl Columns {
             tint: world.component::<Tint>(),
             emissive: world.component::<Emissive>(),
             billboard: world.component::<Billboard>(),
+            parallax: world.component::<Parallax>(),
+            motor_juice: world.component::<MotorJuice>(),
         }
     }
 }
 
 /// What a segment's rows draw by: transforms, roots' matrices blended between ticks (starting at
-/// the first row's), or where children are placed.
+/// the first row's), where children are placed, or an indexed table's kept quads, by row.
 #[derive(Clone, Copy)]
 enum Drawn<'a> {
     Transforms,
     Blended(&'a [Mat4]),
     Placed(&'a [Entity]),
+    Kept(&'a [Kept]),
 }
 
 /// Where entities draw this frame.
@@ -928,7 +1141,7 @@ fn cut(
     z: impl Fn(usize) -> f64,
     kind: Kind,
     table: u32,
-    children: bool,
+    by: By,
 ) {
     let mut push = |rows: Range<usize>, z: f64| {
         let order = segments.len() as u32;
@@ -938,7 +1151,7 @@ fn cut(
             kind,
             table,
             rows: rows.start as u32..rows.end as u32,
-            children,
+            by,
         });
     };
     // The run so far, and its z.
@@ -959,6 +1172,66 @@ fn cut(
     }
 }
 
+/// Fills `slots` with `items`' quads as `quad` gives them, and returns how many are cut, which it
+/// leaves unfilled.
+///
+/// Splits items in two at a multiple of [`ROWS`], for two jobs, until runs are that many or fewer.
+/// Each job keeps its own columns at hand.
+fn fill_sprites<T: Copy>(
+    items: &[Item],
+    mut slots: SpriteSlots<'_>,
+    quad: &(impl Fn(&mut [Option<(u32, T)>; AT_HAND], &Item) -> (Mat4, Sprite) + Sync),
+) -> usize {
+    let len = items.len();
+    if len <= ROWS {
+        let _zone = (len == ROWS).then(|| gg_core::zone!("sprites"));
+        let mut at_hand = [None; AT_HAND];
+        let mut cut = 0;
+        for (slot, item) in items.iter().enumerate() {
+            let (at, sprite) = quad(&mut at_hand, item);
+            match sprite.cutoff {
+                Some(_) => cut += 1,
+                None => slots.set(slot, at, &sprite, item.id.get()),
+            }
+        }
+        return cut;
+    }
+    let mid = len.div_ceil(ROWS) / 2 * ROWS;
+    let (slots_a, slots_b) = slots.split_at(mid);
+    let (items_a, items_b) = items.split_at(mid);
+    let (a, b) = jobs::join(
+        || fill_sprites(items_a, slots_a, quad),
+        || fill_sprites(items_b, slots_b, quad),
+    );
+    a + b
+}
+
+/// Runs `keep` on each of `rows`, ascending, with its kept quad: `kept` holds row `base`'s on.
+///
+/// Splits rows in two, and `kept` at the second half's first row, for two jobs, until runs are
+/// [`ROWS`] or fewer.
+fn keep_quads(
+    kept: &mut [Kept],
+    base: usize,
+    rows: &[u32],
+    keep: &(impl Fn(usize, &mut Kept) + Sync),
+) {
+    if rows.len() <= ROWS {
+        for &row in rows {
+            let row = row as usize;
+            keep(row, &mut kept[row - base]);
+        }
+        return;
+    }
+    let mid = rows.len() / 2;
+    let split = rows[mid] as usize;
+    let (kept_a, kept_b) = kept.split_at_mut(split - base);
+    jobs::join(
+        || keep_quads(kept_a, base, &rows[..mid], keep),
+        || keep_quads(kept_b, split, &rows[mid..], keep),
+    );
+}
+
 /// Returns `z` as drawing orders by it.
 ///
 /// -0.0 becomes 0.0, so both are one depth. Every other z stays bit for bit, and `total_cmp` orders
@@ -969,7 +1242,13 @@ fn depth(z: f64) -> f64 {
 }
 
 /// Puts the sorted `segments`' rows into `items`: a group per z and kind, each in ID order.
-fn sort(world: &World, segments: &[Segment], items: &mut Vec<Item>, groups: &mut Vec<Group>) {
+fn sort(
+    world: &World,
+    segments: &[Segment],
+    listed: &[u32],
+    items: &mut Vec<Item>,
+    groups: &mut Vec<Group>,
+) {
     items.clear();
     groups.clear();
     let tables = world.tables();
@@ -979,7 +1258,11 @@ fn sort(world: &World, segments: &[Segment], items: &mut Vec<Item>, groups: &mut
         let start = items.len();
         for (index, segment) in (first..).zip(group) {
             let entities = tables[segment.table as usize].entities();
-            for row in segment.rows.clone() {
+            let row = |at: u32| match segment.by {
+                By::Listed => listed[at as usize],
+                By::Roots | By::Children => at,
+            };
+            for row in segment.rows.clone().map(row) {
                 let id = world.id(entities[row as usize]);
                 let id = id.expect("a table's rows are alive");
                 items.push(Item {
@@ -1044,7 +1327,7 @@ mod tests {
     }
 
     /// Where a scratch's buffers are and how big.
-    fn held(scratch: &Scratch) -> [(usize, usize); 8] {
+    fn held(scratch: &Scratch) -> [(usize, usize); 10] {
         let Scratch {
             segments,
             last,
@@ -1064,6 +1347,12 @@ mod tests {
             squashes: _,
             cut,
             sand: _,
+            chunks: _,
+            map: _,
+            listed,
+            last_listed,
+            culled: _,
+            mapped: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -1074,6 +1363,8 @@ mod tests {
             (groups.as_ptr().addr(), groups.capacity()),
             (blending.as_ptr().addr(), blending.capacity()),
             (cut.as_ptr().addr(), cut.capacity()),
+            (listed.as_ptr().addr(), listed.capacity()),
+            (last_listed.as_ptr().addr(), last_listed.capacity()),
         ]
     }
 
