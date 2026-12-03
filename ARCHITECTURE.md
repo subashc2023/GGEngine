@@ -1517,6 +1517,9 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
   on the order lines are visited.
   - Positions are integer steps, 256 a unit, so lines move alike on every platform.
   - A line reserves room for its most items once, so ticks don't allocate.
+  - The hash reads a line's items as two words, their count and a polynomial of their gaps and
+    kinds (`BeltItems`), not two mixes an item. Most lines move each tick, so most are hashed
+    again each tick.
   - Items draw where the tick left them, culled by the straight-down view, a line at a time and
     then an item at a time.
 - **Networks are rebuilt only when a piece joins, leaves, moves or changes what it connects to.**

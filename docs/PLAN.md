@@ -195,8 +195,11 @@ Its milestones, in the order the scale probe set:
    and digested in hellos; `Machine` crafts them; hooks hear crafts, arrivals and jobs, and
    scripts reach lines, sleep, jobs and needs.
 8. **The whole at scale**, done (2026-12-03): one world holds all of it, timed by phase by
-   `flagship_probe`, and a lockstep joiner joins it mid-game. Its tick on every core averages
-   6.4 ms; its worst, 9.8 ms, is in DEFECTS.md.
+   `flagship_probe`, and a lockstep joiner joins it mid-game.
+9. **The worst tick within 8 ms**, done (2026-12-03): machines rest in a field instead of moving
+   rows, the hash keeps a term per value and reads a line's items as one sum. On every core the
+   flagship's tick averages 4.1 ms, with 6.0 at worst; one thread's worst, 16.6 ms, is in
+   DEFECTS.md.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay

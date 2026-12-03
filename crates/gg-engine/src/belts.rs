@@ -8,6 +8,8 @@
 //! and drawing draws their items as [`ItemLooks`] says.
 
 use std::sync::Mutex;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicU64, AtomicUsize};
 
 use gg_renderer::Sprite;
 
@@ -59,7 +61,7 @@ pub struct Belt {
     /// What an item coming to rest at its front wakes, if anything.
     pub wakes: Option<Entity>,
     /// Its items, front first.
-    pub items: Vec<BeltItem>,
+    pub items: BeltItems,
     /// The step's: the items before it are packed.
     pub moving: u32,
 }
@@ -71,6 +73,90 @@ pub struct BeltItem {
     pub gap: u32,
     /// What it is: the game's number, which picks its look from the world's [`ItemLooks`].
     pub kind: u32,
+}
+
+/// A [`Belt`]'s items, front first: a list of [`BeltItem`]s to everything but the world's hash,
+/// which reads them as one sum.
+///
+/// Most lines' items move each tick, so the hash reads most lines each tick. A list would cost two
+/// of the hash's mixes an item; the sum costs a multiply and an add an item, and one mix.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BeltItems(pub Vec<BeltItem>);
+
+/// The sum's multiplier: odd, so an item's change always changes the sum. It's π's fraction's
+/// fourth 64-bit word, which none of the ECS's other constants is.
+const ITEMS_SUM: u64 = 0x082e_fa98_ec4e_6c89;
+
+impl BeltItems {
+    /// The items' sum: each item's gap and kind as a word, the front's multiplied most often by
+    /// [`ITEMS_SUM`].
+    fn sum(&self) -> u64 {
+        self.0.iter().fold(0u64, |sum, item| {
+            let word = u64::from(item.gap) | u64::from(item.kind) << 32;
+            sum.wrapping_mul(ITEMS_SUM).wrapping_add(word)
+        })
+    }
+}
+
+impl From<Vec<BeltItem>> for BeltItems {
+    fn from(items: Vec<BeltItem>) -> Self {
+        Self(items)
+    }
+}
+
+impl std::ops::Deref for BeltItems {
+    type Target = Vec<BeltItem>;
+
+    fn deref(&self) -> &Vec<BeltItem> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for BeltItems {
+    fn deref_mut(&mut self) -> &mut Vec<BeltItem> {
+        &mut self.0
+    }
+}
+
+/// A list of [`BeltItem`]s, except to the hash.
+impl Reflect for BeltItems {
+    fn describe(types: &mut crate::reflect::Types) -> gg_core::Result<crate::reflect::Type> {
+        Vec::<BeltItem>::describe(types)
+    }
+
+    fn to_value(&self) -> crate::reflect::Value {
+        self.0.to_value()
+    }
+
+    fn from_value(value: &crate::reflect::Value) -> gg_core::Result<Self> {
+        Vec::from_value(value).map(Self)
+    }
+
+    fn with_value(&self, value: &crate::reflect::Value) -> gg_core::Result<Self> {
+        self.0.with_value(value).map(Self)
+    }
+
+    fn set_value(&mut self, value: &crate::reflect::Value) -> gg_core::Result<()> {
+        self.0.set_value(value)
+    }
+
+    fn part(&self, index: u32) -> Option<&dyn Reflect> {
+        self.0.part(index)
+    }
+
+    fn part_mut(&mut self, index: u32) -> Option<&mut dyn Reflect> {
+        self.0.part_mut(index)
+    }
+
+    /// Its length, then its sum: a list's length tells where it ends.
+    fn digest(&self, to: &mut crate::reflect::Digest<'_>) {
+        to.word(self.0.len() as u64);
+        to.word(self.sum());
+    }
+
+    fn entities_mut(&mut self, each: &mut dyn FnMut(&mut Entity)) {
+        self.0.entities_mut(each);
+    }
 }
 
 impl Component for Belt {
@@ -94,7 +180,7 @@ impl Default for Belt {
             feeds: None,
             feeds_at: 0,
             wakes: None,
-            items: Vec::new(),
+            items: BeltItems::default(),
             moving: 0,
         }
     }
@@ -154,8 +240,8 @@ impl Belt {
         // items come and go.
         if self.items.len() == self.items.capacity() {
             let most = (self.length / self.spacing.max(1)) as usize + 1;
-            self.items
-                .reserve_exact(most.saturating_sub(self.items.len()).max(1));
+            let more = most.saturating_sub(self.items.len()).max(1);
+            self.items.reserve_exact(more);
         }
         self.items.insert(index, BeltItem { gap, kind });
         self.moving = self.moving.min(index as u32);
@@ -267,26 +353,37 @@ impl World {
 /// Steps every [`Belt`] once: moves each line's items, then hands each item at rest at a front to
 /// the line it feeds, then wakes what the arrivals wake.
 ///
-/// Lines move on the job system's threads. Hand-offs go a line at a time, and their outcome doesn't
-/// depend on the order: a line takes at most one item a tick, from the waiting line of least ID,
-/// and a hand-off at a line's front doesn't change its room at its start or points. Wakes go in ID
-/// order, and so do arrivals that scripts' `arrived` hooks hear in the next tick. So every run and
-/// peer steps alike. Steady ticks allocate nothing.
+/// Lines move on the job system's threads. Hand-offs go a line at a time, in ID order, and their
+/// outcome doesn't depend on the order: a line takes at most one item a tick, from the waiting line
+/// of least ID, and a hand-off at a line's front doesn't change its room at its start or points.
+/// Wakes go in ID order, and so do arrivals that scripts' `arrived` hooks hear in the next tick. So
+/// every run and peer steps alike. Steady ticks allocate nothing.
 pub fn step_belts(world: &mut World) {
     let _zone = gg_core::zone!();
-    if world.component::<Belt>().is_none() {
+    let Some(belt) = world.component::<Belt>() else {
         return;
-    }
+    };
     if world.resource::<Lines>().is_none() {
         world.insert_resource(Lines::default());
     }
     let hears = world.hears();
-    world.resource_scope(|world, lines: &mut Lines| {
-        let (arrived, rested) = (&lines.arrived, &lines.rested);
+    let lines: usize = (world.tables().iter())
+        .filter(|rows| rows.has(belt))
+        .map(|rows| rows.entities().len())
+        .sum();
+    world.resource_scope(|world, lines_kept: &mut Lines| {
+        let (arrived, feeding) = (&mut lines_kept.arrived, &mut lines_kept.feeding);
+        arrived.start(lines);
+        feeding.start(lines);
+        let (arrived, feeding, rested) = (&*arrived, &*feeding, &lines_kept.rested);
         world
             .query_mut::<(Entity, &mut Belt)>()
             .par_for_each(|(entity, belt)| {
-                if !belt.advance() {
+                let came = belt.advance();
+                if belt.feeds.is_some() && belt.front().is_some() {
+                    feeding.push(entity);
+                }
+                if !came {
                     return;
                 }
                 if hears && let Some(kind) = belt.front() {
@@ -296,27 +393,61 @@ pub fn step_belts(world: &mut World) {
                         .push((entity, kind));
                 }
                 if let Some(wakes) = belt.wakes {
-                    arrived.lock().expect("no step panicked").push(wakes);
+                    arrived.push(wakes);
                 }
             });
         // Heard in ID order, before hand-offs move the items on.
-        let rested = lines.rested.get_mut().expect("no step panicked");
+        let rested = lines_kept.rested.get_mut().expect("no step panicked");
         rested.sort_unstable_by_key(|&(line, _)| world.id(line));
         for &(line, kind) in rested.iter() {
             world.happened(Happening::Arrived { line, kind });
         }
         rested.clear();
-        lines.hand_off(world);
-        let woken = lines.arrived.get_mut().expect("no step panicked");
-        woken.sort_unstable_by_key(|&entity| world.id(entity));
+        lines_kept.hand_off(world);
+        let mut woken = std::mem::take(&mut lines_kept.woken);
+        lines_kept.arrived.by_id(world, &mut woken);
         woken.dedup();
-        for &entity in woken.iter() {
-            if world.contains(entity) {
-                world.wake(entity).expect("alive");
-            }
+        for &(_, entity) in &woken {
+            world.wake(entity).expect("alive");
         }
         woken.clear();
+        lines_kept.woken = woken;
     });
+}
+
+/// Entities that a step's jobs push, in any order, without a lock.
+#[derive(Default)]
+struct Pushed {
+    /// Each entity's bits, `count` of them.
+    entities: Vec<AtomicU64>,
+    count: AtomicUsize,
+}
+
+impl Pushed {
+    /// Empties it, with room for `most`.
+    fn start(&mut self, most: usize) {
+        if self.entities.len() < most {
+            self.entities.resize_with(most, AtomicU64::default);
+        }
+        *self.count.get_mut() = 0;
+    }
+
+    /// Pushes `entity`. At most the room [`start`](Self::start) made are pushed.
+    fn push(&self, entity: Entity) {
+        let at = self.count.fetch_add(1, Relaxed);
+        self.entities[at].store(entity.to_bits(), Relaxed);
+    }
+
+    /// Puts those pushed and alive in `world` into `into`, with their IDs, sorted by ID.
+    fn by_id(&mut self, world: &World, into: &mut Vec<(EntityId, Entity)>) {
+        let count = *self.count.get_mut();
+        let pushed = self.entities[..count]
+            .iter_mut()
+            .map(|bits| *bits.get_mut());
+        let entities = pushed.filter_map(Entity::from_bits);
+        into.extend(entities.filter_map(|entity| Some((world.id(entity)?, entity))));
+        into.sort_unstable();
+    }
 }
 
 /// What [`step_belts`] keeps between ticks, for its memory.
@@ -327,8 +458,11 @@ struct Lines {
     /// The lines with an item at rest at the front and a line to feed: each, its ID's bits, and
     /// the line it feeds.
     waiting: Vec<(Entity, u64, Entity)>,
-    /// What this tick's arrivals wake.
-    arrived: Mutex<Vec<Entity>>,
+    /// The lines with an item at rest at the front and a line to feed, as the jobs find them.
+    feeding: Pushed,
+    /// What this tick's arrivals wake, as the jobs find them, then by ID.
+    arrived: Pushed,
+    woken: Vec<(EntityId, Entity)>,
     /// This tick's arrivals, each line and its item's kind, while scripts hear them.
     rested: Mutex<Vec<(Entity, u32)>>,
 }
@@ -341,22 +475,25 @@ impl Clone for Lines {
 }
 
 impl Lines {
-    /// Hands each item at rest at a front to the line it feeds, where it has room.
+    /// Hands each item at rest at a front to the line it feeds, where it has room, in the feeding
+    /// lines' ID order.
     fn hand_off(&mut self, world: &mut World) {
         self.claims.resize(world.slots(), u64::MAX);
+        let mut feeding = std::mem::take(&mut self.woken);
+        self.feeding.by_id(world, &mut feeding);
         self.waiting.clear();
-        for (entity, belt) in world.query::<(Entity, &Belt)>() {
-            let Some(feeds) = belt.feeds.filter(|_| belt.front().is_some()) else {
-                continue;
-            };
+        for &(id, entity) in &feeding {
+            let belt = world.get::<Belt>(entity).expect("a line");
+            let feeds = belt.feeds.expect("feeding");
             if world.get::<Belt>(feeds).is_none() {
                 continue;
             }
-            let id = world.id(entity).map_or(u64::MAX, EntityId::get);
             let claim = &mut self.claims[feeds.slot()];
-            *claim = (*claim).min(id);
-            self.waiting.push((entity, id, feeds));
+            *claim = (*claim).min(id.get());
+            self.waiting.push((entity, id.get(), feeds));
         }
+        feeding.clear();
+        self.woken = feeding;
         for &(entity, id, feeds) in &self.waiting {
             if self.claims[feeds.slot()] != id {
                 continue;

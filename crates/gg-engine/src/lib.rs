@@ -320,7 +320,7 @@ pub use animation::{
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{SoundImage, spectrogram};
-pub use belts::{BELT_STEPS, Belt, BeltItem, ItemLooks, step_belts};
+pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use billboard::Billboard;
 pub use camera::{
     Camera, CameraAction, FlyAction, FlyCameraController, OrthographicCameraController, PixelArt,
