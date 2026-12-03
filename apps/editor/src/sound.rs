@@ -63,14 +63,14 @@ const SELECTED: Color32 = Color32::from_rgba_premultiplied(40, 60, 90, 60);
 const MARKER: Color32 = Color32::from_rgb(120, 200, 255);
 const PLAYHEAD: Color32 = Color32::from_rgb(120, 255, 140);
 
-/// Whether the file at `path` is one a spectrogram decodes: WAV, Ogg Vorbis, FLAC or MP3, by its
-/// extension in any case.
+/// Whether the file at `path` is one a spectrogram decodes: WAV, Ogg Vorbis, FLAC or MP3, or a
+/// sound file, by its extension in any case.
 pub fn is_sound(path: &Path) -> bool {
     let extension = path
         .extension()
         .map(|extension| extension.to_ascii_lowercase());
     extension.is_some_and(|extension| {
-        ["wav", "ogg", "flac", "mp3"]
+        ["wav", "ogg", "flac", "mp3", "sound"]
             .map(Into::into)
             .contains(&extension)
     })
@@ -1282,6 +1282,7 @@ pub(crate) mod tests {
             ("theme.OGG", true),
             ("a.flac", true),
             ("b.mp3", true),
+            ("zap.Sound", true),
             ("hit.wav.meta", false),
             ("wav", false),
             ("stone.png", false),

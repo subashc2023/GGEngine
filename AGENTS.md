@@ -50,7 +50,8 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   server](crates/gg-engine/src/api/server.rs).
 - The flags every app shares: `--help`, from [args.rs](crates/gg-engine/src/args.rs).
 - Scripts and mods: [docs/LUAU.md](docs/LUAU.md). Game UI files (`.ui`): [game_ui's
-  root](crates/gg-engine/src/game_ui/mod.rs).
+  root](crates/gg-engine/src/game_ui/mod.rs). Sound files (`.sound`):
+  [synth.rs](crates/gg-engine/src/audio/synth.rs).
 - Scene files, prefabs, asset IDs and manifests: [Project state](ARCHITECTURE.md#project-state). A
   scene per feature: [the showcase's scenes](games/showcase/scenes).
 - The simulation: [ECS](ARCHITECTURE.md#ecs), [Networking](ARCHITECTURE.md#networking),

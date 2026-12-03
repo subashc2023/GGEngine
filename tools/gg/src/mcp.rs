@@ -1033,7 +1033,8 @@ const TOOLS: &[Tool] = &[
             json!({
                 "sound": {"type": "string",
                           "description": "The file, from the asset root as `sounds/hit.wav`, or \
-                                          absolute: WAV, Ogg Vorbis, FLAC or MP3"},
+                                          absolute: WAV, Ogg Vorbis, FLAC or MP3, or a sound \
+                                          file (`.sound`), whose take 0 it renders"},
                 "against": {"type": "string",
                             "description": "A target's file to compare the sound with, named the \
                                             same way"},

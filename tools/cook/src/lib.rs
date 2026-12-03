@@ -61,7 +61,7 @@ impl Take {
     fn of(path: &str) -> Option<Self> {
         let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
         Some(match extension.as_str() {
-            "wav" | "ogg" | "flac" | "mp3" | "ron" | "prefab" | "luau" => Self::File,
+            "wav" | "ogg" | "flac" | "mp3" | "sound" | "ron" | "prefab" | "luau" => Self::File,
             "png" | "jpg" | "jpeg" | "hdr" => Self::Texture,
             "gltf" | "glb" => Self::Model,
             "ttf" | "otf" => Self::Font,

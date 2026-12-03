@@ -80,8 +80,8 @@ impl Context {
                 Reloaded::Ui { ui, path, document } => self.reload_ui(ui, &path, document),
                 Reloaded::Sound { sound, path, data } => {
                     let named = assets::name_of(self.root.as_deref(), &path);
-                    let frames = data.num_frames();
-                    self.audio.replace(sound, *data);
+                    let frames = data.data.num_frames();
+                    self.audio.replace(sound, data.data, data.takes);
                     info!(
                         code = gg_api::events::SOUND_RELOADED,
                         sound = &*named,
@@ -563,13 +563,15 @@ impl Context {
     }
 
     /// Like [`watch_texture`](Self::watch_texture), for `sound`, by its path only, because no asset
-    /// ID names a sound.
+    /// ID names a sound. `files` is what its load read, its own first: a sound file's recordings
+    /// follow.
     #[cfg(feature = "dev")]
     pub(super) fn watch_sound(
         &mut self,
         sound: Sound,
         name: &str,
         path: &Path,
+        files: Vec<PathBuf>,
         read_at: SystemTime,
     ) {
         if let Some(hot_reload) = &mut self.dev.hot_reload {
@@ -577,6 +579,7 @@ impl Context {
                 sound,
                 name: name.to_owned(),
                 path: path.to_owned(),
+                files,
                 read_at,
             };
             hot_reload.watch(source, None, None);

@@ -18,7 +18,8 @@ use crate::perf;
 
 impl Context {
     /// Loads the audio file at `path` (WAV, Ogg Vorbis, FLAC or MP3) as a sound, decoded whole
-    /// into memory.
+    /// into memory, or renders the sound file there (a `.sound` file: tones, noise and recordings
+    /// as text, which gg-engine's `audio/synth.rs` describes).
     ///
     /// Ticks queue it with [`World::play_sound`]. Layers play it with
     /// [`play_sound`](Self::play_sound).
@@ -53,13 +54,13 @@ impl Context {
         let started = Instant::now();
         #[cfg(feature = "dev")]
         let read_at = SystemTime::now();
-        let data = audio::decode(name, path, &self.files)?;
+        let decoded = audio::decode(name, path, &self.files)?;
         // Time the load before the output opens for the first sound, which logs `audio.opened`.
         let ms = perf::millis(started.elapsed());
         self.audio.open();
-        let sound = self.audio.add(name, data);
+        let sound = self.audio.add_takes(name, decoded.data, decoded.takes);
         #[cfg(feature = "dev")]
-        self.watch_sound(sound, name, path, read_at);
+        self.watch_sound(sound, name, path, decoded.files, read_at);
         if let Some(file) = file {
             self.loaded.sounds.insert(file, sound);
         }

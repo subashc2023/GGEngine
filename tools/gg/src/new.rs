@@ -347,6 +347,9 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
   layer draws the UIs and passes them input, so their buttons and widgets work (`UiFolder`). A
   shown UI's buttons take keys the actions bind as well: the arrows move its focus, and Enter,
   Space and a pad's South press the focused button. A hidden button takes nothing.
+- A sound may be a sound file, `sounds/<name>.sound`: tones, noise and recordings as text, which
+  the engine renders as it loads (gg-engine's `audio/synth.rs` describes them). Check one with
+  `gg spectrogram`, and against a recording with `--against`.
 - The layer adds each prefab in `prefabs/` (`Context::add_prefabs`). Scripts spawn
   `prefabs/<name>.prefab` by that path, which `gg.spawn`'s `prefab` option names.
 - `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s

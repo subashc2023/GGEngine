@@ -105,7 +105,7 @@ fn only_textures_models_and_sounds_are_drawn() {
         );
     }
     for name in [
-        "a.PNG", "a.jpg", "a.glb", "a.gltf", "a.wav", "a.OGG", "a.flac", "a.mp3",
+        "a.PNG", "a.jpg", "a.glb", "a.gltf", "a.wav", "a.OGG", "a.flac", "a.mp3", "a.sound",
     ] {
         assert!(has_thumbnail(Path::new(name)), "{name}");
     }
@@ -137,6 +137,17 @@ fn a_sounds_thumbnail_is_its_spectrogram() {
         crate::DecodedSound::decode(&path, fs::read(&path).expect("read")).expect("decoded");
     assert_eq!(drawn.pixels, sound.draw([32, 32], sound.whole()).pixels);
     assert_eq!(drawn.size, [32, 32]);
+    // A sound file's take 0, kept until its recording changes too.
+    let file = scratch.0.join("zap.sound");
+    let text = r#"Sound(seconds: 0.1, variants: 2, layers: [Recording(file: "buzz.wav")])"#;
+    fs::write(&file, text).expect("written");
+    let drawn = thumbnails
+        .of(&file, 32)
+        .expect("drawn")
+        .expect("a sound file's");
+    assert_eq!(drawn.pixels, sound.draw([32, 32], sound.whole()).pixels);
+    let files: Vec<&Path> = drawn.files.iter().map(|(path, _)| path.as_path()).collect();
+    assert_eq!(files, [file.as_path(), path.as_path()]);
 }
 
 /// A model, the fox, skinned, draws at rest: centered, filling the square across or down, covering

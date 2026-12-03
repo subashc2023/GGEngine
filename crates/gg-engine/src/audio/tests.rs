@@ -279,6 +279,30 @@ fn a_run_without_output_logs_what_it_starts() {
     );
 }
 
+/// Plays of a sound of several takes, a sound file's variants, go round its takes in order, each
+/// a slice of its frames. A run that doesn't play starts none, so moves on to none.
+#[test]
+fn plays_go_round_a_sounds_takes() {
+    let mut audio = mocked();
+    let sound = audio.add_takes("zap", silence(600), Box::new([100, 300, 600]));
+    let world = World::default();
+    let mut played = Vec::new();
+    for _ in 0..4 {
+        audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+        played.push(audio.sounds[0].next);
+    }
+    assert_eq!(played, [1, 2, 0, 1]);
+    assert_eq!(audio.playing.len(), 4);
+    audio.follow(Playback::Stopped);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    assert_eq!(audio.sounds[0].next, 1);
+    #[cfg(feature = "dev")]
+    {
+        audio.replace(sound, silence(480), Box::new([480]));
+        assert_eq!((audio.sounds[0].next, audio.frames(sound)), (0, 480));
+    }
+}
+
 /// A sound decodes to what kira's own decoding gives: frames, rate, settings and slice alike.
 /// It covers the crate's test sounds, WAV and Ogg Vorbis. Ogg Vorbis's first packet decodes to no
 /// frames.
@@ -818,6 +842,7 @@ fn a_sound_listened_to_plays_its_span_and_loops() {
     // A second long. Each render plays 30 ms.
     let sound = DecodedSound {
         data: silence(48_000),
+        files: Vec::new(),
     };
     assert_eq!(audio.listening(), None);
     audio.listen(&sound, [0.5, 0.56], false);

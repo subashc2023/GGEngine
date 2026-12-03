@@ -11,7 +11,7 @@
 
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gg_api::{Compared, MOST_REGIONS, SoundFacts, SoundRegion};
 use gg_core::Result;
@@ -19,7 +19,8 @@ use gg_core::math::libm::{cosf, log2, log2f, log10f, powf, roundf, sinf};
 use kira::Frame;
 use kira::sound::static_sound::StaticSoundData;
 
-use super::decode::{MAX_SOUND_FRAMES, decode_bytes};
+use super::decode::{MAX_SOUND_FRAMES, decode_file};
+use crate::package::Files;
 
 /// Samples a frame of the spectrum takes when the whole sound is drawn: 46 ms at 44.1 kHz, so
 /// bins 21.5 Hz apart.
@@ -120,10 +121,12 @@ pub struct Comparison {
     pub compared: Compared,
 }
 
-/// A sound's file decoded whole, to see and listen to. Clones share its frames.
+/// A sound's file decoded whole, or a sound file's take 0 rendered, to see and listen to. Clones
+/// share its frames.
 #[derive(Clone)]
 pub struct DecodedSound {
     pub(crate) data: StaticSoundData,
+    pub(crate) files: Vec<PathBuf>,
 }
 
 impl fmt::Debug for DecodedSound {
@@ -136,17 +139,31 @@ impl fmt::Debug for DecodedSound {
 }
 
 impl DecodedSound {
-    /// Decodes the sound file in `bytes`, read from `path`: WAV, Ogg Vorbis, FLAC or MP3, decoded
-    /// as a sound is.
+    /// Decodes the sound's file in `bytes`, read from `path`, as a sound is: WAV, Ogg Vorbis, FLAC
+    /// or MP3, or a sound file, whose take 0 it holds. A sound file's recordings are read from
+    /// the disk.
     ///
     /// # Errors
     ///
-    /// - `engine.bad_sound`: the file doesn't decode, or decodes to more than a sound may hold,
-    ///   some 6 minutes at 48 kHz.
+    /// - `engine.bad_sound`: the file doesn't decode or render, or comes to more than a sound may
+    ///   hold, some 6 minutes at 48 kHz.
     pub fn decode(path: &Path, bytes: Vec<u8>) -> Result<Self> {
         let name = path.file_stem().map(|stem| stem.to_string_lossy());
-        let data = decode_bytes(&name.unwrap_or_default(), path, bytes, MAX_SOUND_FRAMES)?;
-        Ok(Self { data })
+        let name = name.unwrap_or_default();
+        let decoded = decode_file(&name, path, bytes, &Files::default(), MAX_SOUND_FRAMES)?;
+        let mut data = decoded.data;
+        if let [first, _, ..] = *decoded.takes {
+            data.frames = data.frames[..first].into();
+        }
+        Ok(Self {
+            data,
+            files: decoded.files,
+        })
+    }
+
+    /// The files it was read from, its own first: a sound file's recordings follow.
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
     }
 
     /// Frames a second.
@@ -292,7 +309,8 @@ fn dashed(color: [u8; 3], column: usize) -> [u8; 3] {
 /// Decodes the sound file in `bytes`, read from `path`, and draws its whole spectrogram `size`
 /// pixels across and down.
 ///
-/// The file is WAV, Ogg Vorbis, FLAC or MP3, decoded as a sound is.
+/// The file is WAV, Ogg Vorbis, FLAC or MP3, or a sound file, decoded as
+/// [`DecodedSound::decode`] does.
 ///
 /// # Errors
 ///
@@ -741,6 +759,7 @@ mod tests {
                 settings: Default::default(),
                 slice: None,
             },
+            files: Vec::new(),
         }
     }
 

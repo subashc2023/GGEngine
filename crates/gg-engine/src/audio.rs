@@ -1,6 +1,6 @@
-//! Sounds and music that layers load from audio files.
+//! Sounds and music that layers load from audio files, and sounds from sound files.
 //!
-//! Sounds decode whole on load. Ticks queue them and layers play them, each at its own volume and
+//! Sounds decode whole on load, and sound files ([`synth`]) render whole. Ticks queue them and layers play them, each at its own volume and
 //! pitch if asked. Music decodes as it plays, one piece at a time, looping. Ticks queue music and
 //! the buses' volumes too, and layers set them. What plays follows the run: the tool API pauses and
 //! stops it. Both mix through volume buses in kira, whose mixer runs on cpal's audio thread
@@ -16,10 +16,13 @@
 mod decode;
 #[cfg(feature = "dev")]
 mod spectrogram;
+mod synth;
 
 #[cfg(feature = "dev")]
+pub(crate) use decode::Decoded;
+#[cfg(feature = "dev")]
 pub(crate) use decode::MAX_MUSIC;
-pub(crate) use decode::{Encoded, decode, read_music};
+pub(crate) use decode::{Encoded, decode, is_sound_file, read_music};
 #[cfg(feature = "dev")]
 pub use spectrogram::{Comparison, DecodedSound, SoundImage, SoundSpan, spectrogram};
 
@@ -409,11 +412,21 @@ pub(crate) enum Playback {
     Stopped,
 }
 
+/// A sound as added.
+struct Held {
+    name: Box<str>,
+    data: StaticSoundData,
+    /// Where each take ends, in frames ([`decode::Decoded::takes`]).
+    takes: Box<[usize]>,
+    /// The take the next play plays: plays go round them.
+    next: usize,
+}
+
 /// The run's sounds and music, kira's output (cpal's backend, except in tests) and what plays.
 pub(crate) struct Audio<B: Backend = CpalBackend> {
     output: Output<B>,
-    /// By index: name and data. Each play shares the data.
-    sounds: Vec<(Box<str>, StaticSoundData)>,
+    /// By index. Each play shares the data.
+    sounds: Vec<Held>,
     /// By index: name and file as read. Each play decodes the file.
     music: Vec<(Box<str>, Encoded)>,
     /// Each with where it plays from and its own volume, so a stop stops them all.
@@ -665,9 +678,27 @@ impl<B: Backend> Audio<B> {
         }
     }
 
+    /// Adds `data` of one take as `name`.
+    #[cfg(test)]
     pub(crate) fn add(&mut self, name: &str, data: StaticSoundData) -> Sound {
+        let takes = Box::new([data.frames.len()]);
+        self.add_takes(name, data, takes)
+    }
+
+    /// Adds `data`, whose takes end at `takes` ([`decode::Decoded::takes`]), as `name`.
+    pub(crate) fn add_takes(
+        &mut self,
+        name: &str,
+        data: StaticSoundData,
+        takes: Box<[usize]>,
+    ) -> Sound {
         let index = u32::try_from(self.sounds.len()).expect("fewer than 2³² sounds");
-        self.sounds.push((name.into(), data));
+        self.sounds.push(Held {
+            name: name.into(),
+            data,
+            takes,
+            next: 0,
+        });
         Sound(index)
     }
 
@@ -679,8 +710,9 @@ impl<B: Backend> Audio<B> {
 
     /// Replaces what `sound` holds. Later plays take the new data. Those playing play on unchanged.
     #[cfg(feature = "dev")]
-    pub(crate) fn replace(&mut self, sound: Sound, data: StaticSoundData) {
-        self.sounds[sound.0 as usize].1 = data;
+    pub(crate) fn replace(&mut self, sound: Sound, data: StaticSoundData, takes: Box<[usize]>) {
+        let held = &mut self.sounds[sound.0 as usize];
+        (held.data, held.takes, held.next) = (data, takes, 0);
     }
 
     /// Replaces what `music` holds.
@@ -798,7 +830,16 @@ impl<B: Backend> Audio<B> {
 
     #[cfg(test)]
     pub(crate) fn frames(&self, sound: Sound) -> usize {
-        self.sounds[sound.0 as usize].1.num_frames()
+        self.sounds[sound.0 as usize].data.num_frames()
+    }
+
+    /// The loudest sample of `sound`'s frames, either side.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn peak(&self, sound: Sound) -> f32 {
+        let frames = self.sounds[sound.0 as usize].data.frames.iter();
+        frames.fold(0.0, |peak, frame| {
+            peak.max(frame.left.abs()).max(frame.right.abs())
+        })
     }
 
     #[cfg(test)]
@@ -931,14 +972,14 @@ impl<B: Backend> Audio<B> {
     /// Leaves out names no sound has. Each such name warns `audio.no_sound` the first time.
     fn resolve(&mut self, queue: &mut Queue) {
         for (name, spot, options) in queue.named.drain(..) {
-            match self.sounds.iter().position(|(held, _)| **held == *name) {
+            match self.sounds.iter().position(|held| *held.name == *name) {
                 Some(at) => {
                     let index = u32::try_from(at).expect("fewer than 2³² sounds");
                     queue.sounds.push((Sound(index), spot, options));
                 }
                 None if self.unknown.contains(&name) => {}
                 None => {
-                    let names: Vec<&str> = self.sounds.iter().map(|(held, _)| &**held).collect();
+                    let names: Vec<&str> = self.sounds.iter().map(|held| &*held.name).collect();
                     warn!(
                         code = "audio.no_sound",
                         sound = &*name,
@@ -959,7 +1000,7 @@ impl<B: Backend> Audio<B> {
     /// the same, with `silent`, so an agent sees what a game plays.
     fn start(&mut self, sound: Sound, mut spot: Spot, options: SoundOptions, world: &World) {
         let loaded = self.sounds.len();
-        let Some((name, data)) = self.sounds.get(sound.0 as usize) else {
+        let Some(held) = self.sounds.get_mut(sound.0 as usize) else {
             panic!(
                 "sound {} is another context's, of the {loaded} loaded here",
                 sound.0
@@ -968,18 +1009,26 @@ impl<B: Backend> Audio<B> {
         if self.playback != Playback::Playing {
             return;
         }
+        let name = &held.name;
+        let take = held.next;
+        held.next = (take + 1) % held.takes.len();
         let Output::Open(mixer) = &mut self.output else {
-            debug!(sound = &**name, silent = true, "Sound started");
+            debug!(sound = &**name, take, silent = true, "Sound started");
             return;
         };
         let (panning, volume) = heard(self.listener.as_ref(), spot.follow(world));
         let own = decibels(options.volume);
+        let mut data = held.data.clone();
+        if held.takes.len() > 1 {
+            let start = take.checked_sub(1).map_or(0, |last| held.takes[last]);
+            data.slice = Some((start, held.takes[take]));
+        }
         let data = data.panning(panning).volume(quieter(volume, own));
         let data = data.playback_rate(mixer.rate(options.pitch));
         match mixer.sounds.play(data) {
             Ok(handle) => {
                 self.full = false;
-                debug!(sound = &**name, "Sound started");
+                debug!(sound = &**name, take, "Sound started");
                 self.playing.push((handle, spot, own));
             }
             // A static sound always makes one: the mixer is full.

@@ -34,7 +34,6 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_api::asset::AssetId;
 use gg_core::{Error, Result};
 use gg_renderer::{Compiled, ShaderSource, Shaders, Texture, files_slangc_named};
-use kira::sound::static_sound::StaticSoundData;
 use tracing::{debug, warn};
 
 use crate::assets::Catalog;
@@ -104,10 +103,12 @@ pub(crate) enum Source {
         path: PathBuf,
         read_at: SystemTime,
     },
+    /// `files` is what the read read, its own first: a sound file's recordings follow.
     Sound {
         sound: Sound,
         name: String,
         path: PathBuf,
+        files: Vec<PathBuf>,
         read_at: SystemTime,
     },
     Music {
@@ -152,9 +153,8 @@ impl Source {
             | Self::Font { path, .. }
             | Self::Prefab { path, .. }
             | Self::Ui { path, .. }
-            | Self::Sound { path, .. }
             | Self::Music { path, .. } => slice::from_ref(path),
-            Self::Model { files, .. } => files,
+            Self::Model { files, .. } | Self::Sound { files, .. } => files,
         }
     }
 
@@ -256,12 +256,14 @@ impl Source {
             Self::Sound {
                 sound, name, path, ..
             } => {
+                let decoded = audio::decode(name, path, &package::Files::default())?;
+                let files = decoded.files.clone();
                 let reloaded = Reloaded::Sound {
                     sound: *sound,
                     path: path.clone(),
-                    data: Box::new(audio::decode(name, path, &package::Files::default())?),
+                    data: Box::new(decoded),
                 };
-                Ok((reloaded, vec![path.clone()]))
+                Ok((reloaded, files))
             }
             Self::Music {
                 music, name, path, ..
@@ -321,7 +323,7 @@ pub(crate) enum Reloaded {
     Sound {
         sound: Sound,
         path: PathBuf,
-        data: Box<StaticSoundData>,
+        data: Box<audio::Decoded>,
     },
     Music {
         music: Music,

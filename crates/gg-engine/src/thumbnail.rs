@@ -41,7 +41,7 @@ const AMBIENT: f32 = 0.35;
 const DIFFUSE: f32 = 0.8;
 
 /// The extensions of sounds' files, as a sounds folder adds them.
-const SOUNDS: [&str; 4] = ["wav", "ogg", "flac", "mp3"];
+const SOUNDS: [&str; 5] = ["wav", "ogg", "flac", "mp3", "sound"];
 
 /// Draws thumbnails and keeps them on disk.
 ///
@@ -186,6 +186,11 @@ impl Thumbnails {
             }
             Drawn::Sound => {
                 let sound = crate::DecodedSound::decode(path, read(path)?)?;
+                for file in &sound.files()[1..] {
+                    if let Ok(stamp) = stamp_of(file) {
+                        files.push((file.clone(), stamp));
+                    }
+                }
                 let image = sound.draw([side, side], sound.whole());
                 (image.pixels, image.size)
             }

@@ -13,7 +13,7 @@ use tracing::{info, warn};
 
 use super::Context;
 use crate::assets;
-use crate::audio::{Music, Sound};
+use crate::audio::{self, Music, Sound};
 use crate::game_ui::{GameUi, UiEvent};
 use crate::{Event, Prefab};
 
@@ -21,7 +21,7 @@ use crate::{Event, Prefab};
 #[cfg(feature = "dev")]
 const LOOK: Duration = Duration::from_millis(200);
 
-/// The extensions of audio files, which a sounds folder adds.
+/// The extensions of audio files, which a sounds folder and a music folder add.
 const AUDIO: [&str; 4] = ["wav", "ogg", "flac", "mp3"];
 
 fn is_ui(path: &Path) -> bool {
@@ -30,6 +30,11 @@ fn is_ui(path: &Path) -> bool {
 
 fn is_audio(path: &Path) -> bool {
     assets::has_extension(path, &AUDIO)
+}
+
+/// Whether a sounds folder adds the file at `path`: an audio file or a sound file.
+fn is_sound(path: &Path) -> bool {
+    is_audio(path) || audio::is_sound_file(path)
 }
 
 fn is_prefab(path: &Path) -> bool {
@@ -168,10 +173,11 @@ impl Context {
         Ok(uis)
     }
 
-    /// Adds each audio file in `folder` and the folders inside it as a sound, and returns them in
-    /// the order of their names.
+    /// Adds each audio file and sound file in `folder` and the folders inside it as a sound, and
+    /// returns them in the order of their names.
     ///
-    /// An audio file is a file whose extension is `wav`, `ogg`, `flac` or `mp3`, in any case. Each
+    /// An audio file is a file whose extension is `wav`, `ogg`, `flac` or `mp3`, and a sound file's
+    /// is `sound`, in any case. Each
     /// is named by its path within `folder`, without the extension, `/` between parts:
     /// `sounds/coin.wav` is `coin`. Scripts' `gg.play_sound` plays it by that name. Each is added
     /// like [`add_sound`](Self::add_sound) adds it. A folder not there holds none.
@@ -191,7 +197,7 @@ impl Context {
     pub fn add_sounds(&mut self, folder: impl AsRef<Path>) -> Result<Vec<Sound>> {
         let folder = self.resolve_path(folder);
         let folder = folder.as_path();
-        let paths = self.files_in(folder, is_audio).map_err(|error| {
+        let paths = self.files_in(folder, is_sound).map_err(|error| {
             let message = format!("can't read the sounds in {}: {error}", folder.display());
             Error::new("engine.bad_sound", message)
         })?;
@@ -317,7 +323,7 @@ impl Context {
         self.dev.ui_folders = watches;
         let mut watches = std::mem::take(&mut self.dev.sound_folders);
         for watch in &mut watches {
-            for path in watch.added(is_audio) {
+            for path in watch.added(is_sound) {
                 let name = named_within(&watch.folder, &path);
                 let file = assets::name_of(self.root.as_deref(), &path);
                 match self.add_sound(&name, &path) {

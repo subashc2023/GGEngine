@@ -954,8 +954,9 @@ and the ID files left without their assets.
                 summary: "Write a sound's spectrogram as a PNG, and print what the sound measures; or where it differs from another",
                 details: "\
 To see a sound, which an agent can't hear. SOUND is its file, from the asset root as
-`sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC or MP3. The game decodes it whole and writes
-the PNG at PATH, or in `captures` beside the game like a capture.
+`sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC or MP3, or a sound file (`.sound`), whose
+take 0 it renders. The game decodes it whole and writes the PNG at PATH, or in `captures` beside
+the game like a capture.
 - The image: time left to right over the whole sound or `--seconds`, 512 columns unless
   `--width`; frequency up, spaced evenly in octaves from `low_hz` to `high_hz` (`--hz`), 256 rows
   unless `--height`. Black is -80 dBFS or quieter, through purple and orange to pale yellow at 0

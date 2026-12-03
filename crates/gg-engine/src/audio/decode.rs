@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gg_core::{Error, Result};
@@ -40,15 +40,39 @@ pub(super) const MAX_SOUND_FRAMES: usize = MAX_SOUND as usize;
 /// That's over an hour of Ogg Vorbis at 128 kb/s, or some 12 minutes of CD-quality FLAC.
 pub(crate) const MAX_MUSIC: u64 = 64 << 20;
 
-/// Reads the audio file at `path` from `files` for sound `name`, and decodes it whole
+/// A sound as decoded or rendered whole.
+pub(crate) struct Decoded {
+    pub(crate) data: StaticSoundData,
+    /// Where each take ends, in frames, in order: a sound file's variants, one after another. An
+    /// audio file is one take.
+    pub(crate) takes: Box<[usize]>,
+    /// The files it was read from, its own first: a sound file's recordings follow.
+    #[cfg_attr(
+        not(feature = "dev"),
+        allow(dead_code, reason = "development builds alone watch files")
+    )]
+    pub(crate) files: Vec<PathBuf>,
+}
+
+impl Decoded {
+    /// An audio file's sound, read from `path`: one take.
+    fn whole(data: StaticSoundData, path: &Path) -> Self {
+        Self {
+            takes: Box::new([data.frames.len()]),
+            data,
+            files: vec![path.to_path_buf()],
+        }
+    }
+}
+
+/// Reads the sound's file at `path` from `files` for sound `name`, and decodes or renders it whole
 /// ([`Context::add_sound`]).
 ///
 /// Fails with `engine.bad_sound` if the file can't be read, isn't a regular file, is more than
-/// 16 MiB, doesn't decode as WAV, Ogg Vorbis, FLAC or MP3, or decodes to more than
-/// [`MAX_SOUND_FRAMES`].
+/// 16 MiB, or [`decode_file`] fails.
 ///
 /// [`Context::add_sound`]: crate::Context::add_sound
-pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<StaticSoundData> {
+pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<Decoded> {
     let zone = gg_core::zone!();
     zone.text(path.display());
     let bad = |problem: String| {
@@ -61,7 +85,32 @@ pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<StaticSou
     if bytes.len() as u64 > MAX_SOUND {
         return Err(bad(format!("is more than {} MiB", MAX_SOUND >> 20)));
     }
-    decode_bytes(name, path, bytes, MAX_SOUND_FRAMES)
+    decode_file(name, path, bytes, files, MAX_SOUND_FRAMES)
+}
+
+/// Decodes the sound's file in `bytes`, read from `path`, as sound `name`, to `most` frames.
+///
+/// A sound file (`.sound`, in any case) renders ([`synth`](super::synth)), reading its recordings
+/// through `files`. Any other decodes as WAV, Ogg Vorbis, FLAC or MP3 ([`decode_bytes`]).
+///
+/// Fails with `engine.bad_sound` if it doesn't decode or render, or comes to more than `most`
+/// frames.
+pub(crate) fn decode_file(
+    name: &str,
+    path: &Path,
+    bytes: Vec<u8>,
+    files: &Files,
+    most: usize,
+) -> Result<Decoded> {
+    if is_sound_file(path) {
+        return super::synth::render(name, path, &bytes, files, most);
+    }
+    decode_bytes(name, path, bytes, most).map(|data| Decoded::whole(data, path))
+}
+
+/// Whether `path` is a sound file's, rendered as it loads: `.sound`, in any case.
+pub(crate) fn is_sound_file(path: &Path) -> bool {
+    crate::assets::has_extension(path, &["sound"])
 }
 
 /// Like [`decode`], for the file in `bytes` read from `path`.

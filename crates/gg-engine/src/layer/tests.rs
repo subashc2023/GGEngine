@@ -329,8 +329,8 @@ impl Layer for Sends {
 }
 
 /// A folder's UI files and sounds are added in the order of their names within it, each named
-/// without its extension, the folders inside it too. Other files are left out, and a folder not
-/// there holds none.
+/// without its extension, the folders inside it too. Sound files are sounds. Other files are left
+/// out, and a folder not there holds none.
 #[test]
 fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     let scratch = crate::dirs::tests::Scratch::new("ui-and-sound-folders");
@@ -347,6 +347,8 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
         std::fs::write(sounds.join(name), &wav).expect("written");
     }
     std::fs::write(sounds.join("coin.txt"), "not a sound").expect("written");
+    let zap = "Sound(seconds: 0.01, layers: [Tone(hz: 440)])";
+    std::fs::write(sounds.join("zap.sound"), zap).expect("written");
     let mut cx = Context::seeded(1).root(&scratch.0);
     let uis = cx.add_uis(&ui).expect("added");
     assert_eq!(uis.len(), 3);
@@ -354,12 +356,13 @@ fn a_folder_s_uis_and_sounds_are_added_by_their_names_within_it() {
     let added = cx.add_sounds(&sounds).expect("added");
     // Scripts play them by those names.
     let world = cx.world_mut();
-    for name in ["hits/wall", "coin"] {
+    for name in ["hits/wall", "coin", "zap"] {
         world.play_named(name.into(), Place::Nowhere, crate::SoundOptions::default());
     }
     let mut played = Vec::new();
     cx.play_queued_again(&mut played);
-    assert_eq!(played, [added[1], added[0]]);
+    assert_eq!(played, [added[1], added[0], added[2]]);
+    assert_eq!(cx.audio.frames(added[2]), 480);
     let none = scratch.0.join("none");
     assert!(cx.add_uis(&none).expect("none").is_empty());
     assert!(cx.add_sounds(&none).expect("none").is_empty());
@@ -3271,6 +3274,30 @@ fn a_sound_decodes_again_as_its_file_changes() {
         |_, _| {},
         "the sound decodes again",
     );
+}
+
+/// A sound file renders again as a recording it names changes, as well as when it changes itself.
+#[cfg(feature = "dev")]
+#[test]
+fn a_sound_file_renders_again_as_its_recording_changes() {
+    let scratch = crate::dirs::tests::Scratch::new("sound-file-reload");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let recording = scratch.0.join("hum.wav");
+    written_long_ago(&recording, &audio::tests::wav(&[0; 480]));
+    let path = scratch.0.join("zap.sound");
+    let text = r#"Sound(seconds: 0.02, layers: [Recording(file: "hum.wav")])"#;
+    written_long_ago(&path, text.as_bytes());
+    let mut cx = Context::seeded(0);
+    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
+    let sound = cx.add_sound("zap", &path).expect("added");
+    let loud = |cx: &mut Context| cx.audio.peak(sound) > 0.1;
+    assert!(!loud(&mut cx), "the recording is silence");
+    let square: Vec<i16> = (0..480)
+        .map(|at| if at % 48 < 24 { 16_000 } else { -16_000 })
+        .collect();
+    std::fs::write(&recording, audio::tests::wav(&square)).expect("an edit");
+    reloaded_until(&mut cx, false, "the sound file renders again", loud);
+    assert_eq!(cx.audio.frames(sound), 960);
 }
 
 /// Music's file added again by another form of its path gives the first music, reading nothing.

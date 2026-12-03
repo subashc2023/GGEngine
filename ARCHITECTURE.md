@@ -2116,6 +2116,14 @@ thread: what plays follows from the world, and never feeds it.
   - Music is held in memory as compressed as its file is. So a long piece takes little memory, and
     a play never reads the disk.
   - One music plays at a time. A tick's last ask, or a layer's, replaces it.
+- **Sound files (`.sound`) render whole as they load, like a decoded sound.**
+  - A sound file describes tones, noise and recordings as text, so an agent writes and edits it.
+    [synth.rs](crates/gg-engine/src/audio/synth.rs) holds the format.
+  - Rendered at load, it plays like any sound, so an agent's loop of target, file and distance
+    works now. Synthesis live on the audio thread, driven by a game's numbers (a tire's screech by
+    its slip), waits for a game that needs it.
+  - It renders the same on every machine, through the engine's seeded `Rng` and libm.
+  - Its ranges give variants: each take draws them anew, and plays go round the takes.
 - **The decoder is the engine's, over symphonia.**
   - kira's decoder would hold everything a crafted file decodes to.
   - kira's decoder also leaves the codec as it was across a loop's seek.
