@@ -230,6 +230,7 @@ impl Context {
             world.register::<crate::PixelArt>()?;
             world.register::<crate::TileMap>()?;
             world.register::<crate::TileGen>()?;
+            world.register::<crate::TileWorld>()?;
             world.register::<crate::TileLight>()?;
             world.register::<crate::TileLamp>()?;
             world.register::<crate::Clock>()?;

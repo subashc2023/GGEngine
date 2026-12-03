@@ -1,0 +1,298 @@
+//! Worlds of tiles made as they're explored: chunks made from a seed where something needs them,
+//! and only the tiles changed since kept.
+
+mod drawn;
+mod edits;
+mod made;
+#[cfg(test)]
+mod probe;
+#[cfg(test)]
+mod tests;
+
+use gg_core::math::{DVec2, Vec4};
+use gg_renderer::{Sampler, Texture};
+
+pub(crate) use drawn::WorldsDrawn;
+pub use edits::{ChunkEdits, TileEdits};
+pub use made::TileChunks;
+pub(crate) use made::{Made, added, around, local_tile, stream};
+
+use crate::ecs::Writable;
+use crate::tile_gen::Maker;
+use crate::tile_map::Lookup;
+use crate::{Component, Entity, EntityId, Reflect, Tile, TileGen, World};
+
+/// Tiles across and down a chunk: physics' chunk of a [`TileMap`](crate::TileMap) too, and at a
+/// scale of 1, drawing's and the simulation's [`CHUNK`](crate::CHUNK) of units.
+pub(crate) const SIDE: u32 = 32;
+
+/// Tiles a chunk holds.
+pub(crate) const AREA: usize = (SIDE * SIDE) as usize;
+
+/// A chunk's key: its column of chunks, then its row of chunks, down. Chunk `x`, `y` holds the
+/// columns from `32 x` and the rows from `32 y`.
+pub type ChunkKey = [i32; 2];
+
+/// The farthest [`TileWorld::carve`] reaches, in tiles.
+const MOST_CARVED: f64 = 256.0;
+
+/// A world of tiles without edges, made a chunk at a time from its entity's [`TileGen`] where
+/// something needs it, that keeps only the tiles changed since.
+///
+/// - **Placement.** As a [`TileMap`](crate::TileMap)'s: column `c` of row `r` covers x from `c`
+///   to `c + 1` and y from `-r - 1` to `-r`, in the entity's space, for any `c` and `r` of
+///   `i64`'s whose chunk is of `i32`'s ([`chunk_of`]): some 68 billion tiles each way from the
+///   origin. [`tile_at`](Self::tile_at) and [`middle`](Self::middle) convert, in `f64`.
+/// - **Making.** A tile is its generator's at its column and row, which depend on the seed and the
+///   place alone. So chunks made in any order, by any peer, are alike. In a world, the generator's
+///   `width` is unused and rows go on below its `height`: the caves from row `height - lava` down
+///   are lava. Without a generator, every tile is a space.
+/// - **Edits.** `edits` holds, by chunk, the tiles that differ from the generator's. A tile set
+///   back to the generator's leaves them. So the hash, snapshot files, a lockstep joiner's world
+///   and scene files hold the seed and the changes, never the tiles made.
+/// - **Chunks made.** No made tile is the world's state, because any can be made again. The world's
+///   [`TileChunks`] keeps those within each [`StreamingSource`](crate::StreamingSource)'s radius,
+///   and physics' near its bodies, up to `most`. Drawing keeps those the view sees. A chunk far
+///   from all of them is dropped, its edits kept here.
+/// - **Collision.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), the solid tiles of
+///   each chunk near a body that moves, a character or a bullet collide as one collider of boxes,
+///   as a [`TileMap`](crate::TileMap)'s chunk does. Colliders of chunks no longer near go.
+/// - **Drawing.** Tiles draw as a tile map's do, only the chunks the view sees, seen straight down.
+#[derive(Clone, Debug, PartialEq, Reflect)]
+pub struct TileWorld {
+    /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
+    /// square of its tint.
+    pub sheet: Option<Texture>,
+    /// Cells across the sheet, edge to edge.
+    #[reflect(min = 1, default = 1)]
+    pub columns: u32,
+    /// Cells down the sheet.
+    #[reflect(min = 1, default = 1)]
+    pub rows: u32,
+    /// What each character draws, and which are solid, as a tile map's legend says.
+    pub legend: Vec<Tile>,
+    /// Linear RGBA multiplying every tile's colors. White by default.
+    #[reflect(color, default = Vec4::ONE)]
+    pub color: Vec4,
+    /// How the sheet is sampled: [`Sampler::NearestClamp`] by default, for pixel art.
+    #[reflect(default = Sampler::NearestClamp)]
+    pub sampler: Sampler,
+    /// The groups its solid tiles are in, a bit for each of 32: all by default.
+    #[reflect(default = u32::MAX)]
+    pub membership: u32,
+    /// The groups whose colliders its solid tiles meet, a bit for each: all by default.
+    #[reflect(default = u32::MAX)]
+    pub filter: u32,
+    /// The most chunks the world's [`TileChunks`] keeps made for it, 1 KB each: past it, the chunk
+    /// least lately needed is dropped.
+    #[reflect(min = 1, default = 4096)]
+    pub most: u32,
+    /// The tiles changed from the generator's, by chunk.
+    pub edits: TileEdits,
+}
+
+impl Default for TileWorld {
+    fn default() -> Self {
+        Self {
+            sheet: None,
+            columns: 1,
+            rows: 1,
+            legend: Vec::new(),
+            color: Vec4::ONE,
+            sampler: Sampler::NearestClamp,
+            membership: u32::MAX,
+            filter: u32::MAX,
+            most: 4096,
+            edits: TileEdits::default(),
+        }
+    }
+}
+
+impl Component for TileWorld {
+    fn heap_bytes(&self) -> usize {
+        self.edits.heap_bytes()
+    }
+}
+
+impl Writable for TileWorld {}
+
+/// The chunk of the tile at `column` of `row`, and the tile's place in it: its row in the chunk
+/// times 32, plus its column in the chunk. `None` past `i32`'s chunks.
+pub fn chunk_of([column, row]: [i64; 2]) -> Option<(ChunkKey, u16)> {
+    let side = i64::from(SIDE);
+    let key = [column.div_euclid(side), row.div_euclid(side)];
+    let key = [i32::try_from(key[0]).ok()?, i32::try_from(key[1]).ok()?];
+    let place = row.rem_euclid(side) * side + column.rem_euclid(side);
+    Some((key, place as u16))
+}
+
+/// The column and row of chunk `key`'s top left tile.
+pub fn chunk_corner([x, y]: ChunkKey) -> [i64; 2] {
+    [i64::from(x), i64::from(y)].map(|at| at * i64::from(SIDE))
+}
+
+/// What makes `generator`'s tiles in a world, if there's a generator.
+pub(crate) fn maker(generator: Option<&TileGen>) -> Option<Maker> {
+    generator.map(|made| made.maker(i64::from(made.height) - i64::from(made.lava)))
+}
+
+/// The digest of what `generator` makes, which made chunks are kept by: 0 for none.
+pub(crate) fn made_by(generator: Option<&TileGen>) -> u64 {
+    generator.map_or(0, TileGen::digest)
+}
+
+/// The character `maker` makes at `at`: a space without one.
+fn made_at(maker: Option<&Maker>, [column, row]: [i64; 2]) -> char {
+    maker.map_or(' ', |maker| maker.symbol_at(column, row))
+}
+
+impl TileWorld {
+    /// The column and row of the tile holding `point`, in the entity's space. A point on an edge
+    /// between tiles is in the tile right of it or below it. `None` past 2^53 tiles, or for a NaN.
+    pub fn tile_at(point: DVec2) -> Option<[i64; 2]> {
+        const FAR: f64 = 9_007_199_254_740_992.0;
+        let [column, row] = [point.x.floor(), (-point.y).floor()];
+        let fits = |at: f64| (-FAR..FAR).contains(&at);
+        (fits(column) && fits(row)).then_some([column as i64, row as i64])
+    }
+
+    /// The middle of the tile at `column` of `row`, in the entity's space.
+    pub fn middle([column, row]: [i64; 2]) -> DVec2 {
+        DVec2::new(column as f64 + 0.5, -(row as f64) - 0.5)
+    }
+
+    /// The character at `at`, a column and row: its edit, else what `generator` makes there.
+    pub fn tile(&self, generator: Option<&TileGen>, at: [i64; 2]) -> char {
+        let edited = chunk_of(at).and_then(|(key, place)| self.edits.get(key, place));
+        edited.unwrap_or_else(|| made_at(maker(generator).as_ref(), at))
+    }
+
+    /// Puts `symbol` at `at`, a column and row, and returns whether that changed the tile.
+    ///
+    /// A tile set to what `generator` makes there is no longer an edit. A tile past `i32`'s chunks
+    /// isn't set.
+    pub fn set(&mut self, generator: Option<&TileGen>, at: [i64; 2], symbol: char) -> bool {
+        let Some((key, place)) = chunk_of(at) else {
+            return false;
+        };
+        let made = made_at(maker(generator).as_ref(), at);
+        let now = self.edits.get(key, place).unwrap_or(made);
+        if now == symbol {
+            return false;
+        }
+        self.edits
+            .set(key, place, (symbol != made).then_some(symbol))
+    }
+
+    /// Whether `symbol` is solid, as the legend's first tile for it says.
+    pub fn is_solid(&self, symbol: char) -> bool {
+        Lookup::new(&self.legend).solid(symbol)
+    }
+
+    /// Puts `with` in place of each solid tile whose middle is within `radius` of `at`, in the
+    /// entity's space, and returns how many it replaced.
+    ///
+    /// It's [`TileMap::carve`](crate::TileMap::carve) without the map's edges. A radius past 256
+    /// tiles carves 256. A point or radius that isn't finite, or a radius below 0, carves nothing.
+    ///
+    /// Determinism: `f64` arithmetic only, so every platform carves the same tiles.
+    pub fn carve(
+        &mut self,
+        generator: Option<&TileGen>,
+        at: DVec2,
+        radius: f64,
+        with: char,
+    ) -> u32 {
+        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
+            return 0;
+        }
+        let radius = radius.min(MOST_CARVED);
+        let (Some(least), Some(most)) = (
+            Self::tile_at(at + DVec2::new(-radius, radius)),
+            Self::tile_at(at + DVec2::new(radius, -radius)),
+        ) else {
+            return 0;
+        };
+        let maker = maker(generator);
+        let lookup = Lookup::new(&self.legend);
+        let reach = radius * radius;
+        let mut carved = 0;
+        for column in least[0]..=most[0] {
+            let profile = maker.as_ref().map(|maker| maker.column(column));
+            for row in least[1]..=most[1] {
+                let middle = Self::middle([column, row]) - at;
+                if middle.x * middle.x + middle.y * middle.y > reach {
+                    continue;
+                }
+                let Some((key, place)) = chunk_of([column, row]) else {
+                    continue;
+                };
+                let made = match (&maker, profile) {
+                    (Some(maker), Some(profile)) => maker.symbol(maker.layer(column, row, profile)),
+                    _ => ' ',
+                };
+                let now = self.edits.get(key, place).unwrap_or(made);
+                if lookup.solid(now) && now != with {
+                    self.edits.set(key, place, (with != made).then_some(with));
+                    carved += 1;
+                }
+            }
+        }
+        carved
+    }
+}
+
+/// The tile world of lowest entity ID with the tile holding `at`, in the world, if any: its ID,
+/// entity and the tile's column and row. Every tile world reaches every point.
+pub(crate) fn lowest_at(world: &World, at: DVec2) -> Option<(EntityId, Entity, [i64; 2])> {
+    world.component::<TileWorld>()?;
+    let mut found: Option<(EntityId, Entity, [i64; 2])> = None;
+    for (entity, _) in world.query::<(Entity, &TileWorld)>() {
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let local = (placed.matrix.inverse()).transform_point3(at.extend(0.0));
+        let Some(tile) = TileWorld::tile_at(local.truncate()) else {
+            continue;
+        };
+        let id = world.id(entity).expect("alive");
+        if found.is_none_or(|(lowest, ..)| id < lowest) {
+            found = Some((id, entity, tile));
+        }
+    }
+    found
+}
+
+/// The character at `tile` of `entity`'s tile world, as it is now.
+pub(crate) fn tile_of(world: &World, entity: Entity, tile: [i64; 2]) -> char {
+    let tiles = world.get::<TileWorld>(entity).expect("a tile world");
+    tiles.tile(world.get::<TileGen>(entity), tile)
+}
+
+/// Puts `symbol` at `tile` of `entity`'s tile world, and returns whether that changed it.
+pub(crate) fn set_tile_of(world: &mut World, entity: Entity, tile: [i64; 2], symbol: char) -> bool {
+    let generator = world.get::<TileGen>(entity).cloned();
+    let tiles = world.get_mut::<TileWorld>(entity).expect("a tile world");
+    tiles.set(generator.as_ref(), tile, symbol)
+}
+
+/// Carves every tile world at `at`, in the world, as [`carve_tiles`](crate::carve_tiles) says,
+/// and returns how many tiles it replaced.
+pub(crate) fn carve_worlds(world: &mut World, at: DVec2, radius: f64, with: char) -> u32 {
+    if world.component::<TileWorld>().is_none() {
+        return 0;
+    }
+    let worlds: Vec<Entity> = (world.query::<(Entity, &TileWorld)>())
+        .map(|(entity, _)| entity)
+        .collect();
+    let mut carved = 0;
+    for entity in worlds {
+        let placed = world.global_transform(entity).expect("alive").matrix;
+        let scale = placed.matrix3.x_axis.length();
+        let local = placed.inverse().transform_point3(at.extend(0.0)).truncate();
+        let generator = world.get::<TileGen>(entity).cloned();
+        let tiles = world.get_mut::<TileWorld>(entity).expect("queried");
+        carved += tiles.carve(generator.as_ref(), local, radius / scale, with);
+    }
+    carved
+}

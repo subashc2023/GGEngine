@@ -23,11 +23,12 @@ use crate::placed::Placed;
 use crate::sand::SandTextures;
 use crate::tile_light::{self, TileLights};
 use crate::tile_map::Window;
+use crate::tile_world::WorldsDrawn;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
     BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax,
-    Parent, Sand, Text, Tick, TileMap, Tint, Transform, World,
+    Parent, Sand, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -77,6 +78,8 @@ pub(crate) struct Scratch {
     pub(crate) chunks: Chunks,
     /// The map zoomed-out views draw indexed sprites as.
     pub(crate) map: Map,
+    /// Tile worlds' chunks lately drawn, made.
+    pub(crate) tile_worlds: WorldsDrawn,
     /// The rows of indexed tables this frame draws, table by table, each table's ascending.
     /// Segments of [`By::Listed`] rows index it.
     listed: Vec<u32>,
@@ -130,6 +133,7 @@ impl PartialEq for Segment {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Tiles,
+    TileWorld,
     Sand,
     Sprite,
     Items,
@@ -155,14 +159,15 @@ struct Group {
 
 /// Draws into `draws` every entity of `world` that has a [`Transform`] and something to draw.
 ///
-/// Something to draw is a [`TileMap`], [`Sprite`], [`Circle`], [`Text`], [`MeshDraw`] whose shader
-/// blends, or [`ParticleEmitter`]. These draw after the renderer's scene draw. The scene draw holds the
-/// depth-writing meshes, as [`OpaqueMeshes`] has them.
+/// Something to draw is a [`TileMap`], [`TileWorld`], [`Sprite`], [`Circle`], [`Text`],
+/// [`MeshDraw`] whose shader blends, or [`ParticleEmitter`]. These draw after the renderer's scene
+/// draw. The scene draw holds the depth-writing meshes, as [`OpaqueMeshes`] has them.
 ///
 /// - Order: back to front along the view, where the latest tick left each entity. An entity goes
 ///   by how far its origin is toward `facing`'s view, which seen straight down, as 2D cameras
 ///   see, is its z. A tile map lies flat, so it goes by its farthest corner, and a floor draws
-///   before what stands on it. -0.0 and 0.0 are one depth. At one depth: tile maps, sprites,
+///   before what stands on it. -0.0 and 0.0 are one depth. At one depth: tile maps, tile worlds
+///   ([`WorldsDrawn::draw`]), sand, sprites,
 ///   circles, text, meshes, then particles. Each depth goes in entity ID order, so overlapping
 ///   entities keep their stacking as others come and go.
 /// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
@@ -231,6 +236,7 @@ pub(crate) fn draw_world(
     scratch.segments.clear();
     scratch.blends.clear();
     scratch.blends.resize(world.tables().len(), None);
+    scratch.tile_worlds.begin();
     if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
         let columns = Columns::of(world);
         scratch.cull(&drawn_transforms, columns);
@@ -246,6 +252,7 @@ pub(crate) fn draw_world(
     } else {
         scratch.fogs.reset();
     }
+    scratch.tile_worlds.finish();
     scratch.emitters.finish(clock, draws);
     scratch.fogs.draw_world(draws);
 }
@@ -279,6 +286,7 @@ impl Scratch {
         let transform = drawn_transforms.transform;
         let Columns {
             tile_map,
+            tile_world,
             sand,
             sprite,
             belt,
@@ -336,6 +344,7 @@ impl Scratch {
             let blending_rows = &*blending_rows;
             let drawn = [
                 (Kind::Tiles, tile_map.is_some_and(|id| rows.has(id))),
+                (Kind::TileWorld, tile_world.is_some_and(|id| rows.has(id))),
                 (Kind::Sand, sand.is_some_and(|id| rows.has(id))),
                 (Kind::Sprite, sprite.is_some_and(|id| rows.has(id))),
                 (Kind::Items, belt.is_some_and(|id| rows.has(id))),
@@ -511,6 +520,7 @@ impl Scratch {
             sand,
             chunks,
             map,
+            tile_worlds,
             listed,
             culled,
             mapped,
@@ -735,6 +745,16 @@ impl Scratch {
                                 draws.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id)))
                             }
                         }
+                    }
+                }
+                Kind::TileWorld => {
+                    for item in items {
+                        let (table, _, drawn, tints) = placing(item.segment);
+                        let row = item.row as usize;
+                        let entity = table.entities()[row];
+                        let tint = tinted(tints, drawn, row);
+                        let at = (origin, view);
+                        tile_worlds.draw(world, entity, tint, at, seconds, draws);
                     }
                 }
                 Kind::Sand => {
@@ -981,6 +1001,7 @@ impl Scratch {
 #[derive(Clone, Copy)]
 struct Columns {
     tile_map: Option<ComponentId>,
+    tile_world: Option<ComponentId>,
     sand: Option<ComponentId>,
     sprite: Option<ComponentId>,
     flipbook: Option<ComponentId>,
@@ -1001,6 +1022,7 @@ impl Columns {
     fn of(world: &World) -> Self {
         Self {
             tile_map: world.component::<TileMap>(),
+            tile_world: world.component::<TileWorld>(),
             sand: world.component::<Sand>(),
             sprite: world.component::<Sprite>(),
             flipbook: world.component::<Flipbook>(),
@@ -1435,6 +1457,7 @@ mod tests {
             sand: _,
             chunks: _,
             map: _,
+            tile_worlds: _,
             listed,
             last_listed,
             culled: _,
@@ -2301,6 +2324,59 @@ mod tests {
             );
             assert_eq!(draws, want);
         }
+    }
+
+    /// A tile world draws the chunks the view sees, each tile a sprite. Billions of units out, seen
+    /// from an origin there, it draws as at the world's origin, bit for bit.
+    #[test]
+    fn a_tile_world_draws_the_chunks_seen_as_precisely_far_out() {
+        let draw = |at: DVec3, view: [Vec2; 2]| {
+            let mut world = World::seeded(1);
+            let tiles = crate::TileWorld {
+                legend: ['#', ' ', 'g', 'd', 'o', '~']
+                    .map(|it| crate::Tile::new(it, 0))
+                    .to_vec(),
+                ..crate::TileWorld::default()
+            };
+            let generator = crate::TileGen::default();
+            // As every app's world has: a culled view finds indexed sprites by it.
+            world.register::<Sprite>().expect("registered");
+            world.spawn((Transform::from_translation(at), tiles, generator));
+            let mut scratch = Scratch {
+                view: Some(view),
+                ..Scratch::default()
+            };
+            let mut draws = Draws::default();
+            for _ in 0..2 {
+                draws.clear();
+                draw_world(
+                    &world,
+                    &Past::default(),
+                    &Placed::of(&world, &Past::default(), 1.0),
+                    (1.0, at),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut Shaders::default(),
+                    &mut Fonts::new(&mut Textures::default()),
+                    &mut scratch,
+                );
+            }
+            assert_eq!(
+                scratch.tile_worlds.len(),
+                draws.len() / 1024,
+                "made where seen"
+            );
+            draws
+        };
+        let four = [Vec2::new(1.0, -63.0), Vec2::new(63.0, -1.0)];
+        let near = draw(DVec3::ZERO, four);
+        assert_eq!(near.len(), 4096, "4 chunks");
+        let one = [Vec2::new(33.0, -63.0), Vec2::new(63.0, -33.0)];
+        assert_eq!(draw(DVec3::ZERO, one).len(), 1024, "1 chunk");
+        let far = DVec3::new(3.0e9, -7.0e9, 0.0);
+        assert!(draw(far, four) == near, "far out");
     }
 
     /// Text draws among the rest back to front by z. At one z it draws over circles and under

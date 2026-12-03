@@ -59,6 +59,7 @@ pub fn step_animation(world: &mut World) {
         world.insert_resource(Stepped);
     }
     crate::tile_gen::fill(world);
+    crate::tile_world::stream(world);
     crate::tile_rules::step(world);
     crate::sand::step(world);
     flipbook::step(world);

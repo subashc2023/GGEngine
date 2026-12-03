@@ -258,6 +258,7 @@ mod tile_gen;
 mod tile_light;
 mod tile_map;
 mod tile_rules;
+mod tile_world;
 mod time_scale;
 mod tint;
 mod transform;
@@ -415,6 +416,9 @@ pub use tile_gen::TileGen;
 pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
+pub use tile_world::{
+    ChunkEdits, ChunkKey, TileChunks, TileEdits, TileWorld, chunk_corner, chunk_of,
+};
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its

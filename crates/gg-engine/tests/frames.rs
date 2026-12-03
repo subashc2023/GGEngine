@@ -11,6 +11,7 @@
 //! - A second UI with a list scrolled and a drop-down open.
 //! - Particles, and an outline.
 //! - A sand grid that never settles, its texture written where its cells change.
+//! - A tile world, its chunks made where the view sees them.
 //!
 //! A pivot carries a camera round. The camera sees the scene under an environment with every effect
 //! on: temporal antialiasing, bloom, color grading, ambient occlusion, fog, reflections, auto
@@ -68,8 +69,8 @@ use gg_engine::{
     Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks, Key, Layer,
     Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter,
     Pick, Play, Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction,
-    SandShape, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Transform,
-    Viewpoint, World, step_animation, step_belts,
+    SandShape, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile,
+    TileGen, TileWorld, Transform, Viewpoint, World, step_animation, step_belts,
 };
 use serde_json::json;
 
@@ -441,6 +442,16 @@ impl Layer for Scene {
             ..at(-5.0, 4.0, -1.0)
         };
         world.spawn((grid, busy_sand()));
+        // A tile world under everything, made where drawn: only its ore draws.
+        let tiles = TileWorld {
+            legend: vec![Tile::new('o', 0)],
+            ..TileWorld::default()
+        };
+        let ground = Transform {
+            scale: Vec3::new(0.25, 0.25, 1.0),
+            ..at(0.0, -4.0, -2.0)
+        };
+        world.spawn((ground, tiles, TileGen::default()));
         let children = [(glass, parent), (sprite, parent), (grandchild, sprite)];
         let more = [(label, parent), (fountain, parent)];
         for (child, parent) in children.into_iter().chain(more) {

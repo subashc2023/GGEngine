@@ -262,6 +262,32 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
     })
 }
 
+/// Fails like [`Shared::needs`] unless the script may read, or with `write` write, `TileWorld`s,
+/// in a world that has any. A world without them needs nothing more than `TileMap`'s grant.
+fn needs_tile_worlds(shared: &Shared, write: bool, what: &str) -> mlua::Result<()> {
+    // The game's own scripts hold every grant: they needn't look.
+    if shared.held.is_none() {
+        return Ok(());
+    }
+    let any = shared
+        .world
+        .borrow()
+        .query::<&crate::TileWorld>()
+        .next()
+        .is_some();
+    if !any {
+        return Ok(());
+    }
+    let named = Some("TileWorld".to_owned());
+    shared.needs(
+        || match write {
+            true => Capability::Write(named),
+            false => Capability::Read(named),
+        },
+        || format!("{what}, which reaches `TileWorld`s,"),
+    )
+}
+
 /// `gg.carve(at, radius, with)`: [`carve_tiles`](crate::carve_tiles) at `at`'s x and y, putting
 /// `with`, a space by default, in place of each solid tile. Returns how many it replaced.
 ///
@@ -284,6 +310,7 @@ pub(super) fn carve(
             || Capability::Write(Some("TileMap".to_owned())),
             || "carving, which changes every `TileMap`'s tiles,".to_owned(),
         )?;
+        needs_tile_worlds(shared, true, "carving")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
         Ok(crate::carve_tiles(&mut world, at, radius as f32, with))
@@ -298,6 +325,7 @@ pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
             || Capability::Read(Some("TileMap".to_owned())),
             || "reading a tile, which reads `TileMap`s,".to_owned(),
         )?;
+        needs_tile_worlds(shared, false, "reading a tile")?;
         let at = Vec2::new(at.x(), at.y());
         let world = shared.world.borrow();
         Ok(crate::world_tile(&world, at).map(String::from))
@@ -323,6 +351,7 @@ pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<
             || Capability::Write(Some("TileMap".to_owned())),
             || "setting a tile, which changes a `TileMap`,".to_owned(),
         )?;
+        needs_tile_worlds(shared, true, "setting a tile")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
         Ok(crate::set_world_tile(&mut world, at, symbol))

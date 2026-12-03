@@ -1043,7 +1043,7 @@ const PACKED_LINE: usize = 1 << 16;
 /// and lets the stream stay lines of text.
 ///
 /// Fails like zstd does.
-fn pack_world(file: &[u8]) -> io::Result<String> {
+pub(crate) fn pack_world(file: &[u8]) -> io::Result<String> {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = zstd::bulk::compress(file, PACKING)?;
     let characters = bytes.len().div_ceil(3) * 4;
@@ -1079,7 +1079,7 @@ fn pack_world(file: &[u8]) -> io::Result<String> {
 ///
 /// Fails with `InvalidData` for lines that aren't base64, or a file that isn't `size` bytes, and
 /// like zstd does.
-fn unpack_world(packed: &str, size: usize) -> io::Result<Vec<u8>> {
+pub(crate) fn unpack_world(packed: &str, size: usize) -> io::Result<Vec<u8>> {
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
     let joined: String = packed.lines().collect();
     let bytes = crate::gltf::base64(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;

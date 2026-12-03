@@ -676,6 +676,27 @@ lines.
   - A `Sand` grid with `shapes` saves the same way: its cells empty, made again from the shapes
     as the scene loads. A grid without shapes saves its cells as text of runs, `index*count`, so
     a settled grid of 512 by 512 cells is about 3 KB.
+- **Worlds without edges are their generator and their edits.** A `TileWorld` beside a `TileGen`
+  is a world of tiles 2^37 across each way, made a chunk of 32 by 32 tiles at a time
+  ([tile_world.rs](crates/gg-engine/src/tile_world.rs)).
+  - A tile depends on the seed, the generator's numbers and its own column and row alone. So
+    chunks made in any order, on any thread or peer, are alike. Columns and rows are `i64`, chunk
+    keys `i32`, and the noise reads a place's fraction by `rem_euclid`, so a chunk a billion tiles
+    out is made as exactly as one at the origin.
+  - The component holds only `edits`: by chunk, the tiles that differ from the generator's. A tile
+    set back to what the generator makes leaves them, so two worlds with the same tiles hold the
+    same edits. Scenes, snapshot files and a lockstep joiner's world carry them, never a made tile.
+  - Made chunks are a resource whose copies are empty (`TileChunks`), as the simulation's indexes
+    are. Each tick keeps those within each `StreamingSource`'s radius, plus a chunk so a source on
+    an edge doesn't flip them, and physics keeps those near what moves. The rest are dropped, a
+    world keeping at most its `most`, 4,096 by default, 1 KB each. Slots are reused, so a source
+    standing still allocates nothing.
+  - The hash reads the edits, never the chunks made. Peers with different viewers make different
+    chunks, so a hash of them would part peers whose worlds are alike. Each chunk's edits keep a
+    digest of its key and tiles, and the component's digest is their count and wrapping sum. So a
+    dig rehashes its own chunk, however much of the world is dug.
+  - 10,000 dug chunks are 0.5 MB of a snapshot file's world and 0.1 MB packed for a joiner. A
+    scene's text holds them in 5.7 MB, so scenes should hold a world's start and few edits.
 
 ## ECS
 
@@ -1209,8 +1230,19 @@ Physics is rapier's, in gg-engine's `physics` module.
   - Terrain is destroyed by carving and digging: `carve_tiles` and Luau's `gg.carve` replace the
     solid tiles within a radius of a point, and `set_world_tile` and `gg.set_tile` set one tile, in
     each map's space. A fine map, such as tiles a quarter unit wide, makes round craters.
-  - Snapshots keep the chunks' colliders as rapier's shapes: 41 MB of the 46 MB a world of 4,000 by
-    1,200 tiles saves whole.
+  - Snapshot files hold the chunks' colliders with a ball of no size in place of each shape, and a
+    load builds the shapes again from the map as the last step took it. So a world of 4,000 by
+    1,200 tiles saves whole in 13 MB, not 46. rapier marks a collider whose shape is set as
+    changed, which a step would take as new, so the swap goes through rapier's text with the mark
+    taken out ([world_tiles.rs](crates/gg-engine/src/physics/dim2/world_tiles.rs)). A file saved
+    before this keeps its shapes, and loads as it did.
+- **A tile world's solid tiles are a collider per chunk near what moves.** Each step, before
+  characters move, the chunks within a chunk of each body that isn't fixed, each bullet and each
+  emitter get colliders, built as a tile map's chunks are, and the others lose theirs.
+  - A chunk's collider sits at the chunk's corner in `f64`, its boxes about the corner, so a chunk
+    a billion tiles out collides as precisely as one at the origin.
+  - A chunk keeps its collider while the digest of its edits does. So a dig rebuilds its chunk.
+  - Snapshot files hold them as they hold a tile map's: placeholders built again from the edits.
 - **A sand grid's solid cells are a collider per chunk** of 64 by 64 cells, on the `RigidBody2D`
   on its entity, merged into boxes as a tile map's are. Static and powder cells are solid; liquids
   and gases aren't.
@@ -1713,6 +1745,10 @@ nothing.
 - **Views seen straight down draw only what they see.** Through an orthographic camera looking
   straight down, a tile map draws the tiles in the view's rectangle and a tile round it, and root
   sprites draw from the chunks the view overlaps. Other views draw every tile and every sprite.
+  - A tile world draws the chunks its view overlaps, at most 17 by 17 chunks, and in other views
+    those within 96 tiles of the frame's origin. Drawing makes its own chunks, apart from the
+    world's, and keeps them 120 frames after the view leaves them. Each chunk's matrix is placed in
+    `f64` from the frame's origin.
 - **Root sprites are indexed by chunks of 32 by 32 units.** A frame then visits only the chunks
   its view overlaps, grown by half a chunk ([draw/chunks.rs](crates/gg-engine/src/draw/chunks.rs)).
   - Only tables whose only drawing is root sprites are indexed: no parent, parallax, motor juice,

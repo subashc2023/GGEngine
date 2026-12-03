@@ -142,6 +142,39 @@ impl TileColliders {
     }
 }
 
+impl TileColliders {
+    /// Whether a snapshot file holds its colliders' shapes as placeholders, built again from the
+    /// map as loaded ([`shapes`](Self::shapes)): all but a save's from before chunks.
+    pub(super) fn strips(&self) -> bool {
+        self.across > 0
+    }
+
+    /// The shape each chunk's collider has, built again from `map`, as the last step took it in,
+    /// scaled by `scale`, onto `shapes`: each collider's handle and shape.
+    ///
+    /// Returns false if a chunk with a collider has no solid tiles in `map`, which isn't then the
+    /// map its colliders were built from.
+    pub(super) fn shapes(
+        &self,
+        map: &TileMap,
+        scale: Vec3,
+        shapes: &mut Vec<(ColliderHandle, SharedShape)>,
+    ) -> bool {
+        let mut rects = Vec::new();
+        for (index, &handle) in (0..).zip(&self.chunks) {
+            let (Some(handle), true) = (handle, self.strips()) else {
+                continue;
+            };
+            let at = UVec2::new(index % self.across, index / self.across);
+            let Some(made) = chunk_collider(map, at, scale, &mut rects) else {
+                return false;
+            };
+            shapes.push((handle, made.shared_shape().clone()));
+        }
+        true
+    }
+}
+
 /// The columns, first then past the last, at which `was` and `now` differ, if any.
 ///
 /// A row longer than the other differs to its end.

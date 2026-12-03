@@ -110,6 +110,99 @@ const MOST: u64 = 1 << 26;
 /// Half the width of a tunnel, in noise: where two-octave noise is this near its middle.
 const TUNNEL: f32 = 0.03;
 
+/// What a generator makes at a place. [`Maker::symbol`] gives its character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum Layer {
+    Air,
+    Grass,
+    Dirt,
+    Stone,
+    Ore,
+    Lava,
+    Cave,
+}
+
+/// A [`TileGen`] ready to make tiles one at a time, at any column and row `i64` holds.
+///
+/// A tile depends on the seed, the generator's numbers, and its own column and row alone. So tiles
+/// made in any order, a chunk at a time or a map at a time, are alike.
+#[derive(Clone, Debug)]
+pub(crate) struct Maker {
+    seeds: [u64; 6],
+    surface: i64,
+    hills: f32,
+    dirt: i64,
+    /// The thresholds of the caves' and the ore's noise.
+    caves: f32,
+    ore: f32,
+    lava_from: i64,
+    /// Each layer's character, by [`Layer`].
+    symbols: [char; 7],
+}
+
+impl Maker {
+    /// `column`'s surface row and dirt's last row.
+    pub(crate) fn column(&self, column: i64) -> (i64, i64) {
+        let broad = noise1(self.seeds[0], column, 48) * 2.0 - 1.0;
+        let fine = noise1(self.seeds[1], column, 12) * 2.0 - 1.0;
+        let hills = self.hills;
+        let up = (broad * hills * 0.8 + fine * hills * 0.2).round() as i64;
+        let surface = self.surface + up;
+        let deeper = (noise1(self.seeds[2], column, 16) * 5.0) as i64 - 2;
+        (surface, surface + self.dirt + deeper)
+    }
+
+    /// The layer at `column` of `row`, whose column's surface and dirt's last row are `profile`,
+    /// as [`column`](Self::column) gives them.
+    pub(crate) fn layer(&self, column: i64, row: i64, (surface, dirt_to): (i64, i64)) -> Layer {
+        if row < surface {
+            return Layer::Air;
+        }
+        let cave = row > surface + 2 && {
+            let blob = noise2(self.seeds[3], column, row, [24, 10]);
+            let tunnel = noise2(self.seeds[4], column, row, [40, 16]);
+            blob > self.caves || (tunnel - 0.5).abs() < TUNNEL
+        };
+        match () {
+            () if cave && row >= self.lava_from => Layer::Lava,
+            () if cave => Layer::Cave,
+            () if row == surface => Layer::Grass,
+            () if row <= dirt_to => Layer::Dirt,
+            () if noise2(self.seeds[5], column, row, [6, 3]) > self.ore => Layer::Ore,
+            () => Layer::Stone,
+        }
+    }
+
+    /// `layer`'s character.
+    pub(crate) fn symbol(&self, layer: Layer) -> char {
+        self.symbols[layer as usize]
+    }
+
+    /// The character of the layer whose byte is `byte`, as [`square`](Self::square) writes it.
+    pub(crate) fn symbol_of(&self, byte: u8) -> char {
+        self.symbols.get(usize::from(byte)).copied().unwrap_or(' ')
+    }
+
+    /// The character at `column` of `row`.
+    pub(crate) fn symbol_at(&self, column: i64, row: i64) -> char {
+        self.symbol(self.layer(column, row, self.column(column)))
+    }
+
+    /// Fills `out` with the layers, as bytes, of the square of `side` tiles whose top left tile is
+    /// at `column` of `row`, row by row.
+    pub(crate) fn square(&self, [column, row]: [i64; 2], side: usize, out: &mut [u8]) {
+        let side = side as i64;
+        for x in 0..side {
+            let profile = self.column(column + x);
+            for y in 0..side {
+                let layer = self.layer(column + x, row + y, profile);
+                out[(y * side + x) as usize] = layer as u8;
+            }
+        }
+    }
+}
+
 impl TileGen {
     /// A hash of every field but `made`: the generator's map changes as it does.
     pub fn digest(&self) -> u64 {
@@ -147,7 +240,26 @@ impl TileGen {
             .height
             .clamp(1, 16384)
             .min((MOST / u64::from(width)) as u32);
-        let [air, grass, dirt, stone, ore, lava, cave_tile] = [
+        let maker = self.maker(i64::from(height) - i64::from(self.lava));
+        // Each column's surface and dirt's bottom.
+        let columns: Vec<(i64, i64)> = (0..i64::from(width))
+            .map(|column| maker.column(column))
+            .collect();
+        (0..i64::from(height))
+            .map(|row| {
+                let mut text = String::with_capacity(width as usize);
+                for (column, &profile) in (0..).zip(&columns) {
+                    text.push(maker.symbol(maker.layer(column, row, profile)));
+                }
+                text
+            })
+            .collect()
+    }
+
+    /// What makes its tiles one at a time, anywhere: the caves of rows from `lava_from` down are
+    /// lava.
+    pub(crate) fn maker(&self, lava_from: i64) -> Maker {
+        let symbols = [
             &self.air,
             &self.grass,
             &self.dirt_tile,
@@ -157,48 +269,16 @@ impl TileGen {
             &self.cave,
         ]
         .map(|symbol| one(symbol, ' '));
-        let seeds = [1, 2, 3, 4, 5, 6].map(|n| mix(self.seed ^ mix(n)));
-        // Each column's surface and dirt's bottom.
-        let columns: Vec<(i64, i64)> = (0..i64::from(width))
-            .map(|column| {
-                let broad = noise1(seeds[0], column, 48) * 2.0 - 1.0;
-                let fine = noise1(seeds[1], column, 12) * 2.0 - 1.0;
-                let hills = self.hills as f32;
-                let up = (broad * hills * 0.8 + fine * hills * 0.2).round() as i64;
-                let surface = i64::from(self.surface) + up;
-                let deeper = (noise1(seeds[2], column, 16) * 5.0) as i64 - 2;
-                (surface, surface + i64::from(self.dirt) + deeper)
-            })
-            .collect();
-        let lava_from = i64::from(height) - i64::from(self.lava);
-        (0..i64::from(height))
-            .map(|row| {
-                let mut text = String::with_capacity(width as usize);
-                for (column, &(surface, dirt_to)) in (0..).zip(&columns) {
-                    let tile = if row < surface {
-                        air
-                    } else {
-                        let cave = row > surface + 2 && {
-                            let blob = noise2(seeds[3], column, row, [24, 10]);
-                            let tunnel = noise2(seeds[4], column, row, [40, 16]);
-                            blob > threshold(self.caves) || (tunnel - 0.5).abs() < TUNNEL
-                        };
-                        match () {
-                            () if cave && row >= lava_from => lava,
-                            () if cave => cave_tile,
-                            () if row == surface => grass,
-                            () if row <= dirt_to => dirt,
-                            () if noise2(seeds[5], column, row, [6, 3]) > threshold(self.ore) => {
-                                ore
-                            }
-                            () => stone,
-                        }
-                    };
-                    text.push(tile);
-                }
-                text
-            })
-            .collect()
+        Maker {
+            seeds: [1, 2, 3, 4, 5, 6].map(|n| mix(self.seed ^ mix(n))),
+            surface: i64::from(self.surface),
+            hills: self.hills as f32,
+            dirt: i64::from(self.dirt),
+            caves: threshold(self.caves),
+            ore: threshold(self.ore),
+            lava_from,
+            symbols,
+        }
     }
 
     /// Whether it must fill `map`.
@@ -270,7 +350,7 @@ fn hash_row(row: &str) -> u64 {
 }
 
 /// splitmix64's finalizer.
-fn mix(x: u64) -> u64 {
+pub(crate) fn mix(x: u64) -> u64 {
     let mut x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
     x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);

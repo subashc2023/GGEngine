@@ -7,7 +7,8 @@
 //! - Hash the world.
 //!
 //! They also run scripts that respawn their entities, a Luau script, flipbooks, tile rules, a
-//! generated tile map, a sand grid that never settles and tweens, skinned foxes' state machines (blending, with clips crossing
+//! generated tile map, a tile world made around a viewer standing still, a sand grid that never
+//! settles and tweens, skinned foxes' state machines (blending, with clips crossing
 //! weight 0, cutting, and fading through three states at once), and agents planning and steering
 //! paths round a wall's ends over a navmesh. A quarter of the agents follow flow fields instead,
 //! shared, made again as they turn back, and settling in heaps. A factory's items go round rings of
@@ -45,9 +46,9 @@ use gg_engine::{
     BodyType, BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
     NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Pipe, Playback, Power,
     RigidBody3D, Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script,
-    Scripts, Sprite, StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules,
-    Transform, Tween, World, run_scripts, step_animation, step_belts, step_navigation,
-    step_networks, wake_due,
+    Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap,
+    TileRule, TileRules, TileWorld, Transform, Tween, World, run_scripts, step_animation,
+    step_belts, step_navigation, step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -540,6 +541,14 @@ impl Layer for Movers {
             ..TileGen::default()
         };
         world.spawn((Transform::default(), TileMap::default(), generator));
+        // A tile world made around a viewer standing still: the first tick makes its chunks.
+        let tiles = TileWorld {
+            legend: vec![Tile::new('#', 0).solid()],
+            ..TileWorld::default()
+        };
+        world.spawn((Transform::default(), tiles, TileGen::default()));
+        let viewer = Transform::from_xy(0.0, -40.0);
+        world.spawn((viewer, StreamingSource { radius: 100.0 }));
         world.spawn((Transform::default(), busy_sand()));
         for i in 0..ANIMATED {
             let flipbook = Flipbook {

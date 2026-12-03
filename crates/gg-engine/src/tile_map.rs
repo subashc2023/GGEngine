@@ -130,7 +130,7 @@ impl Tile {
     }
 
     /// The cell it shows at column `column` of row `row`, `seconds` into the run.
-    fn cell_at(&self, column: u32, row: u32, seconds: f64) -> u32 {
+    pub(crate) fn cell_at(&self, column: u32, row: u32, seconds: f64) -> u32 {
         let variants = self.variants.max(1);
         let variant = match variants {
             1 => 0,
@@ -526,16 +526,22 @@ impl TileMap {
     }
 }
 
-/// Carves every [`TileMap`] at `at`, in the world, putting `with` in place of each solid tile
-/// whose middle is within `radius`, and returns how many tiles it replaced.
+/// Carves every [`TileMap`] and [`TileWorld`](crate::TileWorld) at `at`, in the world, putting
+/// `with` in place of each solid tile whose middle is within `radius`, and returns how many tiles it
+/// replaced.
 ///
-/// It's [`TileMap::carve`] in each map's space: a map scaled by 0.25 loses four times as many
-/// columns. A scaled map's radius follows its scale across.
+/// It's [`TileMap::carve`] in each map's space, and
+/// [`TileWorld::carve`](crate::TileWorld::carve) in each world's: a map scaled by 0.25 loses four
+/// times as many columns. A scaled map's radius follows its scale across.
 pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 {
+    let (at_world, radius_world) = (at.as_dvec2(), f64::from(radius));
+    let mut carved = crate::tile_world::carve_worlds(world, at_world, radius_world, with);
+    if world.component::<TileMap>().is_none() {
+        return carved;
+    }
     let maps: Vec<Entity> = (world.query::<(Entity, &TileMap)>())
         .map(|(entity, _)| entity)
         .collect();
-    let mut carved = 0;
     for entity in maps {
         let placed = world.global_transform(entity).expect("alive").matrix;
         let scale = placed.matrix3.x_axis.length();
@@ -554,7 +560,8 @@ pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 
 ///
 /// A map's rows reach a point right of its left edge, below its top and above its last row's
 /// bottom, however long the row.
-fn map_at(world: &World, at: Vec2) -> Option<(Entity, UVec2)> {
+fn map_at(world: &World, at: Vec2) -> Option<(EntityId, Entity, UVec2)> {
+    world.component::<TileMap>()?;
     let mut found: Option<(EntityId, Entity, UVec2)> = None;
     for (entity, map) in world.query::<(Entity, &TileMap)>() {
         let Ok(placed) = world.global_transform(entity) else {
@@ -573,30 +580,65 @@ fn map_at(world: &World, at: Vec2) -> Option<(Entity, UVec2)> {
             found = Some((id, entity, tile));
         }
     }
-    found.map(|(_, entity, tile)| (entity, tile))
+    found
 }
 
-/// The character at `at`, in the world, on the [`TileMap`] whose rows reach it: of several, the
-/// one of the lowest entity ID. A space past its row's end. `None` where no map's rows reach.
+/// The tile holding `at`, in the world: a map's or a tile world's.
+enum Found {
+    Map(Entity, UVec2),
+    World(Entity, [i64; 2]),
+}
+
+/// The tile holding `at`, in the world: of the maps whose rows reach it and the tile worlds, which
+/// reach every point, the one of the lowest entity ID.
+fn tile_found(world: &World, at: Vec2) -> Option<Found> {
+    let map = map_at(world, at);
+    let tiles = crate::tile_world::lowest_at(world, at.as_dvec2());
+    match (map, tiles) {
+        (Some((map_id, map, tile)), Some((world_id, _, _))) if map_id < world_id => {
+            Some(Found::Map(map, tile))
+        }
+        (_, Some((_, tiles, tile))) => Some(Found::World(tiles, tile)),
+        (Some((_, map, tile)), None) => Some(Found::Map(map, tile)),
+        (None, None) => None,
+    }
+}
+
+/// The character at `at`, in the world, on a [`TileMap`] or [`TileWorld`](crate::TileWorld).
 ///
-/// It reads the map as it is now, as [`set_world_tile`] left it.
+/// It's the tile of the map whose rows reach `at`, or the tile world, which reaches everywhere: of
+/// several, the one of the lowest entity ID. A space past a map's row's end. `None` where no map's
+/// rows reach and there's no tile world.
+///
+/// It reads the tiles as they are now, as [`set_world_tile`] left them. `at` is `f32`, so it names
+/// a tile exactly only within 2^24 units of the origin. Farther out, call
+/// [`TileWorld::tile`](crate::TileWorld::tile) with the tile's column and row.
 pub fn world_tile(world: &World, at: Vec2) -> Option<char> {
-    let (entity, tile) = map_at(world, at)?;
-    let map = world.get::<TileMap>(entity).expect("found");
-    Some(map.symbol(tile.x, tile.y).unwrap_or(' '))
+    match tile_found(world, at)? {
+        Found::Map(entity, tile) => {
+            let map = world.get::<TileMap>(entity).expect("found");
+            Some(map.symbol(tile.x, tile.y).unwrap_or(' '))
+        }
+        Found::World(entity, tile) => Some(crate::tile_world::tile_of(world, entity, tile)),
+    }
 }
 
-/// Puts `symbol` at `at`, in the world, on the map [`world_tile`] reads, and returns whether that
-/// changed the map. See [`TileMap::set`].
+/// Puts `symbol` at `at`, in the world, on the map or tile world [`world_tile`] reads, and returns
+/// whether that changed it. See [`TileMap::set`] and [`TileWorld::set`](crate::TileWorld::set).
 ///
 /// It's how a game digs and builds tile by tile. Physics takes the change in at its next step,
 /// rebuilding only the colliders of the chunks it changed.
 pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
-    let Some((entity, tile)) = map_at(world, at) else {
-        return false;
-    };
-    let map = world.get_mut::<TileMap>(entity).expect("found");
-    map.set(tile.x, tile.y, symbol)
+    match tile_found(world, at) {
+        Some(Found::Map(entity, tile)) => {
+            let map = world.get_mut::<TileMap>(entity).expect("found");
+            map.set(tile.x, tile.y, symbol)
+        }
+        Some(Found::World(entity, tile)) => {
+            crate::tile_world::set_tile_of(world, entity, tile, symbol)
+        }
+        None => false,
+    }
 }
 
 /// An iterator that knows how many items it has left.

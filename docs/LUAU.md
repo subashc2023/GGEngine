@@ -410,9 +410,9 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.cast_sphere(radius, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A sphere swept along the line. |
 | `gg.cast_box(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
 | `gg.cast_capsule(height, radius, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
-| `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's colliders at its next step. Needs no step. |
-| `gg.tile(at)` | string or nil | The character at `at`'s x and y on the `TileMap` whose rows reach it: of several, the one of the lowest entity ID. A space past its row's end, and nil where no map's rows reach. Reads the map as it is now. |
-| `gg.set_tile(at, symbol)` | boolean | Digs or builds: puts `symbol`, one character, at `at` on the map `gg.tile` reads, and returns whether the map changed. A short row fills out with spaces as far as the map's widest. Physics takes the change in at its next step, rebuilding only the colliders of the 32-tile chunks it changed. Needs no step. |
+| `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` and `TileWorld` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's or world's colliders at its next step. Needs no step. |
+| `gg.tile(at)` | string or nil | The character at `at`'s x and y on the `TileMap` whose rows reach it or the `TileWorld`, which reaches everywhere: of several, the one of the lowest entity ID. A space past a map's row's end, and nil where no map's rows reach and there's no tile world. Reads the tiles as they are now. `at` is 32-bit, so it names a tile exactly only within 16,777,216 units of the origin. |
+| `gg.set_tile(at, symbol)` | boolean | Digs or builds: puts `symbol`, one character, at `at` on the map or tile world `gg.tile` reads, and returns whether it changed. A short row fills out with spaces as far as the map's widest. Physics takes the change in at its next step, rebuilding only the colliders of the 32-tile chunks it changed. Needs no step. |
 | `gg.sand(at)` | string or nil | The name of the material at `at`'s x and y on the `Sand` grid whose cells reach it: of several, the one of the lowest entity ID. Nil where no grid's cells reach. Reads the grid as it is now. |
 | `gg.paint_sand(at, radius, material, over?)` | integer | Pours, digs and builds: puts `material`, a name, in each cell of every `Sand` grid whose middle is within `radius` world units of `at`'s x and y, and returns how many cells changed. With `over`, only cells of that material change, so `"air"` pours without burying. A grid without materials of those names is left as it is, and `"air"` names its first material only if that is its name. The next step moves what it painted, and physics rebuilds only the colliders of the 64-cell chunks it changed. Needs no step. |
 | `gg.strike(at, radius, damage, knockback?, by?)` | integer | Hits each `Swarmer2D` whose circle touches the circle of `radius` round `at`'s x and y: takes `damage` from its health and pushes it away from `at` at `knockback` units a second. `by` is the attacker its events name. Returns how many it hit. A swarmer left without health dies at the step's end. A radius, damage or knockback that isn't a finite number of at least 0 is `script.bad_argument`. Needs no step. |
@@ -836,10 +836,10 @@ What a mod's scripts need:
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:AnimationPlayer` |
-| `gg.carve` | `write:TileMap` |
+| `gg.carve` | `write:TileMap`, and `write:TileWorld` in a world with a `TileWorld` |
 | `gg.set_param` | `write:AnimationStates` |
-| `gg.tile` | `read:TileMap` |
-| `gg.set_tile` | `write:TileMap` |
+| `gg.tile` | `read:TileMap`, and `read:TileWorld` in a world with a `TileWorld` |
+| `gg.set_tile` | `write:TileMap`, and `write:TileWorld` in a world with a `TileWorld` |
 | `gg.sand` | `read:Sand` |
 | `gg.paint_sand` | `write:Sand` |
 | `gg.clock` | `read:Clock` |

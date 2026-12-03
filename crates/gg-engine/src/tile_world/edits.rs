@@ -1,0 +1,289 @@
+//! A tile world's changed tiles: by chunk, against what its generator makes there.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use gg_core::{Error, Result};
+
+use super::{AREA, ChunkKey};
+use crate::Entity;
+use crate::reflect::{Digest, Reflect, Type, Types, Value};
+use crate::tile_gen::mix;
+
+/// A chunk's changed tiles, as scenes and snapshot files write them.
+///
+/// A tile's place in its chunk is its row in the chunk times 32, plus its column in the chunk.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+pub struct ChunkEdits {
+    /// The chunk's column of chunks: it holds the columns from 32 times it.
+    pub x: i32,
+    /// The chunk's row of chunks, down: it holds the rows from 32 times it.
+    pub y: i32,
+    /// Runs of changed tiles, two numbers each: the first tile's place, then the run's length. The
+    /// runs are in order, apart, and within the chunk's 1,024 places.
+    pub runs: Vec<u16>,
+    /// The changed tiles' characters, the runs' in order.
+    pub tiles: String,
+}
+
+/// A [`TileWorld`](crate::TileWorld)'s tiles that differ from its generator's, by chunk.
+///
+/// - **Canonical.** A chunk is here only while one of its tiles differs. A tile set back to what the
+///   generator makes there leaves. So two worlds with the same tiles hold the same edits.
+/// - **Text.** It reads and writes as a list of [`ChunkEdits`], in order of their rows of chunks,
+///   then their columns.
+/// - **Hash.** Each chunk keeps a digest of its key and tiles, and the edits keep the digests'
+///   wrapping sum. The world's hash reads the count and the sum, so a change costs its own chunk,
+///   however many chunks are changed.
+/// - **Copies.** The chunks are shared until changed, so a copy, as a snapshot takes, costs no more
+///   than its pointer. A change after a copy copies the chunks' list once, and the chunk changed.
+#[derive(Clone, Default)]
+pub struct TileEdits {
+    chunks: Arc<BTreeMap<Ordered, Arc<Delta>>>,
+    /// The wrapping sum of the chunks' digests.
+    sum: u64,
+}
+
+/// A chunk's key, ordered by row of chunks, then column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Ordered {
+    y: i32,
+    x: i32,
+}
+
+impl Ordered {
+    fn of([x, y]: ChunkKey) -> Self {
+        Self { y, x }
+    }
+
+    fn key(self) -> ChunkKey {
+        [self.x, self.y]
+    }
+}
+
+/// A chunk's changed tiles: each place and character, in order of place.
+#[derive(Clone, Debug, PartialEq)]
+struct Delta {
+    tiles: Vec<(u16, char)>,
+    /// Of the key and `tiles` ([`digest`]).
+    digest: u64,
+}
+
+/// The digest of chunk `key`'s changed `tiles`.
+fn digest(key: ChunkKey, tiles: &[(u16, char)]) -> u64 {
+    let [x, y] = key.map(|it| u64::from(it as u32));
+    let start = mix(0x1319_8a2e_0370_7344 ^ mix(x << 32 | y));
+    tiles.iter().fold(start, |state, &(place, symbol)| {
+        mix(state ^ (u64::from(place) << 32 | u64::from(u32::from(symbol))))
+    })
+}
+
+impl TileEdits {
+    /// How many chunks have changed tiles.
+    pub fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Whether no tile is changed.
+    pub fn is_empty(&self) -> bool {
+        self.chunks.is_empty()
+    }
+
+    /// The character set at place `place` of chunk `key`, if it's changed.
+    pub fn get(&self, key: ChunkKey, place: u16) -> Option<char> {
+        let delta = self.chunks.get(&Ordered::of(key))?;
+        let at = delta.tiles.binary_search_by_key(&place, |&(at, _)| at);
+        at.ok().map(|at| delta.tiles[at].1)
+    }
+
+    /// Chunk `key`'s changed tiles, each its place and character, in order of place. Empty for an
+    /// unchanged chunk.
+    pub fn chunk(&self, key: ChunkKey) -> &[(u16, char)] {
+        (self.chunks.get(&Ordered::of(key))).map_or(&[], |delta| &delta.tiles)
+    }
+
+    /// The digest of chunk `key`'s changed tiles, 0 for an unchanged chunk. It changes as they do.
+    pub(crate) fn digest_of(&self, key: ChunkKey) -> u64 {
+        self.chunks
+            .get(&Ordered::of(key))
+            .map_or(0, |delta| delta.digest)
+    }
+
+    /// Each changed chunk's key and changed tiles, in order of rows of chunks, then columns.
+    pub fn iter(&self) -> impl Iterator<Item = (ChunkKey, &[(u16, char)])> + '_ {
+        (self.chunks.iter()).map(|(key, delta)| (key.key(), &delta.tiles[..]))
+    }
+
+    /// Sets place `place` of chunk `key` to `symbol`, or to the generator's with `None`, and
+    /// returns whether the edits changed.
+    pub(crate) fn set(&mut self, key: ChunkKey, place: u16, symbol: Option<char>) -> bool {
+        let ordered = Ordered::of(key);
+        let found = self.chunks.get(&ordered).map(|delta| {
+            let at = delta.tiles.binary_search_by_key(&place, |&(at, _)| at);
+            (at, at.ok().map(|at| delta.tiles[at].1))
+        });
+        let was = found.and_then(|(_, was)| was);
+        if was == symbol {
+            return false;
+        }
+        let chunks = Arc::make_mut(&mut self.chunks);
+        let delta = chunks.entry(ordered).or_insert_with(|| {
+            Arc::new(Delta {
+                tiles: Vec::new(),
+                digest: 0,
+            })
+        });
+        let delta = Arc::make_mut(delta);
+        self.sum = self.sum.wrapping_sub(delta.digest);
+        let at = delta.tiles.binary_search_by_key(&place, |&(at, _)| at);
+        match (at, symbol) {
+            (Ok(at), Some(symbol)) => delta.tiles[at].1 = symbol,
+            (Ok(at), None) => {
+                delta.tiles.remove(at);
+            }
+            (Err(at), Some(symbol)) => delta.tiles.insert(at, (place, symbol)),
+            (Err(_), None) => {}
+        }
+        if delta.tiles.is_empty() {
+            chunks.remove(&ordered);
+        } else {
+            delta.digest = digest(key, &delta.tiles);
+            self.sum = self.sum.wrapping_add(delta.digest);
+        }
+        true
+    }
+
+    /// The bytes its chunks hold on the heap, for [`World::memory`](crate::World::memory).
+    pub(crate) fn heap_bytes(&self) -> usize {
+        // A B-tree's node holds up to 11 entries; count each entry's share of one.
+        let entry = size_of::<(Ordered, Arc<Delta>)>() + size_of::<Delta>() + 16;
+        let tiles = self.chunks.values().map(|delta| delta.tiles.capacity() * 8);
+        self.chunks.len() * entry + tiles.sum::<usize>()
+    }
+
+    /// Its chunks as text writes them: runs of places and their characters.
+    fn written(&self) -> Vec<ChunkEdits> {
+        let chunk = |(key, delta): (&Ordered, &Arc<Delta>)| {
+            let mut runs: Vec<u16> = Vec::new();
+            let mut tiles = String::with_capacity(delta.tiles.len());
+            for &(place, symbol) in &delta.tiles {
+                match runs.len() {
+                    n if n >= 2 && runs[n - 2] + runs[n - 1] == place => runs[n - 1] += 1,
+                    _ => runs.extend([place, 1]),
+                }
+                tiles.push(symbol);
+            }
+            ChunkEdits {
+                x: key.x,
+                y: key.y,
+                runs,
+                tiles,
+            }
+        };
+        self.chunks.iter().map(chunk).collect()
+    }
+
+    /// The edits `written` holds.
+    ///
+    /// Fails with `tile_world.edits` for a chunk given twice, runs out of order, overlapping or
+    /// past the chunk, or a count of characters other than the runs'.
+    pub(super) fn read(written: &[ChunkEdits]) -> Result<Self> {
+        let refused = |chunk: &ChunkEdits, why: &str| {
+            let message = format!("chunk {}, {}'s edits {why}", chunk.x, chunk.y);
+            Error::new("tile_world.edits", message)
+        };
+        let mut chunks = BTreeMap::new();
+        let mut sum = 0u64;
+        for chunk in written {
+            if !chunk.runs.len().is_multiple_of(2) {
+                return Err(refused(chunk, "have a run without its length"));
+            }
+            let mut tiles = Vec::with_capacity(chunk.tiles.len());
+            let mut symbols = chunk.tiles.chars();
+            let mut next = 0usize;
+            for &run in chunk.runs.as_chunks::<2>().0 {
+                let [start, len] = run.map(usize::from);
+                if start < next || start + len > AREA {
+                    return Err(refused(chunk, "have runs out of order or past the chunk"));
+                }
+                for place in start..start + len {
+                    let Some(symbol) = symbols.next() else {
+                        return Err(refused(chunk, "have fewer characters than their runs"));
+                    };
+                    tiles.push((place as u16, symbol));
+                }
+                next = start + len;
+            }
+            if symbols.next().is_some() {
+                return Err(refused(chunk, "have more characters than their runs"));
+            }
+            if tiles.is_empty() {
+                continue;
+            }
+            let key = [chunk.x, chunk.y];
+            let digest = digest(key, &tiles);
+            let delta = Arc::new(Delta { tiles, digest });
+            if chunks.insert(Ordered::of(key), delta).is_some() {
+                return Err(refused(chunk, "are given twice"));
+            }
+            sum = sum.wrapping_add(digest);
+        }
+        Ok(Self {
+            chunks: Arc::new(chunks),
+            sum,
+        })
+    }
+}
+
+impl PartialEq for TileEdits {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.chunks, &other.chunks)
+            || (self.sum == other.sum && self.chunks == other.chunks)
+    }
+}
+
+impl std::fmt::Debug for TileEdits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TileEdits({} chunks)", self.chunks.len())
+    }
+}
+
+/// Reflected as a list of [`ChunkEdits`], set whole.
+impl Reflect for TileEdits {
+    fn describe(types: &mut Types) -> Result<Type> {
+        <Vec<ChunkEdits>>::describe(types)
+    }
+
+    fn to_value(&self) -> Value {
+        self.written().to_value()
+    }
+
+    fn from_value(value: &Value) -> Result<Self> {
+        Self::read(&<Vec<ChunkEdits>>::from_value(value)?)
+    }
+
+    fn with_value(&self, value: &Value) -> Result<Self> {
+        Self::from_value(value)
+    }
+
+    fn set_value(&mut self, value: &Value) -> Result<()> {
+        *self = Self::from_value(value)?;
+        Ok(())
+    }
+
+    fn part(&self, _: u32) -> Option<&dyn Reflect> {
+        None
+    }
+
+    fn part_mut(&mut self, _: u32) -> Option<&mut dyn Reflect> {
+        None
+    }
+
+    /// The count of changed chunks, then the sum of their digests: a change costs its chunk alone.
+    fn digest(&self, to: &mut Digest<'_>) {
+        to.word(self.chunks.len() as u64);
+        to.word(self.sum);
+    }
+
+    fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+}

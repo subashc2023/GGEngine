@@ -33,7 +33,8 @@ use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::recording::text;
 use crate::{
-    Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, Transform, World,
+    Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileGen, TileMap, TileWorld,
+    Transform, World,
 };
 
 mod bullet;
@@ -42,6 +43,7 @@ mod joint;
 mod motor;
 mod sand;
 mod tiles;
+mod world_tiles;
 
 pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
 use character::Character;
@@ -53,6 +55,7 @@ pub(super) use motor::step as step_motors;
 pub use motor::{MotorEvent, PlatformerMotor};
 use sand::SandColliders;
 use tiles::TileColliders;
+use world_tiles::{Near, WorldColliders};
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
 ///
@@ -331,6 +334,8 @@ pub struct Physics2D {
     pub(super) contacts: Contacts,
     /// The bullets' workspace too.
     bullets: bullet::Bullets,
+    /// Tile worlds' workspace too.
+    near: Near,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -365,6 +370,8 @@ struct Linked {
     tile_map: Option<TileMap>,
     /// The colliders of its `Sand` grid's solid cells, a chunk's each.
     sand: SandColliders,
+    /// The colliders of its `TileWorld`'s chunks near what moves, a chunk's each.
+    world_tiles: WorldColliders,
     /// The body's turn as rapier gave it. The next step writes the change into the transform.
     angle: f64,
 }
@@ -406,6 +413,7 @@ impl Default for Physics2D {
             driven: Vec::new(),
             contacts: Contacts::default(),
             bullets: bullet::Bullets::default(),
+            near: Near::default(),
         }
     }
 }
@@ -427,6 +435,7 @@ impl Clone for Physics2D {
             driven: Vec::new(),
             contacts: self.contacts.clone(),
             bullets: bullet::Bullets::default(),
+            near: Near::default(),
         }
     }
 
@@ -477,6 +486,10 @@ struct SavedPhysics<R> {
     joints: Vec<SavedJoint>,
     #[serde(default)]
     contacts: SavedContacts,
+    /// Whether tile worlds' colliders hold placeholders in place of their shapes, which a load
+    /// builds again. A world without tile worlds saves none of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    stripped: bool,
 }
 
 /// A character in a snapshot file, like [`SavedLinked`]. It holds the collider it moves as: its
@@ -529,6 +542,43 @@ struct SavedLinked {
     sand: Option<SandColliders>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sand_solid: Option<Vec<u64>>,
+    /// Its tile world's colliders, whose shapes rapier's state holds as placeholders: a load builds
+    /// them again from the world's tiles. A body without them saves none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    world_tiles: Option<WorldColliders>,
+}
+
+/// rapier's state as a snapshot file holds it, borrowed: [`Rapier`]'s fields, its colliders
+/// perhaps a copy with tile worlds' shapes stripped ([`world_tiles::stripped`]).
+#[derive(Serialize)]
+struct RapierRef<'a> {
+    bodies: &'a RigidBodySet,
+    colliders: &'a ColliderSet,
+    islands: &'a IslandManager,
+    broad_phase: &'a BroadPhaseBvh,
+    narrow_phase: &'a NarrowPhase,
+    impulse_joints: &'a ImpulseJointSet,
+    multibody_joints: &'a MultibodyJointSet,
+    soft_bodies: &'a SoftBodySet,
+    ccd: &'a CCDSolver,
+    parameters: &'a IntegrationParameters,
+}
+
+impl<'a> RapierRef<'a> {
+    fn new(rapier: &'a Rapier, colliders: &'a ColliderSet) -> Self {
+        Self {
+            bodies: &rapier.bodies,
+            colliders,
+            islands: &rapier.islands,
+            broad_phase: &rapier.broad_phase,
+            narrow_phase: &rapier.narrow_phase,
+            impulse_joints: &rapier.impulse_joints,
+            multibody_joints: &rapier.multibody_joints,
+            soft_bodies: &rapier.soft_bodies,
+            ccd: &rapier.ccd,
+            parameters: &rapier.parameters,
+        }
+    }
 }
 
 /// Saved through rapier's own serialization as RON, so a world restored in another process steps
@@ -572,7 +622,19 @@ impl Saved for Physics2D {
                     grid.is_none_or(|grid| *solid != SandColliders::solid_of(grid))
                 })
                 .cloned(),
+            world_tiles: (!linked.world_tiles.is_empty()).then(|| linked.world_tiles.clone()),
         });
+        let stripped = || {
+            (self.links.linked.iter()).flat_map(|it| {
+                let maps = (it.tile_map.is_some() && it.tiles.strips()).then(|| it.tiles.handles());
+                (it.world_tiles.handles()).chain(maps.into_iter().flatten())
+            })
+        };
+        let stripped = match stripped().next() {
+            Some(_) => world_tiles::stripped(&self.rapier.colliders, stripped())?,
+            None => None,
+        };
+        let colliders = stripped.as_ref().unwrap_or(&self.rapier.colliders);
         let characters = (self.characters.linked.iter()).map(|character| SavedCharacter {
             entity: id(character.entity),
             body: character.body,
@@ -587,7 +649,7 @@ impl Saved for Physics2D {
         let saved = SavedPhysics {
             gravity: self.gravity.to_array(),
             max_speed: self.max_speed,
-            rapier: &self.rapier,
+            rapier: RapierRef::new(&self.rapier, colliders),
             linked: linked.collect(),
             children: ids(&self.links.children),
             characters: characters.collect(),
@@ -595,6 +657,7 @@ impl Saved for Physics2D {
             unmoved: ids(&self.unmoved),
             joints,
             contacts: self.contacts.save(),
+            stripped: stripped.is_some(),
         };
         ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
     }
@@ -673,6 +736,7 @@ impl Saved for Physics2D {
                     }
                     None => SandColliders::default(),
                 },
+                world_tiles: body.world_tiles.unwrap_or_default(),
                 angle: body.angle,
             });
         }
@@ -711,6 +775,7 @@ impl Saved for Physics2D {
                 it.body,
                 (colliders.chain(it.tiles.handles()))
                     .chain(it.sand.handles())
+                    .chain(it.world_tiles.handles())
                     .collect(),
             )
         };
@@ -744,6 +809,27 @@ impl Saved for Physics2D {
                 return Err(refused(entity, what));
             }
         }
+        if saved.stripped {
+            // A body whose entity or world went since the last step loses its chunks at the next,
+            // so their placeholders never step.
+            let mut shapes = Vec::new();
+            for it in &linked {
+                let scale = it.transform.scale;
+                if let Some(map) = &it.tile_map
+                    && !it.tiles.shapes(map, scale, &mut shapes)
+                {
+                    return Err(refused(
+                        it.entity,
+                        "has tile colliders its map doesn't make",
+                    ));
+                }
+                if let Some(tiles) = world.get::<TileWorld>(it.entity) {
+                    let made = (tiles, world.get::<TileGen>(it.entity));
+                    shapes.extend(it.world_tiles.shapes(made, scale));
+                }
+            }
+            world_tiles::restore(&mut rapier.colliders, shapes)?;
+        }
         let joints = joint::load(saved.joints, &rapier.impulse_joints, world, entity)?;
         let entities = |ids: Vec<Option<u64>>| ids.into_iter().map(entity).collect();
         let links = Links::new(linked, entities(saved.children));
@@ -765,6 +851,7 @@ impl Saved for Physics2D {
             driven: Vec::new(),
             contacts: Contacts::load(saved.contacts, world),
             bullets: bullet::Bullets::default(),
+            near: Near::default(),
         })
     }
 }
@@ -814,6 +901,7 @@ impl Physics2D {
             });
         self.find_characters(world);
         self.join(world);
+        self.stream_worlds(world);
         self.move_characters(world);
         self.fly_bullets(world);
         self.step_rapier();
@@ -1182,6 +1270,7 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     let chunks = (linked.tiles.handles()).map(|handle| (Some(handle), same_tiles, None));
     // A sand grid's chunks hold, but for a new scale.
     let sand = (linked.sand.handles()).map(|handle| (Some(handle), !rescaled, None));
+    let worlds = (linked.world_tiles.handles()).map(|handle| (Some(handle), true, None));
     let whole = (!same_tiles || rescaled)
         .then(|| tile_map.and_then(|map| tiles_collider(map, scale)))
         .flatten();
@@ -1189,6 +1278,7 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
         .into_iter()
         .chain(chunks)
         .chain(sand)
+        .chain(worlds)
         .chain(whole.map(|made| (None, false, Some(made))));
     Changed::of(rapier, (entity, linked.body), (transform, was), slots)
 }
@@ -1348,6 +1438,7 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
         tiles,
         tile_map,
         sand,
+        world_tiles: WorldColliders::default(),
         angle,
     }
 }
@@ -1459,6 +1550,9 @@ fn take_changes(
         }
         None if !linked.sand.chunks.is_empty() => linked.sand.clear(rapier, linked.body),
         None => {}
+    }
+    if world.get::<TileWorld>(entity).is_none() && !linked.world_tiles.is_empty() {
+        linked.world_tiles.clear(rapier, linked.body);
     }
     linked.rigid_body = rigid_body;
     linked.transform = transform;
