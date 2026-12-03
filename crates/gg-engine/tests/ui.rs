@@ -14,16 +14,20 @@
 #![cfg(feature = "dev")]
 
 use std::fs::{self, File};
-use std::io::BufWriter;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use gg_api::{Captured, Client, Session, UiList, UiNode, UiValue};
+use gg_api::{Captured, Client, UiList, UiNode, UiValue};
 use gg_engine::{App, Context, Error, Event, GameUi, Layer, UiEvent};
 use serde_json::{Value, json};
+
+#[path = "support/png.rs"]
+mod png_file;
+#[path = "support/session.rs"]
+mod session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -188,7 +192,7 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
     fs::create_dir_all(&dir).expect("the test's directory is made");
     fs::write(dir.join("menu.ui"), MENU).expect("the UI's file is written");
     // 8 by 8 texels, in squares of 2, orange and white.
-    write_png(&dir.join("checker.png"), [8, 8], |x, y| {
+    png_file::write_png(&dir.join("checker.png"), [8, 8], |x, y| {
         match (x / 2 + y / 2) % 2 {
             0 => [240, 140, 40, 255],
             _ => [250, 250, 250, 255],
@@ -196,7 +200,8 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
     });
     // The run is on this thread, because layers stay on the thread they're made on.
     let client = thread::spawn(|| {
-        let mut client = Client::connect(&session(), "test", DEADLINE).expect("it connects");
+        let mut client = Client::connect(&session::session("UI Test", DEADLINE), "test", DEADLINE)
+            .expect("it connects");
         let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
         // Whatever the checks found, end the run.
         let quit = client.call("quit", Value::Null);
@@ -219,21 +224,6 @@ fn a_ui_draws_as_its_reference_and_lists_where_it_draws() {
         ExitCode::SUCCESS,
         "the run ended cleanly, without validation messages"
     );
-}
-
-fn session() -> Session {
-    let exe = std::env::current_exe().expect("the test's executable");
-    let dir = Session::dir(exe.parent().expect("its directory"));
-    let file = dir.join(Session::file_name("UI Test", std::process::id()));
-    let start = Instant::now();
-    loop {
-        assert!(start.elapsed() < DEADLINE, "the run never served the API");
-        let text = fs::read(&file).ok();
-        if let Some(session) = text.and_then(|text| serde_json::from_slice(&text).ok()) {
-            return session;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 fn node<'l>(list: &'l UiList, name: &str) -> &'l UiNode {
@@ -336,21 +326,6 @@ fn check(client: &mut Client) {
     assert_eq!(status, Some("CHANGED PLAYER"));
 }
 
-fn write_png(path: &Path, size: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 4]) {
-    let file = File::create(path).expect("the PNG is made");
-    let mut encoder = png::Encoder::new(BufWriter::new(file), size[0], size[1]);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let pixels: Vec<u8> = (0..size[1])
-        .flat_map(|y| (0..size[0]).map(move |x| (x, y)))
-        .flat_map(|(x, y)| pixel(x, y))
-        .collect();
-    let mut writer = encoder.write_header().expect("the PNG's header is written");
-    writer
-        .write_image_data(&pixels)
-        .expect("the PNG's pixels are written");
-}
-
 fn read_png(path: &Path) -> ([u32; 2], Vec<u8>) {
     let file = File::open(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
@@ -373,7 +348,7 @@ fn compare(name: &str, size: [u32; 2], pixels: &[u8]) {
         .join(format!("{name}.png"));
     if std::env::var_os("GG_UPDATE_REFERENCES").is_some_and(|value| value == "1") {
         fs::create_dir_all(reference.parent().expect("a folder")).expect("made");
-        write_png(&reference, size, |x, y| {
+        png_file::write_png(&reference, size, |x, y| {
             let at = ((y * size[0] + x) * 4) as usize;
             pixels[at..at + 4].try_into().expect("a pixel")
         });
@@ -392,7 +367,7 @@ fn compare(name: &str, size: [u32; 2], pixels: &[u8]) {
     let allowed = (size[0] * size[1]) as usize / 100;
     if mismatched > allowed {
         let actual = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.actual.png"));
-        write_png(&actual, size, |x, y| {
+        png_file::write_png(&actual, size, |x, y| {
             let at = ((y * size[0] + x) * 4) as usize;
             pixels[at..at + 4].try_into().expect("a pixel")
         });

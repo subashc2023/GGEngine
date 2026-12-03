@@ -114,21 +114,10 @@ fn fail(message: String) -> mlua::Error {
 
 #[cfg(test)]
 mod tests {
-    use mlua::FromLuaMulti;
-
-    use super::super::host::lent;
-    use super::super::{BUDGET, Held, Host};
+    use super::super::tests::called;
+    use super::super::{Held, Host};
     use super::*;
     use crate::grant::Grant;
-
-    /// Runs `text` in `host`'s VM with `world` lent, as a tick does.
-    fn call<R: FromLuaMulti>(host: &mut Host, world: &mut World, text: &str) -> mlua::Result<R> {
-        let Host { lua, shared, .. } = host;
-        lent(shared, world, || {
-            shared.budget.set(BUDGET);
-            lua.load(text).call(())
-        })
-    }
 
     /// Ten draws of each form.
     const DRAWS: &str = "local drawn = {}\nfor _ = 1, 10 do\n\
@@ -144,22 +133,23 @@ mod tests {
         let held = Held::new("dice".to_owned(), Grant::default());
         let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
         let mut world = World::seeded(7);
-        let drawn: Vec<f64> = call(&mut host, &mut world, DRAWS).expect("drawn");
+        let drawn: Vec<f64> = called(&mut host, &mut world, DRAWS, ()).expect("drawn");
         let mut again = World::seeded(7);
-        let redrawn: Vec<f64> = call(&mut modded, &mut again, DRAWS).expect("drawn");
+        let redrawn: Vec<f64> = called(&mut modded, &mut again, DRAWS, ()).expect("drawn");
         assert_eq!(drawn, redrawn);
         let mut other = World::seeded(8);
-        let others: Vec<f64> = call(&mut host, &mut other, DRAWS).expect("drawn");
+        let others: Vec<f64> = called(&mut host, &mut other, DRAWS, ()).expect("drawn");
         assert_ne!(drawn, others);
         for three in drawn.chunks(3) {
             assert!((0.0..1.0).contains(&three[0]), "{three:?}");
             assert!((1.0..=6.0).contains(&three[1]) && three[1].fract() == 0.0);
             assert!((-3.0..=3.0).contains(&three[2]) && three[2].fract() == 0.0);
         }
-        let ones: Vec<f64> = call(
+        let ones: Vec<f64> = called(
             &mut host,
             &mut world,
             "return {math.random(1), math.random(5, 5)}",
+            (),
         )
         .expect("1");
         assert_eq!(ones, [1.0, 5.0]);
@@ -172,10 +162,10 @@ mod tests {
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::seeded(3);
         world.register_saved::<Random>().expect("registered");
-        let _: f64 = call(&mut host, &mut world, "return math.random()").expect("drawn");
+        let _: f64 = called(&mut host, &mut world, "return math.random()", ()).expect("drawn");
         let mut copy = world.clone();
-        let next: f64 = call(&mut host, &mut world, "return math.random()").expect("drawn");
-        let copied: f64 = call(&mut host, &mut copy, "return math.random()").expect("drawn");
+        let next: f64 = called(&mut host, &mut world, "return math.random()", ()).expect("drawn");
+        let copied: f64 = called(&mut host, &mut copy, "return math.random()", ()).expect("drawn");
         assert_eq!(next, copied);
         let saved = world.resource::<Random>().expect("drawn").save(&world);
         let loaded = Random::load(&saved.expect("saved"), &world).expect("loaded");
@@ -201,14 +191,15 @@ mod tests {
             "math.random(nil, 3)",
         ];
         for text in refusals {
-            let error = call::<()>(&mut host, &mut world, text).expect_err("refused");
+            let error = called::<()>(&mut host, &mut world, text, ()).expect_err("refused");
             let code = error.downcast_ref::<Error>().map(Error::code);
             assert_eq!(code, Some("script.bad_argument"), "{text}: {error}");
         }
-        let wide: f64 = call(
+        let wide: f64 = called(
             &mut host,
             &mut world,
             "return math.random(-9007199254740992, 9007199254740992)",
+            (),
         )
         .expect("drawn");
         assert!(wide.abs() <= WHOLE);

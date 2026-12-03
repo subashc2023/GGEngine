@@ -480,8 +480,8 @@ const FLY_SPEED: f32 = 2.0;
 const LOOK_SPEED: f32 = PI;
 /// Look per point of mouse drag, in radians.
 const DRAG_LOOK: f32 = 0.003;
-/// The most it looks up or down: 89°; at 90° its heading is lost.
-const MAX_PITCH: f32 = 89.0 * PI / 180.0;
+/// The most it looks up or down: 89°, as a mouse look's; at 90° its heading is lost.
+const MAX_PITCH: f32 = crate::Look::MAX_PITCH;
 
 /// What the camera controller does; [`actions`](OrthographicCameraController::actions) binds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1356,11 +1356,7 @@ mod tests {
     /// Presses `keys` through the controller's event handler.
     fn hold(controller: &mut OrthographicCameraController, cx: &mut Context, keys: &[Key]) {
         for &key in keys {
-            let press = Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-            };
+            let press = Event::key(key, true, false);
             assert_eq!(controller.event(cx, &press), ControlFlow::Continue(()));
         }
     }
@@ -1486,11 +1482,7 @@ mod tests {
         assert_eq!(scroll(&mut controller, &mut cx, far_out), 400.0);
         // Anything else passes by: a key, and a scroll sideways.
         for other in [
-            Event::Key {
-                key: Key::KeyW,
-                pressed: true,
-                repeat: false,
-            },
+            Event::key(Key::KeyW, true, false),
             Event::Scroll(Scroll::Lines { x: 1.0, y: 0.0 }),
         ] {
             assert_eq!(controller.event(&mut cx, &other), ControlFlow::Continue(()));
@@ -1569,14 +1561,6 @@ mod tests {
         }
     }
 
-    fn key(key: Key, pressed: bool) -> Event<'static> {
-        Event::Key {
-            key,
-            pressed,
-            repeat: false,
-        }
-    }
-
     /// Where the viewpoint looks, and its right.
     fn facing(controller: &FlyCameraController) -> (Vec3, Vec3) {
         let rotation = controller.viewpoint.rotation;
@@ -1588,7 +1572,11 @@ mod tests {
         let mut cx = Context::new(None);
         let mut controller = flying();
         let half = Duration::from_millis(500);
-        send(&mut controller, &mut cx, &[key(Key::KeyW, true)]);
+        send(
+            &mut controller,
+            &mut cx,
+            &[Event::key(Key::KeyW, true, false)],
+        );
         controller.update(&mut cx, half);
         let moved = controller.viewpoint.position;
         assert!(moved.abs_diff_eq(DVec3::NEG_Z, 1e-6), "{moved}");
@@ -1600,15 +1588,27 @@ mod tests {
         let moved = controller.viewpoint.position;
         assert!(moved.abs_diff_eq(DVec3::NEG_X, 1e-6), "{moved}");
         // Looking down an eighth of a turn, E raises it straight up, as fast as W moves.
-        send(&mut controller, &mut cx, &[key(Key::KeyW, false)]);
-        send(&mut controller, &mut cx, &[key(Key::KeyE, true)]);
+        send(
+            &mut controller,
+            &mut cx,
+            &[Event::key(Key::KeyW, false, false)],
+        );
+        send(
+            &mut controller,
+            &mut cx,
+            &[Event::key(Key::KeyE, true, false)],
+        );
         controller.viewpoint.position = DVec3::ZERO;
         controller.viewpoint.rotation = Quat::from_rotation_x(-FRAC_PI_2 / 2.0);
         controller.update(&mut cx, half);
         let moved = controller.viewpoint.position;
         assert!(moved.abs_diff_eq(DVec3::Y, 1e-6), "{moved}");
         // Both at once, unturned, no faster.
-        send(&mut controller, &mut cx, &[key(Key::KeyW, true)]);
+        send(
+            &mut controller,
+            &mut cx,
+            &[Event::key(Key::KeyW, true, false)],
+        );
         controller.viewpoint.position = DVec3::ZERO;
         controller.viewpoint.rotation = Quat::IDENTITY;
         controller.update(&mut cx, half);

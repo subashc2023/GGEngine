@@ -1134,12 +1134,7 @@ pub(super) mod tests {
         log.amend(&mut x.world, set(f, "byte", Value::UInt(10)))
             .expect("set");
         assert_eq!(log.edits().len(), 3, "another gesture");
-        let scale = |entity| Operation::Set {
-            entity,
-            component: "Transform".into(),
-            path: "scale.x".to_owned(),
-            value: Value::F32(2.0),
-        };
+        let scale = |entity| scale_x(entity, 2.0);
         let [r, s] = [x.r, x.s].map(|entity| x.id(entity));
         log.amend(&mut x.world, scale(r)).expect("set");
         log.amend(&mut x.world, scale(s)).expect("set");
@@ -1267,12 +1262,7 @@ pub(super) mod tests {
         let mut log = Log::default();
         let f = x.id(x.f);
         log.apply(&mut x.world, count(f, 1)).expect("set");
-        let scale = Operation::Set {
-            entity: x.id(x.s),
-            component: "Transform".into(),
-            path: "scale.x".to_owned(),
-            value: Value::F32(2.0),
-        };
+        let scale = scale_x(x.id(x.s), 2.0);
         log.apply(&mut x.world, scale).expect("set");
         x.world.despawn(x.s).expect("alive");
         let error = log.undo(&mut x.world).expect_err("its entity is gone");
@@ -1301,12 +1291,7 @@ pub(super) mod tests {
         let mut x = fixture();
         let mut log = Log::default();
         let f = x.id(x.f);
-        let scale = Operation::Set {
-            entity: x.id(x.s),
-            component: "Transform".into(),
-            path: "scale.x".to_owned(),
-            value: Value::F32(2.0),
-        };
+        let scale = scale_x(x.id(x.s), 2.0);
         let before = sorted(&x.world);
         let refused = log.apply_all(
             &mut x.world,
@@ -2040,12 +2025,7 @@ pub(super) mod tests {
             .undoable()
             .and_then(|edit| edit[0].entity())
             .expect("an ID");
-        let scale = Operation::Set {
-            entity: made,
-            component: "Transform".into(),
-            path: "scale.x".to_owned(),
-            value: Value::F32(2.0),
-        };
+        let scale = scale_x(made, 2.0);
         theirs.apply(&mut x.world, scale).expect("applied");
         assert_eq!(
             code(ours.undo(&mut x.world)),
@@ -2192,12 +2172,7 @@ pub(super) mod tests {
         let mut log = Log::named("`gg`");
         let (f, s) = (x.id(x.f), x.id(x.s));
         log.apply(&mut x.world, count(f, 1)).expect("applied");
-        let scale = Operation::Set {
-            entity: s,
-            component: "Transform".into(),
-            path: "scale.x".to_owned(),
-            value: Value::F32(2.0),
-        };
+        let scale = scale_x(s, 2.0);
         log.apply(&mut x.world, scale).expect("applied");
         assert!(x.world.marked(f) && x.world.marked(s));
         x.world.despawn(x.s).expect("alive");

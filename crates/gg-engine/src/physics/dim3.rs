@@ -1696,7 +1696,6 @@ mod tests {
     use super::*;
     use crate::interpolation::Past;
     use crate::placed::Placed;
-    use crate::step_physics;
 
     /// A floor 10 units across and deep and a unit tall, its top at y 0.5, static.
     pub(super) fn floor(world: &mut World) -> Entity {
@@ -1721,15 +1720,7 @@ mod tests {
         world.spawn((at, RigidBody3D::default(), BoxCollider3D::default()))
     }
 
-    pub(super) fn step(world: &mut World, ticks: u32) {
-        for _ in 0..ticks {
-            step_physics(world);
-        }
-    }
-
-    pub(super) fn transform(world: &World, entity: Entity) -> Transform {
-        *world.get::<Transform>(entity).expect("alive, with one")
-    }
+    pub(super) use super::super::tests::{step, transform};
 
     /// Whether `a` turns as `b` does, within about a tenth of a degree.
     fn turned_as(a: Quat, b: Quat) -> bool {

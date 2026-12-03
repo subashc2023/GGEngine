@@ -1267,19 +1267,20 @@ mod tests {
         }
     }
 
-    /// A frame carries the game's times said before it's published. Before any are said, it
-    /// carries none.
+    /// A frame carries the game's times and how it ran, each as said before it's published. Before
+    /// either is said, it carries none of it.
     #[test]
-    fn a_frame_carries_the_times_said_before_it() {
+    fn a_frame_carries_the_times_and_the_run_said_before_it() {
         let mut reader = Reader::create(1, 1).expect("memory for a view");
         let mut writer = Writer::open(reader.name()).expect("the memory");
-        let publish = |writer: &mut Writer, reader: &mut Reader| {
+        let mut publish = |writer: &mut Writer| {
             let published = writer.publish([1, 1], 0, SystemTime::now(), SEEN, 0, gray(0));
             let taken = reader.take().expect("the frame");
             assert_eq!(Ok(taken), published.map_err(|error| error.kind()));
-            taken.times
+            taken
         };
-        assert_eq!(publish(&mut writer, &mut reader), None, "before any");
+        let before = publish(&mut writer);
+        assert_eq!((before.times, before.run), (None, None), "before any");
         let times = Times {
             number: 3,
             frame: 4_000_000,
@@ -1288,22 +1289,7 @@ mod tests {
             ..Times::default()
         };
         writer.time(times);
-        assert_eq!(publish(&mut writer, &mut reader), Some(times));
-    }
-
-    /// A frame carries how the game ran as said before it's published. Before that's said, it
-    /// carries none.
-    #[test]
-    fn a_frame_carries_the_run_said_before_it() {
-        let mut reader = Reader::create(1, 1).expect("memory for a view");
-        let mut writer = Writer::open(reader.name()).expect("the memory");
-        let mut publish = |writer: &mut Writer| {
-            let published = writer.publish([1, 1], 0, SystemTime::now(), SEEN, 0, gray(0));
-            let taken = reader.take().expect("the frame");
-            assert_eq!(Ok(taken), published.map_err(|error| error.kind()));
-            taken.run
-        };
-        assert_eq!(publish(&mut writer), None, "before any");
+        assert_eq!(publish(&mut writer).times, Some(times));
         for (paused, stopped) in [(false, false), (true, false), (false, true), (true, true)] {
             let run = Run {
                 frame: 9,
@@ -1311,14 +1297,19 @@ mod tests {
                 stopped,
             };
             writer.set_run(run);
-            assert_eq!(publish(&mut writer), Some(run));
+            assert_eq!(publish(&mut writer).run, Some(run));
         }
     }
 
-    /// The client reads whether the game wants the cursor grabbed, as the game last said. Before
-    /// the game says, the cursor is not grabbed.
+    /// Each of the header's fields reads across its ends, as the other end last said.
+    ///
+    /// - The client reads whether the game wants the cursor grabbed. Before the game says, the
+    ///   cursor is not grabbed.
+    /// - The game reads the client's scale, and none before or of a scale that can't be.
+    /// - The client reads the game's count of its asset database's changes, from 0, and none
+    ///   before the game says.
     #[test]
-    fn the_client_reads_whether_the_game_wants_the_cursor_grabbed() {
+    fn the_headers_fields_read_across_its_ends() {
         let reader = Reader::create(1, 1).expect("memory for a view");
         let writer = Writer::open(reader.name()).expect("the memory");
         assert!(!reader.cursor_grabbed());
@@ -1326,13 +1317,6 @@ mod tests {
         assert!(reader.cursor_grabbed());
         writer.set_cursor_grabbed(false);
         assert!(!reader.cursor_grabbed());
-    }
-
-    /// The game reads the scale the client last said, and none before or of a scale that can't be.
-    #[test]
-    fn the_game_reads_the_clients_scale() {
-        let reader = Reader::create(1, 1).expect("memory for a view");
-        let writer = Writer::open(reader.name()).expect("the memory");
         assert_eq!(writer.scale(), None, "before the client says");
         reader.set_scale(2.0);
         assert_eq!(writer.scale(), Some(2.0));
@@ -1340,14 +1324,6 @@ mod tests {
             reader.set_scale(refused);
             assert_eq!(writer.scale(), None, "{refused}");
         }
-    }
-
-    /// The client reads the game's count of its asset database's changes, from 0, and none before
-    /// the game says.
-    #[test]
-    fn the_client_reads_how_often_the_games_assets_changed() {
-        let reader = Reader::create(1, 1).expect("memory for a view");
-        let writer = Writer::open(reader.name()).expect("the memory");
         assert_eq!(reader.asset_changes(), None, "before the game says");
         writer.set_asset_changes(0);
         assert_eq!(reader.asset_changes(), Some(0));

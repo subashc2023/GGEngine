@@ -55,20 +55,8 @@ fn png() -> Vec<u8> {
 
 /// `bytes` in base64, padded.
 fn encode(bytes: &[u8]) -> String {
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::new();
-    for chunk in bytes.chunks(3) {
-        let bits = (chunk.iter().enumerate())
-            .fold(0, |bits, (i, &byte)| bits | u32::from(byte) << (16 - 8 * i));
-        for i in 0..4 {
-            let sextet = (bits >> (18 - 6 * i) & 63) as usize;
-            text.push(if i <= chunk.len() {
-                char::from(alphabet[sextet])
-            } else {
-                '='
-            });
-        }
-    }
+    super::encode_base64(&mut text, bytes);
     text
 }
 

@@ -556,22 +556,6 @@ mod tests {
         Move,
     }
 
-    fn key(key: Key, pressed: bool) -> Event<'static> {
-        Event::Key {
-            key,
-            pressed,
-            repeat: false,
-        }
-    }
-
-    fn repeat(key: Key) -> Event<'static> {
-        Event::Key {
-            key,
-            pressed: true,
-            repeat: true,
-        }
-    }
-
     const NONE: [Change<Act>; 0] = [];
 
     fn pair(negative: Key, positive: Key) -> [Source; 2] {
@@ -596,14 +580,17 @@ mod tests {
                 .expect("bound");
         }
         // A tap between frames gives both.
-        let tap = [key(Key::Space, true), key(Key::Space, false)];
+        let tap = [
+            Event::key(Key::Space, true, false),
+            Event::key(Key::Space, false, false),
+        ];
         let tapped = [Change::Pressed(Act::Jump), Change::Released(Act::Jump)];
         assert_eq!(feed(&mut actions, &tap), tapped);
         // A release without its press, a repeat of a key not held and an unbound key give none.
         let none = [
-            key(Key::Space, false),
-            repeat(Key::Space),
-            key(Key::KeyW, true),
+            Event::key(Key::Space, false, false),
+            Event::key(Key::Space, true, true),
+            Event::key(Key::KeyW, true, false),
         ];
         assert_eq!(feed(&mut actions, &none), NONE);
         assert!(!actions.held(Act::Jump));
@@ -611,9 +598,16 @@ mod tests {
             button: MouseButton::Left,
             pressed,
         };
-        let held = [key(Key::Space, true), repeat(Key::Space), left(true)];
+        let held = [
+            Event::key(Key::Space, true, false),
+            Event::key(Key::Space, true, true),
+            left(true),
+        ];
         assert_eq!(feed(&mut actions, &held), [Change::Pressed(Act::Jump)]);
-        assert_eq!(feed(&mut actions, &[key(Key::Space, false)]), NONE);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::Space, false, false)]),
+            NONE
+        );
         assert!(actions.held(Act::Jump));
         assert_eq!(
             feed(&mut actions, &[left(false)]),
@@ -684,18 +678,27 @@ mod tests {
             Change::Axis(Act::Walk, 1.0),
             Change::Axis2(Act::Move, Vec2::X),
         ];
-        assert_eq!(feed(&mut actions, &[key(Key::KeyD, true)]), walked);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::KeyD, true, false)]),
+            walked
+        );
         // The other key of the pair cancels it.
         let still = [
             Change::Axis(Act::Walk, 0.0),
             Change::Axis2(Act::Move, Vec2::ZERO),
         ];
-        assert_eq!(feed(&mut actions, &[key(Key::KeyA, true)]), still);
-        feed(&mut actions, &[key(Key::KeyA, false)]);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::KeyA, true, false)]),
+            still
+        );
+        feed(&mut actions, &[Event::key(Key::KeyA, false, false)]);
         // A second binding the same way adds nothing past 1.
-        assert_eq!(feed(&mut actions, &[key(Key::ArrowRight, true)]), NONE);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::ArrowRight, true, false)]),
+            NONE
+        );
         // Diagonal reaches as far as straight.
-        let changes = feed(&mut actions, &[key(Key::ArrowUp, true)]);
+        let changes = feed(&mut actions, &[Event::key(Key::ArrowUp, true, false)]);
         let [Change::Axis2(Act::Move, along)] = changes[..] else {
             panic!("{changes:?}");
         };
@@ -720,17 +723,23 @@ mod tests {
             .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
             .expect("bound");
         actions.bind(Act::Walk, walk).expect("bound");
-        feed(&mut actions, &[key(Key::Space, true), key(Key::KeyD, true)]);
+        feed(
+            &mut actions,
+            &[
+                Event::key(Key::Space, true, false),
+                Event::key(Key::KeyD, true, false),
+            ],
+        );
         let let_go = [Change::Released(Act::Jump), Change::Axis(Act::Walk, 0.0)];
         assert_eq!(feed(&mut actions, &[Event::Focused(false)]), let_go);
         // Space is still down as focus returns, and its repeats don't hold it.
         let back = [
             Event::Focused(true),
-            repeat(Key::Space),
-            key(Key::Space, false),
+            Event::key(Key::Space, true, true),
+            Event::key(Key::Space, false, false),
         ];
         assert_eq!(feed(&mut actions, &back), NONE);
-        let pressed = feed(&mut actions, &[key(Key::Space, true)]);
+        let pressed = feed(&mut actions, &[Event::key(Key::Space, true, false)]);
         assert_eq!(pressed, [Change::Pressed(Act::Jump)]);
     }
 
@@ -745,16 +754,19 @@ mod tests {
             .bind(Act::Jump, Binding::Button(Source::Key(Key::Space)))
             .expect("bound");
         actions.bind(Act::Walk, walk).expect("bound");
-        feed(&mut actions, &[key(Key::Space, true)]);
+        feed(&mut actions, &[Event::key(Key::Space, true, false)]);
         // Move, bound to Space while held for Jump, isn't held until its next press.
         let button = Binding::Button(Source::Key(Key::Space));
         actions.bind(Act::Move, button).expect("bound");
-        let walked = feed(&mut actions, &[key(Key::KeyD, true)]);
+        let walked = feed(&mut actions, &[Event::key(Key::KeyD, true, false)]);
         assert_eq!(walked, [Change::Axis(Act::Walk, 1.0)]);
-        let let_go = feed(&mut actions, &[key(Key::Space, false)]);
+        let let_go = feed(&mut actions, &[Event::key(Key::Space, false, false)]);
         assert_eq!(let_go, [Change::Released(Act::Jump)]);
         let both = [Change::Pressed(Act::Jump), Change::Pressed(Act::Move)];
-        assert_eq!(feed(&mut actions, &[key(Key::Space, true)]), both);
+        assert_eq!(
+            feed(&mut actions, &[Event::key(Key::Space, true, false)]),
+            both
+        );
     }
 
     /// A shared event gives the layer its changes, and queues each for the next tick by the
@@ -769,9 +781,9 @@ mod tests {
         actions.bind(Act::Move, Binding::WASD).expect("bound");
         let mut changes = Vec::new();
         for event in [
-            key(Key::Space, true),
-            key(Key::KeyD, true),
-            key(Key::Space, false),
+            Event::key(Key::Space, true, false),
+            Event::key(Key::KeyD, true, false),
+            Event::key(Key::Space, false, false),
         ] {
             actions.event_shared(&mut cx, &event, |change| changes.push(change));
         }
@@ -793,7 +805,7 @@ mod tests {
         ];
         assert_eq!(*cx.player_input(), queued);
         // A plain event shares nothing.
-        actions.event(&key(Key::KeyD, false), |_| {});
+        actions.event(&Event::key(Key::KeyD, false, false), |_| {});
         assert_eq!(cx.player_input().len(), 3);
     }
 
@@ -844,10 +856,13 @@ mod tests {
         assert_eq!(feed(&mut actions, &[stick(0, half)]), moved(half));
         // An arrow the same way reaches 1; another pad's stick adds too.
         assert_eq!(
-            feed(&mut actions, &[key(Key::ArrowRight, true)]),
+            feed(&mut actions, &[Event::key(Key::ArrowRight, true, false)]),
             moved(Vec2::X)
         );
-        let back = [key(Key::ArrowRight, false), stick(1, Vec2::new(0.25, 0.0))];
+        let back = [
+            Event::key(Key::ArrowRight, false, false),
+            stick(1, Vec2::new(0.25, 0.0)),
+        ];
         let changes = feed(&mut actions, &back);
         assert_eq!(changes, [moved(half)[0], moved(Vec2::new(0.75, 0.0))[0]]);
         let along = Vec2::new(-0.25, 0.5);
@@ -960,9 +975,9 @@ mod tests {
         }
         // Jump is still Space's button; the others may be any kind.
         let held = [
-            key(Key::KeyA, true),
-            key(Key::KeyD, true),
-            key(Key::Space, true),
+            Event::key(Key::KeyA, true, false),
+            Event::key(Key::KeyD, true, false),
+            Event::key(Key::Space, true, false),
         ];
         assert_eq!(feed(&mut actions, &held), [Change::Pressed(Act::Jump)]);
         for action in [Act::Walk, Act::Move] {

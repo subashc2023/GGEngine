@@ -306,6 +306,16 @@ mod tests {
         assert!((0.8..0.82).contains(&white), "{white}");
     }
 
+    /// `T` as its description's default value makes it.
+    fn described_default<T: crate::reflect::Reflect>() -> T {
+        use crate::reflect::{Meta, Types};
+
+        let mut types = Types::default();
+        let described = T::describe(&mut types).expect("described");
+        let default = types.default_value(&described, &Meta::default());
+        T::from_value(&default.expect("a default")).expect("made")
+    }
+
     /// Fog reflects whole.
     ///
     /// Its description's default is the default fog, which switching an environment's fog on
@@ -314,12 +324,9 @@ mod tests {
     fn fog_reflects_whole() {
         use gg_core::math::Vec3;
 
-        use crate::reflect::{Meta, Reflect, Types};
+        use crate::reflect::Reflect;
 
-        let mut types = Types::default();
-        let fog = Fog::describe(&mut types).expect("described");
-        let default = (types.default_value(&fog, &Meta::default())).expect("a default");
-        assert_eq!(Fog::from_value(&default).expect("made"), Fog::default());
+        assert_eq!(described_default::<Fog>(), Fog::default());
         let foggy = Environment {
             fog: Some(Fog {
                 density: 0.3,
@@ -346,13 +353,9 @@ mod tests {
     /// reflecting environment round-trips through its value, every field included.
     #[test]
     fn reflections_reflect_whole() {
-        use crate::reflect::{Meta, Reflect, Types};
+        use crate::reflect::Reflect;
 
-        let mut types = Types::default();
-        let reflections = Reflections::describe(&mut types).expect("described");
-        let default = (types.default_value(&reflections, &Meta::default())).expect("a default");
-        let made = Reflections::from_value(&default).expect("made");
-        assert_eq!(made, Reflections::default());
+        assert_eq!(described_default::<Reflections>(), Reflections::default());
         let glossy = Environment {
             reflections: Some(Reflections {
                 distance: 30.0,
@@ -374,12 +377,9 @@ mod tests {
     /// unchanged.
     #[test]
     fn auto_exposure_reflects_whole() {
-        use crate::reflect::{Meta, Reflect, Types};
+        use crate::reflect::Reflect;
 
-        let mut types = Types::default();
-        let described = AutoExposure::describe(&mut types).expect("described");
-        let default = (types.default_value(&described, &Meta::default())).expect("a default");
-        let made = AutoExposure::from_value(&default).expect("made");
+        let made = described_default::<AutoExposure>();
         assert_eq!(made, AutoExposure::default());
         assert_eq!(made.rendered(), gg_renderer::AutoExposure::default());
         let auto_exposure = AutoExposure {
@@ -417,17 +417,12 @@ mod tests {
     #[test]
     fn the_cameras_effects_reflect_whole() {
         use crate::TiltShift;
-        use crate::reflect::{Meta, Reflect, Types};
+        use crate::reflect::Reflect;
 
-        let mut types = Types::default();
-        let described = DepthOfField::describe(&mut types).expect("described");
-        let default = (types.default_value(&described, &Meta::default())).expect("a default");
-        let focus = DepthOfField::from_value(&default).expect("made");
+        let focus = described_default::<DepthOfField>();
         assert_eq!(focus, DepthOfField::default());
         assert_eq!(focus.rendered(), gg_renderer::DepthOfField::default());
-        let described = TiltShift::describe(&mut types).expect("described");
-        let default = (types.default_value(&described, &Meta::default())).expect("a default");
-        let tilt = TiltShift::from_value(&default).expect("made");
+        let tilt = described_default::<TiltShift>();
         assert_eq!(tilt, TiltShift::default());
         let tilted = DepthOfField {
             tilt_shift: Some(tilt),
@@ -435,9 +430,7 @@ mod tests {
         };
         let rendered = tilted.rendered().tilt_shift;
         assert_eq!(rendered, Some(gg_renderer::TiltShift::default()));
-        let described = MotionBlur::describe(&mut types).expect("described");
-        let default = (types.default_value(&described, &Meta::default())).expect("a default");
-        let blur = MotionBlur::from_value(&default).expect("made");
+        let blur = described_default::<MotionBlur>();
         assert_eq!(blur.rendered(), gg_renderer::MotionBlur::default());
         let filmed = Environment {
             depth_of_field: Some(DepthOfField {

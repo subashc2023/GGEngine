@@ -41,23 +41,7 @@ fn every_asset_has_its_id_file_beside_it() {
         found.assets.len() >= 20,
         "7 textures, a sky's and the Fox's among them, 10 models, a font, 4 prefabs and a UI"
     );
-    let mut ids = HashSet::new();
-    for asset in &found.assets {
-        let path = &asset.path;
-        match &asset.meta {
-            Some(Ok(meta)) => {
-                let id = meta.id;
-                assert!(ids.insert(id), "{path}.meta holds {id}, another asset's ID");
-            }
-            Some(Err(failure)) => panic!("{path}'s ID file: {}: {failure}", failure.code),
-            None => panic!(
-                "{path} has no ID file, {path}.meta: a run that serves the tool API writes it; \
-                 commit it beside its file"
-            ),
-        }
-    }
-    assert!(found.orphans.is_empty(), "{:?}", found.orphans);
-    assert!(found.unread.is_empty(), "{:?}", found.unread);
+    found.assert_committed();
 }
 
 /// The scene files, each in the scenes folder, by name.

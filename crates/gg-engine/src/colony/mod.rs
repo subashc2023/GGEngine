@@ -37,7 +37,7 @@ mod work;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use gg_core::math::{DAffine3, DVec2};
+use gg_core::math::DAffine3;
 
 pub use grid::PathGrid;
 pub use needs::{Need, Needs};
@@ -900,13 +900,5 @@ impl World {
             state.rooms.connected(regions, &source, [a, b], REACH_MOST)
         })
         .flatten()
-    }
-
-    /// The tile of `grid`'s grid holding `point`, in the world: its column and row. `None` if
-    /// `grid` is gone, or the point is past 2^53 tiles.
-    pub fn grid_tile(&self, grid: Entity, point: DVec2) -> Option<[i64; 2]> {
-        let placed = self.global_transform(grid).ok()?.matrix;
-        let local = placed.inverse().transform_point3(point.extend(0.0));
-        TileWorld::tile_at(local.truncate())
     }
 }

@@ -2598,7 +2598,7 @@ mod tests {
     fn the_help_names_every_part_of_shading() {
         let capture = section("capture").expect("a `capture` section");
         let pixel = section("pixel").expect("a `pixel` section");
-        for name in pixel::SHADING {
+        for name in gg_api::pixel::SHADING {
             for help in [&capture, &pixel] {
                 assert!(help.contains(&format!("`{name}`")), "{name}: {help}");
             }

@@ -245,16 +245,10 @@ mod tests {
 
     use super::*;
     use crate::interpolation::{self, Past};
+    use crate::testing::at;
     use crate::testing::model_draw;
     use crate::transform::from_origin;
     use crate::{Emissive, Tint};
-
-    fn at(x: f32) -> Transform {
-        Transform {
-            translation: DVec3::new(f64::from(x), 0.0, 0.0),
-            ..Transform::IDENTITY
-        }
-    }
 
     /// A draw that writes depth if `opaque`, else blends.
     fn draw(opaque: bool) -> MeshDraw {

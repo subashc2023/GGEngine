@@ -6,7 +6,7 @@ use std::array;
 use std::borrow::Cow;
 
 use bytemuck::NoUninit;
-use gg_core::math::libm;
+use gg_core::math::srgb_to_linear;
 use gg_core::{Error, Result};
 use gg_gpu::{MAX_TEXTURE_SIZE, PLACED_TEXTURES, TextureFormat, mip_sizes};
 
@@ -69,7 +69,7 @@ pub enum Texels {
     Color(Mipmaps),
     /// Colors like [`Color`](Self::Color)'s, with [`mip_sizes`]' full chain made already.
     ///
-    /// Each level's RGBA8 rows follow the last's, largest first, as [`add_mipmaps`] makes them
+    /// Each level's RGBA8 rows follow the last's, largest first, as [`add_levels`] makes them
     /// (the engine's loader, off the main thread). A frame makes none.
     ColorLevels,
     Data,
@@ -650,10 +650,8 @@ fn check_pixels(name: &str, size: [u32; 2], pixels: &[u8], texels: Texels) -> Re
 /// `pixels` is a `size` texture's RGBA8, sRGB, straight alpha. Each level area-averages the last in
 /// linear space, like shaders filter. Levels stay floats until encoded, so each comes from the
 /// first's exact colors. The first level stays bytes, because floats take four times the memory
-/// (16 MiB for a 2,048 by 2,048 texture's second level). The cooker makes levels with it before
-/// compressing. Frames make them for textures the cooker didn't.
-#[doc(hidden)]
-pub fn add_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2], mipmaps: Mipmaps) {
+/// (16 MiB for a 2,048 by 2,048 texture's second level).
+fn add_mipmaps(pixels: &mut Vec<u8>, size: [u32; 2], mipmaps: Mipmaps) {
     let (weighted, cutoff) = match mipmaps {
         Mipmaps::None => return,
         Mipmaps::Averaged => (false, None),
@@ -1018,15 +1016,6 @@ impl Encoder {
         let step = ((linear * Self::STEPS as f32) as usize).min(Self::STEPS);
         let byte = self.below[step];
         byte + u8::from(self.rounding[usize::from(byte)] <= linear)
-    }
-}
-
-/// An sRGB channel, 0 to 1, decoded to linear as Vulkan's sRGB formats do.
-fn srgb_to_linear(encoded: f32) -> f32 {
-    if encoded <= 0.04045 {
-        encoded / 12.92
-    } else {
-        libm::powf((encoded + 0.055) / 1.055, 2.4)
     }
 }
 
@@ -1429,13 +1418,7 @@ mod tests {
     #[test]
     fn coverage_levels_keep_the_share_at_the_cutoff() {
         // Leaves: three texels in ten opaque, scattered by a hash (lowbias32).
-        let hash = |mut x: u32| {
-            x ^= x >> 16;
-            x = x.wrapping_mul(0x7feb_352d);
-            x ^= x >> 15;
-            x = x.wrapping_mul(0x846c_a68b);
-            x ^ (x >> 16)
-        };
+        let hash = gg_core::math::lowbias32;
         let pixels: Vec<u8> = (0..64 * 64)
             .flat_map(|i| [40, 160, 40, if hash(i) % 10 < 3 { 255 } else { 0 }])
             .collect();

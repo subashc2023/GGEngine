@@ -22,7 +22,7 @@
 use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
-use super::fields::{bits, handle, named, value_of};
+use super::fields::{bits, handle, named, text_in, value_of};
 use super::{Field, Shared, shared, ungranted};
 use crate::ecs::ComponentId;
 use crate::grant::Capability;
@@ -413,7 +413,8 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
             ));
         };
         let converted = if field.ty == Type::String {
-            text_in(value).map_err(|error| {
+            let text = text_in(value, "a string").map(Value::String);
+            text.map_err(|error| {
                 let message = format!("`{component}.{name}`: {error:#}");
                 error.with_message(message)
             })?
@@ -472,35 +473,14 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     Ok(value)
 }
 
-/// A script's string `value`, as a field of a string.
-///
-/// Fails with `reflect.wrong_kind` for another kind of value, or text that isn't UTF-8.
-fn text_in(value: &Lua_) -> Result<Value> {
-    let text = match value {
-        Lua_::String(text) => text.to_str().ok().map(|text| text.to_owned()),
-        other => {
-            let got = other.type_name();
-            let message = format!("expected a string, got a {got}");
-            return Err(Error::new("reflect.wrong_kind", message));
-        }
-    };
-    text.map(Value::String).ok_or_else(|| {
-        Error::new(
-            "reflect.wrong_kind",
-            "the string isn't UTF-8, which a field holds",
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
     use gg_core::math::{DVec3, Quat, Vec3, Vec4};
-    use mlua::{FromLuaMulti, IntoLuaMulti};
 
-    use super::super::host::lent;
-    use super::super::{BUDGET, Held, Host, Scripts};
+    use super::super::tests::{Gait, called, code_of};
+    use super::super::{Held, Host, Scripts};
     use super::*;
     use crate::dirs::tests::Scratch;
     use crate::grant::Grant;
@@ -521,14 +501,6 @@ mod tests {
     struct Follow {
         target: Entity,
         gap: f32,
-    }
-
-    /// An enum whose variants have no fields, which scripts give by name.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
-    enum Gait {
-        #[default]
-        Walk,
-        Run,
     }
 
     /// A component holding an enum.
@@ -591,29 +563,6 @@ return Kid
             host.load(&mut cx, &path).expect("the script loads");
         }
         (cx, host)
-    }
-
-    /// Runs `text` in `host`'s VM with `args` and `world` lent, like a tick does.
-    fn call<R: FromLuaMulti>(
-        host: &mut Host,
-        world: &mut World,
-        text: &str,
-        args: impl IntoLuaMulti,
-    ) -> mlua::Result<R> {
-        let Host { lua, shared, .. } = host;
-        lent(shared, world, || {
-            shared.budget.set(BUDGET);
-            lua.load(text).call(args)
-        })
-    }
-
-    /// The code of the engine error `ran` failed with.
-    fn code<R>(ran: mlua::Result<R>) -> &'static str {
-        let Err(error) = ran else {
-            panic!("refused");
-        };
-        let code = error.downcast_ref::<Error>().map(Error::code);
-        code.unwrap_or_else(|| panic!("an engine's error: {error}"))
     }
 
     /// `entity`'s handle.
@@ -754,7 +703,8 @@ return Kid
         let text = "local parent = ...\n\
             return gg.spawn({ Transform = { translation = vector.create(1, 2, 3) } }, \
                 { prefab = \"prefabs/pair.prefab\", parent = parent })";
-        let root: LightUserData = call(host, cx.world_mut(), text, held(parent)).expect("spawned");
+        let root: LightUserData =
+            called(host, cx.world_mut(), text, held(parent)).expect("spawned");
         let root = entity(root);
         let world = cx.world();
         assert_eq!(world.parent(root).expect("alive"), Some(parent));
@@ -767,13 +717,13 @@ return Kid
             gg.despawn(parent)\n\
             return gg.alive(half), gg.alive(gg.entity)";
         let alive: (bool, bool) =
-            call(host, cx.world_mut(), text, (held(parent), held(half))).expect("despawned");
+            called(host, cx.world_mut(), text, (held(parent), held(half))).expect("despawned");
         assert_eq!(alive, (false, false));
         assert!(!cx.world().contains(root) && !cx.world().contains(half));
         let text = "local half = ...\n\
             return half[gg.component(\"Transform\").translation]";
-        let read = call::<Lua_>(host, cx.world_mut(), text, held(half));
-        assert_eq!(code(read), "ecs.no_entity");
+        let read = called::<Lua_>(host, cx.world_mut(), text, held(half));
+        assert_eq!(code_of(&read), Some("ecs.no_entity"));
     }
 
     /// A script spawns each prefab of a folder that `add_prefabs` loaded, by its path from the
@@ -802,7 +752,7 @@ return Kid
         ];
         for (prefab, name) in prefabs {
             let text = format!("return gg.spawn({{}}, {{ prefab = \"{prefab}\" }})");
-            let root: LightUserData = call(host, cx.world_mut(), &text, ()).expect("spawned");
+            let root: LightUserData = called(host, cx.world_mut(), &text, ()).expect("spawned");
             let named = cx.world().get::<crate::Name>(entity(root));
             assert_eq!(named.map(|named| named.0.as_str()), Some(name), "{prefab}");
         }
@@ -819,17 +769,17 @@ return Kid
         let text = "local bare = ...\n\
             gg.add(bare, \"Stride\", { gait = \"Run\", length = 2 })\n\
             return gg.spawn({ Stride = { gait = \"Run\" } })";
-        let spawned: LightUserData = call(host, cx.world_mut(), text, held(bare)).expect("made");
+        let spawned: LightUserData = called(host, cx.world_mut(), text, held(bare)).expect("made");
         for (made, length) in [(bare, 2.0), (entity(spawned), 0.0)] {
             let stride = cx.world().get::<Stride>(made).expect("a stride");
             assert_eq!((stride.gait, stride.length), (Gait::Run, length));
         }
         let before = ids(cx.world());
         let text = "gg.spawn({ Stride = { gait = \"Gallop\" } })";
-        let ran = call::<()>(host, cx.world_mut(), text, ());
+        let ran = called::<()>(host, cx.world_mut(), text, ());
         let message = ran.as_ref().err().map(ToString::to_string);
         assert!(message.is_some_and(|message| message.contains("Gallop")));
-        assert_eq!(code(ran), "reflect.no_variant");
+        assert_eq!(code_of(&ran), Some("reflect.no_variant"));
         assert_eq!(ids(cx.world()), before, "the refused spawn changes nothing");
     }
 
@@ -850,7 +800,7 @@ return Kid
             local at = entity[translation]\n\
             entity[translation] = at + vector.create(0, 1, 0)\n\
             return at.x, at.y";
-        let read: (f64, f64) = call(host, cx.world_mut(), text, held(entity)).expect("ran");
+        let read: (f64, f64) = called(host, cx.world_mut(), text, held(entity)).expect("ran");
         assert_eq!(read, (1_000_000.312_5, -0.5));
         let set = cx.world().get::<Transform>(entity).expect("its own");
         assert_eq!(set.translation, DVec3::new(1_000_000.312_5, 0.5, 2.0));
@@ -935,13 +885,13 @@ return Kid
         for (text, expected) in refusals {
             let text = format!("local bodied, bare, gone = ...\n{text}");
             let args = (held(bodied), held(bare), held(gone));
-            let ran = call::<()>(host, cx.world_mut(), &text, args);
+            let ran = called::<()>(host, cx.world_mut(), &text, args);
             assert!(ran.is_err(), "{text} is refused");
-            assert_eq!(code(ran), expected, "{text}");
+            assert_eq!(code_of(&ran), Some(expected), "{text}");
             assert_eq!(ids(cx.world()), before, "{text} changes nothing");
         }
         let text = "local bodied = ...\ngg.add(bodied, \"Body\")";
-        let error = call::<()>(host, cx.world_mut(), text, held(bodied)).expect_err("refused");
+        let error = called::<()>(host, cx.world_mut(), text, held(bodied)).expect_err("refused");
         let id = cx.world().id(bodied).expect("alive");
         let message = error.to_string();
         assert!(
@@ -949,7 +899,7 @@ return Kid
             "{message}"
         );
         let text = "local gone = ...\ngg.despawn(gone)";
-        let error = call::<()>(host, cx.world_mut(), text, held(gone)).expect_err("refused");
+        let error = called::<()>(host, cx.world_mut(), text, held(gone)).expect_err("refused");
         assert!(error.to_string().contains(&gone.to_string()), "{error}");
     }
 
@@ -987,7 +937,7 @@ return Kid
             LightUserData,
             LightUserData,
             f32,
-        ) = call(host, cx.world_mut(), text, ()).expect("made");
+        ) = called(host, cx.world_mut(), text, ()).expect("made");
         let [a, b, c, d] = [made.0, made.1, made.2, made.3].map(entity);
         let world = cx.world();
         let named = |entity| world.get::<Name>(entity).map(|name| name.0.clone());
@@ -1003,7 +953,7 @@ return Kid
         assert_eq!(made.4, 1.0, "read as the vector it holds");
         // A string field has a handle, which reads it.
         let text = r#"local lift = ... return lift[gg.component("Name")["0"]]"#;
-        let read = call::<String>(host, cx.world_mut(), text, made.0).expect("read");
+        let read = called::<String>(host, cx.world_mut(), text, made.0).expect("read");
         assert_eq!(read, "Lift");
         for _ in 0..64 {
             step_animation(cx.world_mut());
@@ -1048,11 +998,11 @@ return Kid
             (r#"gg.add(gg.spawn(), "Body", 5)"#, "script.bad_argument"),
         ];
         for (text, expected) in refusals {
-            let ran = call::<()>(host, cx.world_mut(), text, ());
-            assert_eq!(code(ran), expected, "{text}");
+            let ran = called::<()>(host, cx.world_mut(), text, ());
+            assert_eq!(code_of(&ran), Some(expected), "{text}");
         }
         let text = "gg.spawn({ Tint = { nope = 1 } })";
-        let error = call::<()>(host, cx.world_mut(), text, ()).expect_err("refused");
+        let error = called::<()>(host, cx.world_mut(), text, ()).expect_err("refused");
         let message = error.to_string();
         assert!(
             message.contains("`Tint` has no field `nope`; its fields are `0`"),
@@ -1073,7 +1023,7 @@ return Kid
             gg.add(follower, \"Follow\", { target = leader, gap = 2 })\n\
             return gg.spawn({ Follow = { target = follower } })";
         let args = (held(leader), held(follower));
-        let spawned: LightUserData = call(host, cx.world_mut(), text, args).expect("given");
+        let spawned: LightUserData = called(host, cx.world_mut(), text, args).expect("given");
         let world = cx.world();
         let follow = world.get::<Follow>(follower).expect("given");
         assert_eq!((follow.target, follow.gap), (leader, 2.0));
@@ -1114,20 +1064,20 @@ return Kid
         };
         let mut reader = modded(&["read"]);
         for text in ["gg.spawn()", "gg.spawn({ Body = {} })"] {
-            let ran = call::<()>(&mut reader, &mut world, text, ());
-            assert_eq!(code(ran), "mod.ungranted", "{text}, read alone");
+            let ran = called::<()>(&mut reader, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}, read alone");
         }
         assert_eq!(world.entities(None).expect("listed").count(), 0);
         let mut whole = modded(&["write"]);
         let text = "local parent = gg.spawn()\nreturn gg.spawn(nil, { parent = parent })";
-        call::<LightUserData>(&mut whole, &mut world, text, ()).expect("granted");
+        called::<LightUserData>(&mut whole, &mut world, text, ()).expect("granted");
         let mut host = modded(&["read", "write:Body"]);
         let text = "return gg.spawn({ Body = {} })";
-        let spawned: LightUserData = call(&mut host, &mut world, text, ()).expect("granted");
+        let spawned: LightUserData = called(&mut host, &mut world, text, ()).expect("granted");
         let spawned = entity(spawned);
         assert!(world.get::<Body>(spawned).is_some());
         let text = "local spawned = ...\ngg.remove(spawned, \"Body\")\ngg.add(spawned, \"Body\")";
-        call::<()>(&mut host, &mut world, text, held(spawned)).expect("granted");
+        called::<()>(&mut host, &mut world, text, held(spawned)).expect("granted");
         let refusals = [
             "gg.spawn()",
             "gg.spawn({}, { parent = spawned })",
@@ -1139,8 +1089,8 @@ return Kid
         ];
         for text in refusals {
             let text = format!("local spawned = ...\n{text}");
-            let ran = call::<()>(&mut host, &mut world, &text, held(spawned));
-            assert_eq!(code(ran), "mod.ungranted", "{text}");
+            let ran = called::<()>(&mut host, &mut world, &text, held(spawned));
+            assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
         }
     }
 
@@ -1200,8 +1150,8 @@ return Kid
             (param, gone, "ecs.no_entity"),
         ];
         for (text, entity, expected) in refusals {
-            let ran = call::<()>(host, cx.world_mut(), text, held(entity));
-            assert_eq!(code(ran), expected, "{text}");
+            let ran = called::<()>(host, cx.world_mut(), text, held(entity));
+            assert_eq!(code_of(&ran), Some(expected), "{text}");
         }
     }
 
@@ -1226,22 +1176,26 @@ return Kid
         let text = "local body = ...\nlocal Body = gg.component(\"Body\")\n";
         let mut reader = modded(&["read:Body"]);
         let write = format!("{text}body[Body.steps] = 3");
-        let ran = call::<()>(&mut reader, &mut world, &write, held(body));
-        assert_eq!(code(ran), "mod.ungranted", "written, read alone");
+        let ran = called::<()>(&mut reader, &mut world, &write, held(body));
+        assert_eq!(code_of(&ran), Some("mod.ungranted"), "written, read alone");
         let mut writer = modded(&["write:Body"]);
         let read = format!("{text}return body[Body.steps]");
-        let ran = call::<Lua_>(&mut writer, &mut world, &read, held(body));
-        assert_eq!(code(ran), "mod.ungranted", "read, written alone");
+        let ran = called::<Lua_>(&mut writer, &mut world, &read, held(body));
+        assert_eq!(code_of(&ran), Some("mod.ungranted"), "read, written alone");
         let tween = format!("{text}gg.tween(body, Body.mass, 2, 1)");
-        let ran = call::<()>(&mut reader, &mut world, &tween, held(body));
-        assert_eq!(code(ran), "mod.ungranted", "tweened, read alone");
-        let ran = call::<Lua_>(
+        let ran = called::<()>(&mut reader, &mut world, &tween, held(body));
+        assert_eq!(code_of(&ran), Some("mod.ungranted"), "tweened, read alone");
+        let ran = called::<Lua_>(
             &mut modded(&["read:Transform"]),
             &mut world,
             text,
             held(body),
         );
-        assert_eq!(code(ran), "mod.ungranted", "a type it has no grant on");
+        assert_eq!(
+            code_of(&ran),
+            Some("mod.ungranted"),
+            "a type it has no grant on"
+        );
     }
 
     /// `gg.quat.from_axis_angle` takes an axis of any length as a direction and refuses a
@@ -1251,12 +1205,12 @@ return Kid
         let mut host = Host::new(None).expect("Luau starts");
         let mut world = World::default();
         let text = "return gg.quat.from_axis_angle(vector.create(0, 5, 0), math.pi)";
-        let q: mlua::Vector = call(&mut host, &mut world, text, ()).expect("a rotation");
+        let q: mlua::Vector = called(&mut host, &mut world, text, ()).expect("a rotation");
         let q = Quat::from_xyzw(q.x(), q.y(), q.z(), q.w());
         assert!(q.is_normalized(), "{q}");
         assert!(q.angle_between(Quat::from_rotation_y(std::f32::consts::PI)) < 1e-5);
         let text = "return gg.quat.from_axis_angle(vector.create(3e30, 0, 3e30), 1)";
-        let q: mlua::Vector = call(&mut host, &mut world, text, ()).expect("a rotation");
+        let q: mlua::Vector = called(&mut host, &mut world, text, ()).expect("a rotation");
         assert!(Quat::from_xyzw(q.x(), q.y(), q.z(), q.w()).is_normalized());
         for text in [
             "gg.quat.from_axis_angle(vector.create(0, 0, 0), 1)",
@@ -1265,8 +1219,8 @@ return Kid
             "gg.quat.from_axis_angle(vector.create(1, math.huge, 0), 1)",
             "gg.quat.from_axis_angle(vector.create(0, 1, 0), 0/0)",
         ] {
-            let ran = call::<()>(&mut host, &mut world, text, ());
-            assert_eq!(code(ran), "script.bad_argument", "{text}");
+            let ran = called::<()>(&mut host, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
         }
     }
 }

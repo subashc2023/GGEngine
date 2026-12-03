@@ -311,10 +311,10 @@ fn unknown(component: &str, error: &Error) -> mlua::Error {
 #[cfg(test)]
 mod tests {
     use gg_core::math::DVec3;
-    use mlua::{FromLuaMulti, IntoLuaMulti, LightUserData};
+    use mlua::LightUserData;
 
-    use super::super::host::lent;
-    use super::super::{BUDGET, Held, Host};
+    use super::super::tests::{called, code_of};
+    use super::super::{Held, Host};
     use super::*;
     use crate::grant::Grant;
     use crate::{Component, Place, World};
@@ -328,29 +328,6 @@ mod tests {
     /// A component no entity has.
     #[derive(Clone, Component)]
     struct Boss;
-
-    /// Runs `text` in `host`'s VM with `args` and `world` lent, like a tick does.
-    fn call<R: FromLuaMulti>(
-        host: &mut Host,
-        world: &mut World,
-        text: &str,
-        args: impl IntoLuaMulti,
-    ) -> mlua::Result<R> {
-        let Host { lua, shared, .. } = host;
-        lent(shared, world, || {
-            shared.budget.set(BUDGET);
-            lua.load(text).call(args)
-        })
-    }
-
-    /// The code of the engine error `ran` failed with.
-    fn code<R>(ran: mlua::Result<R>) -> &'static str {
-        let Err(error) = ran else {
-            panic!("refused");
-        };
-        let code = error.downcast_ref::<Error>().map(Error::code);
-        code.unwrap_or_else(|| panic!("an engine's error: {error}"))
-    }
 
     fn held(entity: Entity) -> LightUserData {
         handle(entity.to_bits())
@@ -386,24 +363,24 @@ mod tests {
         let (mut world, enemies, gate, keep) = world();
         let mut host = Host::new(None).expect("Luau starts");
         let each: Vec<LightUserData> =
-            call(&mut host, &mut world, "return gg.each(\"Enemy\")", ()).expect("listed");
+            called(&mut host, &mut world, "return gg.each(\"Enemy\")", ()).expect("listed");
         assert_eq!(each, enemies.map(held));
         let none: usize =
-            call(&mut host, &mut world, "return #gg.each(\"Boss\")", ()).expect("listed");
+            called(&mut host, &mut world, "return #gg.each(\"Boss\")", ()).expect("listed");
         assert_eq!(none, 0);
         let text = "local a, b = ...\nreturn gg.has(a, \"Enemy\"), gg.has(b, \"Enemy\"), \
                     gg.has(a, \"Boss\"), gg.has(gg.entity, \"Enemy\"), gg.has(nil, \"Enemy\")";
         let has: (bool, bool, bool, bool, bool) =
-            call(&mut host, &mut world, text, (held(enemies[0]), held(keep))).expect("asked");
+            called(&mut host, &mut world, text, (held(enemies[0]), held(keep))).expect("asked");
         assert_eq!(has, (true, false, false, false, false));
         let text = "return gg.find(\"Gate\"), gg.find(\"Keep\"), gg.find(\"Moat\")";
         let found: (LightUserData, LightUserData, Option<LightUserData>) =
-            call(&mut host, &mut world, text, ()).expect("found");
+            called(&mut host, &mut world, text, ()).expect("found");
         assert_eq!(found, (held(gate), held(keep), None));
         world.despawn(enemies[0]).expect("alive");
         let text = "local gone = ...\nreturn #gg.each(\"Enemy\"), gg.has(gone, \"Enemy\")";
         let after: (usize, bool) =
-            call(&mut host, &mut world, text, held(enemies[0])).expect("asked");
+            called(&mut host, &mut world, text, held(enemies[0])).expect("asked");
         assert_eq!(after, (2, false));
     }
 
@@ -466,26 +443,26 @@ mod tests {
             ("gg.find(gg.entity)", "script.bad_argument"),
         ];
         for (text, expected) in refusals {
-            let ran = call::<()>(&mut host, &mut world, text, held(enemies[0]));
-            assert_eq!(code(ran), expected, "{text}");
+            let ran = called::<()>(&mut host, &mut world, text, held(enemies[0]));
+            assert_eq!(code_of(&ran), Some(expected), "{text}");
         }
         let grant = Grant::parse(["read:Enemy"]).expect("capabilities");
         let held_mod = Held::new("finder".to_owned(), grant);
         let mut modded = Host::new(Some((held_mod, 1 << 24))).expect("Luau starts");
         let count: usize =
-            call(&mut modded, &mut world, "return #gg.each(\"Enemy\")", ()).expect("granted");
+            called(&mut modded, &mut world, "return #gg.each(\"Enemy\")", ()).expect("granted");
         assert_eq!(count, 3);
         for text in [
             "gg.each(\"Boss\")",
             "gg.has(..., \"Boss\")",
             "gg.find(\"Gate\")",
         ] {
-            let ran = call::<()>(&mut modded, &mut world, text, held(enemies[0]));
-            assert_eq!(code(ran), "mod.ungranted", "{text}");
+            let ran = called::<()>(&mut modded, &mut world, text, held(enemies[0]));
+            assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
         }
         let mut bare = World::default();
         let found: Option<LightUserData> =
-            call(&mut host, &mut bare, "return gg.find(\"Gate\")", ()).expect("found");
+            called(&mut host, &mut bare, "return gg.find(\"Gate\")", ()).expect("found");
         assert_eq!(found, None);
     }
 
@@ -498,7 +475,7 @@ mod tests {
         let text = "local e = ...\ngg.play_sound(\"bell\", e)\n\
                     gg.play_sound(\"bell\", vector.create(1, 2, 3))\n\
                     gg.play_sound(\"chime\")\ngg.play_sound(\"chime\", gg.entity)";
-        call::<()>(&mut host, &mut world, text, held(enemies[0])).expect("queued");
+        called::<()>(&mut host, &mut world, text, held(enemies[0])).expect("queued");
         let queue = world.resource::<crate::audio::Queue>().expect("queued");
         let queued: Vec<(&str, Place)> = queue.named().collect();
         let at = Place::At(DVec3::new(1.0, 2.0, 3.0));
@@ -507,8 +484,8 @@ mod tests {
         assert_eq!(queued, names.into_iter().zip(places).collect::<Vec<_>>());
         assert_eq!(host.shared.kept(), ["bell", "chime"]);
         for text in ["gg.play_sound(1)", "gg.play_sound(\"bell\", 1)"] {
-            let ran = call::<()>(&mut host, &mut world, text, ());
-            assert_eq!(code(ran), "script.bad_argument", "{text}");
+            let ran = called::<()>(&mut host, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
         }
     }
 }

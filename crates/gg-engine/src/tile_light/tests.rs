@@ -253,13 +253,14 @@ fn a_tile_world_far_out_lights_as_near() {
     }
 }
 
-/// Drawing a lit tile world draws its tiles in view lit, as many as a map's, and its frames
-/// allocate nothing once they have run.
-#[test]
-fn lit_tile_world_frames_allocate_nothing() {
-    let world = large_world(0.0);
+/// Draws `world`'s view round x 2,000 as the frame tests view it: two frames to warm up, then
+/// 1,000 counted.
+///
+/// Returns whether the warmed-up frame was lit, how many draws it made, and what the counted
+/// frames allocated.
+fn lit_frames(world: &World) -> (bool, usize, u64) {
     let past = Past::default();
-    let placed = Placed::of(&world, &past, 1.0);
+    let placed = Placed::of(world, &past, 1.0);
     let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
     let mut fonts = Fonts::new(&mut Textures::default());
     let mut scratch = Scratch::default();
@@ -267,7 +268,7 @@ fn lit_tile_world_frames_allocate_nothing() {
         draws.clear();
         scratch.view = Some([Vec2::new(x - 32.0, -330.0), Vec2::new(x + 32.0, -294.0)]);
         draw_world(
-            &world,
+            world,
             &past,
             &placed,
             (1.0, DVec3::ZERO),
@@ -283,8 +284,7 @@ fn lit_tile_world_frames_allocate_nothing() {
     for x in [2000.0, 2010.0] {
         frame(&mut scratch, &mut draws, x);
     }
-    assert!(scratch.lights.any(), "lit");
-    assert!(draws.len() > 1000, "{} drawn", draws.len());
+    let (lit, drawn) = (scratch.lights.any(), draws.len());
     let (allocated, ()) = crate::allocations::counted(|| {
         for frame_number in 0..1000 {
             frame(
@@ -294,6 +294,16 @@ fn lit_tile_world_frames_allocate_nothing() {
             );
         }
     });
+    (lit, drawn, allocated)
+}
+
+/// Drawing a lit tile world draws its tiles in view lit, as many as a map's, and its frames
+/// allocate nothing once they have run.
+#[test]
+fn lit_tile_world_frames_allocate_nothing() {
+    let (lit, drawn, allocated) = lit_frames(&large_world(0.0));
+    assert!(lit, "lit");
+    assert!(drawn > 1000, "{drawn} drawn");
     assert_eq!(allocated, 0);
 }
 
@@ -301,44 +311,9 @@ fn lit_tile_world_frames_allocate_nothing() {
 /// nothing once they have run.
 #[test]
 fn lit_frames_draw_what_they_see_and_allocate_nothing() {
-    let world = large();
-    let past = Past::default();
-    let placed = Placed::of(&world, &past, 1.0);
-    let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
-    let mut fonts = Fonts::new(&mut Textures::default());
-    let mut scratch = Scratch::default();
-    let mut frame = |scratch: &mut Scratch, draws: &mut Draws, x: f32| {
-        draws.clear();
-        scratch.view = Some([Vec2::new(x - 32.0, -330.0), Vec2::new(x + 32.0, -294.0)]);
-        draw_world(
-            &world,
-            &past,
-            &placed,
-            (1.0, DVec3::ZERO),
-            None,
-            Quat::IDENTITY,
-            0,
-            draws,
-            &mut shaders,
-            &mut fonts,
-            scratch,
-        );
-    };
-    for x in [2000.0, 2010.0] {
-        frame(&mut scratch, &mut draws, x);
-    }
+    let (_, tiles, allocated) = lit_frames(&large());
     // The view and a tile round it, at most.
-    let tiles = draws.len();
     assert!(tiles > 1000 && tiles <= 67 * 39 + 1, "{tiles} drawn");
-    let (allocated, ()) = crate::allocations::counted(|| {
-        for frame_number in 0..1000 {
-            frame(
-                &mut scratch,
-                &mut draws,
-                2000.0 + (frame_number % 10) as f32,
-            );
-        }
-    });
     assert_eq!(allocated, 0);
 }
 

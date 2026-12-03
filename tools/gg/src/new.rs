@@ -916,6 +916,7 @@ fn write_files(dir: &Path, files: &[(&str, String)]) -> Result<Vec<PathBuf>, Fai
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agents_md::root;
 
     /// A new game joins the workspace's members by name, on a line of its own where they each
     /// have one. A game named already, or a manifest without members, is left alone.
@@ -947,13 +948,6 @@ mod tests {
             .filter(|member| member.starts_with("games/"))
             .collect();
         assert!(!games.is_empty() && !games.iter().any(|game| game.contains('*')));
-    }
-
-    fn root() -> &'static Path {
-        let gg = Path::new(env!("CARGO_MANIFEST_DIR"));
-        gg.ancestors()
-            .nth(2)
-            .expect("gg is at tools/gg in the workspace")
     }
 
     fn table<'a>(text: &'a str, header: &str) -> Vec<&'a str> {

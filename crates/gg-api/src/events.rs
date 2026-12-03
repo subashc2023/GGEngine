@@ -37,7 +37,8 @@ pub const ACTIONS_BOUND: &str = "actions.bound";
 pub const BAD_ACTIONS: &str = "engine.bad_actions";
 /// What every event of a scene file starts with: `path` names the file.
 pub const SCENE_PREFIX: &str = "scene.";
-/// A run's frame times and memory, as it ends without an error.
+/// A run's frame times and memory, as it ends without an error. Built without `dev` too, so the
+/// engine writes its text.
 pub const ENGINE_PERF: &str = "engine.perf";
 
 /// The field naming a UI file.

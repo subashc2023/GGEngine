@@ -535,16 +535,6 @@ pub struct SessionStatus {
 }
 
 impl SessionStatus {
-    /// A status as a run's would be: for tests, via [`Context::set_session`].
-    #[doc(hidden)]
-    pub fn new(code: &str, player: u8, phase: SessionPhase) -> Self {
-        Self {
-            code: code.into(),
-            player,
-            phase,
-        }
-    }
-
     /// The session's code in fours, as `7KQ2-9XMB-4TZD-P0WH`.
     ///
     /// The host's UI shows it, for the player to give the joiner. It's the session's key, so the
@@ -1071,29 +1061,12 @@ const PACKED_LINE: usize = 1 << 16;
 ///
 /// Fails like zstd does.
 pub(crate) fn pack_world(file: &[u8]) -> io::Result<String> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let bytes = zstd::bulk::compress(file, PACKING)?;
     let characters = bytes.len().div_ceil(3) * 4;
     let mut packed = String::with_capacity(characters + characters / PACKED_LINE + 1);
-    let mut line = 0;
-    for chunk in bytes.chunks(3) {
-        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
-        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
-        for at in 0..4 {
-            if at <= chunk.len() {
-                let sextet = (bits >> (18 - 6 * at)) & 63;
-                packed.push(char::from(ALPHABET[sextet as usize]));
-            } else {
-                packed.push('=');
-            }
-        }
-        line += 4;
-        if line == PACKED_LINE {
-            packed.push('\n');
-            line = 0;
-        }
-    }
-    if line > 0 {
+    // Three bytes make four characters, so each line but the last is whole groups of four.
+    for line in bytes.chunks(PACKED_LINE / 4 * 3) {
+        crate::gltf::encode_base64(&mut packed, line);
         packed.push('\n');
     }
     Ok(packed)

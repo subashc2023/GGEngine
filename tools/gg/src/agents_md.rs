@@ -6,7 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn root() -> &'static Path {
+/// The workspace's root, two folders above gg's.
+pub(crate) fn root() -> &'static Path {
     let gg = Path::new(env!("CARGO_MANIFEST_DIR"));
     gg.ancestors()
         .nth(2)

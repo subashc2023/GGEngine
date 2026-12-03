@@ -1358,6 +1358,12 @@ mod tests {
     }
 
     /// A version 3 file reads as the version 2 file of the same worlds, world for world.
+    /// `world`'s snapshot file, playing, with no scenes open.
+    fn written(world: &World) -> String {
+        let none = Open::default();
+        write(world, &[], &none, &Run::Playing, "Tested", &[], 0).expect("written")
+    }
+
     #[test]
     fn a_packed_snapshot_restores_as_its_text_does() {
         let mut saved = Context::seeded(1);
@@ -1865,8 +1871,7 @@ mod tests {
         let mut saved = World::seeded(1);
         let angry = saved.spawn(Mood::Angry);
         let id = saved.id(angry).expect("alive");
-        let none = Open::default();
-        let text = write(&saved, &[], &none, &Run::Playing, "Tested", &[], 0).expect("written");
+        let text = written(&saved);
         assert!(text.contains("\nshape Mood "), "{text}");
         let restored = |text: &str, reordered: bool| {
             let logged = crate::testing::logged();
@@ -1924,9 +1929,7 @@ mod tests {
         Drawn::<3>.load(&mut saved).expect("loaded");
         let quad = MeshDraw::from_parts(0, 0, false, false, &[]).expect("a draw");
         let drawn = saved.world_mut().spawn((Transform::IDENTITY, quad));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let text = text.expect("written");
+        let text = written(saved.world());
         let thread = std::thread::current().id();
         let dir = Scratch::new(&format!("snapshot-opaque-{thread:?}"));
         fs::create_dir_all(&dir.0).expect("a directory");
@@ -1983,9 +1986,7 @@ mod tests {
             ..Sprite::default()
         };
         let drawn = saved.world_mut().spawn((Transform::IDENTITY, draw, sprite));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let text = text.expect("written");
+        let text = written(saved.world());
         assert!(
             text.contains(&format!("asset removed mesh {}\n", tri.index())),
             "{text}"
@@ -2027,9 +2028,8 @@ mod tests {
         let models = [sphere, cube];
         let world = saved.world_mut();
         let roots = models.map(|model| model.spawn(world, Transform::IDENTITY));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
+        let text = written(saved.world());
+        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
 
         let mut restored = Context::seeded(4);
@@ -2067,9 +2067,8 @@ mod tests {
         let cube = saved.world().assets().model("gg:cube").expect("loaded");
         let root = cube.spawn(saved.world_mut(), Transform::IDENTITY);
         let snapshot = |saved: &Context| {
-            let none = Open::default();
-            let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-            Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested").expect("read")
+            let text = written(saved.world());
+            Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read")
         };
         let nodes_only = snapshot(&saved);
         let draw = MeshDraw::from_parts(own.index(), 0, false, false, &[]).expect("a draw");
@@ -2131,9 +2130,8 @@ mod tests {
         saved.load_named([Asset::Texture("assets/stone.png")], false);
         let draw = MeshDraw::from_parts(tri.index(), 0, false, false, &[]).expect("a draw");
         let drawn = saved.world_mut().spawn((Transform::IDENTITY, draw));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
+        let text = written(saved.world());
+        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
 
         let mut restored = Context::seeded(4).root(root);
@@ -2168,9 +2166,8 @@ mod tests {
         saved.load_named([Asset::Texture(stone)], false);
         let loaded = saved.world().assets().texture(stone).expect("loaded");
         saved.remove_texture(loaded);
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
+        let text = written(saved.world());
+        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
 
         let mut newer = Context::seeded(4).root(root);
@@ -2220,9 +2217,7 @@ mod tests {
             ..Sprite::default()
         };
         let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let text = text.expect("written");
+        let text = written(saved.world());
         let line = "named List([String(\"5f3c9a1e07b2d846\"), String(\"assets/stone.png\")])";
         assert!(text.lines().any(|named| named == line), "{text}");
         assert!(text.contains("Texture(\"5f3c9a1e07b2d846\")"), "{text}");
@@ -2269,9 +2264,8 @@ mod tests {
             ..Sprite::default()
         };
         let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
+        let text = written(saved.world());
+        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
         assert_eq!(loads(&snapshot), [Asset::Texture("assets/stone.png")]);
         // A run following another, with no name for the file, finds the ID by its own database.
@@ -2324,9 +2318,8 @@ mod tests {
             ..Text::default()
         };
         let shown = saved.world_mut().spawn((Transform::IDENTITY, text));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let snapshot = Snapshot::parse(text.expect("written"), "a test".to_owned(), "Tested");
+        let text = written(saved.world());
+        let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested");
         let snapshot = snapshot.expect("read");
         assert_eq!(loads(&snapshot), [Asset::Font("fonts/title.ttf")]);
         let mut restored = Context::seeded(3).root(root);
@@ -2370,9 +2363,7 @@ mod tests {
             ..Sprite::default()
         };
         let shown = saved.world_mut().spawn((Transform::IDENTITY, sprite));
-        let none = Open::default();
-        let text = write(saved.world(), &[], &none, &Run::Playing, "Tested", &[], 0);
-        let text = text.expect("written");
+        let text = written(saved.world());
         let assets = root.join("assets");
         let parsed = || Snapshot::parse(text.clone(), "a test".to_owned(), "Tested").expect("read");
         // A copy with its ID file, while the texture's file stays put: no rename. A first scan

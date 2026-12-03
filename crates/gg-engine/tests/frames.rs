@@ -49,12 +49,13 @@
 #![allow(unsafe_code)]
 
 mod common;
+#[path = "support/png.rs"]
+mod png_file;
 
 use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::BufWriter;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -68,9 +69,9 @@ use gg_engine::{
     Blend, BoxCollider2D, Camera, Change, Circle, CircleCollider2D, ColorGrading, Component,
     Context, DepthOfField, Entity, Environment, Event, Fog, Font, GameUi, ItemLooks, Key, Layer,
     Lens, Light, Mesh, MeshDraw, Model, MotionBlur, MouseButton, ParticleBlend, ParticleEmitter,
-    Pick, Play, Projection, Reflections, Sand, SandForm, SandMaterial, SandMotion, SandReaction,
-    SandShape, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle, Texture, Tick, Tile,
-    TileGen, TileWorld, Transform, Viewpoint, World, step_animation, step_belts,
+    Pick, Play, Projection, Reflections, Shader, Sky, Source, Sprite, SpriteSheet, Text, TextStyle,
+    Texture, Tick, Tile, TileGen, TileWorld, Transform, Viewpoint, World, step_animation,
+    step_belts,
 };
 use serde_json::json;
 
@@ -441,7 +442,7 @@ impl Layer for Scene {
             scale: Vec3::new(0.05, 0.05, 1.0),
             ..at(-5.0, 4.0, -1.0)
         };
-        world.spawn((grid, busy_sand()));
+        world.spawn((grid, common::busy_sand()));
         // A tile world under everything, made where drawn: only its ore draws.
         let tiles = TileWorld {
             legend: vec![Tile::new('o', 0)],
@@ -743,20 +744,6 @@ impl Layer for Scene {
     }
 }
 
-fn write_png(path: &Path, size: [u32; 2], pixel: impl Fn(u32, u32) -> [u8; 4]) {
-    let file = fs::File::create(path).expect("the PNG is made");
-    let mut encoder = png::Encoder::new(BufWriter::new(file), size[0], size[1]);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let pixels: Vec<u8> = (0..size[1])
-        .flat_map(|y| (0..size[0]).map(move |x| (x, y)))
-        .flat_map(|(x, y)| pixel(x, y))
-        .collect();
-    let mut writer = encoder.write_header().expect("the PNG's header is written");
-    let written = writer.write_image_data(&pixels);
-    written.expect("the PNG's pixels are written");
-}
-
 /// Writes the app's assets to `dir`: a checker, a sheet of 2 by 2 cells, and two quad models. The
 /// models share a buffer and the checker. The pair is an opaque, double-sided, textured quad and a
 /// blended one; the plain model is opaque.
@@ -767,9 +754,9 @@ fn write_assets(dir: &Path) {
         let shade = if light { 230 } else { 40 };
         [shade, shade, shade, 255]
     };
-    write_png(&dir.join("checker.png"), [16, 16], checker);
+    png_file::write_png(&dir.join("checker.png"), [16, 16], checker);
     let cells = |x: u32, y: u32| [(x / 8 * 200) as u8, (y / 8 * 200) as u8, 120, 255];
-    write_png(&dir.join("cells.png"), [16, 16], cells);
+    png_file::write_png(&dir.join("cells.png"), [16, 16], cells);
 
     let corners = [
         -1.0f32, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0,
@@ -960,46 +947,5 @@ fn main() {
         assert!(found > 0, "no pick at the middle found an entity");
         assert_eq!(outside, frames - 2, "the picks outside the view answered");
         println!("{found} picks of {} found an entity", found + missed);
-    }
-}
-
-/// A sand grid that never settles: a spout pours sand onto a drain that takes it, round a pool, and
-/// a torch's fire burns to smoke that clears.
-fn busy_sand() -> Sand {
-    let color = Vec4::ONE;
-    let materials = vec![
-        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
-        SandMaterial::new("rock", SandMotion::Static, 3.0, color),
-        SandMaterial::new("spout", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("air", "", 0.5).other("sand")),
-        SandMaterial::new("sand", SandMotion::Powder, 1.6, color),
-        SandMaterial::new("drain", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("sand", "", 1.0).other("air")),
-        SandMaterial::new("water", SandMotion::Liquid, 1.0, color),
-        SandMaterial::new("torch", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("air", "", 0.5).other("fire")),
-        SandMaterial::new("fire", SandMotion::Gas, 0.1, color).decaying(0.1, "smoke"),
-        SandMaterial::new("smoke", SandMotion::Gas, 0.3, color).decaying(0.05, "air"),
-    ];
-    let rect = |material: &str, [x, y]: [i32; 2], [width, height]: [u32; 2]| SandShape {
-        material: material.to_owned(),
-        form: SandForm::Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        ..SandShape::default()
-    };
-    Sand {
-        shapes: vec![
-            rect("rock", [0, 0], [96, 64]),
-            rect("air", [1, 1], [94, 62]),
-            rect("spout", [10, 1], [6, 1]),
-            rect("drain", [1, 62], [40, 1]),
-            rect("water", [50, 50], [30, 12]),
-            rect("torch", [86, 60], [4, 2]),
-        ],
-        ..Sand::new(96, 64, materials)
     }
 }

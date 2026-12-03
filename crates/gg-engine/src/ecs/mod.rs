@@ -58,7 +58,7 @@ pub use deferred::Deferred;
 pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub(crate) use diff::SceneEdit;
-pub(crate) use events::Events;
+pub(crate) use events::{Events, field};
 pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};

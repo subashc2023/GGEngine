@@ -456,28 +456,11 @@ fn boolean(what: &str, value: &Lua_) -> mlua::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use gg_core::Error;
-    use mlua::FromLuaMulti;
-
-    use super::super::host::lent;
-    use super::super::{BUDGET, Held, Host};
+    use super::super::tests::{called, code_of};
+    use super::super::{Held, Host};
     use super::*;
     use crate::World;
     use crate::grant::Grant;
-
-    /// Runs `text` in `host`'s VM with `world` lent, as a tick does.
-    fn call<R: FromLuaMulti>(host: &mut Host, world: &mut World, text: &str) -> mlua::Result<R> {
-        let Host { lua, shared, .. } = host;
-        lent(shared, world, || {
-            shared.budget.set(BUDGET);
-            lua.load(text).call(())
-        })
-    }
-
-    fn code<R>(ran: mlua::Result<R>) -> Option<&'static str> {
-        let error = ran.err()?;
-        error.downcast_ref::<Error>().map(Error::code)
-    }
 
     /// Each call queues its set in the world, in order, keeping each name once.
     #[test]
@@ -500,7 +483,7 @@ mod tests {
                     gg.ui.set_focus(\"hud\", \"start\")\n\
                     gg.ui.set_color(\"hud\", \"flash\", vector.create(1, 0, 0, 0.5))\n\
                     gg.ui.set_image(\"hud\", \"icon\", \"icons/heart.png\")";
-        call::<()>(&mut host, &mut world, text).expect("set");
+        called::<()>(&mut host, &mut world, text, ()).expect("set");
         let expected = [
             ("gold", UiSet::Text("GOLD 30")),
             ("over", UiSet::Visible(false)),
@@ -554,7 +537,7 @@ mod tests {
                     gg.ui.set_visible(\"hud\", \"over\", false)\n\
                     gg.ui.of(0).set_image(\"hud\", \"icon\", \"icons/heart.png\")\n\
                     return rawequal(mine, gg.ui.of(1)), rawequal(mine, gg.ui.of(0))";
-        let same: (bool, bool) = call(&mut host, &mut world, text).expect("set");
+        let same: (bool, bool) = called(&mut host, &mut world, text, ()).expect("set");
         assert_eq!(same, (true, false));
         let nodes: Vec<_> = world
             .ui_sets()
@@ -563,8 +546,8 @@ mod tests {
             .collect();
         assert_eq!(nodes, ["gold", "health", "over", "icon"]);
         assert_eq!(world.ui_sets_players(), [Some(1), Some(1), None, Some(0)]);
-        let bad = call::<()>(&mut host, &mut world, "gg.ui.of(-1)");
-        assert_eq!(code(bad), Some("script.bad_argument"));
+        let bad = called::<()>(&mut host, &mut world, "gg.ui.of(-1)", ());
+        assert_eq!(code_of(&bad), Some("script.bad_argument"));
     }
 
     /// A script reads the tick's presses and changes by UI and node, with the player of each.
@@ -616,7 +599,7 @@ mod tests {
                      both(gg.ui.changed(\"menu\", \"quality\")), both(gg.ui.changed(\"menu\", \"name\")),\n\
                      gg.ui.changed(\"menu\", \"play\")";
         type Got = (Option<u8>, Option<u8>, Table, Table, Table, Table, Lua_);
-        let got: Got = call(&mut host, &mut world, script).expect("an answer");
+        let got: Got = called(&mut host, &mut world, script, ()).expect("an answer");
         assert_eq!((got.0, got.1), (Some(1), None));
         let pair = |table: &Table| {
             let value: Lua_ = table.raw_get(1).expect("a value");
@@ -633,10 +616,11 @@ mod tests {
         );
         assert!(got.6.is_nil(), "pressed, not changed");
         world.clear_player_input();
-        let after: Option<u8> = call(
+        let after: Option<u8> = called(
             &mut host,
             &mut world,
             "return gg.ui.pressed(\"menu\", \"play\")",
+            (),
         )
         .expect("an answer");
         assert_eq!(after, None, "the tick is over");
@@ -665,8 +649,8 @@ mod tests {
             "gg.ui.pressed(\"menu\", 1)",
             "gg.ui.changed(nil, \"volume\")",
         ] {
-            let ran = call::<()>(&mut host, &mut world, text);
-            assert_eq!(code(ran), Some("script.bad_argument"), "{text}");
+            let ran = called::<()>(&mut host, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
         }
         assert!(world.ui_sets().is_empty());
         let grant = Grant::parse(["write"]).expect("capabilities");
@@ -676,8 +660,8 @@ mod tests {
             "gg.ui.set_text(\"hud\", \"gold\", \"GOLD\")",
             "gg.ui.pressed(\"menu\", \"play\")",
         ] {
-            let ran = call::<()>(&mut modded, &mut world, text);
-            assert_eq!(code(ran), Some("mod.ungranted"), "{text}");
+            let ran = called::<()>(&mut modded, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
         }
     }
 }

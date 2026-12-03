@@ -694,6 +694,18 @@ mod tests {
     use crate::Context;
     use crate::render_thread::Extracted;
 
+    /// Steps `world`'s physics `ticks` times.
+    pub(super) fn step(world: &mut World, ticks: u32) {
+        for _ in 0..ticks {
+            crate::step_physics(world);
+        }
+    }
+
+    /// `entity`'s transform.
+    pub(super) fn transform(world: &World, entity: Entity) -> Transform {
+        *world.get::<Transform>(entity).expect("alive, with one")
+    }
+
     /// A layer's lines and squares go over the world's entities with no entity ID, though drawn
     /// before the world. Colliders' outlines go over them while shown (2 points wide at a scale
     /// of 1, with their entities' IDs), not while hidden. A layer's circle goes before the

@@ -18,9 +18,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gg_api::view::{Frame, Reader};
-use gg_api::{Captured, Client, Session, Status, ViewportState};
+use gg_api::{Captured, Client, Status, ViewportState};
 use gg_engine::{App, Context, Event, Key, Layer, Tick};
 use serde_json::{Value, json};
+
+#[path = "support/session.rs"]
+mod session;
 
 /// How long to wait before failing rather than hanging. A debug build under validation starts
 /// slowly.
@@ -83,7 +86,12 @@ fn an_embedded_run_publishes_its_view_as_its_client_takes_it() {
     }
     // The run is on this thread, because layers stay on the thread they're made on.
     let client = thread::spawn(|| {
-        let mut client = Client::connect(&session(), "test", DEADLINE).expect("it connects");
+        let mut client = Client::connect(
+            &session::session("Embedded Test", DEADLINE),
+            "test",
+            DEADLINE,
+        )
+        .expect("it connects");
         let checked = panic::catch_unwind(AssertUnwindSafe(|| check(&mut client)));
         // Whatever the checks found, end the run.
         let quit = client.call("quit", Value::Null);
@@ -102,21 +110,6 @@ fn an_embedded_run_publishes_its_view_as_its_client_takes_it() {
         ExitCode::SUCCESS,
         "the run ended cleanly, without validation messages"
     );
-}
-
-fn session() -> Session {
-    let exe = std::env::current_exe().expect("the test's executable");
-    let dir = Session::dir(exe.parent().expect("its directory"));
-    let file = dir.join(Session::file_name("Embedded Test", std::process::id()));
-    let start = Instant::now();
-    loop {
-        assert!(start.elapsed() < DEADLINE, "the run never served the API");
-        let text = std::fs::read(&file).ok();
-        if let Some(session) = text.and_then(|text| serde_json::from_slice(&text).ok()) {
-            return session;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
 }
 
 /// Publishes the view to memory of its own and checks the frames taken.

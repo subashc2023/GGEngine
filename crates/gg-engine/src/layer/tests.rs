@@ -1291,11 +1291,7 @@ fn events_go_down_the_stack_until_a_layer_handles_them_but_releases_go_on() {
         assert_eq!(seen, [format!("{rest:?}")], "{handled:?}");
     }
     for lets_go in [
-        Event::Key {
-            key: Key::Space,
-            pressed: false,
-            repeat: false,
-        },
+        Event::key(Key::Space, false, false),
         Event::MouseButton {
             button: crate::MouseButton::Left,
             pressed: false,
@@ -1322,11 +1318,7 @@ fn the_input_state_takes_each_event_before_the_layers() {
     stack.push_layer(Poll(held.clone()));
     let mut cx = Context::new(None);
     for pressed in [true, false] {
-        let key = Event::Key {
-            key: Key::Space,
-            pressed,
-            repeat: false,
-        };
+        let key = Event::key(Key::Space, pressed, false);
         let _ = stack.event(&mut cx, &key);
     }
     assert_eq!(*held.borrow(), [true, false]);
@@ -1763,6 +1755,49 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
     assert_eq!(cx.assets.texture("assets/rock.png"), Some(stone));
 }
 
+/// Calls `step` on `state` until `done` holds of it, checking first and every 5 ms after.
+///
+/// # Panics
+///
+/// - `done` hasn't held within 30 s. The panic's message is `what`.
+fn until<T: ?Sized>(
+    state: &mut T,
+    what: &str,
+    mut done: impl FnMut(&mut T) -> bool,
+    mut step: impl FnMut(&mut T),
+) {
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    while !done(state) {
+        assert!(std::time::Instant::now() < until, "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+        step(state);
+    }
+}
+
+/// Starts frames, in a run `recorded` or not, until `done` holds of the context.
+///
+/// # Panics
+///
+/// - `done` hasn't held within 30 s. The panic's message is `what`.
+#[cfg(feature = "dev")]
+fn reloaded_until(
+    cx: &mut Context,
+    recorded: bool,
+    what: &str,
+    done: impl FnMut(&mut Context) -> bool,
+) {
+    until(cx, what, done, |cx| cx.take_reloaded(recorded));
+}
+
+/// Writes `bytes` to `path`, dated an hour back, so that a run watching it loads it as it is.
+#[cfg(feature = "dev")]
+fn written_long_ago(path: &Path, bytes: &[u8]) {
+    std::fs::write(path, bytes).expect("written");
+    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
+    let file = std::fs::File::options().write(true).open(path);
+    (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
+}
+
 /// A run serving the tool API and writing ID files caches its assets' prints through the watching
 /// thread.
 ///
@@ -1788,15 +1823,10 @@ fn a_runs_start_keeps_the_id_of_an_asset_renamed_while_none_watched() {
     cx.ask_assets().expect("a thread watches");
     // The thread keeps the prints after it answers a look. A run's end waits for it up to
     // `asset_watch::STOP`. Wait until the cache holds a.png's print.
-    let kept = || std::fs::read_to_string(&cache).is_ok_and(|kept| kept.contains(&a.to_string()));
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while !kept() {
-        assert!(
-            std::time::Instant::now() < until,
-            "the thread kept the prints"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let kept = |_: &mut ()| {
+        std::fs::read_to_string(&cache).is_ok_and(|kept| kept.contains(&a.to_string()))
+    };
+    until(&mut (), "the thread kept the prints", kept, |_| {});
     drop(cx);
     std::fs::rename(root.join("a.png"), root.join("b.png")).expect("renamed");
     let reads = started(false, false);
@@ -1836,20 +1866,12 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
             None,
         )
     };
-    // Dated an hour back, so each loads as it is.
-    let written_long_ago = |name: &str, bytes: &[u8]| {
-        let path = assets.join(name);
-        std::fs::write(&path, bytes).expect("written");
-        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-        let file = std::fs::File::options().write(true).open(path);
-        (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    };
-    written_long_ago("stone.png", &png(1));
+    written_long_ago(&assets.join("stone.png"), &png(1));
     let meta = Meta {
         id: "5f3c9a1e07b2d846".parse().expect("an ID"),
     };
-    written_long_ago("stone.png.meta", meta.text().as_bytes());
-    written_long_ago("sheet.png", &png(2));
+    written_long_ago(&assets.join("stone.png.meta"), meta.text().as_bytes());
+    written_long_ago(&assets.join("sheet.png"), &png(2));
     let logged = crate::testing::logged();
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
@@ -1867,21 +1889,10 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
             .find(|&(loaded, _)| loaded == texture)
             .map(|(_, size)| size)
     };
-    // Frame starts until `done`.
-    let until = |cx: &mut Context, done: &dyn Fn(&Context) -> bool, what: &str| {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while !done(cx) {
-            assert!(std::time::Instant::now() < until, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-            cx.take_reloaded(false);
-        }
-    };
     std::fs::write(assets.join("stone.png"), png(3)).expect("an edit");
-    until(
-        &mut cx,
-        &|cx| size(cx, stone) == Some([3, 1]),
-        "the edit reloads",
-    );
+    reloaded_until(&mut cx, false, "the edit reloads", |cx| {
+        size(cx, stone) == Some([3, 1])
+    });
 
     // Renamed with its ID file and edited at once, before the database has it at the new path.
     for name in ["stone.png", "stone.png.meta"] {
@@ -1890,18 +1901,14 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     }
     std::fs::write(assets.join("rock.png"), png(4)).expect("an edit");
     cx.scan_assets(false);
-    until(
-        &mut cx,
-        &|cx| size(cx, stone) == Some([4, 1]),
-        "the edit where it is reloads",
-    );
+    reloaded_until(&mut cx, false, "the edit where it is reloads", |cx| {
+        size(cx, stone) == Some([4, 1])
+    });
 
     std::fs::write(assets.join("later.png"), png(5)).expect("its file comes");
-    until(
-        &mut cx,
-        &|cx| size(cx, later) == Some([5, 1]),
-        "the stand-in gives way",
-    );
+    reloaded_until(&mut cx, false, "the stand-in gives way", |cx| {
+        size(cx, later) == Some([5, 1])
+    });
     let added = cx.add_texture("later", assets.join("later.png"));
     assert_eq!(added.expect("a texture"), later, "loaded once");
     // Given an ID file, which the database reads. Then renamed with the ID file and edited at
@@ -1917,19 +1924,16 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     }
     std::fs::write(assets.join("other.png"), png(6)).expect("an edit");
     cx.scan_assets(false);
-    until(
-        &mut cx,
-        &|cx| size(cx, later) == Some([6, 1]),
-        "the edit where the stand-in's file is now reloads",
-    );
+    let moved = "the edit where the stand-in's file is now reloads";
+    reloaded_until(&mut cx, false, moved, |cx| size(cx, later) == Some([6, 1]));
 
     let warned = |code: &'static str| {
         let logged = &logged;
-        move |_: &Context| logged.codes.try_iter().any(|logged| logged == code)
+        move |_: &mut Context| logged.codes.try_iter().any(|logged| logged == code)
     };
     std::fs::write(assets.join("sheet.png"), png(7)).expect("an edit");
     let resized = warned("asset.sheet_resized");
-    until(&mut cx, &resized, "a sheet's texture keeps its size");
+    reloaded_until(&mut cx, false, "a sheet's texture keeps its size", resized);
     assert_eq!(size(&cx, sheet), Some([2, 1]));
 
     // Outside the root, through `..`. A file already there is refused and not watched. A file
@@ -1941,7 +1945,12 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     std::fs::write(scratch.0.join("there.png"), png(9)).expect("an edit");
     std::fs::write(scratch.0.join("after.png"), png(10)).expect("it comes");
     let outside = warned("asset.outside_root");
-    until(&mut cx, &outside, "a file outside the root is refused");
+    reloaded_until(
+        &mut cx,
+        false,
+        "a file outside the root is refused",
+        outside,
+    );
     for _ in 0..50 {
         std::thread::sleep(Duration::from_millis(10));
         cx.take_reloaded(false);
@@ -2165,19 +2174,12 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
             gltf["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = color;
         })
     };
-    // Dated an hour back, so it loads as it is.
-    let written_long_ago = |name: &str, bytes: &[u8]| {
-        let path = root.join("assets").join(name);
-        std::fs::write(&path, bytes).expect("written");
-        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-        let file = std::fs::File::options().write(true).open(path);
-        (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    };
-    written_long_ago("tri.gltf", gltf([0.0; 3], 1.0).as_bytes());
+    let assets = root.join("assets");
+    written_long_ago(&assets.join("tri.gltf"), gltf([0.0; 3], 1.0).as_bytes());
     let meta = Meta {
         id: id.parse().expect("an ID"),
     };
-    written_long_ago("tri.gltf.meta", meta.text().as_bytes());
+    written_long_ago(&assets.join("tri.gltf.meta"), meta.text().as_bytes());
     let scene = root.join("scenes/s.ron");
     let text = format!(
         "(\n    entities: {{\n        \"0000000000000100\": (\n            ModelRoot: \
@@ -2214,31 +2216,22 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     assert_eq!(at(&cx), DVec3::ZERO);
     let drew = draw(&cx);
 
-    // Starts frames, in a run `recorded` or not, until `done`.
-    let until = |cx: &mut Context, recorded, done: &dyn Fn(&Context) -> bool, what: &str| {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while !done(cx) {
-            assert!(std::time::Instant::now() < until, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-            cx.take_reloaded(recorded);
-        }
-    };
     let path = root.join("assets/tri.gltf");
     std::fs::write(&path, gltf([0.0, 5.0, 0.0], 0.5)).expect("an edit");
     let moved = |cx: &Context| at(cx) == DVec3::new(0.0, 5.0, 0.0);
-    until(&mut cx, false, &moved, "the node moves");
+    reloaded_until(&mut cx, false, "the node moves", |cx| moved(cx));
     // Its material's color changed in the materials table, where the draw reads it.
     assert_eq!(draw(&cx), drew, "the same draw, of the same material");
 
     let _ = logged.codes.try_iter().count();
     std::fs::write(&path, gltf([0.0, 7.0, 0.0], 0.5)).expect("an edit");
-    let warned = |_: &Context| {
+    let warned = |_: &mut Context| {
         logged
             .codes
             .try_iter()
             .any(|code| code == "asset.model_changed")
     };
-    until(&mut cx, true, &warned, "a recorded run warns");
+    reloaded_until(&mut cx, true, "a recorded run warns", warned);
     assert!(moved(&cx), "and keeps its nodes");
 
     drop(cx);
@@ -2281,22 +2274,15 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
                  ({scale}, {scale}, 1.0),\n            ),\n        ),\n    }},\n)\n"
         )
     };
-    // Dated an hour back, so it loads as it is.
-    let written_long_ago = |name: &str, bytes: &[u8]| {
-        let path = root.join("assets").join(name);
-        std::fs::write(&path, bytes).expect("written");
-        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-        let file = std::fs::File::options().write(true).open(path);
-        (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    };
-    written_long_ago("lamp.prefab", text_of(2.0, "lamp").as_bytes());
+    let assets = root.join("assets");
+    written_long_ago(&assets.join("lamp.prefab"), text_of(2.0, "lamp").as_bytes());
     let meta = Meta {
         id: id.parse().expect("an ID"),
     };
-    written_long_ago("lamp.prefab.meta", meta.text().as_bytes());
+    written_long_ago(&assets.join("lamp.prefab.meta"), meta.text().as_bytes());
     let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
     let png = crate::image::tests::png(color, depth, 1, &[255; 4], None);
-    written_long_ago("stone.png", &png);
+    written_long_ago(&assets.join("stone.png"), &png);
     let scene = root.join("scenes/s.ron");
     let text = format!(
         "(\n    entities: {{\n        \"0000000000000100\": (\n            Name: \
@@ -2329,21 +2315,12 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     let name = |cx: &Context| cx.world().get::<Name>(placed).cloned();
     assert_eq!(name(&cx), Some(Name("mine".to_owned())), "its own");
 
-    // Starts frames, in a run `recorded` or not, until `done`.
-    let until = |cx: &mut Context, recorded, done: &dyn Fn(&Context) -> bool, what: &str| {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while !done(cx) {
-            assert!(std::time::Instant::now() < until, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-            cx.take_reloaded(recorded);
-        }
-    };
     let path = root.join("assets/lamp.prefab");
     std::fs::write(&path, text_of(3.0, "post")).expect("an edit");
     let saved = std::time::SystemTime::now();
     // The edit is in place once the thread's look since the save is taken: `files_looked`.
-    let looked = |cx: &Context| cx.assets_looked().is_some_and(|at| at >= saved);
-    until(&mut cx, false, &looked, "it looks since the save");
+    let looked = |cx: &mut Context| cx.assets_looked().is_some_and(|at| at >= saved);
+    reloaded_until(&mut cx, false, "it looks since the save", looked);
     let grown = |cx: &Context| scale(cx) == Vec3::new(3.0, 3.0, 1.0);
     assert!(grown(&cx), "the instance takes it");
     assert_eq!(
@@ -2354,13 +2331,13 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
 
     let _ = logged.codes.try_iter().count();
     std::fs::write(&path, text_of(4.0, "post")).expect("an edit");
-    let warned = |_: &Context| {
+    let warned = |_: &mut Context| {
         logged
             .codes
             .try_iter()
             .any(|code| code == "asset.prefab_changed")
     };
-    until(&mut cx, true, &warned, "a recorded run warns");
+    reloaded_until(&mut cx, true, "a recorded run warns", warned);
     assert!(grown(&cx), "and keeps its instances");
 
     let mut follower = Context::seeded(0);
@@ -2404,14 +2381,6 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     let scratch = crate::dirs::tests::Scratch::new("ui-by-id");
     let root = scratch.0.join("game");
     std::fs::create_dir_all(root.join("ui")).expect("a directory");
-    // Dated an hour back, so it loads as it is.
-    let written_long_ago = |name: &str, bytes: &[u8]| {
-        let path = root.join(name);
-        std::fs::write(&path, bytes).expect("written");
-        let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-        let file = std::fs::File::options().write(true).open(path);
-        (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    };
     // A menu focused on `play` as added: a logo, a button of each name, a score.
     let menu = |texture: &str, buttons: &[&str]| {
         let buttons: String = (buttons.iter())
@@ -2423,15 +2392,18 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         )
     };
     let logo = "ui/logo.png";
-    written_long_ago("ui/menu.ui", menu(logo, &["options", "play"]).as_bytes());
+    written_long_ago(
+        &root.join("ui/menu.ui"),
+        menu(logo, &["options", "play"]).as_bytes(),
+    );
     let id = "6b7c8d9e0fa1b2c3";
     let meta = Meta {
         id: id.parse().expect("an ID"),
     };
-    written_long_ago("ui/menu.ui.meta", meta.text().as_bytes());
+    written_long_ago(&root.join("ui/menu.ui.meta"), meta.text().as_bytes());
     let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
     let png = crate::image::tests::png(color, depth, 2, &[255; 8], None);
-    written_long_ago(logo, &png);
+    written_long_ago(&root.join(logo), &png);
 
     let mut cx = Context::seeded(0).root(root.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
@@ -2450,26 +2422,12 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     assert_eq!(refused(ui.set_text(&mut cx, "scores", "1")), "ui.no_node");
     assert_eq!(refused(ui.set_text(&mut cx, "logo", "1")), "ui.wrong_kind");
     assert_eq!(ui.focused(&mut cx).as_deref(), Some("play"), "the file's");
-    let key = |key| Event::Key {
-        key,
-        pressed: true,
-        repeat: false,
-    };
-    let up = ui.event(&mut cx, &key(Key::ArrowUp));
+    let up = ui.event(&mut cx, &Event::key(Key::ArrowUp, true, false));
     assert_eq!(up, Some(UiEvent::Focused("options".into())));
     let again = cx.add_ui("again", root.join("ui/menu.ui")).expect("added");
     assert_eq!(cx.uis.files(), 1, "the file read once");
     assert_eq!(again.focused(&mut cx).as_deref(), Some("play"), "its own");
 
-    // Starts frames until `done`.
-    let until = |cx: &mut Context, done: &dyn Fn(&mut Context) -> bool, what: &str| {
-        let until = std::time::Instant::now() + Duration::from_secs(30);
-        while !done(cx) {
-            assert!(std::time::Instant::now() < until, "{what}");
-            std::thread::sleep(Duration::from_millis(5));
-            cx.take_reloaded(false);
-        }
-    };
     // Whether UI `at` has a node named `name`.
     let named = |cx: &mut Context, at: usize, name: &str| {
         let listed = cx.ui_list();
@@ -2479,7 +2437,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     let path = root.join("ui/menu.ui");
     std::fs::write(&path, menu(logo, &["play", "options", "settings"])).expect("an edit");
     let took = |cx: &mut Context| named(cx, 0, "settings");
-    until(&mut cx, &took, "the UI takes its nodes");
+    reloaded_until(&mut cx, false, "the UI takes its nodes", took);
     assert!(
         named(&mut cx, 1, "settings"),
         "the second UI takes them too"
@@ -2509,7 +2467,8 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         let mut codes = logged.codes.try_iter();
         codes.any(|code| code == "asset.no_texture")
     };
-    until(&mut cx, &warned, "an edit naming what doesn't load warns");
+    let what = "an edit naming what doesn't load warns";
+    reloaded_until(&mut cx, false, what, warned);
     assert!(
         named(&mut cx, 0, "settings") && !named(&mut cx, 0, "quit"),
         "as it was"
@@ -2528,11 +2487,8 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
     assert_eq!(cx.uis.files(), 1, "the file read once still");
     std::fs::write(&renamed, menu(logo, &["play", "quit"])).expect("an edit");
     let quit = |cx: &mut Context| named(cx, 2, "quit") && named(cx, 0, "quit");
-    until(
-        &mut cx,
-        &quit,
-        "the file renamed reads again as it's edited",
-    );
+    let what = "the file renamed reads again as it's edited";
+    reloaded_until(&mut cx, false, what, quit);
     // A new file at the old path, without an ID file, is a file of its own.
     std::fs::write(&path, menu(logo, &["play", "new"])).expect("a new file");
     cx.add_ui("fifth", &path).expect("added");
@@ -2683,11 +2639,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
         std::fs::create_dir_all(root.join(dir)).expect("a directory");
     }
     let path = root.join("fonts/title.ttf");
-    std::fs::write(&path, font::INTER).expect("a font");
-    // Dated an hour back, so it loads as it is.
-    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-    let file = std::fs::File::options().write(true).open(&path);
-    (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
+    written_long_ago(&path, font::INTER);
     let id = "4d5e6f708192a3b4";
     let meta = Meta {
         id: id.parse().expect("an ID"),
@@ -2726,12 +2678,9 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     let regular = width(&mut cx);
     let bold = include_bytes!("../../assets/fonts/Inter/Inter-Bold.ttf");
     std::fs::write(&path, bold).expect("an edit");
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while width(&mut cx) == regular {
-        assert!(std::time::Instant::now() < until, "the font bakes again");
-        std::thread::sleep(Duration::from_millis(5));
-        cx.take_reloaded(false);
-    }
+    reloaded_until(&mut cx, false, "the font bakes again", |cx| {
+        width(cx) != regular
+    });
     assert!(width(&mut cx) > regular, "bold is wider");
     assert_eq!(cx.assets.font(id), Some(title), "under its handle");
 }
@@ -2940,12 +2889,12 @@ fn decoded(cx: &mut Context) {
         origin: [0, 0],
         size: [64, 64],
     };
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while cx.loading().decoding > 0 {
-        assert!(std::time::Instant::now() < until, "the images decode");
-        std::thread::sleep(Duration::from_millis(1));
-        cx.extract(&mut render_thread::Extracted::default(), view);
-    }
+    until(
+        cx,
+        "the images decode",
+        |cx| cx.loading().decoding == 0,
+        |cx| cx.extract(&mut render_thread::Extracted::default(), view),
+    );
 }
 
 /// A texture whose header reads but whose pixels don't decode loads like any texture.
@@ -3158,13 +3107,8 @@ fn a_removed_texture_is_watched_no_more() {
             None,
         )
     };
-    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
     for name in ["gone.png", "kept.png"] {
-        let path = scratch.0.join(name);
-        std::fs::write(&path, png(1)).expect("a PNG");
-        // Dated an hour back, so that each loads as it is.
-        let file = std::fs::File::options().write(true).open(path);
-        (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
+        written_long_ago(&scratch.0.join(name), &png(1));
     }
     let mut cx = Context::seeded(0).root(scratch.0.clone());
     cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
@@ -3177,43 +3121,53 @@ fn a_removed_texture_is_watched_no_more() {
         std::fs::write(scratch.0.join(name), png(2)).expect("an edit");
     }
     let mut read = Vec::new();
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while !read.contains(&kept) {
-        assert!(
-            std::time::Instant::now() < until,
-            "the kept texture reads again"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-        let hot_reload = cx.dev.hot_reload.as_ref().expect("started");
-        while let Some(reloaded) = hot_reload.take() {
-            if let Reloaded::Texture { texture, .. } = reloaded {
-                read.push(texture);
+    let what = "the kept texture reads again";
+    until(
+        &mut read,
+        what,
+        |read| read.contains(&kept),
+        |read| {
+            let hot_reload = cx.dev.hot_reload.as_ref().expect("started");
+            while let Some(reloaded) = hot_reload.take() {
+                if let Reloaded::Texture { texture, .. } = reloaded {
+                    read.push(texture);
+                }
             }
-        }
-    }
+        },
+    );
     assert!(!read.contains(&gone), "the removed one read again");
 }
 
-/// A sound's file added again by another form of its path gives the first sound, decoding nothing.
+/// Checks that a sound's or music's file added again by another form of its path gives the first.
 ///
-/// A file that isn't a sound or isn't there is refused, naming the sound and file.
-#[test]
-fn a_sound_decodes_once_however_its_path_is_written() {
-    let scratch = crate::dirs::tests::Scratch::new("sound-once");
+/// - `folder` under the root holds `name`.wav, of 480 frames, and `noise`, which begins as its
+///   format does and ends there.
+/// - `noise`, and `none` of its extension, which isn't there, are refused with `code`. The message
+///   names what was added and its file.
+fn read_once<T: Copy + PartialEq + std::fmt::Debug>(
+    scratch: &str,
+    [folder, name, noise]: [&str; 3],
+    magic: &[u8],
+    add: fn(&mut Context, &str, &Path) -> Result<T>,
+    frames: fn(&Context, T) -> usize,
+    code: &str,
+) {
+    let scratch = crate::dirs::tests::Scratch::new(scratch);
     let root = scratch.0.clone();
-    std::fs::create_dir_all(root.join("sounds")).expect("a directory");
-    std::fs::write(root.join("sounds/chime.wav"), audio::tests::wav(&[0; 480])).expect("a WAV");
-    std::fs::write(root.join("sounds/noise.wav"), b"RIFF, but no more").expect("a file");
+    std::fs::create_dir_all(root.join(folder)).expect("a directory");
+    let wav = root.join(format!("{folder}/{name}.wav"));
+    std::fs::write(&wav, audio::tests::wav(&[0; 480])).expect("a WAV");
+    std::fs::write(root.join(format!("{folder}/{noise}")), magic).expect("a file");
     let mut cx = Context::seeded(0).root(root.clone());
-    let chime = cx.add_sound("chime", root.join("sounds/chime.wav"));
-    let chime = chime.expect("a sound");
-    let dotted = root.join("./sounds/../sounds/chime.wav");
-    assert_eq!(cx.add_sound("again", &dotted).expect("it again"), chime);
-    assert_eq!(cx.audio.frames(chime), 480);
-    for (name, path) in [("noise", "sounds/noise.wav"), ("none", "sounds/none.wav")] {
-        let path = root.join(path);
-        let error = cx.add_sound(name, &path).expect_err("no sound");
-        assert_eq!(error.code(), "engine.bad_sound");
+    let first = add(&mut cx, name, &wav).expect("added");
+    let dotted = root.join(format!("./{folder}/../{folder}/{name}.wav"));
+    assert_eq!(add(&mut cx, "again", &dotted).expect("it again"), first);
+    assert_eq!(frames(&cx, first), 480);
+    let none = noise.replacen("noise", "none", 1);
+    for (name, file) in [("noise", noise), ("none", &none)] {
+        let path = root.join(format!("{folder}/{file}"));
+        let error = add(&mut cx, name, &path).expect_err("refused");
+        assert_eq!(error.code(), code);
         let message = error.to_string();
         let named = message.contains(&format!("{name:?}"));
         assert!(
@@ -3221,6 +3175,51 @@ fn a_sound_decodes_once_however_its_path_is_written() {
             "{message}"
         );
     }
+}
+
+/// Checks that a sound's or music's edited file reads again under its handle.
+///
+/// - `file`, in the scratch directory, is added by `add` at 480 frames and given to `play`.
+/// - It's then edited to 960 frames, which `frames` reads once it has read again.
+/// - `played` then checks what was added.
+#[cfg(feature = "dev")]
+fn read_again<T: Copy>(
+    scratch: &str,
+    file: &str,
+    add: fn(&mut Context, &str, &Path) -> Result<T>,
+    frames: fn(&Context, T) -> usize,
+    play: fn(&mut Context, T),
+    played: fn(&Context, T),
+    what: &str,
+) {
+    let scratch = crate::dirs::tests::Scratch::new(scratch);
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join(file);
+    written_long_ago(&path, &audio::tests::wav(&[0; 480]));
+    let mut cx = Context::seeded(0);
+    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
+    let name = file.strip_suffix(".wav").unwrap_or(file);
+    let added = add(&mut cx, name, &path).expect("added");
+    play(&mut cx, added);
+    std::fs::write(&path, audio::tests::wav(&[0; 960])).expect("an edit");
+    reloaded_until(&mut cx, false, what, |cx| frames(cx, added) != 480);
+    assert_eq!(frames(&cx, added), 960);
+    played(&cx, added);
+}
+
+/// A sound's file added again by another form of its path gives the first sound, decoding nothing.
+///
+/// A file that isn't a sound or isn't there is refused, naming the sound and file.
+#[test]
+fn a_sound_decodes_once_however_its_path_is_written() {
+    read_once(
+        "sound-once",
+        ["sounds", "chime", "noise.wav"],
+        b"RIFF, but no more",
+        |cx, name, path| cx.add_sound(name, path),
+        |cx, sound| cx.audio.frames(sound),
+        "engine.bad_sound",
+    );
 }
 
 /// Queues a sound at each tick, at its entity, like a game's tick does.
@@ -3263,25 +3262,15 @@ fn the_sounds_a_tick_queues_play_once_it_has_run() {
 #[cfg(feature = "dev")]
 #[test]
 fn a_sound_decodes_again_as_its_file_changes() {
-    let scratch = crate::dirs::tests::Scratch::new("sound-reload");
-    std::fs::create_dir_all(&scratch.0).expect("a directory");
-    let path = scratch.0.join("chime.wav");
-    std::fs::write(&path, audio::tests::wav(&[0; 480])).expect("a WAV");
-    // Dated an hour back, so that it loads as it is.
-    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-    let file = std::fs::File::options().write(true).open(&path);
-    (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    let mut cx = Context::seeded(0);
-    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
-    let sound = cx.add_sound("chime", &path).expect("a sound");
-    std::fs::write(&path, audio::tests::wav(&[0; 960])).expect("an edit");
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while cx.audio.frames(sound) == 480 {
-        assert!(std::time::Instant::now() < until, "the sound decodes again");
-        std::thread::sleep(Duration::from_millis(5));
-        cx.take_reloaded(false);
-    }
-    assert_eq!(cx.audio.frames(sound), 960);
+    read_again(
+        "sound-reload",
+        "chime.wav",
+        |cx, name, path| cx.add_sound(name, path),
+        |cx, sound| cx.audio.frames(sound),
+        |_, _| {},
+        |_, _| {},
+        "the sound decodes again",
+    );
 }
 
 /// Music's file added again by another form of its path gives the first music, reading nothing.
@@ -3289,28 +3278,14 @@ fn a_sound_decodes_again_as_its_file_changes() {
 /// A file that isn't music or isn't there is refused, naming the music and file.
 #[test]
 fn music_reads_once_however_its_path_is_written() {
-    let scratch = crate::dirs::tests::Scratch::new("music-once");
-    let root = scratch.0.clone();
-    std::fs::create_dir_all(root.join("music")).expect("a directory");
-    std::fs::write(root.join("music/theme.wav"), audio::tests::wav(&[0; 480])).expect("a WAV");
-    std::fs::write(root.join("music/noise.ogg"), b"OggS, but no more").expect("a file");
-    let mut cx = Context::seeded(0).root(root.clone());
-    let theme = cx.add_music("theme", root.join("music/theme.wav"));
-    let theme = theme.expect("music");
-    let dotted = root.join("./music/../music/theme.wav");
-    assert_eq!(cx.add_music("again", &dotted).expect("it again"), theme);
-    assert_eq!(cx.audio.music_frames(theme), 480);
-    for (name, path) in [("noise", "music/noise.ogg"), ("none", "music/none.ogg")] {
-        let path = root.join(path);
-        let error = cx.add_music(name, &path).expect_err("no music");
-        assert_eq!(error.code(), "engine.bad_music");
-        let message = error.to_string();
-        let named = message.contains(&format!("{name:?}"));
-        assert!(
-            named && message.contains(&path.display().to_string()),
-            "{message}"
-        );
-    }
+    read_once(
+        "music-once",
+        ["music", "theme", "noise.ogg"],
+        b"OggS, but no more",
+        |cx, name, path| cx.add_music(name, path),
+        |cx, music| cx.audio.music_frames(music),
+        "engine.bad_music",
+    );
 }
 
 /// Music's edited file reads again under its handle as it plays. Its plays take what the file
@@ -3318,27 +3293,15 @@ fn music_reads_once_however_its_path_is_written() {
 #[cfg(feature = "dev")]
 #[test]
 fn music_reads_again_as_its_file_changes() {
-    let scratch = crate::dirs::tests::Scratch::new("music-reload");
-    std::fs::create_dir_all(&scratch.0).expect("a directory");
-    let path = scratch.0.join("theme.wav");
-    std::fs::write(&path, audio::tests::wav(&[0; 480])).expect("a WAV");
-    // Dated an hour back, so that it loads as it is.
-    let an_hour_ago = std::time::SystemTime::now() - Duration::from_secs(60 * 60);
-    let file = std::fs::File::options().write(true).open(&path);
-    (file.and_then(|file| file.set_modified(an_hour_ago))).expect("its time");
-    let mut cx = Context::seeded(0);
-    cx.dev.hot_reload = Some(HotReload::start().expect("the thread"));
-    let theme = cx.add_music("theme", &path).expect("music");
-    cx.play_music(Some(theme), Duration::ZERO);
-    std::fs::write(&path, audio::tests::wav(&[0; 960])).expect("an edit");
-    let until = std::time::Instant::now() + Duration::from_secs(30);
-    while cx.audio.music_frames(theme) == 480 {
-        assert!(std::time::Instant::now() < until, "the music reads again");
-        std::thread::sleep(Duration::from_millis(5));
-        cx.take_reloaded(false);
-    }
-    assert_eq!(cx.audio.music_frames(theme), 960);
-    assert_eq!(cx.music_playing(), Some(theme));
+    read_again(
+        "music-reload",
+        "theme.wav",
+        |cx, name, path| cx.add_music(name, path),
+        |cx, music| cx.audio.music_frames(music),
+        |cx, music| cx.play_music(Some(music), Duration::ZERO),
+        |cx, music| assert_eq!(cx.music_playing(), Some(music)),
+        "the music reads again",
+    );
 }
 
 /// A shader's file added again with the same vertex and parameter types and blend gives the first

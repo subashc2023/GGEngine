@@ -84,6 +84,18 @@ pub enum Event<'a> {
     },
 }
 
+#[cfg(test)]
+impl Event<'static> {
+    /// An [`Event::Key`] of `key`, `pressed` or released, `repeat` marking a held key's repeat.
+    pub(crate) fn key(key: Key, pressed: bool, repeat: bool) -> Self {
+        Self::Key {
+            key,
+            pressed,
+            repeat,
+        }
+    }
+}
+
 /// A gamepad, by its number for the run. One that reconnects may come back as another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Pad(pub usize);

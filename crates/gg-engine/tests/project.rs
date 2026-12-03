@@ -11,6 +11,9 @@ use std::process::ExitCode;
 
 use gg_engine::App;
 
+#[path = "support/logs.rs"]
+mod run_log;
+
 #[test]
 fn a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bad-project");
@@ -20,21 +23,11 @@ fn a_project_whose_manifest_doesnt_read_ends_the_run_as_it_starts() {
     let status = gg_engine::run_with(app, ["--headless", "--frames", "1"]);
     assert_eq!(status, ExitCode::FAILURE);
     let logs = gg_engine::log_dir("Bad Project");
-    let ending = format!("-{}.jsonl", std::process::id());
-    let log = fs::read_dir(&logs).into_iter().flatten().flatten();
-    let log = log
-        .map(|entry| entry.path())
-        .find(|path| path.to_str().is_some_and(|path| path.ends_with(&ending)))
-        .expect("the run's log");
-    let text = fs::read_to_string(&log).expect("the log");
-    let last = text.lines().last().unwrap_or_default();
     // A build without `dev` reads no manifest. It runs from the game's package, which isn't there.
     let code = if cfg!(feature = "dev") {
         "project.bad"
     } else {
         "engine.no_package"
     };
-    let error =
-        last.contains("\"level\":\"ERROR\"") && last.contains(&format!("\"code\":\"{code}\""));
-    assert!(error, "{}: {last}", log.display());
+    run_log::assert_ends_in_error(&logs, "", code);
 }

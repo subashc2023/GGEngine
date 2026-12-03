@@ -1728,7 +1728,6 @@ mod tests {
     use super::*;
     use crate::interpolation::Past;
     use crate::placed::Placed;
-    use crate::step_physics;
 
     /// A floor 10 units wide and a unit tall, its top at y 0.5, static.
     fn floor(world: &mut World) -> Entity {
@@ -1753,14 +1752,13 @@ mod tests {
         world.spawn((at, RigidBody2D::default(), BoxCollider2D::default()))
     }
 
-    pub(super) fn step(world: &mut World, ticks: u32) {
-        for _ in 0..ticks {
-            step_physics(world);
-        }
-    }
+    pub(super) use super::super::tests::{step, transform};
 
-    pub(super) fn transform(world: &World, entity: Entity) -> Transform {
-        *world.get::<Transform>(entity).expect("alive, with one")
+    /// `entity`'s character controller.
+    pub(super) fn controller(world: &World, entity: Entity) -> CharacterController2D {
+        *world
+            .get::<CharacterController2D>(entity)
+            .expect("alive, with one")
     }
 
     /// Physics saved for a client's view lacks the bodies of the entities the view hides.

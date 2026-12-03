@@ -188,25 +188,17 @@ fn hold<T: PartialEq>(held: &mut Vec<T>, item: T, pressed: bool) {
 mod tests {
     use super::*;
 
-    fn key(key: Key, pressed: bool, repeat: bool) -> Event<'static> {
-        Event::Key {
-            key,
-            pressed,
-            repeat,
-        }
-    }
-
     #[test]
     fn a_press_holds_until_its_release_however_often_it_repeats() {
         let mut input = Input::default();
-        input.record(&key(Key::KeyW, false, false));
+        input.record(&Event::key(Key::KeyW, false, false));
         assert!(!input.key_down(Key::KeyW));
-        input.record(&key(Key::KeyW, true, false));
-        input.record(&key(Key::KeyW, true, true));
-        input.record(&key(Key::KeyW, true, true));
-        input.record(&key(Key::ShiftLeft, true, false));
+        input.record(&Event::key(Key::KeyW, true, false));
+        input.record(&Event::key(Key::KeyW, true, true));
+        input.record(&Event::key(Key::KeyW, true, true));
+        input.record(&Event::key(Key::ShiftLeft, true, false));
         assert!(input.key_down(Key::KeyW));
-        input.record(&key(Key::KeyW, false, false));
+        input.record(&Event::key(Key::KeyW, false, false));
         assert!(!input.key_down(Key::KeyW));
         assert!(input.key_down(Key::ShiftLeft));
     }
@@ -214,7 +206,7 @@ mod tests {
     #[test]
     fn losing_focus_lets_go_of_everything_but_the_cursor() {
         let mut input = Input::default();
-        input.record(&key(Key::AltLeft, true, false));
+        input.record(&Event::key(Key::AltLeft, true, false));
         for button in [MouseButton::Left, MouseButton::Other(9)] {
             input.record(&Event::MouseButton {
                 button,
@@ -252,28 +244,28 @@ mod tests {
         assert_eq!(given(&mut modifiers, &mut input, false), []);
         // Ctrl's left key, which the window pressed, is held, so neither Ctrl key is given.
         assert!(modifiers.takes(Key::ControlLeft, true));
-        input.record(&key(Key::ControlLeft, true, false));
+        input.record(&Event::key(Key::ControlLeft, true, false));
         assert_eq!(
             given(&mut modifiers, &mut input, true),
-            [key(Key::ShiftRight, true, false)]
+            [Event::key(Key::ShiftRight, true, false)]
         );
         assert_eq!(given(&mut modifiers, &mut input, true), []);
         assert!(!modifiers.takes(Key::ShiftRight, true));
         assert!(modifiers.takes(Key::KeyA, true));
         assert!(modifiers.takes(Key::ShiftRight, false));
-        input.record(&key(Key::ShiftRight, false, false));
+        input.record(&Event::key(Key::ShiftRight, false, false));
         assert!(modifiers.takes(Key::ShiftRight, true));
         // The left key is given where the window doesn't say which. Let go without a release, it's
         // released, but Ctrl isn't.
         modifiers.set(bit(Key::ShiftLeft) | bit(Key::ControlLeft));
         assert_eq!(
             given(&mut modifiers, &mut input, true),
-            [key(Key::ShiftLeft, true, false)]
+            [Event::key(Key::ShiftLeft, true, false)]
         );
         modifiers.set(0);
         assert_eq!(
             given(&mut modifiers, &mut input, true),
-            [key(Key::ShiftLeft, false, false)]
+            [Event::key(Key::ShiftLeft, false, false)]
         );
         assert!(input.key_down(Key::ControlLeft));
         assert!(modifiers.takes(Key::ShiftLeft, true));

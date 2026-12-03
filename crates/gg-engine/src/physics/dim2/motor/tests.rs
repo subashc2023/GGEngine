@@ -3,6 +3,7 @@
 use gg_core::math::{DVec2, Vec2};
 
 use super::*;
+use crate::physics::dim2::tests::controller;
 use crate::player_input::PlayerInput;
 use crate::{BodyType, BoxCollider2D, Hitbox, HitboxKind, Hitboxes, RigidBody2D, step_physics};
 
@@ -88,12 +89,6 @@ const LET_GO: Vec2 = Vec2::ZERO;
 
 fn motor(world: &World, hero: Entity) -> &PlatformerMotor {
     world.get::<PlatformerMotor>(hero).expect("a motor")
-}
-
-fn controller(world: &World, hero: Entity) -> CharacterController2D {
-    *world
-        .get::<CharacterController2D>(hero)
-        .expect("a controller")
 }
 
 fn at(world: &World, hero: Entity) -> DVec2 {

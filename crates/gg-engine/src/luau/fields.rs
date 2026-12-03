@@ -636,7 +636,7 @@ pub(super) fn value_of(ty: Field, value: &Lua_) -> Result<Value> {
 /// The text of `value`, a string, for a field that holds `expected`.
 ///
 /// Fails with `reflect.wrong_kind` for another kind, or a string that isn't UTF-8.
-fn text_in(value: &Lua_, expected: &str) -> Result<String> {
+pub(super) fn text_in(value: &Lua_, expected: &str) -> Result<String> {
     let Lua_::String(text) = value else {
         return Err(wrong(expected, value));
     };

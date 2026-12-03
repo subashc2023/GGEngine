@@ -256,7 +256,7 @@ impl Saved for Events {
 }
 
 /// Field `name` of `value`, a struct's.
-fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
+pub(crate) fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
     let Value::Struct(fields) = value else {
         return None;
     };

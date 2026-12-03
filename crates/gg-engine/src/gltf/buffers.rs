@@ -423,6 +423,22 @@ pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
+/// Appends `bytes` to `text` as padded base64 (RFC 4648), which [`base64`] decodes.
+pub(crate) fn encode_base64(text: &mut String, bytes: &[u8]) {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for chunk in bytes.chunks(3) {
+        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
+        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
+        for at in 0..4 {
+            text.push(if at <= chunk.len() {
+                char::from(ALPHABET[(bits >> (18 - 6 * at) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+}
+
 /// Decodes a URI's percent escapes.
 ///
 /// Returns `None` for a `%` without two hex digits, or for output that isn't UTF-8.

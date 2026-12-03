@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use gg_core::label;
+use gg_core::math::srgb_to_linear;
 use gg_gpu::harness::{self, Tests, check};
 use gg_gpu::{
     Arenas, Blend, COMPARISON_SAMPLER, ColorImage, ComputePipeline, Device, Format, Frame, Frames,
@@ -106,7 +107,12 @@ fn panics(broken: impl FnOnce()) -> String {
     tries(broken).expect_err("a panic")
 }
 
-fn instance() -> Arc<Instance> {
+/// An instance of a test's own, for a test that breaks a Vulkan rule or hangs its device.
+///
+/// The shared [`harness::instance`] can't take either: [`Tests::run`] fails a test whose
+/// validation reports anything, and a hung device leaks its instance. So the test checks its own
+/// validation.
+fn own_instance() -> Arc<Instance> {
     let instance = Instance::new(&InstanceDesc {
         app_name: "gpu tests",
         validation: true,
@@ -117,8 +123,13 @@ fn instance() -> Arc<Instance> {
     instance
 }
 
-/// A device of the GPU that draws best.
-fn device(instance: &Arc<Instance>) -> Arc<Device> {
+/// A device of the GPU that draws best, on the shared [`harness::instance`].
+fn device() -> Arc<Device> {
+    device_on(&harness::instance())
+}
+
+/// A device of the GPU that draws best, on `instance`.
+fn device_on(instance: &Arc<Instance>) -> Arc<Device> {
     Device::new(instance, None, None, None, None, None).expect("a GPU that supports Vulkan 1.4")
 }
 
@@ -399,9 +410,7 @@ fn clearing(targets: usize, color: [f32; 4]) -> (Graph, Vec<PassId>) {
 ///
 /// It runs over more frames than are in flight.
 fn clear_reads_back() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut images = [
         ColorImage::new(&device, 64, 32, "clear test target 0").expect("an image"),
         ColorImage::new(&device, 64, 32, "clear test target 1").expect("an image"),
@@ -409,15 +418,7 @@ fn clear_reads_back() {
     let mut frames = Frames::new(&device).expect("frames");
 
     let srgb = [[64, 128, 192, 255], [200, 30, 90, 255]];
-    // The sRGB encoding's inverse. Alpha isn't encoded.
-    let linear = |byte: u8| {
-        let c = f32::from(byte) / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            gg_core::math::libm::powf((c + 0.055) / 1.055, 2.4)
-        }
-    };
+    let linear = |byte: u8| srgb_to_linear(f32::from(byte) / 255.0);
     let mut graph = Graph::default();
     let passes: Vec<PassId> = (0..)
         .zip(srgb)
@@ -451,9 +452,6 @@ fn clear_reads_back() {
             assert!(close, "read back {pixel:?}, expected {srgb:?}");
         }
     }
-
-    drop((frames, images, device, instance));
-    check(&validation);
 }
 
 /// The arenas' peak is the most a frame's uploads took, each upload from a multiple of 16 bytes.
@@ -461,9 +459,7 @@ fn clear_reads_back() {
 /// A frame taking less leaves the peak as it is. The arenas hold at least the peak, in buffers of
 /// at least 1 MiB, and keep them.
 fn arenas_hold_more_than_a_frame_took() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 8, 8, "arena test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     assert_eq!(frames.arenas(), Arenas::default());
@@ -482,8 +478,6 @@ fn arenas_hold_more_than_a_frame_took() {
     let arenas = frames.arenas();
     assert_eq!(arenas.peak, 112 + 16);
     assert!(arenas.held >= 2 << 20, "{arenas:?}");
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// Clears an image, samples it from a pass into another, and reads it back.
@@ -492,9 +486,7 @@ fn arenas_hold_more_than_a_frame_took() {
 /// frames recorded. So validation reports sampling that didn't change the image's layout, or
 /// didn't record the change.
 fn sampled_images_keep_their_layout() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 16, 16, "sampled test target").expect("an image");
     let mut drawn = ColorImage::new(&device, 16, 16, "sampling test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
@@ -525,9 +517,6 @@ fn sampled_images_keep_their_layout() {
     for pixel in pixels.as_chunks::<4>().0 {
         assert_eq!(*pixel, [255, 0, 0, 255]);
     }
-
-    drop((frames, image, drawn, device, instance));
-    check(&validation);
 }
 
 /// Compute passes write a cube's two levels, and a render pass samples them by direction.
@@ -542,9 +531,7 @@ fn sampled_images_keep_their_layout() {
 /// to sample through comes only once a frame has left it sampled. An offscreen image written as
 /// storage is refused.
 fn compute_passes_write_cubes_that_passes_sample() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = spirv(
         "cube",
         &[
@@ -688,9 +675,6 @@ fn compute_passes_write_cubes_that_passes_sample() {
         let _ = frames.begin([Target::Image(&mut image)], &graph);
     });
     assert!(refused.contains("no pass writes as storage"), "{refused}");
-
-    drop((frames, image, cube, fill, halve, draw, device, instance));
-    check(&validation);
 }
 
 /// A compute pass writes graph buffers that a render pass draws by.
@@ -704,9 +688,7 @@ fn compute_passes_write_cubes_that_passes_sample() {
 /// It runs three frames, so synchronization validation sees each frame's writes wait for the
 /// frame before's reads of the commands and the copies.
 fn compute_passes_write_buffers_that_draws_take_commands_from() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = spirv(
         "indirect",
         &[
@@ -854,9 +836,6 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
     });
     let refused = refused.expect_err("a command past its buffer's end");
     assert!(refused.contains("within its buffer"), "{refused}");
-
-    drop((frames, image, write, draw, device, instance));
-    check(&validation);
 }
 
 /// A graph buffer holds zeros where no frame has written.
@@ -864,9 +843,7 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
 /// That holds even in memory that dropped buffers held and wrote over. The frames fill each buffer
 /// they make before its first use.
 fn graph_buffers_hold_zeros_where_nothing_wrote() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = spirv("indirect", &[("write_main", "compute")]);
     let write = ComputePipeline::new(&device, "write commands", &spirv, c"write_main").expect("a");
     let mut image = ColorImage::new(&device, 1, 1, "zeros").expect("an image");
@@ -922,9 +899,6 @@ fn graph_buffers_hold_zeros_where_nothing_wrote() {
         frame.submit().expect("the frame's submission");
     }
     assert_eq!(read_last, [0; 48]);
-
-    drop((frames, image, write, device, instance));
-    check(&validation);
 }
 
 /// Rays from a compute shader (`tests/shaders/trace.slang`) find a BLAS of a quad through a TLAS.
@@ -935,9 +909,7 @@ fn graph_buffers_hold_zeros_where_nothing_wrote() {
 /// validation.
 fn rays_find_a_blas_of_packed_vertices() {
     const RAYS: usize = 8;
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     if !device.ray_query() {
         println!("ray queries skipped: {} has none", device.name());
         return;
@@ -1104,8 +1076,7 @@ fn rays_find_a_blas_of_packed_vertices() {
     }
 
     drop((frames, image, trace, tlas, blas, instances, index_buffer));
-    drop((vertex_buffer, device, instance));
-    check(&validation);
+    drop((vertex_buffer, device));
 }
 
 /// The compute pass of [`compute_passes_write_buffers_that_draws_take_commands_from`] on the
@@ -1119,9 +1090,7 @@ fn rays_find_a_blas_of_packed_vertices() {
 /// It runs four frames, so two begin after the first with what another frame left in each graph
 /// buffer.
 fn compute_queue_passes_run_beside_the_graphics_queues() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = spirv(
         "indirect",
         &[
@@ -1241,9 +1210,6 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
         let _ = frame.write_buffer(&mut source, 0, &[0; 16]);
     });
     assert!(refused.contains("before its passes"), "{refused}");
-
-    drop((frames, image, source, write, draw, device, instance));
-    check(&validation);
 }
 
 /// A pass over an image that draws nothing keeps what the image holds.
@@ -1254,9 +1220,7 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
 /// wait for the sampling. A pass over the image before anything drew into it is refused before
 /// it's recorded.
 fn passes_over_keep_what_their_target_holds() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 16, 16, "kept test target").expect("an image");
     let mut drawn = ColorImage::new(&device, 16, 16, "kept test sampler").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
@@ -1294,9 +1258,6 @@ fn passes_over_keep_what_their_target_holds() {
     for pixel in pixels.as_chunks::<4>().0 {
         assert_eq!(*pixel, [0, 0, 255, 255]);
     }
-
-    drop((frames, image, drawn, device, instance));
-    check(&validation);
 }
 
 /// Clears images a color per frame and reads them back.
@@ -1306,9 +1267,7 @@ fn passes_over_keep_what_their_target_holds() {
 /// samples it after. Synchronization validation checks the copies' barriers and the sampling
 /// after.
 fn images_read_back_once_their_frame_has_finished() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut images = [
         ColorImage::new(&device, 8, 4, "small read target").expect("an image"),
         ColorImage::new(&device, 16, 16, "large read target").expect("an image"),
@@ -1368,9 +1327,6 @@ fn images_read_back_once_their_frame_has_finished() {
     );
     assert_eq!(pixels_of(&frames, 4), None, "it read nothing back");
     assert_eq!(pixels_of(&frames, 0), None);
-
-    drop((frames, images, drawn, device, instance));
-    check(&validation);
 }
 
 /// Makes and drops more images, one at a time, than the bindless sets' 4,096 slots past the placed
@@ -1378,16 +1334,11 @@ fn images_read_back_once_their_frame_has_finished() {
 ///
 /// This works only if each image gives its slot back.
 fn dropped_images_free_their_slots() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     for i in 0..5_000 {
         let image = ColorImage::new(&device, 4, 4, "dropped test image");
         drop(image.unwrap_or_else(|error| panic!("image {i}: {error:#}")));
     }
-
-    drop((device, instance));
-    check(&validation);
 }
 
 /// Clears an image and the graph's own depth in two passes a frame.
@@ -1397,9 +1348,7 @@ fn dropped_images_free_their_slots() {
 /// that doesn't wait for that use. Core validation reports a pass that leaves the depth in the
 /// wrong layout.
 fn depth_clears_in_every_pass() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 16, 16, "depth test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let mut graph = Graph::default();
@@ -1424,9 +1373,6 @@ fn depth_clears_in_every_pass() {
         }
         frame.submit().expect("the frame's submission");
     }
-
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// Draws only three triangles' depth into a 16x16 shadow map, then samples it by comparison.
@@ -1444,9 +1390,7 @@ fn depth_clears_in_every_pass() {
 /// wait for the sampling. A pipeline without a fragment shader draws only depth. A pipeline clamps
 /// or biases depth only where its targets have depth, and draws IDs only beside a color target.
 fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = spirv(
         "shadow",
         &[
@@ -1586,9 +1530,6 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
     for (pixel, (at, depth, lit)) in pixels.as_chunks::<4>().0.iter().zip(probes) {
         assert_eq!(*pixel, [lit, lit, lit, 255], "{depth} compared at {at:?}");
     }
-
-    drop((depth, compare, frames, image, device, instance));
-    check(&validation);
 }
 
 /// Renders the graph's own IDs beside an image over eight frames, each pass clearing them to 0,
@@ -1608,9 +1549,7 @@ fn shadow_maps_draw_depth_alone_and_sample_by_comparison() {
 /// refused before anything is recorded. A read of IDs that no pass renders is refused as the graph
 /// is built.
 fn ids_read_back_two_frames_later() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 8, 4, "read test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let black = [0.0, 0.0, 0.0, 1.0];
@@ -1701,9 +1640,6 @@ fn ids_read_back_two_frames_later() {
         }
         frame.submit().expect("the frame's submission");
     }
-
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// A graph's own images share memory where their uses in a frame don't overlap.
@@ -1714,9 +1650,7 @@ fn ids_read_back_two_frames_later() {
 /// Synchronization validation tracks the shared memory. It sees each first use wait for the
 /// memory's last use before it, in its frame or the one before.
 fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = sampling_spirv();
     let pipeline = sampling_pipeline(&device, &spirv);
     let mut image = ColorImage::new(&device, 2, 1, "shared test target").expect("an image");
@@ -1787,9 +1721,6 @@ fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
         0 < apart && apart < together,
         "images used apart hold {apart} bytes, and used together {together}"
     );
-
-    drop((frames, image, pipeline, device, instance));
-    check(&validation);
 }
 
 /// Depth and colors take turns in the same memory, over more frames than are in flight.
@@ -1799,9 +1730,7 @@ fn the_graphs_own_images_share_memory_where_their_uses_dont_overlap() {
 /// the other image left in the memory. It also sees each first use wait for what its own uses left
 /// a frame before, of other stages and accesses than the other's.
 fn depth_and_colors_take_turns_in_memory() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let spirv = sampling_spirv();
     let pipeline = sampling_pipeline(&device, &spirv);
     let mut image = ColorImage::new(&device, 2, 1, "turns test target").expect("an image");
@@ -1847,9 +1776,6 @@ fn depth_and_colors_take_turns_in_memory() {
     }
     let pixels = image.read_back().expect("the image's pixels");
     assert_eq!(pixels, [0, 0, 255, 255].repeat(2), "the blue image sampled");
-
-    drop((frames, image, pipeline, device, instance));
-    check(&validation);
 }
 
 /// Declaring an image anew, at another size, or letting one go stale keeps the other images made.
@@ -1858,9 +1784,7 @@ fn depth_and_colors_take_turns_in_memory() {
 /// their frames. The new image of another size takes the block of the one it replaces if it fits.
 /// Synchronization validation sees each image's first use in reused memory wait for the last.
 fn images_declared_anew_keep_those_made() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 2, 1, "anew test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     // Clears "kept", and "other" of `other` texels a side if any, then samples them.
@@ -1914,9 +1838,6 @@ fn images_declared_anew_keep_those_made() {
         assert_eq!(kept, slot, "the kept image kept {frame} frames on");
     }
     assert_eq!(run(&alone), (slot, one), "the stale image's block retired");
-
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// A graph's own image that frames stop declaring frees its memory after [`UNDECLARED_FRAMES`].
@@ -1926,9 +1847,7 @@ fn images_declared_anew_keep_those_made() {
 /// every other frame, both images stay. Synchronization validation sees the remade images' first
 /// uses follow the retired ones'.
 fn images_left_undeclared_free_their_memory() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 2, 1, "undeclared test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     // Clears "kept", and "dropped" if `both`, then samples them while clearing the target.
@@ -1982,9 +1901,6 @@ fn images_left_undeclared_free_their_memory() {
         let graph = if frame % 2 == 0 { &one } else { &both };
         assert_eq!(run(graph), together, "toggled for {frame} frames");
     }
-
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// The frame two later finds how long a frame's passes took on the GPU.
@@ -1992,9 +1908,7 @@ fn images_left_undeclared_free_their_memory() {
 /// That later frame reuses the frame's resources. The time runs from the first pass's beginning to
 /// the last's end. No time is found before then.
 fn frames_time_their_passes_on_the_gpu() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 64, 64, "timed test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let once = clearing(1, [0.0, 1.0, 0.0, 1.0]);
@@ -2022,9 +1936,6 @@ fn frames_time_their_passes_on_the_gpu() {
             "after frame {number}: {timed:?}"
         );
     }
-
-    drop((frames, image, device, instance));
-    check(&validation);
 }
 
 /// Streamed textures can be written over on every upload path the GPU has.
@@ -2038,10 +1949,8 @@ fn frames_time_their_passes_on_the_gpu() {
 /// - Validation checks the levels' copies against each level's size and the staged bytes.
 /// - A write to a texture whose slot shows a stand-in is refused before anything is recorded.
 fn streamed_textures_can_be_written_over_on_every_path() {
-    let instance = instance();
-    let validation = instance.validation();
     for path in UploadPath::ALL {
-        let device = match Device::new(&instance, None, None, Some(path), None, None) {
+        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
@@ -2100,9 +2009,6 @@ fn streamed_textures_can_be_written_over_on_every_path() {
         assert_eq!(texture.size(), [8, 2]);
         drop((frames, texture, levels, buffer, stand_in, image, device));
     }
-
-    drop(instance);
-    check(&validation);
 }
 
 /// BC7 textures stream and decode on every upload path the GPU has.
@@ -2118,11 +2024,9 @@ fn streamed_textures_can_be_written_over_on_every_path() {
 /// them and the two after. It finds each block decoded in its level and place. A write to a BC7
 /// texture is refused before anything is recorded.
 fn bc7_textures_stream_and_decode_on_every_path() {
-    let instance = instance();
-    let validation = instance.validation();
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&instance, None, None, Some(path), None, None) {
+        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
@@ -2200,9 +2104,6 @@ fn bc7_textures_stream_and_decode_on_every_path() {
         assert!(shown_at.is_some(), "uploading by {path}: never shown");
         drop((frames, textures, images, stand_in, pipeline, device));
     }
-
-    drop(instance);
-    check(&validation);
 }
 
 /// A texture refills between RGBA8 and BC7 on every upload path the GPU has.
@@ -2213,11 +2114,9 @@ fn bc7_textures_stream_and_decode_on_every_path() {
 /// format. The GPU samples the image before until the frame that shows the new one, and the new
 /// one from then. Pixels of another format's size are refused before anything changes.
 fn textures_refill_between_rgba8_and_bc7_on_every_path() {
-    let instance = instance();
-    let validation = instance.validation();
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&instance, None, None, Some(path), None, None) {
+        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
@@ -2294,9 +2193,6 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
         }
         drop((frames, texture, stand_in, image, pipeline, device));
     }
-
-    drop(instance);
-    check(&validation);
 }
 
 /// For each upload path the GPU has, streams a 64x64 texture with mip levels, 21,844 bytes, and a
@@ -2316,11 +2212,9 @@ fn textures_refill_between_rgba8_and_bc7_on_every_path() {
 ///   it's shown. The frames go on, with validation silent.
 fn textures_and_buffers_stream_by_parts_on_every_path() {
     const BUDGET: u64 = 4096;
-    let instance = instance();
-    let validation = instance.validation();
     let spirv = sampling_spirv();
     for path in UploadPath::ALL {
-        let device = match Device::new(&instance, None, None, Some(path), None, None) {
+        let device = match Device::new(&harness::instance(), None, None, Some(path), None, None) {
             Ok(device) => device,
             Err(error) => {
                 assert_eq!(error.code(), "gpu.no_upload_path", "{error:#}");
@@ -2452,9 +2346,6 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
         }
         drop((frames, texture, buffer, stand_in, image, pipeline, device));
     }
-
-    drop(instance);
-    check(&validation);
 }
 
 /// A frame shows a streamed texture's image only before its passes.
@@ -2464,9 +2355,7 @@ fn textures_and_buffers_stream_by_parts_on_every_path() {
 /// because the pass would sample it before it's ready. The refusal comes before anything changes.
 /// The frame still submits, and the next frame shows the image before its passes.
 fn textures_come_to_show_images_before_the_frames_passes() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 4, 4, "refill test target").expect("an image");
     let format = TextureFormat::Rgba8Srgb;
     let mut stand_in = stand_in(&device, "refill test stand-in");
@@ -2507,10 +2396,6 @@ fn textures_come_to_show_images_before_the_frames_passes() {
         frame.submit().expect("the frame's submission");
     }
     assert!(refused, "the copies never finished");
-    drop((frames, texture, stand_in, image, device));
-
-    drop(instance);
-    check(&validation);
 }
 
 /// Stand-ins' images live while slots show them.
@@ -2522,9 +2407,7 @@ fn textures_come_to_show_images_before_the_frames_passes() {
 /// frames finish. So memory freed too soon is taken and written over, rather than left reading
 /// white.
 fn stand_ins_live_while_slots_show_them() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let pipeline = sampling_pipeline(&device, &sampling_spirv());
     let probe = |expected| {
         [Probe {
@@ -2604,9 +2487,6 @@ fn stand_ins_live_while_slots_show_them() {
         "the texture never showed its own image"
     );
     drop((frames, placed, reusing, image, pipeline, device));
-
-    drop(instance);
-    check(&validation);
 }
 
 /// Texture slots that no texture holds sample the device's stand-in, transparent black.
@@ -2617,9 +2497,7 @@ fn stand_ins_live_while_slots_show_them() {
 ///   frames that may sample the texture have finished. KosmicKrisp reads a destroyed view as
 ///   black too, so only other drivers tell the two apart.
 fn free_slots_sample_the_stand_in() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let pipeline = sampling_pipeline(&device, &sampling_spirv());
     let mut image = ColorImage::new(&device, 3, 1, "free slot probes").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
@@ -2678,9 +2556,6 @@ fn free_slots_sample_the_stand_in() {
             assert_eq!(*pixel, expected, "frame {i}: slot {slot}");
         }
     }
-
-    drop((frames, image, pipeline, device, instance));
-    check(&validation);
 }
 
 /// A wait for a signal that never comes warns `gpu.slow_wait`, then fails with `gpu.hang` past its
@@ -2690,9 +2565,9 @@ fn free_slots_sample_the_stand_in() {
 /// the frames and the device leaks what the GPU may still use, and logs `gpu.hang_leaked`,
 /// without a validation message.
 fn missed_signals_end_waits_with_a_code(log: &Path) {
-    let instance = instance();
+    let instance = own_instance();
     let validation = instance.validation();
-    let device = device(&instance);
+    let device = device_on(&instance);
     let mut image = ColorImage::new(&device, 4, 4, "hang test target").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let (graph, passes) = clearing(1, [0.0; 4]);
@@ -2739,9 +2614,7 @@ fn missed_signals_end_waits_with_a_code(log: &Path) {
 /// Both an offscreen image and a graph's own image are refused before Vulkan is asked. The frames
 /// go on with a graph that fits.
 fn images_past_the_devices_most_are_refused() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let past = 1 << 20;
     let error = ColorImage::new(&device, past, 1, "too wide")
         .err()
@@ -2763,10 +2636,6 @@ fn images_past_the_devices_most_are_refused() {
     let mut frame = frame.expect("a frame").expect("an offscreen image");
     drop(frame.render(passes[0]));
     frame.submit().expect("the frame's submission");
-    drop((frames, image, device));
-
-    drop(instance);
-    check(&validation);
 }
 
 /// Forgotten frames and passes are caught.
@@ -2779,13 +2648,11 @@ fn images_past_the_devices_most_are_refused() {
 /// drop, and the pass's as the frame drops. Nothing forgotten reaches the GPU, so validation is
 /// silent.
 fn forgotten_frames_and_passes_are_caught(log: &Path) {
-    let instance = instance();
-    let validation = instance.validation();
     let (graph, _) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
     // Each case is on a device of its own, because a device has one `Frames`, and a caught leak
     // ends it.
     {
-        let device = device(&instance);
+        let device = device();
         let mut image = ColorImage::new(&device, 4, 4, "forgotten frame target").expect("an image");
         let mut frames = Frames::new(&device).expect("frames");
         let mut read_graph = Graph::default();
@@ -2811,7 +2678,7 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
         drop((frames, image, device));
     }
     {
-        let device = device(&instance);
+        let device = device();
         let mut image = ColorImage::new(&device, 4, 4, "forgotten pass target").expect("an image");
         let mut frames = Frames::new(&device).expect("frames");
         let (mut two, passes_of_two) = clearing(1, [0.0, 0.0, 0.0, 1.0]);
@@ -2837,8 +2704,6 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
         drop((frames, image, device));
     }
 
-    drop(instance);
-    check(&validation);
     let log = std::fs::read_to_string(log).expect("the JSON log");
     for code in ["gpu.frame_forgotten", "gpu.pass_forgotten"] {
         let logged = log
@@ -2855,10 +2720,8 @@ fn forgotten_frames_and_passes_are_caught(log: &Path) {
 /// stream and finish, and an upload's indices. Each is refused before anything is recorded, so
 /// the frame still submits. The graph's own images are the frame's device's.
 fn another_devices_objects_are_refused() {
-    let instance = instance();
-    let validation = instance.validation();
-    let other = device(&instance);
-    let device = device(&instance);
+    let other = device();
+    let device = device();
     let mut image = ColorImage::new(&device, 4, 4, "identity test target").expect("an image");
     let mut others_image = ColorImage::new(&other, 4, 4, "the other's image").expect("an image");
     let format = TextureFormat::Rgba8Srgb;
@@ -2918,11 +2781,6 @@ fn another_devices_objects_are_refused() {
     frame.submit().expect("the frame's submission");
     drop(others_frame.render(passes[0]));
     others_frame.submit().expect("the other frame's submission");
-
-    drop((frames, others_frames, image, others_image));
-    drop((others_texture, others_buffer, placed, own_stand_in));
-    drop((device, other, instance));
-    check(&validation);
 }
 
 /// A device has one `Frames` at a time.
@@ -2930,9 +2788,7 @@ fn another_devices_objects_are_refused() {
 /// Once one has begun a frame, the device has no other, because its frame numbers would repeat. A
 /// `Frames` dropped before beginning any, like a failed one, leaves the device to another.
 fn frames_that_began_none_leave_the_device_to_another() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 4, 4, "claim test target").expect("an image");
     let refused = |message: String| assert!(message.contains("one Frames"), "{message}");
     let first = Frames::new(&device).expect("frames");
@@ -2948,9 +2804,6 @@ fn frames_that_began_none_leave_the_device_to_another() {
     frame.submit().expect("the frame's submission");
     drop(frames);
     refused(panics(|| drop(Frames::new(&device))));
-
-    drop((image, device, instance));
-    check(&validation);
 }
 
 /// Makes a texture in a placed slot, then asks for that slot again and for one that isn't placed.
@@ -2958,9 +2811,7 @@ fn frames_that_began_none_leave_the_device_to_another() {
 /// Both are refused before anything is made, so dropping the device leaks nothing. VMA would abort
 /// on a leak. A stand-in without an image of its own is refused too.
 fn refused_texture_slots_leak_nothing() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let stand_in = stand_in(&device, "slot test stand-in");
     let placed = Texture::placed(&device, 7, &stand_in, "placed test texture");
     let placed = placed.expect("a texture");
@@ -2986,9 +2837,6 @@ fn refused_texture_slots_leak_nothing() {
     drop(placed);
     let again = Texture::placed(&device, 7, &stand_in, "placed again");
     drop(again.expect("the slot came free"));
-
-    drop((stand_in, device, instance));
-    check(&validation);
 }
 
 /// Asks a pass for what the device can't draw; each is refused before it's recorded.
@@ -2996,9 +2844,7 @@ fn refused_texture_slots_leak_nothing() {
 /// It asks for a viewport wider than the limit, one past the bounds, and indices from a buffer no
 /// frame has taken. Because each is refused before it's recorded, the pass goes on.
 fn passes_refuse_what_the_device_cant_draw() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let mut image = ColorImage::new(&device, 4, 4, "limits test target").expect("an image");
     let buffer = GpuBuffer::new(&device, 12, "unfilled test buffer").expect("a buffer");
     let mut frames = Frames::new(&device).expect("frames");
@@ -3018,9 +2864,6 @@ fn passes_refuse_what_the_device_cant_draw() {
     assert!(message.contains("once a frame has filled it"), "{message}");
     drop(pass);
     frame.submit().expect("the frame's submission");
-
-    drop((frames, buffer, image, device, instance));
-    check(&validation);
 }
 
 /// Saves a device's pipeline cache and loads it into other devices of the same GPU.
@@ -3029,9 +2872,6 @@ fn passes_refuse_what_the_device_cant_draw() {
 /// validation is silent. A device loads one cache. The header's unit tests cover another GPU's
 /// data. The renderer's GPU tests cover drivers filling caches as pipelines are made.
 fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = || device(&instance);
     let first = device();
     assert_eq!(first.pipeline_cache().expect("no cache"), None);
     assert!(
@@ -3059,8 +2899,6 @@ fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
     assert!(!loads(&changed), "changed");
     assert!(!loads(&saved[..saved.len() - 1]), "cut short");
 
-    drop(instance);
-    check(&validation);
     let log = std::fs::read_to_string(log).expect("the JSON log");
     let named = (log.lines())
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
@@ -3080,26 +2918,21 @@ fn pipeline_caches_load_what_this_gpu_saved_whole(log: &Path) {
 ///
 /// Only RenderDoc's layer captures. The tests turn it off with the other implicit layers.
 fn captures_are_refused_without_renderdoc() {
-    let instance = instance();
-    let validation = instance.validation();
-    let device = device(&instance);
+    let device = device();
     let error = device
         .start_capture()
         .err()
         .expect("no capture without RenderDoc");
     assert_eq!(error.code(), "gpu.no_renderdoc", "{error:#}");
-
-    drop((device, instance));
-    check(&validation);
 }
 
 /// Breaks a Vulkan rule on purpose, and checks that validation's error reaches the JSON log
 /// with its VUID and the debug name of the object involved.
 fn validation_errors_reach_the_json_log(log: &Path) {
     const NAME: &str = "deliberately misviewed image";
-    let instance = instance();
+    let instance = own_instance();
     let validation = instance.validation();
-    let device = device(&instance);
+    let device = device_on(&instance);
     let image = ColorImage::new(&device, 4, 4, NAME).expect("an image");
     let info = vk::ImageViewCreateInfo::default()
         .image(image.raw())

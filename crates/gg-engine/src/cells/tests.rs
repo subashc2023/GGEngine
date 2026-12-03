@@ -5,6 +5,7 @@ use super::*;
 use crate::dirs::tests::Scratch;
 use crate::layer::Commands;
 use crate::reflect::Reflect;
+use crate::testing::at;
 use crate::{Context, Layer, Tick};
 
 /// A command of [`Walker`]'s.
@@ -108,13 +109,6 @@ fn streaming(root: &Path, folder: &str) -> (Context, Entity) {
     });
     let source = world.spawn((at(5.0), StreamingSource { radius: 10.0 }));
     (cx, source)
-}
-
-fn at(x: f32) -> Transform {
-    Transform {
-        translation: DVec3::new(f64::from(x), 0.0, 0.0),
-        ..Transform::IDENTITY
-    }
 }
 
 fn move_to(cx: &mut Context, entity: Entity, x: f32) {

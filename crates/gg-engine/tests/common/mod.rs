@@ -1,4 +1,4 @@
-//! The allocation tests' allocator, which wraps System's.
+//! The allocation tests' allocator, which wraps System's, and the sand grid both tests run.
 //!
 //! It counts every allocation the process makes through Rust's allocator between [`start`] and
 //! [`stop`], on any thread. It keeps where the first was made.
@@ -10,6 +10,9 @@ use std::fmt;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
+
+use gg_engine::math::Vec4;
+use gg_engine::{Sand, SandForm, SandMaterial, SandMotion, SandReaction, SandShape};
 
 /// System's allocator, counting allocations while `COUNTING` is set.
 struct Counting;
@@ -102,5 +105,46 @@ impl fmt::Display for Counted {
             Some(first) => write!(f, "{first}"),
             None => f.write_str("none kept"),
         }
+    }
+}
+
+/// A sand grid that never settles: a spout pours sand onto a drain that takes it, round a pool, and
+/// a torch's fire burns to smoke that clears.
+pub fn busy_sand() -> Sand {
+    let color = Vec4::ONE;
+    let materials = vec![
+        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
+        SandMaterial::new("rock", SandMotion::Static, 3.0, color),
+        SandMaterial::new("spout", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("sand")),
+        SandMaterial::new("sand", SandMotion::Powder, 1.6, color),
+        SandMaterial::new("drain", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("sand", "", 1.0).other("air")),
+        SandMaterial::new("water", SandMotion::Liquid, 1.0, color),
+        SandMaterial::new("torch", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("fire")),
+        SandMaterial::new("fire", SandMotion::Gas, 0.1, color).decaying(0.1, "smoke"),
+        SandMaterial::new("smoke", SandMotion::Gas, 0.3, color).decaying(0.05, "air"),
+    ];
+    let rect = |material: &str, [x, y]: [i32; 2], [width, height]: [u32; 2]| SandShape {
+        material: material.to_owned(),
+        form: SandForm::Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        ..SandShape::default()
+    };
+    Sand {
+        shapes: vec![
+            rect("rock", [0, 0], [96, 64]),
+            rect("air", [1, 1], [94, 62]),
+            rect("spout", [10, 1], [6, 1]),
+            rect("drain", [1, 62], [40, 1]),
+            rect("water", [50, 50], [30, 12]),
+            rect("torch", [86, 60], [4, 2]),
+        ],
+        ..Sand::new(96, 64, materials)
     }
 }

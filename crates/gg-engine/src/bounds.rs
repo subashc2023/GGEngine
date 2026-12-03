@@ -151,6 +151,7 @@ mod tests {
     use gg_renderer::{Lod, Lods};
 
     use super::*;
+    use crate::testing::at;
 
     /// A mesh in `meshes` with the sphere `radius` round `center`, as a draw component.
     fn mesh(meshes: &mut Meshes, center: Vec3, radius: f32) -> MeshDraw {
@@ -166,13 +167,6 @@ mod tests {
         let corners = [[0.0_f32; 3]; 3];
         let mesh = (meshes.add_lods("m", &corners, &[0, 1, 2], lods)).expect("a triangle");
         MeshDraw::from_parts(mesh.index(), 0, false, false, &[]).expect("no parameters")
-    }
-
-    fn at(x: f32) -> Transform {
-        Transform {
-            translation: DVec3::new(f64::from(x), 0.0, 0.0),
-            ..Transform::IDENTITY
-        }
     }
 
     fn close(sphere: Option<Sphere>, center: DVec3, radius: f64) {

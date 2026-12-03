@@ -43,17 +43,17 @@ use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
 use gg_engine::ecs::Without;
-use gg_engine::math::{DVec2, DVec3, Quat, Vec3, Vec4};
+use gg_engine::math::{DVec2, DVec3, Quat, Vec3};
 use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
     BodyType, BoxCollider3D, Component, Context, Curve, Data, Entity, Flipbook, GameMod, Grant,
     Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs, Neighbors,
-    ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D, Sand,
-    SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script, Scripts, Sprite,
-    StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap, TileRule,
-    TileRules, TileWorld, Transform, Tween, Walker, Worker, World, run_scripts, step_animation,
-    step_belts, step_colony, step_machines, step_navigation, step_networks, wake_due,
+    ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D, Script,
+    Scripts, Sprite, StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap,
+    TileRule, TileRules, TileWorld, Transform, Tween, Walker, Worker, World, run_scripts,
+    step_animation, step_belts, step_colony, step_machines, step_navigation, step_networks,
+    wake_due,
 };
 
 use crate::common::Counted;
@@ -735,7 +735,7 @@ impl Layer for Movers {
         world.spawn((Transform::default(), tiles, TileGen::default()));
         let viewer = Transform::from_xy(0.0, -40.0);
         world.spawn((viewer, StreamingSource { radius: 100.0 }));
-        world.spawn((Transform::default(), busy_sand()));
+        world.spawn((Transform::default(), common::busy_sand()));
         for i in 0..ANIMATED {
             let flipbook = Flipbook {
                 columns: 4,
@@ -1223,45 +1223,4 @@ fn main() {
         "{CHURNED} ticks that each replaced {REPLACED} of {SUBTREES} parents and their children \
          allocated nothing"
     );
-}
-
-/// A sand grid that never settles: a spout pours sand onto a drain that takes it, round a pool, and
-/// a torch's fire burns to smoke that clears.
-fn busy_sand() -> Sand {
-    let color = Vec4::ONE;
-    let materials = vec![
-        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
-        SandMaterial::new("rock", SandMotion::Static, 3.0, color),
-        SandMaterial::new("spout", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("air", "", 0.5).other("sand")),
-        SandMaterial::new("sand", SandMotion::Powder, 1.6, color),
-        SandMaterial::new("drain", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("sand", "", 1.0).other("air")),
-        SandMaterial::new("water", SandMotion::Liquid, 1.0, color),
-        SandMaterial::new("torch", SandMotion::Static, 3.0, color)
-            .reacting(SandReaction::new("air", "", 0.5).other("fire")),
-        SandMaterial::new("fire", SandMotion::Gas, 0.1, color).decaying(0.1, "smoke"),
-        SandMaterial::new("smoke", SandMotion::Gas, 0.3, color).decaying(0.05, "air"),
-    ];
-    let rect = |material: &str, [x, y]: [i32; 2], [width, height]: [u32; 2]| SandShape {
-        material: material.to_owned(),
-        form: SandForm::Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-        ..SandShape::default()
-    };
-    Sand {
-        shapes: vec![
-            rect("rock", [0, 0], [96, 64]),
-            rect("air", [1, 1], [94, 62]),
-            rect("spout", [10, 1], [6, 1]),
-            rect("drain", [1, 62], [40, 1]),
-            rect("water", [50, 50], [30, 12]),
-            rect("torch", [86, 60], [4, 2]),
-        ],
-        ..Sand::new(96, 64, materials)
-    }
 }

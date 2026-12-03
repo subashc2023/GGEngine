@@ -120,12 +120,4 @@ mod tests {
         items.sort_unstable();
         assert_eq!(items, (0..52).collect::<Vec<_>>());
     }
-
-    #[test]
-    fn a_copy_draws_what_the_original_does() {
-        let mut rng = Rng::new(9);
-        rng.next_u64();
-        let mut copy = rng;
-        assert_eq!(copy.next_u64(), rng.next_u64());
-    }
 }

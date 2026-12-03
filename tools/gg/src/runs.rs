@@ -1344,16 +1344,22 @@ mod tests {
         }
     }
 
+    /// A line of a game's log holding `event`.
+    fn line(event: Value) -> Box<serde_json::value::RawValue> {
+        serde_json::value::to_raw_value(&event).expect("JSON")
+    }
+
+    /// A line of a game's log holding an event with only a level, a code and a message.
+    fn logged(level: &str, code: &str, message: &str) -> Box<serde_json::value::RawValue> {
+        line(json!({"level": level, "code": code, "message": message}))
+    }
+
     /// Peers' warnings are told apart by pid, so a warning both logged counts once for each. A lone
     /// game's warnings carry no pid.
     #[test]
     fn peers_warnings_are_told_apart_by_pid() {
-        let line = || {
-            let line =
-                json!({"level": "WARN", "code": "snapshot.changed", "message": "lives added"});
-            serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
-        };
-        let games = [(7, vec![line(), line()]), (8, vec![line()])];
+        let warned = || logged("WARN", "snapshot.changed", "lives added");
+        let games = [(7, vec![warned(), warned()]), (8, vec![warned()])];
         let (told, _) = about_games_warnings(&games, MOST_WARNINGS);
         let lives = json!({"code": "snapshot.changed", "message": "lives added"});
         let mut twice = lives.clone();
@@ -1369,18 +1375,14 @@ mod tests {
     /// Only warnings and errors are listed, a repeat as a count, up to a limit.
     #[test]
     fn warnings_repeat_as_a_count_and_stop_at_the_most() {
-        let line = |level: &str, code: &str, message: &str| {
-            let line = json!({"level": level, "code": code, "message": message}).to_string();
-            serde_json::value::RawValue::from_string(line).expect("a line")
-        };
         let events = vec![
-            line("WARN", "snapshot.changed", "lives added"),
-            line("INFO", "scene.applied", "applied"),
-            line("WARN", "gg.attach_changed", "attach"),
-            line("WARN", "snapshot.changed", "lives added"),
-            line("ERROR", "asset.missing", "a.png"),
-            line("WARN", "snapshot.changed", "lives added"),
-            line("WARN", "snapshot.changed", "score added"),
+            logged("WARN", "snapshot.changed", "lives added"),
+            logged("INFO", "scene.applied", "applied"),
+            logged("WARN", "gg.attach_changed", "attach"),
+            logged("WARN", "snapshot.changed", "lives added"),
+            logged("ERROR", "asset.missing", "a.png"),
+            logged("WARN", "snapshot.changed", "lives added"),
+            logged("WARN", "snapshot.changed", "score added"),
         ];
         let (told, more) = about_warnings(&events, 3);
         let codes: Vec<_> = told
@@ -1445,7 +1447,6 @@ mod tests {
     /// only its own fields, and only the latest files' events are listed.
     #[test]
     fn a_wait_lists_the_last_event_the_game_logged_of_each_file() {
-        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
         let mut events = vec![
             line(json!({"level": "INFO", "message": "Starting GGEngine", "pid": 7})),
             line(
@@ -1566,11 +1567,8 @@ mod tests {
             "told apart, as `warnings`"
         );
         let mut tally = shown.warnings;
-        let line = |message: &str| {
-            let line = json!({"level": "WARN", "code": "snapshot.changed", "message": message});
-            serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
-        };
-        tally_events(&mut tally, &[line("lives added")], None);
+        let lives = logged("WARN", "snapshot.changed", "lives added");
+        tally_events(&mut tally, &[lives], None);
         let (told, more) = told_warnings(tally, MOST_WARNINGS);
         assert_eq!(more, 0);
         assert_eq!(
@@ -1602,10 +1600,6 @@ mod tests {
     /// the script hides it from `files`. A kept warning that is in the log too counts once.
     #[test]
     fn a_wait_lists_the_warnings_since_the_last_answer() {
-        let line = |level: &str, code: &str, message: &str| {
-            let line = json!({"level": level, "code": code, "message": message});
-            serde_json::value::RawValue::from_string(line.to_string()).expect("a line")
-        };
         let added = "Run.gold: added, at its default";
         let mut told = json!({"reloads": [
             {"event": "restarted", "at": 10, "warnings": [{"code": "snapshot.changed",
@@ -1614,10 +1608,10 @@ mod tests {
         let mut tally = listed(&mut told, 0).warnings;
         let refused = "can't reach `Enemy.health`: -1 is below the field's min, 0";
         let events = [
-            line("WARN", "snapshot.changed", added),
-            line("WARN", "script.error", refused),
-            line("INFO", events::SCRIPT_RELOADED, "Script reloaded"),
-            line("WARN", "script.error", refused),
+            logged("WARN", "snapshot.changed", added),
+            logged("WARN", "script.error", refused),
+            logged("INFO", events::SCRIPT_RELOADED, "Script reloaded"),
+            logged("WARN", "script.error", refused),
         ];
         tally_since(&mut tally, &events, None);
         let (told, more) = told_warnings(tally, MOST_WARNINGS);
@@ -1631,111 +1625,89 @@ mod tests {
         );
     }
 
-    /// A wait lists UI and prefab files like it lists scenes and scripts.
+    /// A wait lists each other kind of file by its latest event, like scenes and scripts.
+    ///
+    /// - UI and prefab files.
+    /// - UIs and sounds added from their folders, sounds and music reloaded, and the actions' file
+    ///   bound again or refused.
+    /// - Shaders by their paths, and textures, models and fonts by their names, when they reload or
+    ///   when a warning says why one didn't.
     #[test]
-    fn a_wait_lists_ui_and_prefab_files() {
-        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
-        let events = vec![
-            line(
-                json!({"timestamp": "t", "level": "INFO", "code": "ui.reloaded",
-                        "ui": "ui/hud.ui", "message": "UI reloaded", "target": "gg_engine"}),
-            ),
-            line(
-                json!({"level": "INFO", "code": "prefab.reloaded", "prefab": "prefabs/ship.prefab",
-                        "message": "Prefab reloaded"}),
-            ),
-            line(
-                json!({"level": "WARN", "code": "ui.syntax", "ui": "ui/hud.ui",
-                        "message": "expected a node"}),
-            ),
-            line(json!({"level": "INFO", "prefab": "prefabs/other.prefab", "message": "Loaded"})),
-        ];
-        assert_eq!(
-            about_files(&events),
-            [
-                json!({"level": "INFO", "code": "prefab.reloaded", "message": "Prefab reloaded",
-                       "prefab": "prefabs/ship.prefab"}),
-                json!({"level": "WARN", "code": "ui.syntax", "message": "expected a node",
-                       "ui": "ui/hud.ui"}),
-            ]
-        );
-    }
-
-    /// A wait lists UIs and sounds added from their folders, sounds and music reloaded, and the
-    /// actions' file bound again or refused, each as one file's latest event.
-    #[test]
-    fn a_wait_lists_added_files_sounds_and_actions() {
-        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
+    fn a_wait_lists_each_kind_of_file_by_its_latest_event() {
         let actions = "/game/actions.ron";
-        let events = vec![
-            line(
-                json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui", "name": "over",
-                        "message": "Added a UI saved to its folder"}),
-            ),
-            line(
-                json!({"level": "INFO", "code": "sound.added", "sound": "sounds/dash.wav",
-                        "message": "Added a sound saved to its folder"}),
-            ),
-            line(
-                json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
-                        "message": "Sound reloaded"}),
-            ),
-            line(
-                json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
-                        "message": "Music reloaded"}),
-            ),
-            line(
-                json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
-                        "message": "doesn't decode"}),
-            ),
-            line(
-                json!({"level": "WARN", "code": "engine.bad_actions", "path": actions,
-                        "message": "unknown key"}),
-            ),
-            line(
-                json!({"level": "INFO", "code": "actions.bound", "path": actions,
-                        "message": "Bound the actions again"}),
-            ),
-        ];
-        assert_eq!(
-            about_files(&events),
-            [
-                json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui",
-                       "message": "Added a UI saved to its folder"}),
-                json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
-                       "message": "Sound reloaded"}),
-                json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
-                       "message": "Music reloaded"}),
-                json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
-                       "message": "doesn't decode"}),
-                json!({"level": "INFO", "code": "actions.bound", "path": actions,
-                       "message": "Bound the actions again"}),
-            ]
-        );
-    }
-
-    /// A wait lists shaders by their paths, and textures, models and fonts by their names. It lists
-    /// them when they reload, or when a warning says why one didn't.
-    #[test]
-    fn a_wait_lists_shaders_textures_models_and_fonts() {
-        let line = |event: Value| serde_json::value::to_raw_value(&event).expect("JSON");
         let shader = json!({"level": "INFO", "code": "shader.reloaded", "shader": "floor",
                             "path": "shaders/floor.slang", "message": "Shader reloaded"});
         let texture = json!({"level": "INFO", "code": "texture.reloaded", "texture": "disc.png",
                              "path": "/game/assets/disc.png", "message": "Texture reloaded"});
         let font = json!({"level": "WARN", "code": "asset.outside_root", "font": "ui.ttf",
                           "message": "outside"});
-        let events = vec![
-            line(
-                json!({"level": "WARN", "code": "renderer.bad_shader", "shader": "floor",
-                        "path": "shaders/floor.slang", "message": "expected ;"}),
+        let cases = [
+            (
+                "UIs and prefabs",
+                vec![
+                    json!({"timestamp": "t", "level": "INFO", "code": "ui.reloaded",
+                           "ui": "ui/hud.ui", "message": "UI reloaded", "target": "gg_engine"}),
+                    json!({"level": "INFO", "code": "prefab.reloaded",
+                           "prefab": "prefabs/ship.prefab", "message": "Prefab reloaded"}),
+                    json!({"level": "WARN", "code": "ui.syntax", "ui": "ui/hud.ui",
+                           "message": "expected a node"}),
+                    json!({"level": "INFO", "prefab": "prefabs/other.prefab", "message": "Loaded"}),
+                ],
+                vec![
+                    json!({"level": "INFO", "code": "prefab.reloaded", "message": "Prefab reloaded",
+                           "prefab": "prefabs/ship.prefab"}),
+                    json!({"level": "WARN", "code": "ui.syntax", "message": "expected a node",
+                           "ui": "ui/hud.ui"}),
+                ],
             ),
-            line(shader.clone()),
-            line(texture.clone()),
-            line(json!({"level": "INFO", "texture": "other.png", "message": "Loaded"})),
-            line(font.clone()),
+            (
+                "added files, sounds and actions",
+                vec![
+                    json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui", "name": "over",
+                           "message": "Added a UI saved to its folder"}),
+                    json!({"level": "INFO", "code": "sound.added", "sound": "sounds/dash.wav",
+                           "message": "Added a sound saved to its folder"}),
+                    json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                           "message": "Sound reloaded"}),
+                    json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                           "message": "Music reloaded"}),
+                    json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
+                           "message": "doesn't decode"}),
+                    json!({"level": "WARN", "code": "engine.bad_actions", "path": actions,
+                           "message": "unknown key"}),
+                    json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                           "message": "Bound the actions again"}),
+                ],
+                vec![
+                    json!({"level": "INFO", "code": "ui.added", "ui": "ui/over.ui",
+                           "message": "Added a UI saved to its folder"}),
+                    json!({"level": "INFO", "code": "sound.reloaded", "sound": "sounds/dash.wav",
+                           "message": "Sound reloaded"}),
+                    json!({"level": "INFO", "code": "music.reloaded", "music": "music/day.ogg",
+                           "message": "Music reloaded"}),
+                    json!({"level": "WARN", "code": "engine.bad_sound", "sound": "sounds/bad.wav",
+                           "message": "doesn't decode"}),
+                    json!({"level": "INFO", "code": "actions.bound", "path": actions,
+                           "message": "Bound the actions again"}),
+                ],
+            ),
+            (
+                "shaders, textures, models and fonts",
+                vec![
+                    json!({"level": "WARN", "code": "renderer.bad_shader", "shader": "floor",
+                           "path": "shaders/floor.slang", "message": "expected ;"}),
+                    shader.clone(),
+                    texture.clone(),
+                    json!({"level": "INFO", "texture": "other.png", "message": "Loaded"}),
+                    font.clone(),
+                ],
+                vec![shader, texture, font],
+            ),
         ];
-        assert_eq!(about_files(&events), [shader, texture, font]);
+        for (kinds, events, listed) in cases {
+            let events: Vec<_> = events.into_iter().map(line).collect();
+            assert_eq!(about_files(&events), listed, "{kinds}");
+        }
     }
 
     /// `quit` ends a run that waits without a game, through a request the run takes only if it's

@@ -9,6 +9,7 @@ use std::mem;
 use gg_core::math::{DVec3, Mat3, Quat, Vec3, libm};
 use gg_renderer::Viewpoint;
 
+use crate::ecs::mix64 as mix;
 use crate::physics::{CastShape, Ray};
 use crate::{Component, Entity, EntityId, Tick, Transform, World};
 
@@ -304,13 +305,6 @@ fn noise(seed: u64, t: f64) -> f32 {
     let (from, to) = (at(whole as i64), at(whole as i64 + 1));
     let eased = along * along * (3.0 - 2.0 * along);
     from + (to - from) * eased
-}
-
-/// SplitMix64's finalizer: each bit of `x` moves about half the result's.
-fn mix(x: u64) -> u64 {
-    let x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    x ^ (x >> 31)
 }
 
 #[cfg(test)]

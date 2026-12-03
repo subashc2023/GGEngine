@@ -69,6 +69,17 @@ pub fn hex(text: &str) -> Option<Vec4> {
     Some(srgb(value(0)?, value(1)?, value(2)?, alpha))
 }
 
+/// Chris Wellons's lowbias32 hash: each bit of `x` flips about half the result's.
+///
+/// Tests, probes and demos scatter things with it, the same on every platform.
+pub fn lowbias32(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7feb_352d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846c_a68b);
+    x ^ (x >> 16)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

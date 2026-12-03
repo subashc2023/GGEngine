@@ -381,11 +381,7 @@ fn a_hidden_node_may_keep_its_room() {
     assert_eq!(rect(&state, "inside"), [x, y, 0.0, 0.0]);
     let [options, inside] = ["options", "inside"].map(|name| state.named(name).expect("a node"));
     assert!(!state.laid.shown[options] && !state.laid.shown[inside]);
-    let down = Event::Key {
-        key: Key::ArrowDown,
-        pressed: true,
-        repeat: false,
-    };
+    let down = Event::key(Key::ArrowDown, true, false);
     let focused = state.send(&down, None, &Input::default());
     assert_eq!(focused, Some(UiEvent::Focused("quit".into())), "past it");
 }
@@ -398,14 +394,7 @@ fn a_hidden_node_may_keep_its_room() {
 fn the_focus_moves_spatially_and_by_tab() {
     let mut state = laid(MENU, 1920.0);
     let input = Input::default();
-    let key = |key| Event::Key {
-        key,
-        pressed: true,
-        repeat: false,
-    };
-    let pressed = |state: &mut State, key_pressed: Key, input: &Input| {
-        state.send(&key(key_pressed), None, input)
-    };
+    let pressed = |state: &mut State, key: Key, input: &Input| state.send(&press(key), None, input);
     let focused = |name: &str| Some(UiEvent::Focused(name.into()));
     assert_eq!(state.focused(), state.named("play"), "the file's focus");
     assert_eq!(
@@ -439,7 +428,7 @@ fn the_focus_moves_spatially_and_by_tab() {
     assert_eq!(pressed(&mut state, Key::Tab, &input), focused("options"));
     assert_eq!(pressed(&mut state, Key::Tab, &input), focused("quit"));
     let mut shifted = Input::default();
-    shifted.record(&key(Key::ShiftLeft));
+    shifted.record(&press(Key::ShiftLeft));
     assert_eq!(pressed(&mut state, Key::Tab, &shifted), focused("options"));
 
     let options = state.named("options").expect("a node");
@@ -486,21 +475,19 @@ fn a_click_or_a_key_presses_a_button_by_its_name() {
     assert_eq!(state.send(&button(true), credits, &input), None);
     assert_eq!(state.send(&button(false), credits, &input), None);
 
-    let key = |key, pressed, repeat| Event::Key {
-        key,
-        pressed,
-        repeat,
-    };
-    let enter = state.send(&key(Key::Enter, true, false), None, &input);
+    let enter = state.send(&Event::key(Key::Enter, true, false), None, &input);
     assert_eq!(enter, Some(UiEvent::Pressed("options".into())));
     assert_eq!(state.look(options), PRESSED, "held");
     assert_eq!(
-        state.send(&key(Key::Enter, false, false), None, &input),
+        state.send(&Event::key(Key::Enter, false, false), None, &input),
         None
     );
     assert_eq!(state.look(options), FOCUSED, "let go");
-    assert_eq!(state.send(&key(Key::Space, true, true), None, &input), None);
-    let back = state.send(&key(Key::Escape, true, false), None, &input);
+    assert_eq!(
+        state.send(&Event::key(Key::Space, true, true), None, &input),
+        None
+    );
+    let back = state.send(&Event::key(Key::Escape, true, false), None, &input);
     assert_eq!(back, Some(UiEvent::Back));
 
     let pad = |button, pressed| Event::PadButton {
@@ -702,11 +689,7 @@ const WIDGETS: &str = r#"(
 )"#;
 
 fn press(key: Key) -> Event<'static> {
-    Event::Key {
-        key,
-        pressed: true,
-        repeat: false,
-    }
+    Event::key(key, true, false)
 }
 
 fn pad(button: PadButton) -> Event<'static> {
@@ -839,11 +822,7 @@ fn a_slider_steps_by_keys_and_a_pad_and_follows_the_mouse() {
         number(state.send(&press(Key::ArrowRight), None, &input)),
         0.6,
     );
-    let repeat = Event::Key {
-        key: Key::ArrowRight,
-        pressed: true,
-        repeat: true,
-    };
+    let repeat = Event::key(Key::ArrowRight, true, true);
     near(number(state.send(&repeat, None, &input)), 0.7);
     near(
         number(state.send(&pad(PadButton::DPadLeft), None, &input)),
@@ -946,11 +925,7 @@ fn a_toggle_flips_by_a_press_or_a_click() {
     assert_eq!(event, changed("sound", UiValue::On(true)));
     let sound = state.named("sound").expect("a node");
     assert_eq!(state.look(sound), PRESSED);
-    let up = Event::Key {
-        key: Key::Enter,
-        pressed: false,
-        repeat: false,
-    };
+    let up = Event::key(Key::Enter, false, false);
     state.send(&up, None, &input);
     assert_eq!(state.look(sound), FOCUSED);
     let event = state.send(&press(Key::Space), None, &input);
@@ -1154,11 +1129,7 @@ fn a_text_field_takes_typed_text_at_its_caret() {
     state.send(&press(Key::ArrowRight), None, &input);
     state.send(&press(Key::End), None, &input);
     assert_eq!((state.caret.from, state.caret.at), (0, 6));
-    input.record(&Event::Key {
-        key: Key::ShiftLeft,
-        pressed: false,
-        repeat: false,
-    });
+    input.record(&Event::key(Key::ShiftLeft, false, false));
     assert_eq!(state.send(&Event::Text("é"), None, &input), typed("é"));
     assert_eq!(state.caret.at, 2, "after its two bytes");
     // Ctrl+A selects all, and Backspace cuts it.
@@ -1207,12 +1178,7 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     // Shift+Home selects it all, and the paste replaces it, 8 at most.
     input.record(&press(Key::ShiftLeft));
     state.send(&press(Key::Home), None, &input);
-    let let_go = |key| Event::Key {
-        key,
-        pressed: false,
-        repeat: false,
-    };
-    input.record(&let_go(Key::ShiftLeft));
+    input.record(&Event::key(Key::ShiftLeft, false, false));
     assert_eq!(
         state.send(&paste("0123456789"), None, &input),
         typed("01234567")
@@ -1225,7 +1191,7 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
     for _ in 0..3 {
         state.send(&press(Key::ArrowRight), None, &input);
     }
-    input.record(&let_go(Key::ShiftLeft));
+    input.record(&Event::key(Key::ShiftLeft, false, false));
     let command = if cfg!(target_os = "macos") {
         Key::SuperLeft
     } else {

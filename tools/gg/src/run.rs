@@ -1720,7 +1720,8 @@ fn log(dir: &Path, pid: u32, session: Option<&Session>) -> Option<PathBuf> {
 /// doesn't.
 fn ended_itself(log: &Path) -> bool {
     let mut events = game::events(log).into_iter();
-    events.any(|event| event.get("code").and_then(Value::as_str) == Some("engine.perf"))
+    events
+        .any(|event| event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF))
 }
 
 fn errors(log: &Path) -> Vec<Value> {
@@ -1780,7 +1781,7 @@ pub(crate) fn check(check: &Check) -> Result<bool, Failure> {
         match event.get("level").and_then(Value::as_str) {
             Some("ERROR") => errors.push(game::trimmed(event)),
             Some("WARN") => warnings.push(game::trimmed(event)),
-            _ if event.get("code").and_then(Value::as_str) == Some("engine.perf") => {
+            _ if event.get("code").and_then(Value::as_str) == Some(gg_api::events::ENGINE_PERF) => {
                 perf = game::trimmed(event);
             }
             _ => {}

@@ -3,7 +3,7 @@
 
 use gg_core::math::{DVec2, DVec3, Quat, libm, to_radians};
 
-use super::super::tests::{crate_at, step, transform};
+use super::super::tests::{controller, crate_at, step, transform};
 use super::*;
 use crate::{BodyType, Tween};
 
@@ -59,12 +59,6 @@ fn platform(world: &mut World, at: Vec2, size: Vec2, velocity: Vec2) -> Entity {
         ..BoxCollider2D::default()
     };
     world.spawn((at, body, boxed))
-}
-
-fn controller(world: &World, entity: Entity) -> CharacterController2D {
-    *world
-        .get::<CharacterController2D>(entity)
-        .expect("alive, with one")
 }
 
 fn set_velocity(world: &mut World, entity: Entity, velocity: Vec2) {

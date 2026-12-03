@@ -160,17 +160,6 @@ impl Context {
         self
     }
 
-    /// Sets the session to `status`, or none, like a frame that takes up or leaves a session.
-    ///
-    /// [`session`](Self::session), [`networked`](Self::networked) and [`player`](Self::player)
-    /// follow. For a [`seeded`](Self::seeded) context.
-    #[doc(hidden)]
-    pub fn set_session(&mut self, status: Option<SessionStatus>) {
-        self.networked = status.is_some();
-        self.player = status.as_ref().map(SessionStatus::player);
-        self.session = status;
-    }
-
     fn with_world(window: Option<Window>, mut world: World) -> Self {
         // Register the engine's names first, before any entity has one, so a game's types can't
         // take them.

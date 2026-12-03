@@ -210,6 +210,37 @@ pub struct Scan {
     pub unread: Vec<Unread>,
 }
 
+impl Scan {
+    /// Checks that each asset has an ID file of its own beside it, and that nothing is left over:
+    /// the check a game's tests make of its committed assets.
+    ///
+    /// # Panics
+    ///
+    /// - An asset has no ID file, or one that doesn't hold an ID.
+    /// - Two assets' ID files hold the same ID.
+    /// - An ID file's asset is gone, or the scan couldn't take a file.
+    #[doc(hidden)]
+    pub fn assert_committed(&self) {
+        let mut ids = HashSet::new();
+        for asset in &self.assets {
+            let path = &asset.path;
+            match &asset.meta {
+                Some(Ok(meta)) => {
+                    let id = meta.id;
+                    assert!(ids.insert(id), "{path}.meta holds {id}, another asset's ID");
+                }
+                Some(Err(failure)) => panic!("{path}'s ID file: {}: {failure}", failure.code),
+                None => panic!(
+                    "{path} has no ID file, {path}.meta: a run that serves the tool API writes it; \
+                     commit it beside its file"
+                ),
+            }
+        }
+        assert!(self.orphans.is_empty(), "{:?}", self.orphans);
+        assert!(self.unread.is_empty(), "{:?}", self.unread);
+    }
+}
+
 /// An asset [`scan`] found.
 ///
 /// It holds:

@@ -443,7 +443,7 @@ impl Acting {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ActionName;
 
@@ -464,11 +464,12 @@ mod tests {
         }
     }
 
-    fn action(player: u8, action: &str, x: f32) -> PlayerInput {
+    /// Player `player`'s `action`, at `value`.
+    pub(crate) fn action(player: u8, action: &str, value: Vec2) -> PlayerInput {
         PlayerInput::Action {
             player,
             action: action.to_owned(),
-            value: Vec2::new(x, 0.0),
+            value,
         }
     }
 
@@ -510,7 +511,10 @@ mod tests {
     fn actions_keep_their_values_and_a_tick_reads_their_presses_and_releases() {
         let mut world = World::default();
         assert_eq!(world.action(0, "Jump"), Vec2::ZERO, "never moved");
-        world.take_player_input(&mut vec![action(1, "Jump", 1.0), action(0, "Walk", -0.5)]);
+        world.take_player_input(&mut vec![
+            action(1, "Jump", Vec2::X),
+            action(0, "Walk", Vec2::new(-0.5, 0.0)),
+        ]);
         assert_eq!(world.action(1, "Jump"), Vec2::X);
         assert_eq!(world.action(0, "Jump"), Vec2::ZERO, "another player's");
         assert_eq!(world.action(0, "Walk"), Vec2::new(-0.5, 0.0));
@@ -521,9 +525,9 @@ mod tests {
         assert_eq!(world.action_pressed("Jump"), None, "pressed last tick");
         // Player 0 taps it, and player 1 lets go.
         let mut inputs = vec![
-            action(0, "Jump", 1.0),
-            action(0, "Jump", 0.0),
-            action(1, "Jump", 0.0),
+            action(0, "Jump", Vec2::X),
+            action(0, "Jump", Vec2::ZERO),
+            action(1, "Jump", Vec2::ZERO),
         ];
         world.take_player_input(&mut inputs);
         assert_eq!(world.action_pressed("Jump"), Some(0));
@@ -534,7 +538,7 @@ mod tests {
         );
         // An axis moving on, away from rest, is neither.
         world.clear_player_input();
-        world.take_player_input(&mut vec![action(0, "Walk", 1.0)]);
+        world.take_player_input(&mut vec![action(0, "Walk", Vec2::X)]);
         assert_eq!(
             (world.action_pressed("Walk"), world.action_released("Walk")),
             (None, None)
@@ -556,10 +560,10 @@ mod tests {
         let rest = ActionState::default();
         assert_eq!(world.action_state(0, Act::Jump), rest, "never moved");
         world.take_player_input(&mut vec![
-            action(0, "Jump", 1.0),
-            action(0, "Fire(2)", 1.0),
-            action(0, "Fire(2)", 0.0),
-            action(1, "Walk", -0.5),
+            action(0, "Jump", Vec2::X),
+            action(0, "Fire(2)", Vec2::X),
+            action(0, "Fire(2)", Vec2::ZERO),
+            action(1, "Walk", Vec2::new(-0.5, 0.0)),
         ]);
         let jump = world.action_state(0, Act::Jump);
         let held = ActionState {
@@ -611,11 +615,7 @@ mod tests {
         let mut actions = crate::Actions::default();
         let space = crate::Binding::Button(crate::Source::Key(crate::Key::Space));
         actions.bind(Act::Jump, space).expect("bound");
-        let press = crate::Event::Key {
-            key: crate::Key::Space,
-            pressed: true,
-            repeat: false,
-        };
+        let press = crate::Event::key(crate::Key::Space, true, false);
         actions.event_shared(&mut cx, &press, |_| {});
         let mut jumper = Jumper::default();
         cx.tick_layer(&mut jumper, Tick { number: 0 });
@@ -641,14 +641,14 @@ mod tests {
         cx.let_go_of_actions();
         assert!(cx.player_input().is_empty(), "no actions yet");
         cx.world_mut().take_player_input(&mut vec![
-            action(0, "Jump", 1.0),
-            action(1, "Jump", 1.0),
-            action(0, "Walk", 0.0),
-            action(0, "Fire", 1.0),
+            action(0, "Jump", Vec2::X),
+            action(1, "Jump", Vec2::X),
+            action(0, "Walk", Vec2::ZERO),
+            action(0, "Fire", Vec2::X),
         ]);
         cx.world_mut().clear_player_input();
         cx.let_go_of_actions();
-        let at_rest = |name: &str| action(0, name, 0.0);
+        let at_rest = |name: &str| action(0, name, Vec2::ZERO);
         assert_eq!(*cx.player_input(), [at_rest("Jump"), at_rest("Fire")]);
     }
 
@@ -657,8 +657,8 @@ mod tests {
     fn actions_save_and_load_through_a_line() {
         let mut world = World::default();
         world.take_player_input(&mut vec![
-            action(0, "Jump", 1.0),
-            action(1, "Fire(Slot { n: 2 })", 1.0),
+            action(0, "Jump", Vec2::X),
+            action(1, "Fire(Slot { n: 2 })", Vec2::X),
         ]);
         world.clear_player_input();
         let acting = world.resource::<Acting>().expect("acted").clone();

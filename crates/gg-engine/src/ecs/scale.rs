@@ -69,12 +69,7 @@ const LANE: f32 = 1_000.0;
 
 /// A number in [0, 1) that `index` and `salt` pick: lowbias32, its top 24 bits as a fraction.
 fn pick(index: u32, salt: u32) -> f32 {
-    let mut x = index ^ salt.wrapping_mul(0x9e37_79b9);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    x ^= x >> 16;
+    let x = gg_core::math::lowbias32(index ^ salt.wrapping_mul(0x9e37_79b9));
     (x >> 8) as f32 / (1 << 24) as f32
 }
 

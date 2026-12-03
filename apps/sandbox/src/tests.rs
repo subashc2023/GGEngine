@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fs;
 
 use gg_engine::math::Vec4;
@@ -40,23 +39,7 @@ fn the_grid_saves_as_it_is() {
 fn every_asset_has_its_id_file_beside_it() {
     let found = gg_api::asset::scan(Path::new(env!("CARGO_MANIFEST_DIR")));
     assert!(!found.assets.is_empty(), "the swarm's sheet is an asset");
-    let mut ids = HashSet::new();
-    for asset in &found.assets {
-        let path = &asset.path;
-        match &asset.meta {
-            Some(Ok(meta)) => {
-                let id = meta.id;
-                assert!(ids.insert(id), "{path}.meta holds {id}, another asset's ID");
-            }
-            Some(Err(failure)) => panic!("{path}'s ID file: {}: {failure}", failure.code),
-            None => panic!(
-                "{path} has no ID file, {path}.meta: a run that serves the tool API writes it; \
-                 commit it beside its file"
-            ),
-        }
-    }
-    assert!(found.orphans.is_empty(), "{:?}", found.orphans);
-    assert!(found.unread.is_empty(), "{:?}", found.unread);
+    found.assert_committed();
 }
 
 /// Drift finds exactly the drifters that wrap at each tick.

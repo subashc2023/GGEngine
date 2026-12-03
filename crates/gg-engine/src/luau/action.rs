@@ -207,37 +207,12 @@ impl Known {
 
 #[cfg(test)]
 mod tests {
-    use gg_core::Error;
-    use mlua::FromLuaMulti;
-
-    use super::super::host::lent;
-    use super::super::{BUDGET, Held, Host};
+    use super::super::tests::{called, code_of};
+    use super::super::{Held, Host};
     use super::*;
     use crate::World;
     use crate::grant::Grant;
-    use crate::player_input::PlayerInput;
-
-    /// Runs `text` in `host`'s VM with `world` lent, as a tick does.
-    fn call<R: FromLuaMulti>(host: &mut Host, world: &mut World, text: &str) -> mlua::Result<R> {
-        let Host { lua, shared, .. } = host;
-        lent(shared, world, || {
-            shared.budget.set(BUDGET);
-            lua.load(text).call(())
-        })
-    }
-
-    fn code<R>(ran: mlua::Result<R>) -> Option<&'static str> {
-        let error = ran.err()?;
-        error.downcast_ref::<Error>().map(Error::code)
-    }
-
-    fn act(player: u8, action: &str, value: Vec2) -> PlayerInput {
-        PlayerInput::Action {
-            player,
-            action: action.to_owned(),
-            value,
-        }
-    }
+    use crate::player_input::tests::action as act;
 
     /// A script reads each player's actions by name, player 0's if it names none, and the tick's
     /// presses and releases.
@@ -257,7 +232,7 @@ mod tests {
                     gg.action.pressed(\"Jump\"), gg.action.released(\"Jump\"),\n\
                     gg.action.held(\"Fly\")";
         type Read = (bool, bool, f32, f32, f32, f32, Option<u8>, Option<u8>, bool);
-        let read: Read = call(&mut host, &mut world, read).expect("read");
+        let read: Read = called(&mut host, &mut world, read, ()).expect("read");
         assert_eq!(
             read,
             (true, false, -0.5, 0.6, -0.8, 0.6, Some(0), None, false)
@@ -267,7 +242,7 @@ mod tests {
         let read = "return gg.action.held(\"Jump\"), gg.action.pressed(\"Jump\"),\n\
                     gg.action.released(\"Jump\"), gg.action.axis(\"Walk\")";
         let read: (bool, Option<u8>, Option<u8>, f32) =
-            call(&mut host, &mut world, read).expect("read");
+            called(&mut host, &mut world, read, ()).expect("read");
         assert_eq!(read, (false, None, Some(0), -0.5), "Walk is still held");
     }
 
@@ -284,15 +259,20 @@ mod tests {
         let read = "return gg.action.pressed(\"Swing\"), gg.action.pressed(\"Swing\", 1),\n\
                     gg.action.pressed(\"Swing\", 2), gg.action.released(\"Swing\", 1)";
         type Read = (Option<u8>, Option<u8>, Option<u8>, Option<u8>);
-        let read: Read = call(&mut host, &mut world, read).expect("read");
+        let read: Read = called(&mut host, &mut world, read, ()).expect("read");
         assert_eq!(read, (Some(0), Some(1), None, None));
         world.clear_player_input();
         world.take_player_input(&mut vec![act(1, "Swing", Vec2::ZERO)]);
         let read = "return gg.action.released(\"Swing\", 0), gg.action.released(\"Swing\", 1)";
-        let read: (Option<u8>, Option<u8>) = call(&mut host, &mut world, read).expect("read");
+        let read: (Option<u8>, Option<u8>) = called(&mut host, &mut world, read, ()).expect("read");
         assert_eq!(read, (None, Some(1)));
-        let bad = call::<()>(&mut host, &mut world, "gg.action.pressed(\"Swing\", 256)");
-        assert_eq!(code(bad), Some("script.bad_argument"));
+        let bad = called::<()>(
+            &mut host,
+            &mut world,
+            "gg.action.pressed(\"Swing\", 256)",
+            (),
+        );
+        assert_eq!(code_of(&bad), Some("script.bad_argument"));
     }
 
     /// Each action a VM reads is queued once for the run to check. The run warns once of a name no
@@ -306,7 +286,7 @@ mod tests {
         let read = "gg.action.held(\"Jump\")\ngg.action.pressed(\"Jupm\")\n\
                     gg.action.axis(\"Jump\")\ngg.action.axis2(\"Jupm\")";
         for _ in 0..2 {
-            call::<()>(&mut host, &mut world, read).expect("read");
+            called::<()>(&mut host, &mut world, read, ()).expect("read");
         }
         let sets = world.resource::<crate::game_ui::Sets>().expect("queued");
         let queued: Vec<&str> = sets.actions_read().iter().map(|name| &**name).collect();
@@ -335,15 +315,15 @@ mod tests {
             "gg.action.axis(\"Walk\", \"0\")",
             "gg.action.pressed(nil)",
         ] {
-            let ran = call::<()>(&mut host, &mut world, text);
-            assert_eq!(code(ran), Some("script.bad_argument"), "{text}");
+            let ran = called::<()>(&mut host, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
         }
         let grant = Grant::parse(["write"]).expect("capabilities");
         let held = Held::new("skin".to_owned(), grant);
         let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
         for text in ["gg.action.held(\"Jump\")", "gg.action.pressed(\"Jump\")"] {
-            let ran = call::<()>(&mut modded, &mut world, text);
-            assert_eq!(code(ran), Some("mod.ungranted"), "{text}");
+            let ran = called::<()>(&mut modded, &mut world, text, ());
+            assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
         }
     }
 }

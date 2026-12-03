@@ -33,7 +33,7 @@ struct Mover {
 
 /// An enum whose variants have no fields, which scripts reach by name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
-enum Gait {
+pub(super) enum Gait {
     #[default]
     Walk,
     Run,
@@ -1759,21 +1759,22 @@ end
 return Life
 "#;
 
-/// Runs `text` in `host`'s VM with `world` lent, as a tick does.
-fn called<R: mlua::FromLuaMulti>(
+/// Runs `text` in `host`'s VM with `args` and `world` lent, as a tick does.
+pub(super) fn called<R: mlua::FromLuaMulti>(
     host: &mut Host,
     world: &mut World,
     text: &str,
+    args: impl mlua::IntoLuaMulti,
 ) -> mlua::Result<R> {
     let Host { lua, shared, .. } = host;
     super::host::lent(shared, world, || {
         shared.budget.set(BUDGET);
-        lua.load(text).call(())
+        lua.load(text).call(args)
     })
 }
 
 /// The code of the engine's error `ran` failed with, if any.
-fn code_of<R>(ran: &mlua::Result<R>) -> Option<&'static str> {
+pub(super) fn code_of<R>(ran: &mlua::Result<R>) -> Option<&'static str> {
     let error = ran.as_ref().err()?;
     error.downcast_ref::<Error>().map(Error::code)
 }
@@ -1791,7 +1792,7 @@ fn common_script_mistakes_fail_with_codes() {
         let text = format!("local M = gg.component(\"Mover\")\n{text}");
         let globals = host.lua.globals();
         globals.raw_set("mover", mover).expect("a global");
-        let ran = called::<Lua_>(&mut host, &mut world, &text);
+        let ran = called::<Lua_>(&mut host, &mut world, &text, ());
         let message = ran.as_ref().err().map(ToString::to_string);
         (code_of(&ran), message.unwrap_or_default())
     };
@@ -2006,13 +2007,13 @@ fn a_script_changes_the_scene_as_its_tick_returns() {
 
     let mut world = World::default();
     let mut game = Host::new(None).expect("Luau starts");
-    let ran = called::<()>(&mut game, &mut world, "gg.change_scene(2)");
+    let ran = called::<()>(&mut game, &mut world, "gg.change_scene(2)", ());
     assert_eq!(code_of(&ran), Some("script.bad_argument"));
     let grant = Grant::parse(["write:Name"]).expect("a grant");
     let held = Held::new("mover".to_owned(), grant);
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
     let asked = "gg.change_scene(\"scenes/level.ron\")";
-    let ran = called::<()>(&mut modded, &mut world, asked);
+    let ran = called::<()>(&mut modded, &mut world, asked, ());
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
     assert_eq!(world.scene_asked(), None);
     let chunk = format!("{asked}\nreturn gg.declare(\"Early\", {{}})");
@@ -2689,7 +2690,7 @@ fn a_script_reaches_strings_and_enums_by_name_and_keeps_strings_of_its_own() {
         let text = format!(
             "local M = gg.component(\"Mover\")\nlocal mover = gg.each(\"Mood\")[1]\n{text}"
         );
-        let ran = called::<Lua_>(&mut host, &mut world, &text);
+        let ran = called::<Lua_>(&mut host, &mut world, &text, ());
         let message = ran.as_ref().err().map(ToString::to_string);
         (code_of(&ran), message.unwrap_or_default())
     };
@@ -2761,7 +2762,7 @@ fn an_event_sent_with_a_delay_comes_that_many_ticks_later_and_a_snapshot_keeps_i
         ("3", "script.bad_argument"),
     ] {
         let text = format!("gg.send(gg.each(\"Timer\")[1], \"X\", nil, {options})");
-        let ran = called::<()>(&mut host, &mut world, &text);
+        let ran = called::<()>(&mut host, &mut world, &text, ());
         assert_eq!(code_of(&ran), Some(code), "{text}");
     }
 }
@@ -2785,7 +2786,7 @@ fn a_script_queues_music_volumes_and_sounds_with_their_volume_and_pitch() {
         gg.set_volume("music", 0.25, 2)
         gg.set_volume("sounds", 0.75)
     "#;
-    called::<()>(&mut host, &mut world, text).expect("queued");
+    called::<()>(&mut host, &mut world, text, ()).expect("queued");
     let queue = world.resource::<Queue>().expect("a queue");
     let options = SoundOptions {
         volume: 0.5,
@@ -2821,12 +2822,12 @@ fn a_script_queues_music_volumes_and_sounds_with_their_volume_and_pitch() {
         ("gg.set_volume(\"loud\", 1)", "script.bad_argument"),
         ("gg.set_volume(\"main\", 1 / 0)", "script.bad_argument"),
     ] {
-        let ran = called::<()>(&mut host, &mut world, text);
+        let ran = called::<()>(&mut host, &mut world, text, ());
         assert_eq!(code_of(&ran), Some(code), "{text}");
     }
     let held = Held::new("dj".to_owned(), Grant::default());
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-    called::<()>(&mut modded, &mut world, text).expect("a mod needs no grant");
+    called::<()>(&mut modded, &mut world, text, ()).expect("a mod needs no grant");
 }
 
 /// A script sets and reads the world's time scale, clamped as Rust's is. A refused set changes
@@ -2840,19 +2841,19 @@ fn a_script_sets_and_reads_the_time_scale_and_a_mod_sets_it_with_a_grant() {
     let mut host = Host::new(None).expect("Luau starts");
     let text = "local was = gg.time_scale()\ngg.set_time_scale(0.25)\nreturn was";
     assert_eq!(
-        called::<f64>(&mut host, &mut world, text).expect("set"),
+        called::<f64>(&mut host, &mut world, text, ()).expect("set"),
         1.0
     );
     assert_eq!(world.time_scale(), 0.25);
     let text = "gg.set_time_scale(100)\nreturn gg.time_scale()";
-    let clamped = called::<f64>(&mut host, &mut world, text).expect("set");
+    let clamped = called::<f64>(&mut host, &mut world, text, ()).expect("set");
     assert_eq!(clamped, f64::from(MAX_TIME_SCALE));
     for text in [
         "gg.set_time_scale(\"fast\")",
         "gg.set_time_scale(0 / 0)",
         "gg.set_time_scale()",
     ] {
-        let ran = called::<()>(&mut host, &mut world, text);
+        let ran = called::<()>(&mut host, &mut world, text, ());
         assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
     }
     assert_eq!(
@@ -2863,14 +2864,14 @@ fn a_script_sets_and_reads_the_time_scale_and_a_mod_sets_it_with_a_grant() {
 
     let held = Held::new("slow".to_owned(), Grant::default());
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-    let ran = called::<()>(&mut modded, &mut world, "gg.set_time_scale(0.5)");
+    let ran = called::<()>(&mut modded, &mut world, "gg.set_time_scale(0.5)", ());
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
-    let read = called::<f64>(&mut modded, &mut world, "return gg.time_scale()");
+    let read = called::<f64>(&mut modded, &mut world, "return gg.time_scale()", ());
     assert_eq!(read.expect("read"), f64::from(MAX_TIME_SCALE));
     let grant = Grant::parse(["write"]).expect("a grant");
     let held = Held::new("slow".to_owned(), grant);
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-    called::<()>(&mut modded, &mut world, "gg.set_time_scale(0.5)").expect("granted");
+    called::<()>(&mut modded, &mut world, "gg.set_time_scale(0.5)", ()).expect("granted");
     assert_eq!(world.time_scale(), 0.5);
 }
 
@@ -2885,7 +2886,7 @@ fn a_script_reads_and_sets_the_clock_and_a_mod_needs_its_grants() {
     let mut world = World::default();
     let mut host = Host::new(None).expect("Luau starts");
     let none = "return gg.clock() == nil, gg.set_clock(2, 6)";
-    let ran = called::<(bool, bool)>(&mut host, &mut world, none).expect("ran");
+    let ran = called::<(bool, bool)>(&mut host, &mut world, none, ()).expect("ran");
     assert_eq!(ran, (true, false));
     let mut clock = Clock {
         daylight: vec![Daylight {
@@ -2899,7 +2900,8 @@ fn a_script_reads_and_sets_the_clock_and_a_mod_needs_its_grants() {
     let read = "local c = gg.clock()\n\
                 return c.day, c.hour, c.minute, c.hours, c.weekday, c.season, c.day_of_season, \
                 c.daylight.y";
-    let ran = called::<(u32, u32, u32, f64, String, String, u32, f32)>(&mut host, &mut world, read);
+    let ran =
+        called::<(u32, u32, u32, f64, String, String, u32, f32)>(&mut host, &mut world, read, ());
     let ran = ran.expect("read");
     assert_eq!(
         ran,
@@ -2915,7 +2917,7 @@ fn a_script_reads_and_sets_the_clock_and_a_mod_needs_its_grants() {
         )
     );
     let sleep = "return gg.set_clock(gg.clock().day + 1, 6, 30)";
-    assert!(called::<bool>(&mut host, &mut world, sleep).expect("set"));
+    assert!(called::<bool>(&mut host, &mut world, sleep, ()).expect("set"));
     let clock = world.clock().expect("a clock");
     assert_eq!((clock.day, clock.minute), (10, 390.0));
     for text in [
@@ -2924,20 +2926,20 @@ fn a_script_reads_and_sets_the_clock_and_a_mod_needs_its_grants() {
         "gg.set_clock(2, \"six\")",
         "gg.set_clock(2, 1 / 0)",
     ] {
-        let ran = called::<()>(&mut host, &mut world, text);
+        let ran = called::<()>(&mut host, &mut world, text, ());
         assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
     }
 
     let held = Held::new("almanac".to_owned(), Grant::default());
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-    let ran = called::<()>(&mut modded, &mut world, "gg.clock()");
+    let ran = called::<()>(&mut modded, &mut world, "gg.clock()", ());
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
     let grant = Grant::parse(["read:Clock"]).expect("a grant");
     let held = Held::new("almanac".to_owned(), grant);
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
-    let day = called::<u32>(&mut modded, &mut world, "return gg.clock().day").expect("read");
+    let day = called::<u32>(&mut modded, &mut world, "return gg.clock().day", ()).expect("read");
     assert_eq!(day, 10);
-    let ran = called::<bool>(&mut modded, &mut world, "return gg.set_clock(1, 0)");
+    let ran = called::<bool>(&mut modded, &mut world, "return gg.set_clock(1, 0)", ());
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
 }
 
@@ -2951,7 +2953,7 @@ fn a_script_makes_linear_colors_from_srgb_and_hex() {
     let mut world = World::default();
     let mut host = Host::new(None).expect("Luau starts");
     let text = "return gg.srgb(1, 0.5, 0), gg.srgb(1, 0.5, 0, 0.5), gg.hex(\"#ffd93380\")";
-    let made = called::<(Vector, Vector, Vector)>(&mut host, &mut world, text).expect("made");
+    let made = called::<(Vector, Vector, Vector)>(&mut host, &mut world, text, ()).expect("made");
     let made = [made.0, made.1, made.2].map(|v| Vec4::new(v.x(), v.y(), v.z(), v.w()));
     let expected = [
         srgb(1.0, 0.5, 0.0, 1.0),
@@ -2968,7 +2970,7 @@ fn a_script_makes_linear_colors_from_srgb_and_hex() {
         "gg.srgb(1, 0)",
         "gg.srgb(1, 0, 0, true)",
     ] {
-        let ran = called::<()>(&mut host, &mut world, text);
+        let ran = called::<()>(&mut host, &mut world, text, ());
         assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
     }
     let chunk = "local GOLD = gg.hex(\"#ffd933\")\nlocal C = gg.declare(\"C\", {})\n\
@@ -2999,7 +3001,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
             options = { music = true },
         })
     "#;
-    called::<()>(&mut host, cx.world_mut(), text).expect("saved");
+    called::<()>(&mut host, cx.world_mut(), text, ()).expect("saved");
     let read = r#"
         local best = gg.load("best")
         return best.score, best.name, best.at.z, best.levels[2], #best.levels,
@@ -3011,7 +3013,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         assert_eq!((score, name, z, second, levels, music), expected);
         assert!(none.is_nil(), "nothing saved as `none`");
     };
-    check(called::<Read>(&mut host, cx.world_mut(), read).expect("loaded"));
+    check(called::<Read>(&mut host, cx.world_mut(), read, ()).expect("loaded"));
     let file = dir.0.join(saves::FILE);
     assert!(!file.exists(), "written once the tick has run");
     cx.play_queued();
@@ -3021,10 +3023,10 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
     let mut next = Context::seeded(2);
     next.keep_state_in(dir.0.clone());
     next.read_script_saves();
-    let loaded = called::<Read>(&mut host, next.world_mut(), read);
+    let loaded = called::<Read>(&mut host, next.world_mut(), read, ());
     check(loaded.expect("loaded in the next run"));
 
-    called::<()>(&mut host, cx.world_mut(), "gg.quit()").expect("asked");
+    called::<()>(&mut host, cx.world_mut(), "gg.quit()", ()).expect("asked");
     cx.play_queued();
     assert!(cx.exiting(), "quit once the tick has run");
 
@@ -3037,7 +3039,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         (deep, "script.bad_argument"),
         ("return gg.load(3)", "script.bad_argument"),
     ] {
-        let ran = called::<Lua_>(&mut host, cx.world_mut(), text);
+        let ran = called::<Lua_>(&mut host, cx.world_mut(), text, ());
         assert_eq!(code_of(&ran), Some(code), "{text}");
     }
 
@@ -3049,7 +3051,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         "return gg.load(\"best\")",
         "gg.quit()",
     ] {
-        let ran = called::<Lua_>(&mut modded, cx.world_mut(), text);
+        let ran = called::<Lua_>(&mut modded, cx.world_mut(), text, ());
         assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
     }
 
@@ -3061,7 +3063,12 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
     broken.read_script_saves();
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["script.bad_saves"]);
-    let none = called::<Lua_>(&mut host, broken.world_mut(), "return gg.load(\"best\")");
+    let none = called::<Lua_>(
+        &mut host,
+        broken.world_mut(),
+        "return gg.load(\"best\")",
+        (),
+    );
     assert!(none.expect("loaded").is_nil());
 }
 
@@ -3102,7 +3109,7 @@ fn a_script_strikes_swarmers_and_finds_the_nearest() {
     let far = swarmer(&mut world, 4.0);
     let text = "return gg.strike(vector.create(0, 0, 0), 2, 2), \
                 gg.nearest_swarmer(vector.create(5, 0, 0))";
-    let (struck, found) = called::<(u32, Lua_)>(&mut host, &mut world, text).expect("struck");
+    let (struck, found) = called::<(u32, Lua_)>(&mut host, &mut world, text, ()).expect("struck");
     assert_eq!(struck, 1);
     let health = |world: &World, entity| world.get::<Swarmer2D>(entity).map(|s| s.health);
     assert_eq!(health(&world, near), Some(1));
@@ -3110,20 +3117,21 @@ fn a_script_strikes_swarmers_and_finds_the_nearest() {
     let found = found.as_light_userdata().map(super::fields::bits);
     assert_eq!(found, Some(far.to_bits()));
     let none = "return gg.nearest_swarmer(vector.create(0, 0, 0), 0.5)";
-    let none = called::<Lua_>(&mut host, &mut world, none).expect("found");
+    let none = called::<Lua_>(&mut host, &mut world, none, ()).expect("found");
     assert!(none.is_nil());
     for text in [
         "gg.strike(vector.create(0, 0, 0), -1, 1)",
         "gg.strike(vector.create(0, 0, 0), 1, 0 / 0)",
         "gg.strike(vector.create(0, 0, 0), \"wide\", 1)",
     ] {
-        let ran = called::<()>(&mut host, &mut world, text);
+        let ran = called::<()>(&mut host, &mut world, text, ());
         assert!(ran.is_err(), "{text}");
     }
     let ran = called::<()>(
         &mut host,
         &mut world,
         "gg.strike(vector.create(0, 0, 0), -1, 1)",
+        (),
     );
     assert_eq!(code_of(&ran), Some("script.bad_argument"));
 
@@ -3131,10 +3139,10 @@ fn a_script_strikes_swarmers_and_finds_the_nearest() {
     let held = Held::new("aimer".to_owned(), grant);
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
     let aim = "return gg.nearest_swarmer(vector.create(0, 0, 0))";
-    let aimed = called::<Lua_>(&mut modded, &mut world, aim).expect("granted");
+    let aimed = called::<Lua_>(&mut modded, &mut world, aim, ()).expect("granted");
     assert!(aimed.as_light_userdata().is_some());
     let strike = "return gg.strike(vector.create(0, 0, 0), 9, 1)";
-    let ran = called::<u32>(&mut modded, &mut world, strike);
+    let ran = called::<u32>(&mut modded, &mut world, strike, ());
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
     assert_eq!(health(&world, near), Some(1), "a refused strike hits none");
 }

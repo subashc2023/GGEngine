@@ -235,3 +235,170 @@ pub fn linear(byte: u8) -> f64 {
         ((encoded + 0.055) / 1.055).powf(2.4)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A capture of a 4 by 2 view.
+    fn captured(pixel: Option<[u8; 4]>) -> Captured {
+        Captured {
+            path: None,
+            width: 4,
+            height: 2,
+            pixel,
+            ticks: 9,
+            streaming: false,
+        }
+    }
+
+    fn viewport(projection: Option<Projection>) -> ViewportState {
+        let seen = projection.map(|projection| crate::Viewpoint {
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            projection,
+        });
+        let state = json!({
+            "viewpoint": null, "outline": null, "grid": null, "colliders": null,
+            "by": {}, "revision": 1, "run": 1, "seen": seen,
+        });
+        serde_json::from_value(state).expect("a viewport")
+    }
+
+    /// The reading of captures of `bytes`, in `decode`'s order, as JSON.
+    fn reading_of(bytes: [Option<[u8; 4]>; CAPTURES], viewport: &ViewportState) -> Value {
+        let captured = bytes.map(captured);
+        let picked = Picked {
+            id: Some("2b7e151628aed2a6".to_owned()),
+            name: None,
+            parent: None,
+            parent_name: None,
+        };
+        let reading = decode(&captured, [1.0, 0.5], &picked, viewport);
+        serde_json::to_value(reading).expect("a reading always serializes")
+    }
+
+    fn close(value: &Value, want: f64, tolerance: f64) {
+        let value = value.as_f64().expect("a number");
+        assert!((value - want).abs() <= tolerance, "{value} isn't {want}");
+    }
+
+    /// Each field reads its bytes like the `ViewMode` docs say.
+    ///
+    /// - sRGB colors read as linear.
+    /// - Normals read in -1 to 1.
+    /// - Scalars read from red.
+    /// - Lights read as sRGB bytes.
+    /// - Depth reads reversed.
+    /// - Distance is from the near plane.
+    #[test]
+    fn a_reading_reads_each_part_as_its_bytes_say() {
+        let mut bytes = [Some([0, 0, 0, 255]); CAPTURES];
+        // The view, shading's parts, the depth.
+        bytes[0] = Some([10, 20, 30, 255]);
+        bytes[1] = Some([188, 255, 0, 255]);
+        bytes[2] = Some([128, 255, 0, 255]);
+        bytes[3] = Some([0, 128, 255, 255]);
+        bytes[4] = Some([255, 0, 0, 255]);
+        bytes[5] = Some([51, 51, 51, 255]);
+        bytes[6] = Some([102, 0, 0, 255]);
+        bytes[7] = Some([102, 0, 0, 255]);
+        bytes[8] = Some([0, 0, 0, 255]);
+        bytes[9] = Some([1, 2, 3, 255]);
+        bytes[10] = Some([4, 5, 6, 255]);
+        bytes[11] = Some([56, 0, 255, 255]);
+        bytes[12] = Some([7, 8, 9, 255]);
+        bytes[13] = Some([10, 11, 12, 255]);
+        // Halfway from the near plane's white to black is 2^-12 of the near plane's depth.
+        let half: f64 = 255.0 * (1.0 - 12.0 / 24.0);
+        bytes[CAPTURES - 1] = Some([half.round() as u8, 0, 0, 255]);
+        let perspective = Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        };
+        let reading = reading_of(bytes, &viewport(Some(perspective)));
+        assert_eq!(reading["at"], json!([1.0, 0.5]));
+        assert_eq!(reading["size"], json!([4, 2]));
+        assert_eq!(reading["ticks"], 9);
+        assert_eq!(reading["shown"], json!([10, 20, 30]));
+        close(&reading["base_color"][0], 0.5, 0.01);
+        close(&reading["base_color"][1], 1.0, 1e-9);
+        close(&reading["base_color"][2], 0.0, 1e-9);
+        close(&reading["normal"][0], 0.0, 0.005);
+        close(&reading["normal"][1], 1.0, 1e-9);
+        close(&reading["normal"][2], -1.0, 1e-9);
+        close(&reading["vertex_normal"][0], -1.0, 1e-9);
+        close(&reading["vertex_normal"][1], 0.0, 0.005);
+        close(&reading["vertex_normal"][2], 1.0, 1e-9);
+        // Only red.
+        close(&reading["metallic"], 1.0, 1e-9);
+        close(&reading["roughness"], 0.2, 1e-9);
+        close(&reading["occlusion"], 0.4, 1e-9);
+        close(&reading["emissive"][0], linear(102), 1e-9);
+        assert_eq!(reading["direct_light"], json!([0, 0, 0]));
+        assert_eq!(reading["sky_light"], json!([1, 2, 3]));
+        assert_eq!(reading["reflection"], json!([4, 5, 6]));
+        // A dielectric's 0.04 is sRGB byte 56, in red.
+        close(&reading["specular_color"][0], 0.04, 0.001);
+        close(&reading["specular_color"][2], 1.0, 1e-9);
+        assert_eq!(reading["diffuse_light"], json!([7, 8, 9]));
+        assert_eq!(reading["specular_light"], json!([10, 11, 12]));
+        // Byte 128 of 255 is 2^-12 of the depth, a little off from the 12 because it rounds.
+        let depth = reading["depth"].as_f64().expect("a depth");
+        assert!((1.0 / 4096.0..1.0 / 3800.0).contains(&depth), "{depth}");
+        close(&reading["distance"], 0.1 / depth, 1e-4);
+        assert_eq!(
+            reading["entity"],
+            json!({"id": "2b7e151628aed2a6", "name": null, "parent": null, "parent_name": null})
+        );
+        assert!(
+            reading["quantized"]
+                .as_str()
+                .is_some_and(|note| note.contains("8-bit"))
+        );
+    }
+
+    /// Only a depth drawn in a perspective view has a distance.
+    ///
+    /// - Depth 255 is the near plane, at the near plane's distance.
+    /// - Depth 0 means nothing drew, and has no distance.
+    /// - In an orthographic view, or with no view seen, a depth has no distance.
+    #[test]
+    fn a_depth_has_a_distance_where_something_drew_in_a_perspective() {
+        let perspective = Projection::Perspective {
+            fov: 1.0,
+            near: 0.1,
+        };
+        let orthographic = Projection::Orthographic {
+            height: 2.0,
+            near: -1.0,
+            far: 1.0,
+        };
+        for (byte, projection, depth, distance) in [
+            (255, Some(perspective), Some(1.0), Some(0.1)),
+            (0, Some(perspective), Some(0.0), None),
+            (255, Some(orthographic), Some(1.0), None),
+            (255, None, Some(1.0), None),
+        ] {
+            let mut bytes = [Some([0, 0, 0, 255]); CAPTURES];
+            bytes[CAPTURES - 1] = Some([byte, byte, byte, 255]);
+            let reading = reading_of(bytes, &viewport(projection));
+            assert_eq!(reading["depth"].as_f64(), depth, "{byte} {projection:?}");
+            match distance {
+                Some(distance) => close(&reading["distance"], distance, 1e-6),
+                None => assert!(reading["distance"].is_null(), "{byte} {projection:?}"),
+            }
+        }
+    }
+
+    /// A pixel outside the view is `null` in every value; the size and entity still answer.
+    #[test]
+    fn a_pixel_outside_the_view_has_no_values() {
+        let reading = reading_of([None; CAPTURES], &viewport(None));
+        let nulls = SHADING.iter().chain(&["shown", "depth", "distance"]);
+        for name in nulls {
+            assert!(reading[*name].is_null(), "{name}");
+        }
+        assert_eq!(reading["size"], json!([4, 2]));
+    }
+}

@@ -1017,13 +1017,7 @@ mod tests {
 
     use super::super::{BUILD, TESTED};
     use super::*;
-
-    fn at(x: f32) -> Transform {
-        Transform {
-            translation: DVec3::new(f64::from(x), 0.0, 0.0),
-            ..Transform::IDENTITY
-        }
-    }
+    use crate::testing::at;
 
     fn x_of(drawn: &[(EntityId, Transform)], id: EntityId) -> f32 {
         let found = drawn.iter().find(|&&(of, _)| of == id);

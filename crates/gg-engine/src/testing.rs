@@ -4,6 +4,7 @@
 //! - The codes of logged events.
 //! - The lock that keeps core-hungry tests from running beside clock-paced ones.
 //! - Model draws.
+//! - Transforms along x.
 
 use std::fmt;
 use std::sync::mpsc::Sender;
@@ -13,13 +14,15 @@ use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use egui::Shape;
 #[cfg(feature = "dev")]
 use egui::epaint::ClippedShape;
-use gg_core::math::{Vec2, Vec3, Vec4};
+use gg_core::math::{DVec3, Vec2, Vec3, Vec4};
 use gg_renderer::{
     AlphaMode, Material, Materials, MeshDraw, Meshes, ModelMesh, ModelVertex, Shaders,
 };
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::layer::{self, Layer};
+
+use crate::Transform;
 
 /// The shapes a pass's `shapes` paint, in painting order, each [`Shape::Vec`] flattened in place.
 #[cfg(feature = "dev")]
@@ -139,4 +142,12 @@ pub(crate) fn model_draw(shaders: &mut Shaders, alpha: AlphaMode) -> MeshDraw {
         ..Material::default()
     });
     MeshDraw::with_material(mesh.expect("a mesh"), material, &materials, shaders)
+}
+
+/// A transform at `x` along the x axis.
+pub(crate) fn at(x: f32) -> Transform {
+    Transform {
+        translation: DVec3::new(f64::from(x), 0.0, 0.0),
+        ..Transform::IDENTITY
+    }
 }

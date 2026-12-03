@@ -494,6 +494,13 @@ fn square(meshes: &mut Meshes) -> Mesh<[f32; 3]> {
         .expect("a mesh")
 }
 
+/// `flat_color.slang`, opaque: positions, and a color a draw.
+fn flat_shader(shaders: &mut Shaders) -> Shader<[f32; 3], Vec4> {
+    shaders
+        .add("flat color", &shader("flat_color.slang"), Blend::Opaque)
+        .expect("a shader")
+}
+
 fn metallic(metallic: f32, roughness: f32) -> Workflow {
     Workflow::MetallicRoughness {
         metallic,
@@ -625,9 +632,7 @@ fn meshes_match_their_reference(path: UploadPath) {
         )
     };
     // Positions, and a color a draw.
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     let blue = Vec4::new(0.2, 0.3, 0.8, 1.0);
@@ -1449,9 +1454,7 @@ fn the_canvas_matches_its_reference() {
         },
         ..Viewpoint::default()
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     // 0.7 ahead, where the view is about 0.81 by 1.08: all but its right edge.
@@ -1529,14 +1532,7 @@ fn the_canvas_shows_its_colors_under_any_tonemapper() {
     const HEIGHT: u32 = 32;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let mut draws = Draws::default();
     draws.push_sprite(Mat4::from_scale(Vec3::splat(8.0)), Sprite::default());
     // In pixels from the view's bottom left.
@@ -1717,23 +1713,7 @@ fn outlines_match_their_reference() {
     // Left of the disc (first pixel x = 30) along its middle row, red blends as light from 39 to
     // 255 by alpha. The band is solid to 3 pixels and smoothed over the next. The glow follows:
     // half the band's alpha at its inner edge, falling by the square to 0 at twice the width.
-    let linear = |c: f32| {
-        let c = c / 255.0;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            math::libm::powf((c + 0.055) / 1.055, 2.4)
-        }
-    };
-    let encode = |l: f32| {
-        let c = if l <= 0.003_130_8 {
-            l * 12.92
-        } else {
-            1.055 * math::libm::powf(l, 1.0 / 2.4) - 0.055
-        };
-        (c * 255.0).round()
-    };
-    let (clear, orange_red) = (linear(39.0), 1.0);
+    let (clear, orange_red) = (decoded(39), 1.0);
     for (away, alpha) in [
         (1, 1.0),
         (2, 1.0),
@@ -1744,7 +1724,7 @@ fn outlines_match_their_reference() {
         (9, 0.0),
     ] {
         let red = f32::from(pixels[((50 * WIDTH + 30 - away) * 4) as usize]);
-        let want = encode(clear + alpha * (orange_red - clear));
+        let want = f32::from(encoded(clear + alpha * (orange_red - clear)));
         assert!(
             (red - want).abs() <= 2.0,
             "{away} pixels from the disc, red is {red}, not {want}"
@@ -1865,9 +1845,7 @@ fn lines_match_their_reference() {
         },
         ..Viewpoint::default()
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     let mut line = |draws: &mut Draws,
@@ -1975,9 +1953,7 @@ fn lines_show_whole_over_faces_they_lie_on() {
         },
         ..Viewpoint::default()
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // 70 degrees.
     let turned = Mat4::from_rotation_y(PI * 7.0 / 18.0);
@@ -2088,9 +2064,7 @@ fn batches_match_their_reference() {
         (transform, sprite)
     };
     // Positions, and a color a draw.
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let band = Mat4::from_scale(Vec3::new(5.8, 0.9, 1.0));
     let slate = Vec4::new(0.25, 0.3, 0.4, 1.0);
@@ -2338,9 +2312,7 @@ fn views_match_their_reference() {
             Vec3::new(x, y, 0.0),
         )
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let colored = (stores.shaders)
         .add::<[f32; 7], ()>("vertex color", &shader("vertex_color.slang"), Blend::Opaque)
         .expect("a shader");
@@ -2463,9 +2435,7 @@ fn depth_matches_its_reference() {
         },
         ..Viewpoint::default()
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let placed = |size: f32, turn: f32, at: [f32; 3]| {
         Mat4::from_scale_rotation_translation(
@@ -2713,14 +2683,7 @@ fn a_large_texture_draws_once_streamed(path: UploadPath) {
         sampler: Sampler::NearestClamp.index(),
     };
     draws.push(square, textured, Mat4::IDENTITY, sampling);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let data = stores.data(filling([SIDE, SIDE]), viewpoint, &draws);
     render_without_ui(&mut renderer, data);
     // Still streaming, with whatever else isn't drawable yet.
@@ -2775,9 +2738,7 @@ fn large_assets_stream_over_frames_within_the_budget(path: UploadPath) {
     const COLORS: [[u8; 4]; 2] = [[200, 80, 40, 255], [40, 160, 220, 255]];
     let mut renderer = renderer_within(SIDE, SIDE, Some(path), SMALL_BUDGET);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     // Opaque, so data's zeros show black.
     let textured = (stores.shaders)
         .add::<[f32; 5], Sampling>("textured", &shader("textured.slang"), Blend::Opaque)
@@ -2818,14 +2779,7 @@ fn large_assets_stream_over_frames_within_the_budget(path: UploadPath) {
         .expect("a texture");
     let mesh_bytes = (vertices.len() * 12 + indices.len() * 4) as u64;
     let total = mesh_bytes + 256 * 256 * 4 + 192 * 128 * 4;
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let place = |[x, y]: [f32; 2], [width, height]: [f32; 2]| {
         Mat4::from_translation(Vec3::new(x, y, 0.0))
             * Mat4::from_scale(Vec3::new(width, height, 1.0))
@@ -2958,14 +2912,7 @@ fn a_reload_draws_the_old_until_the_new_is_drawable(path: UploadPath) {
         sampler: Sampler::NearestClamp.index(),
     };
     draws.push(square, textured, Mat4::IDENTITY, sampling);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     settle(
         &mut renderer,
         &mut stores,
@@ -3109,14 +3056,7 @@ fn bc7_textures_sample_as_their_blocks(path: UploadPath) {
     let chained = (stores.textures)
         .add("chain", [64, 64], levels, chain)
         .expect("a texture");
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let mut frame = |stores: &mut Stores, texture, sampler, expected: [u8; 4], what: &str| {
         let mut draws = Draws::default();
         let sampling = Sampling { texture, sampler };
@@ -3207,14 +3147,7 @@ fn replaced_meshes_and_textures_draw_once_they_are_there(path: UploadPath) {
         sampler: Sampler::NearestClamp.index(),
     };
     draws.push(square, textured, Mat4::IDENTITY, sampling);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let left_and_right = |renderer: &mut Renderer| {
         let pixels = (renderer.read_back())
             .expect("the frame's pixels")
@@ -3304,14 +3237,7 @@ fn removed_assets_draw_nothing_or_their_stand_in() {
     let texture = (stores.textures)
         .add("red", [2, 2], red.repeat(4), Mipmaps::None)
         .expect("a texture");
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     // A quadrant each, the last for a texture that streams.
     let place = |[x, y]: [f32; 2]| Mat4::from_translation(Vec3::new(x, y, 0.0));
     let sampling = |texture| Sampling {
@@ -4016,9 +3942,7 @@ fn particles_match_their_reference() {
     const HEIGHT: u32 = 96;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let viewpoint = Viewpoint {
         position: DVec3::new(0.0, 0.0, 5.0),
@@ -4310,9 +4234,7 @@ fn picks_answer_what_their_frame_drew() {
         let center = Vec3::new((x0 + x1) / 2.0 - 32.0, 24.0 - (y0 + y1) / 2.0, 0.0);
         Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(x1 - x0, y1 - y0, 1.0))
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let mesh = MeshDraw::new(
         square(&mut stores.meshes),
         flat,
@@ -4489,9 +4411,7 @@ fn a_scaled_view_upscales_under_its_canvas() {
         );
         Mat4::from_translation(center) * Mat4::from_scale(Vec3::new(x1 - x0, y1 - y0, 1.0))
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let red = MeshDraw::new(square, flat, Vec4::new(0.8, 0.2, 0.1, 1.0));
     let blue = MeshDraw::new(square, flat, Vec4::new(0.1, 0.3, 0.9, 1.0));
@@ -4582,18 +4502,9 @@ fn a_scaled_view_upscales_under_its_canvas() {
 fn picks_wait_through_frames_that_read_none() {
     let mut renderer = renderer(8, 8);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = MeshDraw::new(square(&mut stores.meshes), flat, Vec4::ONE);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let pick = |tag, pixel| Pick { tag, pixel };
     let frames = [
         (vec![pick(1, [1, 1])], true, vec![]),
@@ -4635,9 +4546,7 @@ fn picks_see_through_the_grid() {
     const SQUARE: u64 = 7;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let blue = Vec4::new(0.2, 0.3, 0.8, 1.0);
     let square = MeshDraw::new(square(&mut stores.meshes), flat, blue);
     let viewpoint = Viewpoint {
@@ -4813,9 +4722,7 @@ fn a_view_in_the_ui_matches_its_reference() {
         },
         ..Viewpoint::default()
     };
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let colored = (stores.shaders)
         .add::<[f32; 7], ()>("vertex color", &shader("vertex_color.slang"), Blend::Opaque)
         .expect("a shader");
@@ -4919,18 +4826,9 @@ fn tonemappers_match_their_reference() {
     const BRIGHTNESS: [f32; 8] = [0.05, 0.18, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0];
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let mut draws = Draws::default();
     for (column, brightness) in (0..).zip(BRIGHTNESS) {
         let x = column as f32 - 3.5;
@@ -4993,18 +4891,9 @@ fn colors_past_a_half_float_show_as_its_brightest() {
     const HEIGHT: u32 = 16;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let mut draws = Draws::default();
     let colors = [
         Vec3::new(1.0e6, 0.0, 0.0),
@@ -5069,9 +4958,7 @@ fn bloom_spreads_light_round_what_is_bright_and_no_further() {
     const REACH: f32 = 52.5;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let viewpoint = Viewpoint {
         projection: Projection::Orthographic {
@@ -5195,9 +5082,7 @@ fn a_lone_bright_pixel_blooms_less_than_a_square_of_its_light() {
     const SIZE: u32 = 128;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // A unit to a pixel, from the view's middle.
     let viewpoint = Viewpoint {
@@ -5280,9 +5165,7 @@ fn color_grading_transforms_as_it_says() {
     ];
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // A unit to a pixel, from the view's middle.
     let viewpoint = Viewpoint {
@@ -5474,9 +5357,7 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
     const HEIGHT: u32 = 64;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // A unit to a pixel, from the view's middle.
     let viewpoint = Viewpoint {
@@ -5990,14 +5871,7 @@ fn a_sprites_new_frame_under_antialiasing_leaves_no_ghost() {
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
     // 24 pixels a unit.
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let stripes = |first: u8| -> Vec<u8> {
         let texel = |i: u8| if i % 2 == first { 255 } else { 0 };
         (0..8)
@@ -6198,7 +6072,7 @@ fn auto_exposed_frames_match_their_reference() {
         frame_pixels(&mut renderer) == dark,
         "adapting shows otherwise than the exposure"
     );
-    let frames = side_by_side(&[&bright, &first, &second, &dark], SIZE);
+    let frames = side_by_side_of(&[&bright, &first, &second, &dark], SIZE, SIZE);
     shut_down(renderer);
     compare("auto_exposure", SIZE * 4, SIZE, &frames);
 }
@@ -6249,9 +6123,7 @@ struct FocusScene {
 
 /// `FocusScene`: red, green and blue squares, each over the next one's left edge.
 fn focus_scene(stores: &mut Stores) -> FocusScene {
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let viewpoint = Viewpoint {
         projection: Projection::Perspective {
@@ -6564,9 +6436,7 @@ fn tilt_shift_blurs_the_rows_past_its_band() {
     let size = [WIDTH, HEIGHT];
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // 60 pixels a unit.
     let viewpoint = Viewpoint {
@@ -6658,9 +6528,7 @@ fn motion_blur_smears_what_moves_and_the_turning_camera() {
     let size = [WIDTH, HEIGHT];
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let plate = model_square(&mut stores.meshes);
     let material = stores.materials.add(&Material {
@@ -6914,9 +6782,7 @@ fn lenses_vignette_fringe_and_grain_the_view() {
     };
     let nothing = |_: &mut Stores| Draws::default();
     let flat = |stores: &mut Stores| {
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         (flat, square(&mut stores.meshes))
     };
     let on_canvas = |pixels: &[u8]| region(pixels, WIDTH, [8, HEIGHT - 24], [16, 16]);
@@ -9092,9 +8958,7 @@ const BALL: u64 = 7;
 
 fn occlusion_scene(stores: &mut Stores) -> OcclusionScene {
     let plain = square(&mut stores.meshes);
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let model = model_square(&mut stores.meshes);
     let ball = sphere(&mut stores.meshes, 1.0, 24, 48);
     // Opaque except its middle half each way.
@@ -11815,13 +11679,7 @@ fn a_masked_textures_coverage_holds_as_it_shrinks() {
         ..Viewpoint::default()
     };
     // Three texels in ten opaque, scattered by a hash (lowbias32).
-    let hash = |mut x: u32| {
-        x ^= x >> 16;
-        x = x.wrapping_mul(0x7feb_352d);
-        x ^= x >> 15;
-        x = x.wrapping_mul(0x846c_a68b);
-        x ^ (x >> 16)
-    };
+    let hash = math::lowbias32;
     let leaves: Vec<u8> = (0..SIZE * SIZE)
         .flat_map(|i| [255, 255, 255, if hash(i) % 10 < 3 { 255 } else { 0 }])
         .collect();
@@ -11882,13 +11740,7 @@ fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
         ..Viewpoint::default()
     };
     // Slopes across and down of about 0.15, each the sum of three uniform hashes (lowbias32).
-    let hash = |mut x: u32| {
-        x ^= x >> 16;
-        x = x.wrapping_mul(0x7feb_352d);
-        x ^= x >> 15;
-        x = x.wrapping_mul(0x846c_a68b);
-        x ^ (x >> 16)
-    };
+    let hash = math::lowbias32;
     let slope = |i: u32| {
         let uniform = |n: u32| (hash(3 * i + n) as f32 / u32::MAX as f32) - 0.5;
         let slope = 0.3 * (uniform(0) + uniform(1) + uniform(2));
@@ -14084,9 +13936,7 @@ fn occlusion_culled(occluded: bool) {
             });
             stores.ambient_occlusion = Some(AmbientOcclusion::default());
         }
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let wall = square(&mut stores.meshes);
         let corners = [
             [-0.5, -0.5, 0.0],
@@ -14198,9 +14048,7 @@ fn what_blends_goes_over_what_is_opaque_behind_it_in_any_order() {
     const SIZE: u32 = 64;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     // 16 pixels a unit, seeing from 2 behind the camera to 2 in front.
     let viewpoint = Viewpoint {
@@ -14707,19 +14555,6 @@ fn averaged_down(pixels: &[u8], size: u32, by: u32) -> Vec<u8> {
     averaged
 }
 
-/// `frames`, each `size` pixels a side, in a row, as a reference holds them.
-fn side_by_side(frames: &[&[u8]], size: u32) -> Vec<u8> {
-    let row = (size * 4) as usize;
-    (0..size as usize)
-        .flat_map(|y| {
-            frames
-                .iter()
-                .flat_map(move |frame| &frame[y * row..(y + 1) * row])
-        })
-        .copied()
-        .collect()
-}
-
 /// The side of the view [`edges_seen`] draws, at its own size.
 const EDGES_SIZE: u32 = 64;
 
@@ -14731,9 +14566,7 @@ fn edges_seen(scale: u32, antialiasing: Antialiasing, frames: usize) -> Vec<Vec<
     let size = EDGES_SIZE * scale;
     let mut renderer = renderer(size, size);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let sphere = sphere(&mut stores.meshes, 0.6, 24, 48);
     let material = stores.materials.add(&Material {
@@ -14790,7 +14623,7 @@ fn antialiasing_smooths_edges_frame_by_frame() {
         "antialiased",
         SIZE * SHOWN.len() as u32,
         SIZE,
-        &side_by_side(&shown, SIZE),
+        &side_by_side_of(&shown, SIZE, SIZE),
     );
     let aliased = edges_seen(1, Antialiasing::None, 1).remove(0);
     let larger = edges_seen(LARGER, Antialiasing::None, 1).remove(0);
@@ -14948,9 +14781,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
             ..Material::default()
         });
         let floor = MeshDraw::with_material(plate, white, &stores.materials, &mut stores.shaders);
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let square = square(&mut stores.meshes);
         stores.lights = vec![front_light()];
         // A uniform sky, whose light ambient occlusion darkens.
@@ -15134,7 +14965,7 @@ fn antialiasing_leaves_no_trail() {
         "antialiased_motion",
         SIZE * SHOWN.len() as u32,
         SIZE,
-        &side_by_side(&shown, SIZE),
+        &side_by_side_of(&shown, SIZE, SIZE),
     );
     // Where the plate is in the last frame, and was in the fourth, unaliased.
     let now = render(Antialiasing::None, FRAMES..FRAMES + 1).remove(0);
@@ -15205,9 +15036,7 @@ const PLATE: [u8; 4] = [231, 231, 231, 255];
 /// The bars are a third of a pixel wide. Each of the 8 offsets draws them over pixels the others
 /// don't.
 fn thin_bars(stores: &mut Stores) -> Draws {
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     bright_plate(&mut draws, square, flat);
@@ -15283,9 +15112,7 @@ fn antialiasing_forgets_its_history_at_a_cut() {
     let seen = |cut: bool, skipped: bool, from_viewport: bool| {
         let mut renderer = renderer(SIZE, SIZE);
         let mut stores = Stores::default();
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let square = square(&mut stores.meshes);
         let sphere = sphere(&mut stores.meshes, 0.6, 24, 48);
         let material = stores.materials.add(&Material {
@@ -15355,9 +15182,7 @@ fn a_view_that_stops_antialiasing_lets_its_history_go() {
     const SIZE: u32 = 512;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     draws.push(
@@ -15456,9 +15281,7 @@ fn antialiasing_keeps_still_dark_colors_as_drawn() {
     let render = |antialiasing: Antialiasing| {
         let mut renderer = renderer(SIZE, SIZE);
         let mut stores = Stores::default();
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let square = square(&mut stores.meshes);
         let mut draws = Draws::default();
         // A grid of 4 by 4 squares, each 0.7 across, about 13 pixels.
@@ -15530,9 +15353,7 @@ fn antialiasing_leaves_no_trail_behind_dark_specks() {
         for returns_motion in [true, false] {
             let mut renderer = renderer(SIZE, SIZE);
             let mut stores = Stores::default();
-            let flat = (stores.shaders)
-                .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-                .expect("a shader");
+            let flat = flat_shader(&mut stores.shaders);
             let moving = (stores.shaders)
                 .add::<[f32; 3], Vec4>("moving", &shader("moving.slang"), Blend::Opaque)
                 .expect("a shader");
@@ -15664,9 +15485,7 @@ fn slats_seen(
 ) -> Vec<Vec<u8>> {
     let mut renderer = renderer(size, size);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let moving = (stores.shaders)
         .add::<[f32; 3], Vec4>("moving", &shader("moving.slang"), Blend::Opaque)
         .expect("a shader");
@@ -15911,9 +15730,7 @@ fn antialiasing_keeps_no_ghost_of_what_blinks_in_a_still_view() {
     const DARK: u8 = 63;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let drawing = |frame: usize| {
         let mut draws = Draws::default();
@@ -15964,7 +15781,7 @@ fn smaa_smooths_edges_in_a_frame() {
         "smaa",
         SIZE * 2,
         SIZE,
-        &side_by_side(&[&aliased, &antialiased[0]], SIZE),
+        &side_by_side_of(&[&aliased, &antialiased[0]], SIZE, SIZE),
     );
     assert!(
         antialiased[0] == antialiased[1],
@@ -16022,9 +15839,7 @@ fn smaa_blends_by_how_much_of_each_pixel_the_edge_covers() {
         let size = SIZE * scale;
         let mut renderer = renderer(size, size);
         let mut stores = Stores::default();
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let disk = disk(&mut stores.meshes, 512);
         let mut draws = Draws::default();
         let color = Vec4::new(light, light, light, 1.0);
@@ -16166,9 +15981,7 @@ fn smaa_blends_along_diagonals_by_how_much_they_cover() {
         let size = SIZE * scale;
         let mut renderer = renderer(size, size);
         let mut stores = Stores::default();
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let square = square(&mut stores.meshes);
         let mut draws = Draws::default();
         let turned = Mat4::from_scale_rotation_translation(
@@ -16252,9 +16065,7 @@ fn smaa_blends_light_up_to_a_half_floats_brightest() {
     const BRIGHTEST: f32 = 65504.0;
     let mut renderer = renderer(SIZE, SIZE);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     let turned = Mat4::from_scale_rotation_translation(
@@ -16360,20 +16171,11 @@ fn view_read(renderer: &Renderer) -> Option<([u32; 2], Vec<u8>)> {
 fn views_read_back_as_they_render() {
     let mut renderer = renderer(64, 48);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     draws.push(square, flat, Mat4::IDENTITY, Vec4::new(1.0, 0.5, 0.0, 1.0));
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let viewport = Viewport {
         origin: [8, 4],
         size: [40, 30],
@@ -16418,9 +16220,7 @@ fn views_read_back_as_they_render() {
 fn pixels_show_in_the_view() {
     let mut renderer = renderer(48, 32);
     let mut stores = Stores::default();
-    let flat = (stores.shaders)
-        .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-        .expect("a shader");
+    let flat = flat_shader(&mut stores.shaders);
     let square = square(&mut stores.meshes);
     let mut draws = Draws::default();
     let huge = Mat4::from_scale(Vec3::splat(100.0));
@@ -16595,14 +16395,7 @@ fn replaced_shaders_draw_from_the_next_frame() {
         .expect("a mesh");
     let mut draws = Draws::default();
     draws.push(square, shader, Mat4::IDENTITY, ());
-    let viewpoint = Viewpoint {
-        projection: Projection::Orthographic {
-            height: 2.0,
-            near: -1.0,
-            far: 1.0,
-        },
-        ..Viewpoint::default()
-    };
+    let viewpoint = Viewpoint::default();
     let center = |renderer: &mut Renderer| pixel_at(&frame_pixels(renderer), SIZE, [SIZE / 2; 2]);
     // The square drawable first.
     settle(
@@ -16646,9 +16439,7 @@ fn pipelines_go_through_the_cache() {
     // A triangle, which takes a pipeline of its own.
     let frame = |renderer: &mut Renderer| {
         let mut stores = Stores::default();
-        let flat = (stores.shaders)
-            .add::<[f32; 3], Vec4>("flat color", &shader("flat_color.slang"), Blend::Opaque)
-            .expect("a shader");
+        let flat = flat_shader(&mut stores.shaders);
         let corners = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]];
         let triangle = (stores.meshes)
             .add("triangle", &corners, &[0, 1, 2])

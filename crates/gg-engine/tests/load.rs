@@ -3,10 +3,12 @@
 //! It needs a GPU, because the headless renderer starts first. It runs in a process of its own,
 //! because a process starts the log once.
 
-use std::fs;
 use std::process::ExitCode;
 
 use gg_engine::{App, Context, Error, Layer};
+
+#[path = "support/logs.rs"]
+mod run_log;
 
 /// Fails to load, so it never attaches.
 struct Unloadable;
@@ -31,24 +33,9 @@ fn a_layer_whose_load_fails_ends_the_run_as_it_starts() {
     let status = gg_engine::run_with(app, ["--headless", "--frames", "1"]);
     assert_eq!(status, ExitCode::FAILURE);
     // Other apps' logs share the folder, and a PID can be an earlier run's.
-    let ending = format!("-{}.jsonl", std::process::id());
-    let log = fs::read_dir(gg_engine::log_dir("Unloadable"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default();
-            name.starts_with("unloadable-") && name.ends_with(&ending)
-        })
-        .max()
-        .expect("the run's log");
-    let text = fs::read_to_string(&log).expect("the log");
-    let last = text.lines().last().unwrap_or_default();
-    let error =
-        last.contains("\"level\":\"ERROR\"") && last.contains("\"code\":\"test.unloadable\"");
-    assert!(error, "{}: {last}", log.display());
+    run_log::assert_ends_in_error(
+        &gg_engine::log_dir("Unloadable"),
+        "unloadable-",
+        "test.unloadable",
+    );
 }

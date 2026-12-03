@@ -7,7 +7,7 @@
 
 use gg_core::{Error, Result};
 
-use crate::ecs::Saved;
+use crate::ecs::{Saved, field};
 use crate::recording::text::{self, Text};
 use crate::reflect::{Ident, Value};
 use crate::{Entity, World};
@@ -184,17 +184,6 @@ impl Saved for Happenings {
         list.extend(list_of("next")?);
         Ok(Self { list, heard })
     }
-}
-
-/// Field `name` of `value`, a struct's.
-fn field<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
-    let Value::Struct(fields) = value else {
-        return None;
-    };
-    let mut fields = fields.iter();
-    fields
-        .find(|(field, _)| field == name)
-        .map(|(_, value)| value)
 }
 
 #[cfg(test)]
