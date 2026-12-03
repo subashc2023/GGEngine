@@ -6,8 +6,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{self, IsTerminal as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::UNIX_EPOCH;
 
 use gg_api::asset::{AssetId, AssetKind, Meta};
@@ -17,9 +18,12 @@ use serde_json::json;
 
 use crate::Scope;
 
-/// Prints a JSON line per file, then one for the list.
+/// Prints JSON lines as it goes, then one for the list.
 ///
-/// A file's line has `fetched` with its bytes, or `kept`. It has `id` if an ID file was written.
+/// A download is announced by a `fetching` line before it starts. Each file then gets a line with
+/// `fetched` and its bytes, or `kept`, and `id` if an ID file was written. Both carry `file`, the
+/// file's place in the list from 1, and `files`, the list's length. On a terminal, curl draws each
+/// download's progress on stderr.
 ///
 /// Fails like `Fetch::read`, `Project::read` and [`fetch_with`] do.
 pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
@@ -50,7 +54,8 @@ pub(crate) fn fetch(scope: &Scope) -> Result<(), Failure> {
 /// the list's ID unless it already holds that ID. Without a list's ID, an asset without an ID file
 /// gets a fresh one.
 ///
-/// Hands `print` a JSON line per file. Returns the counts fetched and kept.
+/// Hands `print` a `fetching` line before each download and a JSON line per file. Returns the
+/// counts fetched and kept.
 ///
 /// Fails with `gg.fetch` for:
 /// - a file that can't be read or written, or a download that fails;
@@ -66,7 +71,9 @@ fn fetch_with(
 ) -> Result<(usize, usize), Failure> {
     let failed = |message: String| Failure::new("gg.fetch", message);
     let (mut fetched, mut kept) = (0, 0);
-    for file in list.files() {
+    let files = list.files().count();
+    for (index, file) in list.files().enumerate() {
+        let place = index + 1;
         let at = file.at(dir);
         let have = checked.sha256(&at).is_some_and(|had| had == file.sha256);
         let mut line = if have {
@@ -81,6 +88,7 @@ fn fetch_with(
                     parent.display()
                 ))
             })?;
+            print(&json!({"fetching": file.path, "file": place, "files": files}).to_string());
             download(&file.url, &part)?;
             let data = fs::read(&part)
                 .map_err(|error| failed(format!("can't read {}: {error}", part.display())))?;
@@ -108,6 +116,8 @@ fn fetch_with(
             }
             None => (!meta.exists()).then(AssetId::draw),
         };
+        line["file"] = json!(place);
+        line["files"] = json!(files);
         if let Some(id) = id.filter(|_| at.starts_with(root) && AssetKind::of(&at).is_some()) {
             fs::write(&meta, Meta { id }.text())
                 .map_err(|error| failed(format!("can't write {}: {error}", meta.display())))?;
@@ -184,29 +194,36 @@ fn stamp(at: &Path) -> Option<(u64, u64)> {
 
 /// Writes `url` to file `to` with curl, following redirects.
 ///
+/// On a terminal, curl draws a progress bar on stderr, and says there why it failed. Elsewhere it's
+/// silent, and its message joins the failure's.
+///
 /// Fails with `gg.no_curl` if curl doesn't start, and with `gg.fetch` and curl's message if curl
 /// fails.
 pub(crate) fn curl(url: &str, to: &Path) -> Result<(), Failure> {
-    let output = Command::new("curl")
-        .args([
-            "--fail",
-            "--location",
-            "--silent",
-            "--show-error",
-            "--output",
-        ])
+    let shown = io::stderr().is_terminal();
+    let mut command = Command::new("curl");
+    command
+        .args(["--fail", "--location", "--show-error"])
+        .arg(if shown { "--progress-bar" } else { "--silent" })
+        .arg("--output")
         .arg(to)
-        .arg(url)
-        .output()
-        .map_err(|error| {
-            let message = format!("curl, which fetches the files, doesn't start: {error}");
-            Failure::new("gg.no_curl", message)
-        })?;
+        .arg(url);
+    if shown {
+        command.stderr(Stdio::inherit());
+    }
+    let output = command.output().map_err(|error| {
+        let message = format!("curl, which fetches the files, doesn't start: {error}");
+        Failure::new("gg.no_curl", message)
+    })?;
     if output.status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&output.stderr);
-    let message = format!("curl couldn't fetch {url}: {}", said.trim());
+    let said = if shown {
+        format!("{}, as it says above", output.status)
+    } else {
+        String::from_utf8_lossy(&output.stderr).trim().to_owned()
+    };
+    let message = format!("curl couldn't fetch {url}: {said}");
     Err(Failure::new("gg.fetch", message))
 }
 
@@ -251,7 +268,14 @@ mod tests {
         let at = |file: &str| dir.join("models").join("m").join(file);
         let id_of = |file: &str| Meta::read(&Meta::path(&at(file))).map(|meta| meta.id.to_string());
         let mut checked = Checked::default();
-        let fetched = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});
+        let printed = std::cell::RefCell::new(Vec::new());
+        let print = |line: &str| printed.borrow_mut().push(line.to_owned());
+        let fetched = fetch_with(&list, &dir, &dir, &mut checked, serve, print);
+        let printed: Vec<serde_json::Value> = printed
+            .take()
+            .iter()
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .collect();
         let ids = [id_of("m.gltf"), id_of("m.png")];
         let unmeta = Meta::path(&at("m.bin")).exists();
         // Files stay as they are, except one whose bytes changed and an ID file with another ID.
@@ -273,6 +297,22 @@ mod tests {
         let left = [at("m.gltf"), at("m.gltf.part")].map(|path| path.exists());
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(fetched, Ok((3, 0)));
+        // Each download is announced, then done, with its place in the list.
+        let said: Vec<_> = printed
+            .iter()
+            .map(|line| {
+                let what = if line.get("fetching").is_some() {
+                    "fetching"
+                } else {
+                    "fetched"
+                };
+                (what, line["file"].as_u64(), line["files"].as_u64())
+            })
+            .collect();
+        let expected: Vec<_> = (1..=3)
+            .flat_map(|place| ["fetching", "fetched"].map(|what| (what, Some(place), Some(3))))
+            .collect();
+        assert_eq!(said, expected);
         assert_eq!(ids[0].as_deref(), Ok(given));
         assert!(ids[1].is_ok(), "{ids:?}");
         assert!(!unmeta, "a model's buffer is no asset");

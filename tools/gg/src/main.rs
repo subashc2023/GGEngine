@@ -311,8 +311,10 @@ folder of the project the repository ignores. Each must match its SHA-256 before
 as when gg last hashed it, as the target directory's `gg/fetched.json` records, isn't hashed
 again. Each that's an asset under the asset root (a
 texture, model, font, prefab or UI) gets an ID file holding the ID the list gives it, or else, if
-it has no ID file, a fresh one, as a development run would. Prints a line per file, `fetched` or
-`kept`, with the `id` it wrote, then one for the list.
+it has no ID file, a fresh one, as a development run would. Prints a `fetching` line as each
+download starts, then a line per file, `fetched` or `kept`, with the `id` it wrote; each has
+`file`, its place in the list, and `files`, the list's length. Then one for the list. On a
+terminal, curl draws each download's progress on stderr.
 ",
             },
         ],
