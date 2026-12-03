@@ -719,7 +719,16 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
     for at in from + 1..from + 60 {
         meet(&mut host, &mut joiner, at);
         let hashes = [&host, &joiner].map(|peer| peer.cx.world().hash());
-        assert_eq!(hashes[0], hashes[1], "tick {at}");
+        // On a mismatch, says whether a peer's kept terms went stale, and where the worlds part.
+        let afresh = [&host, &joiner].map(|peer| peer.cx.world().hash_afresh(None));
+        assert_eq!(
+            hashes[0],
+            hashes[1],
+            "tick {at}: afresh, the host's {:?} and the joiner's {:?}; first difference {:?}",
+            afresh[0],
+            afresh[1],
+            host.cx.world().difference(joiner.cx.world()),
+        );
     }
     assert!(
         crafted(&joiner) > crafted(&host) / 2,
