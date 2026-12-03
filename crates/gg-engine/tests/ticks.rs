@@ -6,11 +6,11 @@
 //! - Run a system on the job system's threads, and another only on the ticks' thread.
 //! - Hash the world.
 //!
-//! They also run scripts that respawn their entities, a Luau script, flipbooks, tile rules and
-//! tweens, skinned foxes' state machines (blending, with clips crossing weight 0, cutting, and
-//! fading through three states at once), and agents planning and steering paths round a wall's
-//! ends over a navmesh. A quarter of the agents follow flow fields instead, shared, made again as
-//! they turn back, and settling in heaps.
+//! They also run scripts that respawn their entities, a Luau script, flipbooks, tile rules, a
+//! generated tile map and tweens, skinned foxes' state machines (blending, with clips crossing
+//! weight 0, cutting, and fading through three states at once), and agents planning and steering
+//! paths round a wall's ends over a navmesh. A quarter of the agents follow flow fields instead,
+//! shared, made again as they turn back, and settling in heaps.
 //!
 //! This holds before the job system's threads start, like in a run on one thread. It holds after
 //! too, once each thread has waited for jobs and slept (it allocates the first time).
@@ -41,8 +41,8 @@ use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, BodyType,
     BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
     NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Script,
-    Scripts, Sprite, StateMotion, StateTransition, Tick, TileMap, TileRule, TileRules, Transform,
-    Tween, World, run_scripts, step_animation, step_navigation,
+    Scripts, Sprite, StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules,
+    Transform, Tween, World, run_scripts, step_animation, step_navigation,
 };
 
 use crate::common::Counted;
@@ -376,6 +376,15 @@ impl Layer for Movers {
             ..TileRules::default()
         };
         world.spawn((Transform::default(), map, rules));
+        // A map its generator fills at the first tick, and that each tick then checks.
+        let generator = TileGen {
+            width: 64,
+            height: 32,
+            surface: 8,
+            hills: 3,
+            ..TileGen::default()
+        };
+        world.spawn((Transform::default(), TileMap::default(), generator));
         for i in 0..ANIMATED {
             let flipbook = Flipbook {
                 columns: 4,

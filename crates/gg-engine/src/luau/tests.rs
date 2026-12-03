@@ -1277,6 +1277,49 @@ fn a_script_carves_terrain() {
     assert_eq!(tiles, &["#.#", "...", "#.#"]);
 }
 
+/// Digs the tile at x 1.5, y -0.5 once, reading it before, and places a torch past the map's rows.
+const DIG: &str = r#"
+local Dig = gg.declare("Dig", { was = "", now = "", outside = true, refused = false })
+
+function Dig.tick(entity, dt)
+    if entity[Dig.was] ~= "" then return end
+    local at = vector.create(1.5, -0.5, 0)
+    entity[Dig.was] = gg.tile(at) or "none"
+    gg.set_tile(at, " ")
+    entity[Dig.now] = gg.tile(at) or "none"
+    entity[Dig.outside] = gg.set_tile(vector.create(1.5, -9.5, 0), "*")
+    entity[Dig.refused] = not pcall(gg.set_tile, at, "ab")
+end
+
+return Dig
+"#;
+
+/// A script reads a tile where it points and digs it out; it can't set one past the map.
+#[test]
+fn a_script_reads_and_digs_tiles() {
+    use crate::{Tile, TileMap, Transform};
+
+    let dir = Scratch::new("luau-dig");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/dig.luau", DIG)]);
+    let world = cx.world_mut();
+    let map = TileMap {
+        tiles: vec!["###".into(); 2],
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileMap::default()
+    };
+    let map = world.spawn((Transform::IDENTITY, map));
+    world.add_default(map, "Dig").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(map, "Dig", name).ok();
+    assert_eq!(field("was"), Some(Value::String("#".into())));
+    assert_eq!(field("now"), Some(Value::String(" ".into())));
+    assert_eq!(field("outside"), Some(Value::Bool(false)));
+    assert_eq!(field("refused"), Some(Value::Bool(true)));
+    let tiles = &world.get::<TileMap>(map).expect("a map").tiles;
+    assert_eq!(tiles, &["# #", "###"]);
+}
+
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.
 ///
 /// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused

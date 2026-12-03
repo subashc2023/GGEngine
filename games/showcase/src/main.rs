@@ -125,6 +125,11 @@
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
 //!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
+//! - `caves.ron`: a world of 4,000 by 1,200 tiles made from a seed (`TileGen`): hills, dirt,
+//!   stone, caves, ore and lava. Light floods it by tile (`TileLight`): the sky down open
+//!   columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and `Jump` jumps;
+//!   `Dig` digs where the mouse points and `Place` places a torch, within reach
+//!   (`scripts/digger.luau`).
 //!
 //! # Sponza and Bistro
 //!
@@ -188,7 +193,7 @@ fn app() -> App {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, and rewind in `rewind.ron`. The layer
+/// `talk.ron`, rewind in `rewind.ron`, and dig and place tiles in `caves.ron`. The layer
 /// shares them, so the script reads them by name (`gg.action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -196,6 +201,8 @@ enum Act {
     Jump,
     Talk,
     Rewind,
+    Dig,
+    Place,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -212,6 +219,9 @@ enum Command {
     Change { widget: String, value: String },
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
+    /// Sets each `Digger`'s `aim` to `at`, where the mouse points in the world
+    /// (`scripts/digger.luau`).
+    Aim { at: Vec2 },
 }
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
@@ -439,6 +449,8 @@ struct Showcase {
     grab: CursorGrab,
     /// The scenes, in name order, for Page Up and Page Down.
     scenes: Vec<String>,
+    /// Where the mouse last pointed in the world, as queued for the diggers.
+    aimed: Option<Vec2>,
 }
 
 impl Showcase {
@@ -464,6 +476,11 @@ impl Showcase {
                 Act::Rewind,
                 Binding::Button(Source::PadButton(PadButton::LeftShoulder)),
             ),
+            (Act::Dig, Binding::Button(Source::Button(MouseButton::Left))),
+            (
+                Act::Place,
+                Binding::Button(Source::Button(MouseButton::Right)),
+            ),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -482,6 +499,12 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
+        let dig = "In `caves.ron`, held, digs out the tile where the mouse points, within the \
+                   digger's reach";
+        actions.describe(Act::Dig, dig);
+        let place = "In `caves.ron`, places a torch where the mouse points, in open air within \
+                     the digger's reach";
+        actions.describe(Act::Place, place);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
                     down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
@@ -518,6 +541,32 @@ impl Showcase {
             label: String::new(),
             grab: CursorGrab::default(),
             scenes: Vec::new(),
+            aimed: None,
+        }
+    }
+}
+
+impl Showcase {
+    /// Queues where the mouse points in the world, on the plane z 0, while the world has a
+    /// `Digger`. Each frame looks again, because the camera moves under a still mouse.
+    fn aim(&mut self, cx: &Context) {
+        let diggers = cx.world().entities(Some("Digger"));
+        if !diggers.is_ok_and(|mut diggers| diggers.next().is_some()) {
+            self.aimed = None;
+            return;
+        }
+        let ray = cx.input().cursor().and_then(|at| cx.ray(at));
+        let Some(hit) = ray.and_then(|ray| ray.meets_plane(DVec3::ZERO, Vec3::Z)) else {
+            return;
+        };
+        let at = hit.truncate().as_vec2();
+        if self.aimed == Some(at) {
+            return;
+        }
+        self.aimed = Some(at);
+        match self.commands.last_mut() {
+            Some(Command::Aim { at: queued }) => *queued = at,
+            _ => self.commands.push(Command::Aim { at }),
         }
     }
 }
@@ -589,6 +638,7 @@ impl Layer for Showcase {
         // Scenes with a navmesh volume show it, except under fog, which it would give away.
         let fogged = cx.world().query::<&FogOfWar>().next().is_some();
         cx.set_navmesh_shown(!fogged);
+        self.aim(cx);
         let Some(assets) = &self.assets else {
             return;
         };

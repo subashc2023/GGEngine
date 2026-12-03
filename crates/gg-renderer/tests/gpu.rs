@@ -195,6 +195,7 @@ fn main() -> ExitCode {
         smaa_blends_by_how_much_of_each_pixel_the_edge_covers,
         smaa_blends_along_diagonals_by_how_much_they_cover,
         smaa_blends_light_up_to_a_half_floats_brightest,
+        sprites_lit_at_their_corners_blend_smoothly,
     );
     tests.run("path_traced_without_ray_queries_shows_black", || {
         path_traced_without_ray_queries_shows_black(&log);
@@ -978,6 +979,96 @@ fn lit_sprites_shade_by_their_normals_and_surfaces() {
     };
     assert_eq!(at(-2.5, -1.0), at(1.5, -1.0), "unlit without lights");
     shut_down(renderer);
+}
+
+/// Sprites lit at their corners blend the light smoothly across them, as tiles a light lit.
+///
+/// - Two white squares side by side, sharing the light along their shared edge, show no seam.
+/// - A square lit alike at every corner shows that light, to within its packing.
+/// - A [lit](Sprite::lit) sprite takes its corners' mean as its color.
+fn sprites_lit_at_their_corners_blend_smoothly() {
+    const WIDTH: u32 = 160;
+    const HEIGHT: u32 = 80;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    // 20 pixels a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: 4.0,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let place = |[x, y]: [f32; 2], size: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::new(size, size, 1.0))
+    };
+    let white = Sprite::default();
+    let (dark, warm) = (Vec3::ZERO, Vec3::new(1.0, 0.6, 0.2));
+    let (blue, bright) = (Vec3::new(0.2, 0.2, 1.0), Vec3::ONE);
+    let quarter = Vec3::splat(0.25);
+    // Corners bottom left, bottom right, top right, top left.
+    let sprites = [
+        // From x -3.5 to -1.5, dark to warm; then on to x 0.5, warm to blue below and white above.
+        (place([-2.5, 0.0], 2.0), white, [dark, warm, warm, dark], 1),
+        (
+            place([-0.5, 0.0], 2.0),
+            white,
+            [warm, blue, bright, warm],
+            2,
+        ),
+        (place([2.5, 1.0], 1.5), white, [quarter; 4], 3),
+        (
+            place([2.5, -1.0], 1.5),
+            Sprite { lit: true, ..white },
+            [dark, bright, bright, dark],
+            4,
+        ),
+    ];
+    let mut draws = Draws::default();
+    draws.extend_shaded_sprites(sprites.into_iter());
+    let viewport = filling([WIDTH, HEIGHT]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let pixels = renderer
+        .read_back()
+        .expect("the frame's pixels")
+        .expect("a headless renderer's frame can be read back");
+    // Pixel x 80 + 20 * x, y 40 - 20 * y.
+    let at = |x: f32, y: f32| {
+        let pixel = [(80.0 + 20.0 * x) as u32, (40.0 - 20.0 * y) as u32];
+        pixel_at(&pixels, WIDTH, pixel)
+    };
+    // Across the shared edge, between pixel columns 49 and 50, the light steps no more than it
+    // does between the columns either side.
+    let step = |a: [u8; 4], b: [u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+    for row in [22, 30, 40, 50, 58] {
+        let [far_left, left, right, far_right] =
+            [48, 49, 50, 51].map(|column| pixel_at(&pixels, WIDTH, [column, row]));
+        let inside = step(far_left, left).max(step(right, far_right));
+        let across = step(left, right);
+        assert!(
+            across <= inside + 2,
+            "a seam at row {row}: {left:?} {right:?}"
+        );
+    }
+    let warm_edge = at(-1.55, 0.0);
+    assert!(
+        warm_edge[0] > warm_edge[1] && warm_edge[1] > warm_edge[2],
+        "{warm_edge:?}"
+    );
+    let even = at(2.5, 1.0);
+    let expected = encoded(0.25);
+    let within = even[..3]
+        .iter()
+        .all(|&channel| channel.abs_diff(expected) <= 6);
+    assert!(within, "a quarter's light: {even:?} against {expected}");
+    let half = encoded(0.5);
+    let mean = at(2.0, -1.0);
+    assert!(
+        mean[..3].iter().all(|&channel| channel.abs_diff(half) <= 1),
+        "{mean:?}"
+    );
+    check(renderer, "corner_lit_sprites", WIDTH, HEIGHT);
 }
 
 /// Circles against their reference.

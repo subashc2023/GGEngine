@@ -666,6 +666,13 @@ lines.
   - While stopped, as the editor edits, cells come in around the viewport's viewpoint and are edited
     as files.
   - A save writes each streamed root to the file of the cell it stands in.
+- **Generated worlds save as their generator.** A `TileGen` fills its entity's `TileMap` from a
+  seed, so a scene holds a few numbers, not millions of tiles.
+  - A scene saves the map's `tiles` empty, and the map fills again as the scene loads. So a dug
+    world saves as it was made: a scene is where play starts.
+  - Snapshots, as restarts, rollback and recordings take, keep the tiles as they are.
+  - Removing the generator saves the tiles, for a map made by hand from a generated start.
+  - Integer hashes, value noise and IEEE arithmetic make the same map on every platform.
 
 ## ECS
 
@@ -1164,16 +1171,20 @@ Physics is rapier's, in gg-engine's `physics` module.
   - A joint's frames, limits and motor are its fields. So the component alone says where the joint
     holds.
   - Scenes save the component. The Inspector, the tool API and scripts edit it. The hash reads it.
-- **A tile map's solid tiles are one collider** of the `RigidBody2D` on its entity, beside any box
-  or circle.
-  - Each row's runs of solid tiles merge down while the rows below repeat them, into a compound of
-    boxes. So a room's walls are tens of boxes, not a box a tile, and nothing catches on the seams.
+- **A tile map's solid tiles are a collider per chunk** of 32 by 32 tiles, on the `RigidBody2D` on
+  its entity, beside any box or circle.
+  - Within a chunk, each row's runs of solid tiles merge down while the rows below repeat them,
+    into a compound of boxes. So a room's walls are tens of boxes, not a box a tile. A map no larger
+    than a chunk collides exactly as one collider did.
   - The map is text in its component, so a scene diff shows a room's edit, and a step takes in a
     changed map as it takes in a changed box.
-  - Terrain is destroyed by carving: `carve_tiles` and Luau's `gg.carve` replace the solid tiles
-    within a radius of a point, in each map's space. A fine map, such as tiles a quarter unit
-    wide, makes round craters. The next step rebuilds the map's whole compound, because the merge
-    rarely survives an edit.
+  - A step compares each row with the map it last took and rebuilds only the chunks whose tiles
+    changed. So a dig in a world of 4,000 by 1,200 tiles costs a chunk, about 0.4 ms of a tick.
+  - Terrain is destroyed by carving and digging: `carve_tiles` and Luau's `gg.carve` replace the
+    solid tiles within a radius of a point, and `set_world_tile` and `gg.set_tile` set one tile, in
+    each map's space. A fine map, such as tiles a quarter unit wide, makes round craters.
+  - Snapshots keep the chunks' colliders as rapier's shapes: 41 MB of the 46 MB a world of 4,000 by
+    1,200 tiles saves whole.
 - **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
   `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
   - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,
@@ -1541,6 +1552,19 @@ nothing.
   - A compute pass finds the triangle again and shades it with the code the forward model shaders
     share.
   - With `Settings::visibility_buffer` off, draws shade as they draw, for tests.
+- **Tile maps draw only what the view sees.** Seen straight down through an orthographic camera,
+  a map draws the tiles in the view's rectangle and a tile round it. Other views draw every tile.
+- **Tile light floods a tile map each frame, from the tiles in view.** A `TileLight` on a tile map
+  lights it by tile: the sky down open columns, glowing tiles, and `TileLamp` entities.
+  - It's drawing's alone, like parallax: ticks, hashes and snapshots never see it.
+  - Light spreads a channel at a time by integer levels through a bucket queue, losing `falloff` a
+    tile and more through solid tiles. It floods only the view and the farthest any light reaches
+    round it, so a world of 4,000 by 1,200 tiles lights in about 0.2 ms.
+  - Each tile draws lit at its corners, each corner the mean of the four tiles round it, blended
+    across the tile. So light falls off smoothly, without blocks. The sprite shader takes the
+    corners in the texture slots an unlit sprite leaves unused, so the sprite stays 64 bytes.
+  - Sprites on the map take the light where they stand. A lit sprite takes the corners' mean as its
+    color, beside the frame's lights.
 
 ### Light
 

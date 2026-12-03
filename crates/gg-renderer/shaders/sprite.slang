@@ -12,6 +12,12 @@
 // along its transform's +Z, bent by its normal map, with its surface map's occlusion, roughness and
 // metalness. Its maps load as sRGB colors, as every sprite texture does, so their samples are
 // encoded back to the bytes the files hold.
+//
+// An unlit sprite of `CORNER_LIGHT` holds its corners' light in its maps' places, as src/sprite.rs's
+// `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom left and bottom
+// right in `normal_map`'s low and high halves, top right and top left in `surface_map`'s. Its
+// color is times that light, blended bilinearly across the quad, so tiles lit at their corners
+// meet without edges.
 
 #include "shading.slang"
 #include "fog.slang"
@@ -26,7 +32,7 @@ struct Sprite {
     uint sampler;
     uint normal_map;
     uint surface_map;
-    // `LIT`, `NORMAL_MAP` and `SURFACE_MAP`.
+    // `LIT`, `NORMAL_MAP`, `SURFACE_MAP` and `CORNER_LIGHT`.
     uint flags;
 };
 
@@ -34,6 +40,7 @@ struct Sprite {
 static const uint LIT = 1;
 static const uint NORMAL_MAP = 2;
 static const uint SURFACE_MAP = 4;
+static const uint CORNER_LIGHT = 8;
 
 [[vk::push_constant]] ConstantBuffer<Push<Corner, Sprite>> push;
 
@@ -42,6 +49,8 @@ struct Varyings {
     // The fog at its corners, from fog.slang's `fog_at`.
     float4 fog;
     float2 uv;
+    // Where on the quad: (0, 0) top left to (1, 1) bottom right, for its corners' light.
+    float2 quad;
     // Where the fragment stage may sample, in texture coordinates: least corner, then greatest.
     nointerpolation float4 inside;
     nointerpolation uint instance;
@@ -52,6 +61,21 @@ struct Varyings {
     nointerpolation float3 normal;
     nointerpolation float4 tangent;
 };
+
+// A corner's light, packed as `params_in` packs it.
+float3 corner_light(uint packed) {
+    float3 root = float3((packed >> 11) & 31, (packed >> 5) & 63, packed & 31) / float3(31, 63, 31);
+    return root * root;
+}
+
+// `sprite`'s light at `quad`, blended between its corners'.
+float3 cornered(Sprite sprite, float2 quad) {
+    float3 bottom = lerp(corner_light(sprite.normal_map & 0xffff),
+                         corner_light(sprite.normal_map >> 16), quad.x);
+    float3 top = lerp(corner_light(sprite.surface_map >> 16),
+                      corner_light(sprite.surface_map & 0xffff), quad.x);
+    return lerp(top, bottom, quad.y);
+}
 
 // `value`, each channel 0 to 1 and linear, as the sRGB-encoded byte over 255 that decoded to it.
 float3 encoded(float3 value) {
@@ -74,6 +98,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     Frame frame = *push.frame;
     out.fog = fog_at(frame, world.xyz);
     out.uv = lerp(sprite.top_left, sprite.bottom_right, corner.uv);
+    out.quad = corner.uv;
     // The centers of the outermost texels the rectangle touches: between them neither a linear
     // sampler (2 by 2 texels) nor a nearest one reaches past its edges. A rectangle within a texel
     // samples its center. The max keeps the bounds ordered, as clamp needs, for one of no width on
@@ -115,6 +140,9 @@ MarkedTargets fragment_main(Varyings input) {
     // depth tests.
     if (color.a == 0.0) {
         discard;
+    }
+    if ((sprite.flags & CORNER_LIGHT) != 0) {
+        color.rgb *= cornered(sprite, input.quad);
     }
     if ((sprite.flags & LIT) == 0) {
         // Marked by its alpha, so TAA follows what it shows as it moves or animates.

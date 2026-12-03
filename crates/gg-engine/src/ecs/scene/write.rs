@@ -285,6 +285,7 @@ impl<'w> Writer<'w> {
                 }
             }
             let value = table.column_at(column).value(at.row as usize);
+            let value = crate::tile_gen::saved(world, entity, component, value);
             let base = (instance.filter(|_| given.contains(&component)))
                 .and_then(|(of, part)| of.value(world, part, component));
             let written = match &base {

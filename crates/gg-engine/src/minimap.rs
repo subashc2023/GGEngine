@@ -9,6 +9,7 @@ use gg_renderer::{Projection, Sprite, Viewpoint};
 use crate::canvas::{CANVAS_HEIGHT, Canvas};
 use crate::draw::DrawnTransforms;
 use crate::fog_of_war::Fogs;
+use crate::tile_map::Window;
 use crate::{Component, TileMap, Transform};
 
 #[cfg(test)]
@@ -177,7 +178,7 @@ fn draw_one(seen: &Seen<'_, '_>, minimap: &Minimap, canvas: &mut Canvas<'_>) {
             };
             for (row, map) in maps.iter().enumerate() {
                 let matrix = flat(seen.drawn_transforms.matrix(table, row));
-                for (at, sprite) in map.sprites(matrix, Vec4::ONE, 0.0) {
+                for (at, sprite, _) in map.sprites(matrix, Vec4::ONE, 0.0, Window::ALL) {
                     canvas.draw_sprite(at, sprite);
                 }
             }

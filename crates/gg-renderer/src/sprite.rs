@@ -154,6 +154,36 @@ impl Sprite {
             flags,
         }
     }
+
+    /// Its parameters, its colors times a light that blends smoothly between `corners`' values:
+    /// linear RGB at its bottom left, bottom right, top right and top left, each 0 to 1.
+    ///
+    /// An unlit sprite carries each corner's light in its unused maps' places, each channel's
+    /// square root in 5 or 6 bits, so dark light keeps its steps small. A lit sprite has no room:
+    /// its color takes the corners' mean.
+    pub(crate) fn params_in(&self, corners: [Vec3; 4]) -> Params {
+        if self.lit {
+            let mean = corners.iter().sum::<Vec3>() / 4.0;
+            let color = self.color * mean.clamp(Vec3::ZERO, Vec3::ONE).extend(1.0);
+            return Sprite { color, ..*self }.params();
+        }
+        let packed = corners.map(|light| {
+            let root = light.clamp(Vec3::ZERO, Vec3::ONE).to_array().map(f32::sqrt);
+            let [r, g, b] = [(root[0], 31.0), (root[1], 63.0), (root[2], 31.0)]
+                .map(|(x, most)| (x * most).round() as u32);
+            r << 11 | g << 5 | b
+        });
+        Params {
+            normal_map: Texture {
+                index: packed[0] | packed[1] << 16,
+            },
+            surface_map: Texture {
+                index: packed[2] | packed[3] << 16,
+            },
+            flags: CORNER_LIGHT,
+            ..self.params()
+        }
+    }
 }
 
 /// A corner of the quad: `Corner` in `shaders/mesh.slang`.
@@ -208,6 +238,8 @@ const LIT: u32 = 1;
 const NORMAL_MAPPED: u32 = 2;
 /// `Params::flags`: a lit sprite samples its surface map.
 const SURFACE_MAPPED: u32 = 4;
+/// `Params::flags`: an unlit sprite's maps hold its corners' light ([`Sprite::params_in`]).
+const CORNER_LIGHT: u32 = 8;
 
 /// The quad, every `Meshes`' first mesh.
 pub(crate) const QUAD: Mesh<Corner> = Mesh::new(0);
