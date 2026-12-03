@@ -415,6 +415,10 @@ the details.
   - The data stage reaches no world and is granted nothing. Reading data needs no capability:
     prototypes describe kinds of things, not entities, so a mod learns nothing it couldn't read in
     other mods' files.
+  - **What it costs.** Loading a mod of 1,000 recipes, items and 100 machines, its data stage
+    included, takes about 13 ms, once as mods load. A `crafted` hook costs about 170 ns a craft:
+    10,000 crafts a second take 0.03 ms of the 8 ms tick, and 640,000 take 1.7 ms. The mods probe
+    ([probe.rs](crates/gg-engine/src/luau/probe.rs)) measures it.
   - [`Mods`](crates/gg-engine/src/luau/mods.rs) has the layout, limits and refusals.
 
 ## Agents and tools

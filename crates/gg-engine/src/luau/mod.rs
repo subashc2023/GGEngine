@@ -49,6 +49,8 @@ mod hooks;
 mod host;
 mod mods;
 mod modules;
+#[cfg(test)]
+mod probe;
 mod random;
 #[cfg(test)]
 mod reference;

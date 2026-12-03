@@ -191,7 +191,9 @@ Its milestones, in the order the scale probe set:
 6. **Colonists**, done (2026-12-03), `colony.ron`: a `PathGrid` finds paths over regions then
    tiles, remaking only changed chunks; rooms flood to doors; workers claim jobs one each by
    priority; needs cost nothing until read.
-7. **Mods**: recipes, machines and events in Luau, as Factorio's data and control stages.
+7. **Mods**, done (2026-12-03): mods' data stage declares items, recipes and machines, frozen
+   and digested in hellos; `Machine` crafts them; hooks hear crafts, arrivals and jobs, and
+   scripts reach lines, sleep, jobs and needs.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
@@ -368,10 +370,10 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The time scale in `gg status` | An agent debugs slow motion |
 | Query filters (`With`, `Option`, `Changed`), an `EntityId` term, ordered reductions, generic derives | Each with its first user |
 | ECS speed: systems in parallel, scripts on jobs, cached query matches, sparse storage, resolved paths, children spawned in place | A profile shows it |
-| Simulation at scale: lines, sleep and networks in Luau and in `apps/player`'s tick; belts' items drawn between ticks; ticks on every core faster than one, past the serial sleep, wake and hand-off work; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
+| Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; ticks on every core faster than one, past the serial sleep, wake and hand-off work; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
 | The world's state at scale: `par_for_each` marking rows, not whole columns, so still belts don't hash again; despawns staling only their row; tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
 | Worlds made as explored: the map view, tile light, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
-| Colonies: paths, rooms, jobs and needs in Luau; hauling items to and from places | A mod or script drives colonists, or a game hauls |
+| Colonies: paths and rooms in Luau; hauling items to and from places | A mod or script moves colonists, or a game hauls |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |
 | IDs traced to the session that drew them, a load refusing IDs no session drew | The API should refuse made-up IDs |
@@ -402,7 +404,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Debugging over DAP (`gg dap`) | Someone debugs scripts in a code editor |
 | Field reads typed by their kind, by typed handles in place of `entity[handle]`'s `any` | Scripts' type errors cost time |
 | Debugger: watches, expressions, conditions, logpoints, stops on errors, chunk breakpoints, stepping from a pause, keys | Someone debugs at length |
-| Mods: a menu to turn on and approve them, assets of their own, dependencies, settings, migrations, live reloads and debugging | Players install mods |
+| Mods: a menu to turn on and approve them, assets of their own, settings, migrations, live reloads and debugging | Players install mods |
+| Mods' data and control: a hook for a chunk being made; a mod's data reloaded live; `ItemLooks` coloured from the data in the showcase's factory | A mod makes chunks, someone edits data in a running game, or the showcase's colours drift from its data |
 
 ### Physics, animation and navigation
 
