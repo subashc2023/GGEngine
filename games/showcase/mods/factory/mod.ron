@@ -1,0 +1,8 @@
+(
+    name: "factory",
+    version: "1.0.0",
+    game: "Showcase",
+    capabilities: ["read:Belt", "write:Belt"],
+    data: ["data.luau"],
+    scripts: ["sink.luau"],
+)

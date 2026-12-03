@@ -136,39 +136,6 @@ pub(crate) struct Launch {
     pub(crate) time: f32,
 }
 
-/// A machine of `factory.ron`: it takes an item from the front of its `input` line, crafts for
-/// `ticks` ticks, and puts what it `makes` at the start of its `output` line.
-///
-/// - Without an input it mines, making from nothing; without an output it sinks what it takes.
-/// - It sleeps ([`Asleep`](gg_engine::Asleep)) while it crafts, and until its input's front wakes
-///   it while starved: its input line should name it in `wakes`. While its output is full, it
-///   tries again every 8 ticks.
-/// - A [`Power`](gg_engine::Power) on its entity slows it to its network's satisfaction.
-#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
-pub(crate) struct Crafter {
-    /// The line it takes from, if any.
-    pub(crate) input: Option<Entity>,
-    /// The line it puts on, if any.
-    pub(crate) output: Option<Entity>,
-    /// The kind of item it makes.
-    pub(crate) makes: u32,
-    /// Ticks a craft takes at full power.
-    #[reflect(min = 1, default = 32)]
-    pub(crate) ticks: u32,
-    /// The tick its craft is done at, while it crafts.
-    pub(crate) done_at: Option<u64>,
-    /// How many it has made.
-    pub(crate) made: u32,
-}
-
-impl Component for Crafter {
-    fn cleared() -> &'static [&'static str] {
-        &["input", "output"]
-    }
-}
-
-impl Writable for Crafter {}
-
 /// The ore of `colony.ron`'s grid: its entity's [`TileMap`](gg_engine::TileMap) tiles of `ore`,
 /// each mined by a [`Job`](gg_engine::Job) the showcase posts, and growing back once mined.
 ///
@@ -202,5 +169,5 @@ impl Writable for Quarry {}
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
-    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Crafter, Quarry)>()
+    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Quarry)>()
 }

@@ -2,17 +2,16 @@
 
 use std::fmt::Write as _;
 
-use gg_engine::ecs::Without;
 use gg_engine::prelude::*;
 use gg_engine::reflect::Value;
 use gg_engine::{
-    AnimationStates, Asleep, Belt, Curve, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
-    ParticleEmitter, Pipe, PipeNetwork, Power, PowerNetwork, Text, TileMap, Tween, Walker, Worker,
-    step_belts, step_colony, step_networks, turn_looks, wake_due,
+    AnimationStates, Curve, Data, Ease, EntityId, Job, Joint3D, MeshDraw, ParamValue,
+    ParticleEmitter, Pipe, PipeNetwork, Text, TileMap, Tween, Walker, Worker, step_belts,
+    step_colony, step_machines, step_networks, turn_looks,
 };
 
 use crate::components::{
-    Burster, Chime, Crafter, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Widgets,
+    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Widgets,
 };
 use crate::{Command, Showcase, Waves};
 
@@ -199,50 +198,10 @@ impl Showcase {
     }
 }
 
-/// Runs `world`'s factory: wakes the crafters due, has each awake one finish its craft and start
-/// the next, then moves the lines' items and solves the networks.
-///
-/// A crafter woken early, by an item arriving while it crafts, sleeps again until its craft is
-/// done.
-pub(crate) fn craft(world: &mut World, tick: Tick, busy: &mut Vec<Entity>) {
-    wake_due(world, tick);
-    busy.clear();
-    busy.extend(
-        (world.query::<(Entity, &Crafter, Without<Asleep>)>()).map(|(entity, _, ())| entity),
-    );
-    busy.sort_unstable_by_key(|&entity| world.id(entity));
-    for &entity in busy.iter() {
-        let mut crafter = *world.get::<Crafter>(entity).expect("busy");
-        let until = match crafter.done_at {
-            Some(done) if done > tick.number => Some(done),
-            done => {
-                if done.is_some() && !put(world, crafter.output, crafter.makes) {
-                    // Its output is full: it tries again soon.
-                    world.sleep(entity, Some(tick.number + 8)).expect("busy");
-                    continue;
-                }
-                crafter.made += u32::from(done.is_some());
-                crafter.done_at = None;
-                let took = match crafter.input {
-                    None => true,
-                    Some(line) => (world.get_mut::<Belt>(line))
-                        .and_then(Belt::take_front)
-                        .is_some(),
-                };
-                if took {
-                    // Slowed to its network's satisfaction, if it has one.
-                    let network = world.get::<Power>(entity).and_then(|power| power.network);
-                    let network = network.and_then(|network| world.get::<PowerNetwork>(network));
-                    let share = network.map_or(1.0, |network| network.satisfied).max(0.1);
-                    let ticks = (crafter.ticks as f32 / share).ceil() as u64;
-                    crafter.done_at = Some(tick.number + ticks.max(1));
-                }
-                crafter.done_at
-            }
-        };
-        *world.get_mut::<Crafter>(entity).expect("busy") = crafter;
-        world.sleep(entity, until).expect("busy");
-    }
+/// Runs `world`'s factory: steps its machines by `data`, then moves the lines' items and solves
+/// the networks.
+pub(crate) fn craft(world: &mut World, tick: Tick, data: &Data) {
+    step_machines(world, tick, data);
     step_belts(world);
     step_networks(world);
     shade_pipes(world);
@@ -345,14 +304,6 @@ fn quarry(world: &mut World, grid: Entity, now: u64, tiles: &mut Vec<[i64; 2]>) 
     }
     if world.get::<Quarry>(grid) != Some(&quarry) {
         *world.get_mut::<Quarry>(grid).expect("a quarry") = quarry;
-    }
-}
-
-/// Puts an item of `kind` at the start of `line`, if it has room, or sinks it without a line.
-fn put(world: &mut World, line: Option<Entity>, kind: u32) -> bool {
-    match line.and_then(|line| world.get_mut::<Belt>(line)) {
-        Some(belt) => belt.insert(0, kind),
-        None => line.is_none(),
     }
 }
 

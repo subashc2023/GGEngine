@@ -163,10 +163,13 @@
 //!   near. `Walk` walks, and the HUD shows the foes, the gems and what the horde's step costs.
 //!
 //! - `factory.ron`: a factory whose items ride transport lines (`Belt`): miners put ore on, a
-//!   line turns two corners, and another side-loads onto it. The smelter (`Crafter`) sleeps
-//!   (`Asleep`) while it crafts, and until ore arrives at its line's front while it starves. A
-//!   generator's power reaches the machines through poles (`Power`), short of what they ask, so
-//!   they craft slower. A pump fills a row of pipes (`Pipe`), which shade as their network fills.
+//!   line turns two corners, and another side-loads onto it. The machines (`Machine`) craft the
+//!   recipes of the game's own mod (`mods/factory/data.luau`). The smelter sleeps (`Asleep`) while
+//!   it crafts, and until ore arrives at its line's front while it starves. A generator's power
+//!   reaches the machines through poles (`Power`), short of what they draw as they craft, so they
+//!   craft slower. The mod's sink takes whatever comes to the last line's front
+//!   (`mods/factory/sink.luau`). A pump fills a row of pipes (`Pipe`), which shade as their network
+//!   fills.
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks
@@ -211,6 +214,7 @@ use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
 use gg_engine::{Cell, CursorGrab, FogOfWar, Grab, Look, MeshDraw, Music, Rewind};
 use gg_engine::{Collector2D, Horde2D, SwarmSpawner2D};
+use gg_engine::{Data, GameMod, Grant, Mods};
 
 #[cfg(doc)]
 use components::Plasma;
@@ -483,9 +487,24 @@ impl Assets {
     }
 }
 
+/// The game's own mod, `mods/factory`: the factory's items, recipes and machines, and its sink.
+/// A package leaves mods' folders out, so the game compiles it in.
+const FACTORY: GameMod<'static> = GameMod {
+    manifest: include_str!("../mods/factory/mod.ron"),
+    files: &[
+        ("data.luau", include_str!("../mods/factory/data.luau")),
+        ("sink.luau", include_str!("../mods/factory/sink.luau")),
+    ],
+};
+
 /// The game's layer. A script, an asset or the start scene that doesn't load ends the run.
 struct Showcase {
     scripts: Scripts,
+    /// The game's own mod, then the player's, once loaded.
+    mods: Option<Mods>,
+    /// The data the mods declared, which the factory's machines craft by. Each tick reads it
+    /// again, because a lockstep joiner's becomes its host's.
+    data: Data,
     actions: Actions<Act>,
     commands: Vec<Command>,
     /// Once loaded.
@@ -508,8 +527,6 @@ struct Showcase {
     aimed: Option<Vec2>,
     /// How long the last tick took, which the horde's HUD shows.
     ticked: Duration,
-    /// The crafters awake at a tick, kept for its memory.
-    busy: Vec<Entity>,
     /// Tiles a quarry looks at in a tick, kept for its memory.
     tiles: Vec<[i64; 2]>,
 }
@@ -628,6 +645,8 @@ impl Showcase {
         actions.describe_control(Control::Source(Source::Key(Key::PageUp)), before);
         Self {
             scripts: Scripts::new().expect("Luau starts"),
+            mods: None,
+            data: Data::default(),
             actions,
             commands: Vec::new(),
             assets: None,
@@ -641,7 +660,6 @@ impl Showcase {
             scenes: Vec::new(),
             aimed: None,
             ticked: Duration::ZERO,
-            busy: Vec::new(),
             tiles: Vec::new(),
         }
     }
@@ -682,6 +700,9 @@ impl Layer for Showcase {
         // saved, and load one added to the folder.
         self.scripts.load_folder(cx, "scripts")?;
         register(cx.world_mut())?;
+        // Mods read the world and write only lines, as the factory's sink takes from its line.
+        let grant = Grant::parse(["read", "write:Belt"]).expect("capabilities");
+        self.mods = Some(Mods::load_with(cx, grant, &[FACTORY]));
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
         self.scenes = scenes(cx);
@@ -707,6 +728,10 @@ impl Layer for Showcase {
             return;
         }
         self.scripts.run(world);
+        if let Some(mods) = &mut self.mods {
+            mods.run(world);
+            self.data = mods.data();
+        }
         self.ring(world);
         Self::burst(world);
         for hud in world.query_mut::<&mut Hud>() {
@@ -716,7 +741,7 @@ impl Layer for Showcase {
             menu.ticks = menu.ticks.saturating_add(1);
         }
         Self::launch(world);
-        systems::craft(world, tick, &mut self.busy);
+        systems::craft(world, tick, &self.data);
         systems::colony(world, tick, &mut self.tiles);
         step_animation(world);
         step_navigation(world);

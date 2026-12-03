@@ -70,10 +70,13 @@ fn scenes() -> Vec<PathBuf> {
     scenes
 }
 
-/// A context of the game's root with its scripts loaded, and the layer.
-/// The scripts load the way the game's layer loads them, and that declares their components.
+/// A context of the game's root with its scripts and its own mod loaded, and the layer.
+/// The scripts load the way the game's layer loads them, and that declares their components. The
+/// context is the game's, so its own mod loads, and its mods folder isn't there, so no player's
+/// mod does.
 fn loaded() -> (Context, Showcase) {
-    let mut cx = Context::seeded(1).root(dir());
+    let mods = dir().join("target/no mods");
+    let mut cx = Context::seeded(1).root(dir()).mods("Showcase", mods);
     let mut showcase = Showcase::new();
     showcase.load(&mut cx).expect("loaded");
     (cx, showcase)
@@ -1169,14 +1172,15 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
     assert_eq!(settled(world, to, 14.0), 400);
 }
 
-/// The factory scene's machines make ore and plates that ride the lines, turning corners and
-/// side-loading, to the sink. The smelter sleeps between crafts, power runs short, and the pipes
-/// fill. A copy, which looks at the lines, sleepers and networks afresh, goes on alike.
+/// The factory scene's machines craft the recipes of the game's own mod: ore and plates ride the
+/// lines, turning corners and side-loading, to the mod's sink. The smelter sleeps between crafts,
+/// the machines draw power only as they craft, and the pipes fill. A copy, which looks at the
+/// lines, sleepers and networks afresh, goes on alike.
 #[test]
 fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
-    use gg_engine::{Asleep, Belt, Name, PipeNetwork, PowerNetwork};
+    use std::collections::BTreeSet;
 
-    use crate::components::Crafter;
+    use gg_engine::{Asleep, Belt, Machine, Name, PipeNetwork, PowerNetwork};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("factory.ron");
@@ -1186,16 +1190,28 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
         let mut found = world.query::<(gg_engine::Entity, &Name)>();
         found.find(|(_, named)| named.0 == name).expect("named").0
     };
-    let (smelter, sink) = (named(world, "Smelter"), named(world, "Sink"));
-    let made = |world: &World, entity| world.get::<Crafter>(entity).expect("a crafter").made;
+    let (smelter, sink) = (named(world, "Smelter"), named(world, "Line D"));
+    let made = |world: &World| world.get::<Machine>(smelter).expect("a machine").made;
+    // What the mod's sink took from the last line.
+    let sunk = |world: &World, field| match world.get_field(sink, "Sink", field) {
+        Ok(Value::F64(count)) => count as u32,
+        other => panic!("{other:?}"),
+    };
     let mut ticks = (0..).map(|number| Tick { number });
-    let mut slept = 0;
+    let (mut slept, mut drawn) = (0, BTreeSet::new());
     for tick in ticks.by_ref().take(1200) {
+        world.start_tick(tick);
         showcase.tick(world, tick);
         slept += usize::from(world.get::<Asleep>(smelter).is_some());
+        let grid = world.query::<&PowerNetwork>().next().expect("a grid");
+        drawn.insert(grid.consume);
     }
-    assert!(made(world, smelter) >= 10, "{}", made(world, smelter));
-    assert!(made(world, sink) >= 20, "{}", made(world, sink));
+    assert!(made(world) >= 15, "{}", made(world));
+    let (plates, ore) = (sunk(world, "plates"), sunk(world, "ore"));
+    assert!(
+        plates >= 8 && ore >= 6,
+        "the sink took {plates} plates and {ore} ore"
+    );
     assert!(slept > 1000, "the smelter slept {slept} of 1,200 ticks");
     let lines = world.query::<&Belt>();
     assert!(
@@ -1204,8 +1220,13 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
     );
     let power: Vec<&PowerNetwork> = world.query::<&PowerNetwork>().collect();
     assert_eq!(power.len(), 1, "one grid");
-    let grid = (power[0].produce, power[0].consume, power[0].pieces);
-    assert_eq!(grid, (120, 140, 8));
+    assert_eq!((power[0].produce, power[0].pieces), (120, 8));
+    // The miners draw 40 and the smelter 60 as they craft, so all three at once ask more than the
+    // generator makes. Each draws nothing between crafts.
+    assert!(
+        drawn.contains(&140) && drawn.first() < Some(&140),
+        "drawn: {drawn:?}"
+    );
     let pipes: Vec<&PipeNetwork> = world.query::<&PipeNetwork>().collect();
     assert_eq!(pipes.len(), 1, "one row of pipes");
     assert_eq!(
@@ -1216,10 +1237,13 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
 
     let mut copy = world.clone();
     for tick in ticks.take(600) {
+        world.start_tick(tick);
         showcase.tick(world, tick);
+        copy.start_tick(tick);
         showcase.tick(&mut copy, tick);
         assert_eq!(world.hash(), copy.hash(), "{tick:?}");
     }
+    assert!(sunk(world, "plates") > plates, "the sink goes on taking");
 }
 
 /// The colony scene's colonists mine the quarry, eat at the table and sleep in the beds, each job

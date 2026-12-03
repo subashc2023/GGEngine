@@ -856,7 +856,8 @@ A mod loads in two stages, as Factorio's do: its `data` scripts declare prototyp
 - A mod is kept to its `capabilities`: `read` and `write`, of the whole world or of one type
   (`read:Shard`).
 - The game must register its Rust component types before it loads mods (`ecs.registered_late`).
-- A game may ship mods in its code, which load before those installed.
+- A game may ship mods in its code (`GameMod`), which load before those installed. The showcase
+  ships `games/showcase/mods/factory`: its factory's recipes and machines, and a sink.
 
 ### The data stage
 

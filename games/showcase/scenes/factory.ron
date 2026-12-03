@@ -19,7 +19,7 @@
         "fac7000000000002": (
             Name: ("Hint"),
             Text: (
-                text: "Miners put ore on the lines, and the smelter sleeps until ore arrives. Power runs short, so they slow. The pipes fill",
+                text: "A mod's recipes: miners put ore on the lines, and the smelter sleeps until ore arrives. Power runs short, so they slow. The pipes fill",
                 font: None,
                 size: 0.26,
                 color: (0.45, 0.5, 0.62, 1.0),
@@ -149,7 +149,7 @@
                 spacing: 64,
                 feeds: None,
                 feeds_at: 0,
-                wakes: Some("fac700000000000c"),
+                wakes: None,
                 items: [
                     (
                         gap: 560,
@@ -167,6 +167,10 @@
                 moving: 0,
             ),
             Name: ("Line D"),
+            Sink: (
+                ore: 0.0,
+                plates: 0.0,
+            ),
             Transform: (
                 translation: (5.0, -2.0, 0.0),
                 rotation: (0.0, 0.0, 1.0, 0.0),
@@ -197,18 +201,25 @@
             ),
         ),
         "fac7000000000009": (
-            Crafter: (
+            Machine: (
+                kind: "miner",
+                recipe: "ore",
                 input: None,
                 output: Some("fac7000000000004"),
-                makes: 0,
-                ticks: 40,
+                held: [
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
                 done_at: None,
+                put: 0,
                 made: 0,
             ),
             Name: ("Miner"),
             Power: (
                 produce: 0,
-                consume: 40,
+                consume: 0,
                 reach: 1.0,
                 network: None,
             ),
@@ -233,18 +244,25 @@
             ),
         ),
         "fac700000000000a": (
-            Crafter: (
+            Machine: (
+                kind: "smelter",
+                recipe: "plate",
                 input: Some("fac7000000000004"),
                 output: Some("fac7000000000005"),
-                makes: 1,
-                ticks: 48,
+                held: [
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
                 done_at: None,
+                put: 0,
                 made: 0,
             ),
             Name: ("Smelter"),
             Power: (
                 produce: 0,
-                consume: 60,
+                consume: 0,
                 reach: 1.0,
                 network: None,
             ),
@@ -269,18 +287,25 @@
             ),
         ),
         "fac700000000000b": (
-            Crafter: (
+            Machine: (
+                kind: "worn miner",
+                recipe: "ore",
                 input: None,
                 output: Some("fac7000000000008"),
-                makes: 0,
-                ticks: 90,
+                held: [
+                    0,
+                    0,
+                    0,
+                    0,
+                ],
                 done_at: None,
+                put: 0,
                 made: 0,
             ),
             Name: ("Miner"),
             Power: (
                 produce: 0,
-                consume: 40,
+                consume: 0,
                 reach: 1.0,
                 network: None,
             ),
@@ -305,14 +330,6 @@
             ),
         ),
         "fac700000000000c": (
-            Crafter: (
-                input: Some("fac7000000000007"),
-                output: None,
-                makes: 0,
-                ticks: 4,
-                done_at: None,
-                made: 0,
-            ),
             Name: ("Sink"),
             Sprite: (
                 color: (0.2, 0.6, 0.35, 1.0),
