@@ -53,7 +53,8 @@ Lifecycle, in order:
      `script.loading`, refusing the script: `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`,
      `gg.remove`, `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`, `gg.change_scene`,
      `gg.set_time_scale`, `gg.time_scale`, `gg.ui`'s and `gg.action`'s calls, `math.random`,
-     `gg.clock`, `gg.set_clock`, `gg.strike` and field writes.
+     `gg.clock`, `gg.set_clock`, `gg.strike`, the factory and colony calls that change the world,
+     and field writes.
    - Once the chunk has run, every table it keeps is frozen, globals included.
    - A chunk that keeps a coroutine or a buffer is refused (`script.state`).
    - Keep state in components' fields.
@@ -66,13 +67,15 @@ Lifecycle, in order:
    | `added(entity)` | Once per entity, as the script first comes to it, just before that entity's first `tick`. |
    | `removed(entity, last)` | Once per entity the script came to, after the component leaves it, at the script's next pass. |
    | `received(entity, name, event)` | Once per event sent to an entity with the component, in the tick after the send ([Events](#events)). |
+   | `crafted(entity)`, `arrived(entity, kind)`, `job_done(entity, worker)` | Once per craft finished, item arrived or job done on an entity with the component, in the tick after ([Factories and colonies](#factories-and-colonies)). |
 
    - A script's pass runs each tick, before physics; the layer's tick chooses where. Scripts run in
      their components' name order.
    - A pass runs `removed` first, for each component that left since the last pass, in the order
-     they left. Then `received`, for each event in the order sent, with `added` first if the script
-     hasn't come to its entity. Then it comes to each entity with the component, ordered as a query
-     lists them: `added` if it hasn't before, then `tick`.
+     they left. Then `received`, for each event in the order sent, then `crafted`, `arrived` and
+     `job_done`, for each in the order it happened, each with `added` first if the script hasn't
+     come to its entity. Then it comes to each entity with the component, ordered as a query lists
+     them: `added` if it hasn't before, then `tick`.
    - Each pass runs over the entities listed as it starts. It skips any entity despawned or without
      the component by its turn.
    - An entity a script spawns or gives a component gets that component's `added` and `tick` from
@@ -174,7 +177,7 @@ as a string, by its name.
 | Call | Returns | Does |
 | :- | :- | :- |
 | `gg.component(name)` | table | Returns a read-only table of type `name`'s field handles, by field name (`Shard.angle`). A tuple struct's fields are named `0`, `1` and so on (`Tint["0"]`). Call it once, in the chunk. An unknown name is `reflect.unknown_type`, naming the types. In a mod, a type the mod may neither read nor write fails with `mod.ungranted`. |
-| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), a string (`"idle"`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type. Each entity with one gets this component, at its defaults, before the tick, and each without one loses it, running `removed`. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named `tick`, `added`, `removed` or `received`, a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
+| `gg.declare(name, fields, options?)` | table | Declares this script's component. Call it only in the chunk. `fields` maps name to default, and the default sets the field's kind: a number (`1.5`), a bool (`true`), a vector as a `Vec3` (`vector.create(1, 2, 3)`), a string (`"idle"`), or an entity or none (`gg.entity`). `options` is `{ on = "OtherType" }`, which makes the component ride on that type. Each entity with one gets this component, at its defaults, before the tick, and each without one loses it, running `removed`. Returns the table of its handles (`Spin`), which the script assigns its hooks to. `script.bad` for a default of another kind, a field named after a hook (`tick`, `added`, `removed`, `received`, `crafted`, `arrived` or `job_done`), a non-string name, or a second call. `reflect.name_taken` for a name a Rust type or another script has. A reload keeps the name (`script.renamed`). |
 
 Reading a handle a table lacks, such as a misspelt `Player.nitro`, fails with `reflect.no_field`,
 naming the type's fields. So does a field of a kind scripts can't reach, such as a list, which has
@@ -494,6 +497,63 @@ function Villager.received(entity, name, event)
         entity[Villager.open] = true
     end
 end
+```
+
+## Factories and colonies
+
+gg-engine's factories and colonies run in Rust: machines, lines, networks, workers and needs
+(ARCHITECTURE.md's Simulation at scale and Colonies). Scripts hear what they did, and reach them
+through these calls and fields.
+
+| Hook | Hears |
+| :- | :- |
+| `crafted(entity)` | A `Machine` finished a craft. |
+| `arrived(entity, kind)` | An item of `kind` came to rest at a `Belt`'s front. |
+| `job_done(entity, worker)` | `worker` did the `Job` that is `entity`. |
+
+- Each is heard once, in the tick after it happened, in the order it happened: the order of the
+  systems the tick ran, and within one, by ID. So every peer hears alike.
+- A world starts recording them once a script with one of these hooks has run in it.
+- The world keeps them, so snapshots, rollback and lockstep joiners keep them.
+- A mod's `crafted` runs only with `read:Machine`, `arrived` with `read:Belt` and `job_done` with
+  `read:Job`; without, the hook never runs. A component riding on the type has that read.
+
+| Call | Returns | Does |
+| :- | :- | :- |
+| `gg.belt_front(line)` | number or nil | The kind of the item at rest at `line`'s front. |
+| `gg.belt_count(line)` | number | How many items `line` holds; 0 without a `Belt`. |
+| `gg.belt_insert(line, at, kind)` | boolean | Puts an item of `kind` `at` steps from `line`'s start (256 a unit), where the items either side are far enough. Returns whether it went on. |
+| `gg.belt_take(line, at, reach)` | number or nil | Takes the item nearest `at` steps from `line`'s start, within `reach` steps, and returns its kind. `gg.belt_take(line, length, 0)` takes the item at rest at the front. |
+| `gg.sleep(entity, ticks?)` | | Puts `entity` to sleep (`Asleep`) for `ticks` ticks, at least 1, or until woken for nil. Machines and colonists asleep skip their ticks; scripts still tick it. |
+| `gg.wake(entity)` | boolean | Wakes `entity`. Returns whether it slept. |
+| `gg.post_job(column, row, kind, options?)` | entity | Spawns a `Job` of `kind`, 0 to 63, at that tile. `options` may hold `priority` and `work`, whole numbers, `touch` and `repeat`, booleans, and `grid`, an entity. Another option is `script.bad_option`. |
+| `gg.cancel_job(job)` | boolean | Despawns `job`, so its worker lets it go. Returns whether it had a `Job`. An entity with children is `script.bad_argument`. |
+| `gg.job_at(job)` | number, number or nil | The column and row of `job`'s tile. |
+| `gg.need(entity, name)` | number or nil | The level of `entity`'s need `name` this tick. |
+| `gg.set_need(entity, name, level)` | boolean | Sets the need to `level`, a whole number, at most its `full`, from this tick. Returns whether `entity` has it. |
+
+- Places, reaches, kinds, ticks and levels are whole numbers; another is `script.bad_argument`.
+- Calls that change the world are refused in a chunk (`script.loading`); the reads aren't.
+- A machine's, a line's, a job's and a network's other values are fields: `entity[Machine.made]`,
+  `entity[Belt.wakes]`, `entity[Job.claimant]`, `network[PowerNetwork.satisfied]`.
+- Item kinds are the mods' data's ([Reading data](#reading-data)): `gg.item_kind("plate")`.
+
+```lua
+-- Counts each smelter's plates, and rests it 32 ticks while its network can't keep up.
+local Machine = gg.component("Machine")
+local Power = gg.component("Power")
+local PowerNetwork = gg.component("PowerNetwork")
+local Smelting = gg.declare("Smelting", { plates = 0 }, { on = "Machine" })
+
+function Smelting.crafted(entity)
+    entity[Smelting.plates] += 1
+    local network = entity[Power.network]
+    if network and network[PowerNetwork.satisfied] < 1 then
+        gg.sleep(entity, 32)
+    end
+end
+
+return Smelting
 ```
 
 ## Cameras
@@ -899,6 +959,15 @@ What a mod's scripts need:
 | `gg.set_time_scale` | `write` of the whole world, because the scale paces every script's ticks |
 | `gg.time_scale`, `gg.srgb`, `gg.hex` | nothing |
 | `gg.data`, `gg.item_kind`, `gg.item_name` | nothing: data is every mod's to read |
+| `gg.belt_front`, `gg.belt_count` | `read:Belt` |
+| `gg.belt_insert`, `gg.belt_take` | `write:Belt` |
+| `gg.sleep`, `gg.wake` | `write:Asleep` |
+| `gg.post_job` | `write:Job` |
+| `gg.cancel_job` | `write:Job`, and `write` of each other type its entity has, because it despawns it |
+| `gg.job_at` | `read:Job` |
+| `gg.need` | `read:Needs` |
+| `gg.set_need` | `write:Needs` |
+| a `crafted`, `arrived` or `job_done` hook | `read:Machine`, `read:Belt` or `read:Job`: without it, the hook never runs |
 | `gg.cast_ray`, `gg.cast_sphere`, `gg.cast_box`, `gg.cast_capsule`, `gg.find_path`, `gg.contacts`, `gg.contact_events` | `read` of the whole world |
 | `gg.each(T)`, `gg.has(entity, T)` | `read:T` |
 | `gg.find` | `read:Name` |
@@ -969,8 +1038,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_clock`; a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
-| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send` or `gg.play_sound` |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |

@@ -201,6 +201,7 @@ pub mod inspector;
 pub mod inspector;
 mod interpolation;
 // For tests and the cooker.
+mod happenings;
 #[doc(hidden)]
 pub mod jobs;
 mod layer;

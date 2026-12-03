@@ -14,7 +14,8 @@
 //! shared, made again as they turn back, and settling in heaps. A factory's items go round rings of
 //! transport lines, its machines sleep until a tick or an arriving item wakes them, one moving
 //! across chunks of the index a query reads, and its pipes and power networks split and join.
-//! Miners and smelters craft the recipes of the game's own mod's data, drawing power as they craft.
+//! Miners and smelters craft the recipes of the game's own mod's data, drawing power as they craft,
+//! and its scripts hear each craft and each item arriving at a line's front.
 //! Colonists find paths between rooms, claim jobs posted again as they're done, and eat when
 //! hungry, while a door between rooms shuts and opens.
 //!
@@ -149,8 +150,21 @@ const CONSUMERS: usize = 32;
 const CHAINS: usize = 64;
 
 /// The game's own mod: ore, plates, and machines that mine and smelt them.
-const MANIFEST: &str = "(name: \"base\", version: \"1.0.0\", game: \"\", capabilities: [], \
-    data: [\"data.luau\"])";
+const MANIFEST: &str = "(name: \"base\", version: \"1.0.0\", game: \"\", \
+    capabilities: [\"read:Machine\", \"read:Belt\"], data: [\"data.luau\"], \
+    scripts: [\"heard.luau\", \"lines.luau\"])";
+/// Its scripts: one counts each machine's crafts, the other each line's arrivals and its items.
+const HEARD: &str = "local Heard = gg.declare(\"Heard\", { crafts = 0 }, { on = \"Machine\" })\n\
+    function Heard.crafted(entity)\n\
+        entity[Heard.crafts] += 1\n\
+    end\n\
+    return Heard\n";
+const LINES: &str = "local Lines = gg.declare(\"Lines\", { arrivals = 0, held = 0 }, { on = \"Belt\" })\n\
+    function Lines.arrived(entity, kind)\n\
+        entity[Lines.arrivals] += 1\n\
+        entity[Lines.held] = gg.belt_count(entity) + kind\n\
+    end\n\
+    return Lines\n";
 const DATA: &str = "data.extend({\n\
     {type = \"item\", name = \"ore\"},\n\
     {type = \"item\", name = \"plate\"},\n\
@@ -807,7 +821,11 @@ impl Layer for Movers {
         // After the types the ticks spawn register, as a game loads mods.
         let own = GameMod {
             manifest: MANIFEST,
-            files: &[("data.luau", DATA)],
+            files: &[
+                ("data.luau", DATA),
+                ("heard.luau", HEARD),
+                ("lines.luau", LINES),
+            ],
         };
         let mods = Mods::load_with(cx, Grant::all(), &[own]);
         self.factory.data = mods.data();
@@ -868,6 +886,9 @@ impl Layer for Movers {
         step_navigation(world);
         self.factory.tick(world, tick);
         self.colony.tick(world, tick);
+        if let Some(mods) = &mut self.mods {
+            mods.run(world);
+        }
     }
 }
 
@@ -878,6 +899,7 @@ fn ticks(movers: &mut Movers, cx: &mut Context, number: &mut u64, count: u64) {
             let speed = (*number % 5) as f32;
             movers.commands.push(Command::Speed(speed));
         }
+        cx.world_mut().start_tick(Tick { number: *number });
         movers.tick(cx.world_mut(), Tick { number: *number });
         black_box(cx.world().hash());
         *number += 1;
@@ -1123,11 +1145,23 @@ fn main() {
             let made = smelters.map(|&smelter| world.get::<Machine>(smelter).expect("alive").made);
             made.sum::<u32>()
         };
-        // The count must cover machines crafting by the data, woken by their input.
+        // The count must cover machines crafting by the data, woken by their input, and a mod's
+        // hooks hearing each craft.
         assert!(
             smelted(cx.world()) > smelted_before + CHAINS as u32 * 8,
             "the smelters made {} plates on {on}",
             smelted(cx.world()) - smelted_before
+        );
+        let heard = (movers.factory.smelters.iter())
+            .map(|&smelter| cx.world().get_field(smelter, "Heard", "crafts"))
+            .map(|crafts| match crafts.expect("a rider") {
+                Value::F64(crafts) => crafts as u32,
+                other => panic!("{other:?}"),
+            })
+            .sum::<u32>();
+        assert!(
+            heard + CHAINS as u32 >= smelted(cx.world()) && heard > 0,
+            "the mod heard {heard} crafts on {on}"
         );
         let woken_by_input = |world: &World| {
             let crafters = movers.factory.crafters[..RINGS].iter();

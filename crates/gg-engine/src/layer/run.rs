@@ -264,6 +264,7 @@ impl Context {
             world.register_saved::<crate::ecs::Gone>()?;
             world.register_saved::<crate::ecs::Started>()?;
             world.register_saved::<crate::ecs::Events>()?;
+            world.register_saved::<crate::happenings::Happenings>()?;
             world.register_saved::<crate::time_scale::TimeScale>()?;
             world.register_saved::<CellState>()
         });

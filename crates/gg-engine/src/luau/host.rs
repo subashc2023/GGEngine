@@ -25,13 +25,14 @@ use super::fields::{
     component, declare, describe, handle, quat_of, read, vec3_of, vector_of, vector3_of, write,
 };
 use super::{
-    BUDGET, Chunk, Declaring, Field, Held, Host, Loaded, Loading, SHARED, Shared, action, contacts,
-    data, entities, events, finding, hooks, modules, random, saves, ui,
+    BUDGET, Chunk, Declaring, Field, Heard, Held, Host, Loaded, Loading, SHARED, Shared, action,
+    contacts, data, entities, events, factory, finding, hooks, modules, random, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
 use crate::ecs::{ComponentId, Declared, Gone, Kind, Slot};
 use crate::grant::Capability;
+use crate::happenings::Happening;
 use crate::reflect::{Ident, Value, list};
 use crate::{Entity, Tick, World};
 
@@ -229,6 +230,7 @@ impl Host {
         ui::install(&lua, &gg)?;
         action::install(&lua, &gg)?;
         clock::install(&lua, &gg)?;
+        factory::install(&lua, &gg)?;
         data::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
@@ -323,6 +325,7 @@ impl Host {
                 added: chunk.added,
                 removed: chunk.removed,
                 received: chunk.received,
+                heard: chunk.heard,
                 table: chunk.table,
                 #[cfg(not(feature = "dev"))]
                 chunk: chunk.function,
@@ -450,6 +453,9 @@ impl Host {
             _ => self.migrate(world),
         }
         self.warn_unanimated(world);
+        if self.scripts.iter().any(|script| script.heard.any()) {
+            world.listen();
+        }
         let dt = Tick::DT.as_secs_f64();
         let mut list = world.take_list();
         let Self {
@@ -497,6 +503,7 @@ impl Host {
                     added,
                     removed,
                     received,
+                    heard,
                     table,
                     failed,
                     ..
@@ -547,6 +554,41 @@ impl Host {
                         let ran = event.and_then(|(name, event)| {
                             received.call::<()>((handle(entity.to_bits()), name, event))
                         });
+                        failing(shared, path, failed, entity, ran);
+                    }
+                }
+                // What the factory and colony did the tick before, read by place, as events are.
+                if heard.any() {
+                    let mut at = 0;
+                    loop {
+                        let Some(happening) = shared.world.borrow().happening(at) else {
+                            break;
+                        };
+                        at += 1;
+                        let hook = match happening {
+                            Happening::Crafted { .. } => heard.crafted.as_ref(),
+                            Happening::Arrived { .. } => heard.arrived.as_ref(),
+                            Happening::JobDone { .. } => heard.job_done.as_ref(),
+                        };
+                        let entity = happening.entity();
+                        let Some(hook) = hook.filter(|_| {
+                            let world = shared.world.borrow();
+                            world.has(entity, id) && !entities::fresh(shared, entity, id)
+                        }) else {
+                            continue;
+                        };
+                        if !start(shared, path, added.as_ref(), failed, entity, id) {
+                            continue;
+                        }
+                        calling(shared);
+                        let at_entity = handle(entity.to_bits());
+                        let ran = match happening {
+                            Happening::Crafted { .. } => hook.call::<()>(at_entity),
+                            Happening::Arrived { kind, .. } => hook.call::<()>((at_entity, kind)),
+                            Happening::JobDone { worker, .. } => {
+                                hook.call::<()>((at_entity, handle(worker.to_bits())))
+                            }
+                        };
                         failing(shared, path, failed, entity, ran);
                     }
                 }
@@ -608,6 +650,7 @@ impl Host {
         loaded.added = chunk.added;
         loaded.removed = chunk.removed;
         loaded.received = chunk.received;
+        loaded.heard = chunk.heard;
         loaded.table = chunk.table;
         #[cfg(not(feature = "dev"))]
         {
@@ -735,6 +778,14 @@ impl Host {
         };
         let (tick, added) = (hook("tick")?, hook("added")?);
         let (removed, received) = (hook("removed")?, hook("received")?);
+        // A mod hears only of what it may read; asked once, as the chunk loads, because a mod's
+        // asking allocates.
+        let reads = |component: &str| self.shared.may(component).0;
+        let heard = Heard {
+            crafted: hook("crafted")?.filter(|_| reads("Machine")),
+            arrived: hook("arrived")?.filter(|_| reads("Belt")),
+            job_done: hook("job_done")?.filter(|_| reads("Job")),
+        };
         settle(
             &self.lua,
             path,
@@ -753,6 +804,7 @@ impl Host {
             added,
             removed,
             received,
+            heard,
             table,
             function,
             requires,

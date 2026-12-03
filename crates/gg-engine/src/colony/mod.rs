@@ -50,6 +50,7 @@ use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
 use self::work::{Board, IDLE_TICKS, SKIP_TICKS, held, open};
 use crate::ecs::{Measure, Without};
+use crate::happenings::Happening;
 use crate::tile_world::{ChunkKey, SIDE, TileEdits, chunk_corner};
 use crate::{Asleep, Entity, EntityId, Tick, TileMap, TileWorld, Transform, World, jobs, wake_due};
 
@@ -802,6 +803,7 @@ fn done(world: &mut World, worker: Entity, job: Entity, now: u64) -> bool {
     if let Some(needs) = world.get_mut::<Needs>(worker) {
         needs.met(kind, now);
     }
+    world.happened(Happening::JobDone { job, worker });
     true
 }
 

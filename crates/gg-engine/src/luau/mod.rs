@@ -39,6 +39,7 @@ mod data;
 mod debugger;
 mod entities;
 mod events;
+mod factory;
 mod fields;
 mod finding;
 // Only this module may use unsafe code. It holds Luau's interrupt and debugger hooks, which mlua
@@ -565,6 +566,31 @@ impl Field {
     }
 }
 
+/// The names a script's component table keeps for its hooks, which no field may take.
+const HOOKS: [&str; 7] = [
+    "tick", "added", "removed", "received", "crafted", "arrived", "job_done",
+];
+
+/// A script's hooks that hear what a factory or colony did in the tick before
+/// ([`Happening`](crate::happenings::Happening)).
+///
+/// A mod's hook is kept only if the mod may read the type it hears of: `crafted` needs
+/// `read:Machine`, `arrived` `read:Belt` and `job_done` `read:Job`. Without, it never runs, as
+/// `received` without `read` of the whole world. So a mod hears of nothing it couldn't read.
+#[derive(Clone, Default)]
+struct Heard {
+    crafted: Option<Function>,
+    arrived: Option<Function>,
+    job_done: Option<Function>,
+}
+
+impl Heard {
+    /// Whether it hears anything.
+    fn any(&self) -> bool {
+        self.crafted.is_some() || self.arrived.is_some() || self.job_done.is_some()
+    }
+}
+
 struct Loaded {
     /// Its path from the project's root. A reload names it by this path.
     path: String,
@@ -580,6 +606,7 @@ struct Loaded {
     added: Option<Function>,
     removed: Option<Function>,
     received: Option<Function>,
+    heard: Heard,
     /// The component's table, which `gg.declare` returned: its fields' handles by name.
     table: Table,
     /// Its [`Chunk`]'s function, which a development build's debugger keeps instead.
@@ -647,6 +674,7 @@ struct Chunk {
     added: Option<Function>,
     removed: Option<Function>,
     received: Option<Function>,
+    heard: Heard,
     table: Table,
     function: Function,
     requires: Vec<String>,

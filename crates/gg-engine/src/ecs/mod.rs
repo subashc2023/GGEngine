@@ -833,6 +833,7 @@ impl World {
         self.forget_all_marks();
         self.forget_hooked();
         self.forget_events();
+        self.forget_happenings();
     }
 
     /// Like [`clear`](Self::clear), but keeps the entities.

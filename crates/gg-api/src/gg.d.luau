@@ -30,6 +30,9 @@ type Tick = (entity: Entity, dt: number) -> ()
 type Added = (entity: Entity) -> ()
 type Removed = (entity: Entity, last: Last) -> ()
 type Received = (entity: Entity, name: string, event: { [string]: any }) -> ()
+type Crafted = (entity: Entity) -> ()
+type Arrived = (entity: Entity, kind: number) -> ()
+type JobDone = (entity: Entity, worker: Entity) -> ()
 
 --- A script's component: its field handles, and the hooks the script assigns.
 type Component = {
@@ -37,6 +40,9 @@ type Component = {
     added: Added?,
     removed: Removed?,
     received: Received?,
+    crafted: Crafted?,
+    arrived: Arrived?,
+    job_done: JobDone?,
     [string]: Field,
 }
 
@@ -88,6 +94,9 @@ type Clock = {
     day_of_season: number,
     daylight: vector,
 }
+
+--- `gg.post_job`'s options.
+type JobOptions = { priority: number?, work: number?, touch: boolean?, ["repeat"]: boolean?, grid: Entity? }
 
 --- A prototype of mods' data, read-only: a table of booleans, numbers, strings, vectors and tables.
 type Prototype = { [string]: any }
@@ -245,6 +254,28 @@ declare gg: {
     item_kind: (name: string) -> number?,
     --- The name of the item of kind number `kind`, or nil.
     item_name: (kind: number) -> string?,
+    --- The kind of the item at rest at `line`'s front, or nil.
+    belt_front: (line: Entity) -> number?,
+    --- How many items `line` holds.
+    belt_count: (line: Entity) -> number,
+    --- Puts an item of `kind` `at` steps from `line`'s start; whether it went on.
+    belt_insert: (line: Entity, at: number, kind: number) -> boolean,
+    --- Takes the item nearest `at` steps from `line`'s start within `reach`, and returns its kind.
+    belt_take: (line: Entity, at: number, reach: number) -> number?,
+    --- Puts `entity` to sleep for `ticks` ticks, or until woken.
+    sleep: (entity: Entity, ticks: number?) -> (),
+    --- Wakes `entity`; whether it slept.
+    wake: (entity: Entity) -> boolean,
+    --- Spawns a job of `kind` at a tile. `options`: `priority`, `work`, `touch`, `repeat`, `grid`.
+    post_job: (column: number, row: number, kind: number, options: JobOptions?) -> Entity,
+    --- Despawns `job`, so its worker lets it go; whether it had a job.
+    cancel_job: (job: Entity) -> boolean,
+    --- The column and row of `job`'s tile, or nil.
+    job_at: (job: Entity) -> (number?, number?),
+    --- The level of `entity`'s need `name` this tick, or nil.
+    need: (entity: Entity, name: string) -> number?,
+    --- Sets `entity`'s need `name` to `level`; whether it has it.
+    set_need: (entity: Entity, name: string, level: number) -> boolean,
 }
 
 --- Luau's `vector` library as the engine has it: four-wide, and without `vector.angle`.

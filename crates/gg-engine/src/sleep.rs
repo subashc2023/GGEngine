@@ -74,6 +74,11 @@ impl World {
             }
         }
     }
+
+    /// The number of the tick under way ([`Now`]): 0 before the first.
+    pub(crate) fn now(&self) -> u64 {
+        self.resource::<Now>().map_or(0, |now| now.0)
+    }
 }
 
 impl Deferred {

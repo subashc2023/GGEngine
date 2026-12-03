@@ -346,6 +346,10 @@ the details.
     `received` hook gets each in the tick after, so the order scripts run in doesn't change what
     they receive. An event sent with a delay waits in the world (`World::send_after`), so a timer
     is an event a script sends itself.
+  - Scripts hear what factories and colonies did, as events: `crafted`, `arrived` and `job_done`
+    hooks run in the tick after, in the order the systems ran. The world records them as a saved
+    resource only once a script that hears has run, so other worlds pay nothing. A happening is an
+    entity and a number, so hearing allocates no table.
   - Scripts keep what outlives a scene or a run as saves (`gg.save`). The world holds them as a
     saved resource, and the run writes them to the player's data folder once the tick has run. A
     recording holds the saves its run started with, so a replay reads no disk.
@@ -403,6 +407,11 @@ the details.
     what scripts do. So a joiner needs mods declaring its host's data installed. Data of no mod is
     named `-`, so a joiner whose mods only control still joins and runs its host's mods, as
     before.
+  - A mod reaches factories and colonies only through the types it's granted. A `crafted`,
+    `arrived` or `job_done` hook runs only with `read` of `Machine`, `Belt` or `Job`, so a mod's
+    own component put on a machine tells it nothing it couldn't read. Each call needs `read` or
+    `write` of the type it reaches, and `gg.cancel_job`, which despawns, `write` of each type its
+    entity holds.
   - The data stage reaches no world and is granted nothing. Reading data needs no capability:
     prototypes describe kinds of things, not entities, so a mod learns nothing it couldn't read in
     other mods' files.

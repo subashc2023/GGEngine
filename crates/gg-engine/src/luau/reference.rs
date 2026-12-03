@@ -23,7 +23,7 @@ const DEFINITIONS: &str = include_str!("../../../gg-api/src/gg.d.luau");
 const TABLES: [&str; 3] = ["action", "quat", "ui"];
 
 /// The sources whose diagnostic codes a script or mod load can see.
-const SOURCES: [&str; 15] = [
+const SOURCES: [&str; 16] = [
     include_str!("mod.rs"),
     include_str!("api.rs"),
     include_str!("events.rs"),
@@ -33,6 +33,7 @@ const SOURCES: [&str; 15] = [
     include_str!("host.rs"),
     include_str!("mods.rs"),
     include_str!("data.rs"),
+    include_str!("factory.rs"),
     include_str!("entities.rs"),
     include_str!("contacts.rs"),
     include_str!("finding.rs"),

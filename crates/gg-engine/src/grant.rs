@@ -154,14 +154,20 @@ impl Grant {
         self.0.iter().any(|granted| granted.covers(capability))
     }
 
-    /// Whether it allows reading `component`.
+    /// Whether it allows reading `component`. Allocates nothing, as `has` would to name it.
     pub fn reads(&self, component: &str) -> bool {
-        self.has(&Capability::Read(Some(component.to_owned())))
+        self.0.iter().any(|granted| match granted {
+            Capability::Read(of) => of.as_deref().is_none_or(|of| of == component),
+            _ => false,
+        })
     }
 
-    /// Whether it allows writing `component`.
+    /// Whether it allows writing `component`. Allocates nothing, as `has` would to name it.
     pub fn writes(&self, component: &str) -> bool {
-        self.has(&Capability::Write(Some(component.to_owned())))
+        self.0.iter().any(|granted| match granted {
+            Capability::Write(of) => of.as_deref().is_none_or(|of| of == component),
+            _ => false,
+        })
     }
 
     /// Its capabilities that `limits` doesn't cover.

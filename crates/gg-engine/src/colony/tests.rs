@@ -324,14 +324,30 @@ fn claims_hold(world: &World, workers: &[Entity]) {
     assert_eq!(held.len(), count, "two workers hold a job");
 }
 
+/// Workers claim jobs one each and do them all. Each job done is heard once, naming its worker.
 #[test]
 fn workers_claim_jobs_one_each_and_do_them() {
     let (mut world, workers, jobs) = crowd(60, 40);
+    world.listen();
+    let mut heard = Vec::new();
     let mut number = 0;
     for _ in 0..600 {
         tick(&mut world, &mut number, 1);
         claims_hold(&world, &workers);
+        world.turn_happenings();
+        let happened = (0..).map_while(|at| world.happening(at));
+        heard.extend(happened.map(|happening| match happening {
+            Happening::JobDone { job, worker } => (job, worker),
+            other => panic!("{other:?}"),
+        }));
     }
+    heard.sort_unstable();
+    assert_eq!(heard.len(), jobs.len(), "each job heard done once");
+    assert!(
+        heard.windows(2).all(|pair| pair[0].0 != pair[1].0),
+        "a job heard twice"
+    );
+    assert!(heard.iter().all(|(_, worker)| workers.contains(worker)));
     let done = jobs
         .iter()
         .filter(|&&job| world.get::<Job>(job).expect("a job").done)

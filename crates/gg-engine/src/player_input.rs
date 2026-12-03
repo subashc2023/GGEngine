@@ -240,16 +240,28 @@ impl Context {
 }
 
 impl World {
+    /// Starts `tick` as a run does before any layer ticks: the events sent and what happened since
+    /// the last tick began become what this tick's scripts hear, and the tick under way is `tick`.
+    ///
+    /// A run calls it itself. Code that ticks a world by hand, as a game's tests do, calls it
+    /// before each tick's systems, so scripts' `received`, `crafted`, `arrived` and `job_done`
+    /// hooks hear (docs/LUAU.md). It allocates nothing.
+    pub fn start_tick(&mut self, tick: crate::Tick) {
+        self.take_player_input(&mut Vec::new());
+        self.set_now(tick.number);
+    }
+
     /// Takes `inputs` as the tick's input, after any it holds, and empties `inputs`.
     ///
     /// It's called as each tick begins, so it also makes the events sent since the last tick began
-    /// the ones scripts receive in this one ([`World::turn_events`]). It counts the tick begun
-    /// ([`World::begin_tick`]) too.
+    /// the ones scripts receive in this one ([`World::turn_events`]), and likewise what happened
+    /// ([`World::turn_happenings`]). It counts the tick begun ([`World::begin_tick`]) too.
     ///
     /// Each action's change applies to [`Acting`] as it comes. Once the world has held as many
     /// inputs and actions, it allocates nothing.
     pub(crate) fn take_player_input(&mut self, inputs: &mut Vec<PlayerInput>) {
         self.turn_events();
+        self.turn_happenings();
         self.begin_tick();
         if inputs.is_empty() {
             return;

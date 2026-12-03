@@ -228,7 +228,7 @@ fn handles<'f>(
             return Err(fail("reflect.no_field", message));
         };
         let key = key.to_string_lossy();
-        if hooks && matches!(&*key, "tick" | "added" | "removed" | "received") {
+        if hooks && super::HOOKS.contains(&&*key) {
             return Ok(Lua_::Nil);
         }
         let fields = crate::reflect::list(&reached);
@@ -302,8 +302,8 @@ pub(super) fn declare(
                 return refuse(loading, "script.bad", what);
             };
             let field = field.to_str()?.to_owned();
-            if let hook @ ("tick" | "added" | "removed" | "received") = &*field {
-                let what = format!("`{name}.{hook}` is the script's hook, not a field");
+            if super::HOOKS.contains(&&*field) {
+                let what = format!("`{name}.{field}` is the script's hook, not a field");
                 return refuse(loading, "script.bad", what);
             }
             let (kind, default) = match default {

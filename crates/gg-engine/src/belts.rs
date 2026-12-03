@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use gg_renderer::Sprite;
 
 use crate::ecs::Writable;
+use crate::happenings::Happening;
 use crate::{Component, Entity, EntityId, Reflect, World};
 
 /// Steps in a unit along a belt. Lengths, speeds and gaps are whole steps, so every platform moves
@@ -268,7 +269,8 @@ impl World {
 /// Lines move on the job system's threads. Hand-offs go a line at a time, and their outcome doesn't
 /// depend on the order: a line takes at most one item a tick, from the waiting line of least ID,
 /// and a hand-off at a line's front doesn't change its room at its start or points. Wakes go in ID
-/// order. So every run and peer steps alike. Steady ticks allocate nothing.
+/// order, and so do arrivals that scripts' `arrived` hooks hear in the next tick. So every run and
+/// peer steps alike. Steady ticks allocate nothing.
 pub fn step_belts(world: &mut World) {
     let _zone = gg_core::zone!();
     if world.component::<Belt>().is_none() {
@@ -277,15 +279,32 @@ pub fn step_belts(world: &mut World) {
     if world.resource::<Lines>().is_none() {
         world.insert_resource(Lines::default());
     }
+    let hears = world.hears();
     world.resource_scope(|world, lines: &mut Lines| {
-        let arrived = &lines.arrived;
-        world.query_mut::<&mut Belt>().par_for_each(|belt| {
-            if belt.advance()
-                && let Some(wakes) = belt.wakes
-            {
-                arrived.lock().expect("no step panicked").push(wakes);
-            }
-        });
+        let (arrived, rested) = (&lines.arrived, &lines.rested);
+        world
+            .query_mut::<(Entity, &mut Belt)>()
+            .par_for_each(|(entity, belt)| {
+                if !belt.advance() {
+                    return;
+                }
+                if hears && let Some(kind) = belt.front() {
+                    rested
+                        .lock()
+                        .expect("no step panicked")
+                        .push((entity, kind));
+                }
+                if let Some(wakes) = belt.wakes {
+                    arrived.lock().expect("no step panicked").push(wakes);
+                }
+            });
+        // Heard in ID order, before hand-offs move the items on.
+        let rested = lines.rested.get_mut().expect("no step panicked");
+        rested.sort_unstable_by_key(|&(line, _)| world.id(line));
+        for &(line, kind) in rested.iter() {
+            world.happened(Happening::Arrived { line, kind });
+        }
+        rested.clear();
         lines.hand_off(world);
         let woken = lines.arrived.get_mut().expect("no step panicked");
         woken.sort_unstable_by_key(|&entity| world.id(entity));
@@ -309,6 +328,8 @@ struct Lines {
     waiting: Vec<(Entity, u64, Entity)>,
     /// What this tick's arrivals wake.
     arrived: Mutex<Vec<Entity>>,
+    /// This tick's arrivals, each line and its item's kind, while scripts hear them.
+    rested: Mutex<Vec<(Entity, u32)>>,
 }
 
 /// Empty: a copy grows its own memory.

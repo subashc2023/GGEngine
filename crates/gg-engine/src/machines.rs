@@ -6,6 +6,7 @@ use gg_core::math::Vec4;
 use tracing::warn;
 
 use crate::ecs::{Without, Writable};
+use crate::happenings::Happening;
 use crate::{
     Asleep, Belt, Component, Data, DataValue, Entity, ItemLooks, Power, PowerNetwork, Reflect,
     Sprite, Tick, World, wake_due,
@@ -37,6 +38,8 @@ const RETRY: u64 = 8;
 ///   its output full, it tries again 8 ticks on.
 /// - **Errors.** A machine whose kind or recipe isn't in the data, or whose kind doesn't craft its
 ///   recipe, warns (`machine.unknown`) and sleeps until woken.
+/// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
+///   (docs/LUAU.md).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Machine {
     /// Its prototype: a `machine` of the data.
@@ -287,6 +290,9 @@ fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
     (machine.held, machine.done_at, machine.put) = (held, done_at, put);
     machine.made += u32::from(finished);
     world.sleep(entity, until).expect("busy");
+    if finished {
+        world.happened(Happening::Crafted { machine: entity });
+    }
     finished
 }
 
