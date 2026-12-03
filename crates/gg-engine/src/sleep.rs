@@ -11,7 +11,7 @@ use std::collections::BinaryHeap;
 
 use gg_core::Result;
 
-use crate::ecs::{ComponentId, Deferred};
+use crate::ecs::{ComponentId, Deferred, marked_since};
 use crate::{Component, Entity, EntityId, Tick, World};
 
 /// Marks its entity asleep: systems that tick only busy rows leave it out by querying
@@ -108,20 +108,18 @@ pub fn wake_due(world: &mut World, tick: Tick) -> usize {
     if world.resource::<Sleepers>().is_none() {
         world.insert_resource(Sleepers::default());
     }
-    let looked =
-        world.resource_scope(|world, sleepers: &mut Sleepers| sleepers.update(world, asleep));
+    let number = tick.number;
+    let looked = world
+        .resource_scope(|world, sleepers: &mut Sleepers| sleepers.update(world, asleep, number));
     if looked == Some(true) {
         // Marks from here on are past the tick the sleepers were looked at.
         world.advance();
     }
+    let sleepers = world.resource_mut::<Sleepers>().expect("inserted");
+    let mut ready = std::mem::take(&mut sleepers.ready);
+    sleepers.take_due(number, &mut ready);
     let mut woken = 0;
-    loop {
-        let sleepers = world.resource_mut::<Sleepers>().expect("inserted");
-        let due = match sleepers.due.peek() {
-            Some(Reverse(due)) if due.until <= tick.number => *due,
-            _ => break,
-        };
-        sleepers.due.pop();
+    for due in &ready {
         // An entry is stale if the entity woke, slept again or despawned since it was queued.
         let current = world.get::<Asleep>(due.entity).copied();
         if current
@@ -134,16 +132,55 @@ pub fn wake_due(world: &mut World, tick: Tick) -> usize {
             woken += 1;
         }
     }
+    ready.clear();
+    world.resource_mut::<Sleepers>().expect("inserted").ready = ready;
     woken
 }
 
-/// What [`wake_due`] knows of a world's sleepers: those with a tick to wake at, soonest first.
+/// Ticks the wheel of [`Sleepers`] holds: a sleeper due within as many ticks waits in a slot, and
+/// a later one in a heap. Most sleeps are shorter, so most sleepers never meet the heap.
+const WHEEL: u64 = 128;
+
+/// No block of the wheel: a slot's or a list's end.
+const NO_BLOCK: u32 = u32::MAX;
+
+/// Sleepers a block of the wheel holds: enough that a slot's walk reads memory in runs.
+const BLOCK: usize = 32;
+
+/// Sleepers of one slot of the wheel, and the slot's next block.
+#[derive(Clone, Copy)]
+struct Block {
+    dues: [Due; BLOCK],
+    len: u32,
+    next: u32,
+}
+
+/// What [`wake_due`] knows of a world's sleepers: those with a tick to wake at.
+///
+/// An entry may be stale; waking checks it. Each call takes its due entries and wakes them sorted,
+/// so the wheel's slots never show in the order.
 #[derive(Default)]
 struct Sleepers {
     /// The serial of the world looked at, and its change tick when last looked.
     seen: Option<(u64, u64)>,
-    /// Sleepers with a tick, by tick then ID. An entry may be stale; waking checks it.
-    due: BinaryHeap<Reverse<Due>>,
+    /// The next tick to wake: the wheel's first. `None` until the first look.
+    next: Option<u64>,
+    /// Sleepers due before `next`, as one queued after a call at its tick: the next call wakes
+    /// them.
+    late: Vec<Due>,
+    /// Sleepers due from `next` to before `next + WHEEL`, in slot `until % WHEEL`: each slot's
+    /// first block in `blocks`, the one it fills, or [`NO_BLOCK`].
+    wheel: Vec<u32>,
+    /// The slots' blocks, and those free. The slots share them, so they grow only to the most
+    /// sleepers the wheel held at once.
+    blocks: Vec<Block>,
+    free: Vec<u32>,
+    /// Sleepers due later, soonest first.
+    later: BinaryHeap<Reverse<Due>>,
+    /// Entries in `wheel` and `later`.
+    queued: usize,
+    /// A call's due entries, kept for their room.
+    ready: Vec<Due>,
 }
 
 /// A sleeper with a tick to wake at.
@@ -161,18 +198,110 @@ impl Clone for Sleepers {
     }
 
     fn clone_from(&mut self, _: &Self) {
+        self.clear();
         self.seen = None;
-        self.due.clear();
     }
 }
 
 impl Sleepers {
+    /// Forgets every entry, keeping the room.
+    fn clear(&mut self) {
+        self.next = None;
+        self.late.clear();
+        self.wheel.clear();
+        self.wheel.resize(WHEEL as usize, NO_BLOCK);
+        self.free.clear();
+        self.free.extend((0..self.blocks.len() as u32).rev());
+        self.later.clear();
+        self.queued = 0;
+    }
+
+    /// Puts `due` in its slot of the wheel.
+    fn slot(&mut self, due: Due) {
+        let slot = (due.until % WHEEL) as usize;
+        let first = self.wheel[slot];
+        let at = match first {
+            NO_BLOCK => None,
+            at => Some(at).filter(|&at| (self.blocks[at as usize].len as usize) < BLOCK),
+        };
+        let at = at.unwrap_or_else(|| {
+            let block = Block {
+                dues: [due; BLOCK],
+                len: 0,
+                next: first,
+            };
+            let at = match self.free.pop() {
+                Some(at) => {
+                    self.blocks[at as usize] = block;
+                    at
+                }
+                None => {
+                    self.blocks.push(block);
+                    u32::try_from(self.blocks.len() - 1).expect("fewer than 2^32 blocks")
+                }
+            };
+            self.wheel[slot] = at;
+            at
+        });
+        let block = &mut self.blocks[at as usize];
+        block.dues[block.len as usize] = due;
+        block.len += 1;
+    }
+
+    /// Moves slot `slot`'s sleepers to `ready`, freeing its blocks.
+    fn take_slot(&mut self, slot: usize, ready: &mut Vec<Due>) {
+        let mut at = std::mem::replace(&mut self.wheel[slot], NO_BLOCK);
+        while at != NO_BLOCK {
+            let block = &self.blocks[at as usize];
+            ready.extend_from_slice(&block.dues[..block.len as usize]);
+            self.free.push(at);
+            at = block.next;
+        }
+    }
+
+    /// Queues `due`. `next` is set.
+    fn push(&mut self, due: Due) {
+        self.queued += 1;
+        let next = self.next.expect("looked before queueing");
+        if due.until < next {
+            self.late.push(due);
+        } else if due.until < next + WHEEL {
+            self.slot(due);
+        } else {
+            self.later.push(Reverse(due));
+        }
+    }
+
+    /// Moves the entries due by tick `tick` to `ready`, sorted by tick then ID, and turns the
+    /// wheel to the tick after.
+    fn take_due(&mut self, tick: u64, ready: &mut Vec<Due>) {
+        let Some(next) = self.next else { return };
+        ready.append(&mut self.late);
+        for at in next..=tick.min(next + WHEEL - 1) {
+            self.take_slot((at % WHEEL) as usize, ready);
+        }
+        while let Some(Reverse(due)) = self.later.peek().filter(|due| due.0.until <= tick) {
+            ready.push(*due);
+            self.later.pop();
+        }
+        // A second call at a tick turns nothing.
+        let next = next.max(tick + 1);
+        self.next = Some(next);
+        while let Some(Reverse(due)) = self.later.peek().filter(|due| due.0.until < next + WHEEL) {
+            let due = *due;
+            self.later.pop();
+            self.slot(due);
+        }
+        self.queued -= ready.len();
+        ready.sort_unstable();
+    }
+
     /// Queues the sleepers of `world` that fell asleep or changed since it last looked, or all of
-    /// them for another world. Returns whether it looked at any.
-    fn update(&mut self, world: &World, asleep: ComponentId) -> bool {
+    /// them for another world or an earlier tick than the last. Returns whether it looked at any.
+    fn update(&mut self, world: &World, asleep: ComponentId, tick: u64) -> bool {
         let now = world.change_tick();
         let mut since = match self.seen {
-            Some((serial, tick)) if serial == world.serial() => Some(tick),
+            Some((serial, seen)) if serial == world.serial() => Some(seen),
             _ => None,
         };
         // Stale entries pile up as sleepers wake by events; past twice the sleepers, start again.
@@ -180,11 +309,13 @@ impl Sleepers {
             .filter(|rows| rows.has(asleep))
             .map(|rows| rows.entities().len())
             .sum();
-        if self.due.len() > 2 * sleeping + 1024 {
+        // The wheel turns only on: a tick before the last call's starts again.
+        if self.queued > 2 * sleeping + 1024 || self.next.is_none_or(|next| tick + 1 < next) {
             since = None;
         }
         if since.is_none() {
-            self.due.clear();
+            self.clear();
+            self.next = Some(tick);
         }
         let mut looked = since.is_none();
         for rows in world.tables().iter().filter(|rows| rows.has(asleep)) {
@@ -193,14 +324,18 @@ impl Sleepers {
                 continue;
             }
             looked = true;
-            let every = since.is_none_or(|tick| marks.iter().any(|marks| marks.all_since(tick)));
             let sleepers = rows.column::<Asleep>(asleep).expect("it has them");
-            for (row, (&entity, sleeper)) in rows.entities().iter().zip(sleepers).enumerate() {
-                let changed = every || since.is_some_and(|t| marks.iter().any(|m| m.row(row) > t));
-                if let (true, Some(until)) = (changed, sleeper.until) {
+            let entities = rows.entities();
+            let queue = |row: usize| {
+                let entity = entities[row];
+                if let Some(until) = sleepers[row].until {
                     let id = world.id(entity).expect("a row's entity is alive");
-                    self.due.push(Reverse(Due { until, id, entity }));
+                    self.push(Due { until, id, entity });
                 }
+            };
+            match since {
+                Some(tick) => marked_since(&marks, entities.len(), tick).for_each(queue),
+                None => (0..entities.len()).for_each(queue),
             }
         }
         if looked {
@@ -302,6 +437,43 @@ mod tests {
             worked.collect()
         };
         assert_eq!(worked(&world), worked(&copy));
+        assert_eq!(world.query::<&Asleep>().count(), 0);
+    }
+
+    /// Sleeps shorter and longer than the wheel, ticks skipped past it, a second call at a tick
+    /// and a tick before the last each wake every sleeper due, and none early.
+    #[test]
+    fn sleepers_wake_when_due_however_far_and_however_ticks_go() {
+        let mut world = World::default();
+        let workers: Vec<Entity> = (0..300).map(|_| world.spawn(Worker::default())).collect();
+        wake_due(&mut world, tick(0));
+        let mut bits = 5u64;
+        let mut sleep_all = |world: &mut World, from: u64| {
+            for &worker in &workers {
+                bits = crate::tile_gen::mix(bits);
+                world.sleep(worker, Some(from + bits % 400)).expect("alive");
+            }
+        };
+        let due = |world: &World, number: u64| {
+            let asleep = world.query::<&Asleep>();
+            asleep.filter(|asleep| asleep.until <= Some(number)).count()
+        };
+        sleep_all(&mut world, 1);
+        for number in [1, 2, 3, 50, 51, 300, 301, 302, 450] {
+            let left = world.query::<&Asleep>().count();
+            let woken = wake_due(&mut world, tick(number));
+            assert_eq!(due(&world, number), 0, "tick {number}");
+            assert_eq!(left - woken, world.query::<&Asleep>().count());
+            // One queued mid-tick and due already wakes at a second call at the tick.
+            world.sleep(workers[0], Some(number)).expect("alive");
+            assert_eq!(wake_due(&mut world, tick(number)), 1, "tick {number}");
+        }
+        assert_eq!(world.query::<&Asleep>().count(), 0);
+        sleep_all(&mut world, 10);
+        for number in [5, 20, 15, 600] {
+            wake_due(&mut world, tick(number));
+            assert_eq!(due(&world, number), 0, "tick {number}");
+        }
         assert_eq!(world.query::<&Asleep>().count(), 0);
     }
 }

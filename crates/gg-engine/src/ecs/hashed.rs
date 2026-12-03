@@ -19,7 +19,7 @@
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64};
 
-use super::hash::{absorb, block_seed};
+use super::hash::{Held, absorb, block_seed};
 use super::table::{AnyColumn, Changed, ComponentId};
 use super::{Entity, EntityId, World};
 use crate::jobs;
@@ -71,6 +71,8 @@ impl Clone for Block {
 #[derive(Debug, Default)]
 pub(crate) struct Hashed {
     terms: Vec<AtomicU64>,
+    /// Each row's [`Held`], as its words: the slots of the entities its terms read.
+    held: Vec<[AtomicU64; 2]>,
     blocks: Vec<Block>,
     content: AtomicU64,
     layout: AtomicU64,
@@ -88,6 +90,12 @@ impl Clone for Hashed {
         Self {
             terms: (self.terms.iter())
                 .map(|term| AtomicU64::new(term.load(Relaxed)))
+                .collect(),
+            held: (self.held.iter())
+                .map(|held| {
+                    held.each_ref()
+                        .map(|word| AtomicU64::new(word.load(Relaxed)))
+                })
                 .collect(),
             blocks: self.blocks.clone(),
             content: AtomicU64::new(self.content.load(Relaxed)),
@@ -109,6 +117,18 @@ impl Clone for Hashed {
             to.extend(from[have..].iter().map(|x| AtomicU64::new(x.load(Relaxed))));
         };
         copy(&source.terms, &mut self.terms);
+        self.held.truncate(source.held.len());
+        for (from, to) in source.held.iter().zip(&mut self.held) {
+            for (from, to) in from.iter().zip(to) {
+                *to.get_mut() = from.load(Relaxed);
+            }
+        }
+        let have = self.held.len();
+        let words = |held: &[AtomicU64; 2]| {
+            held.each_ref()
+                .map(|word| AtomicU64::new(word.load(Relaxed)))
+        };
+        self.held.extend(source.held[have..].iter().map(words));
         self.blocks.truncate(source.blocks.len());
         for (from, to) in source.blocks.iter().zip(&mut self.blocks) {
             to.changed = from.changed;
@@ -127,11 +147,13 @@ impl Clone for Hashed {
 
 /// What made blocks' terms stale since the last hash, beside their rows' marks.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Stale {
+pub(super) struct Stale<'a> {
     /// The component types changed, as a script's redeclared: every term.
     pub(super) types: bool,
     /// An entity died or came back: terms that read entities.
     pub(super) lives: bool,
+    /// The slots whose entities died or came back, if known: only the terms that read them.
+    pub(super) lived: Option<&'a [bool]>,
     /// The assets' names may have changed: terms that read them.
     pub(super) names: bool,
 }
@@ -148,13 +170,17 @@ pub(super) struct Rows<'t> {
 impl Hashed {
     /// The bytes its rows' terms and blocks take.
     pub(super) fn bytes(&self) -> usize {
-        self.terms.capacity() * size_of::<AtomicU64>() + self.blocks.capacity() * size_of::<Block>()
+        self.terms.capacity() * size_of::<AtomicU64>()
+            + self.held.capacity() * size_of::<[AtomicU64; 2]>()
+            + self.blocks.capacity() * size_of::<Block>()
     }
 
     /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
     pub(super) fn push(&mut self, tick: u64) {
         let row = self.terms.len();
         self.terms.push(AtomicU64::new(0));
+        let none = Held::default().words();
+        self.held.push(none.map(AtomicU64::new));
         if row.is_multiple_of(BLOCK) {
             self.blocks.push(Block {
                 changed: tick,
@@ -179,6 +205,7 @@ impl Hashed {
     pub(super) fn remove(&mut self, row: usize) {
         let last = self.terms.len() - 1;
         let gone = self.terms.swap_remove(row).into_inner();
+        self.held.swap_remove(row);
         let content = self.content.get_mut();
         *content = content.wrapping_sub(gone);
         let (changed, flags) = {
@@ -210,7 +237,13 @@ impl Hashed {
     /// `now` is the change tick this hash took: marks after it come after the hash. Blocks go to
     /// the job system's threads [`JOB`] at a time. Sums are wrapping, so the order of jobs never
     /// shows.
-    pub(super) fn rehash(&self, rows: &Rows, world: &World, now: u64, stale: Stale) -> (u64, u64) {
+    pub(super) fn rehash(
+        &self,
+        rows: &Rows,
+        world: &World,
+        now: u64,
+        stale: Stale<'_>,
+    ) -> (u64, u64) {
         let clean = self.clean.load(Relaxed);
         let full = stale.types
             || rows.joined.all_since(clean)
@@ -227,6 +260,7 @@ impl Hashed {
                 clean,
                 full,
                 lives,
+                lived: stale.lived,
                 names,
             };
             let (content, layout, reads) = pass.blocks(0..self.blocks.len());
@@ -248,8 +282,9 @@ struct Pass<'p> {
     clean: u64,
     /// Every row's term is stale.
     full: bool,
-    /// Terms that read entities are stale.
+    /// Terms that read entities are stale: those that read `lived`'s slots, if known, else all.
     lives: bool,
+    lived: Option<&'p [bool]>,
     /// Terms that read assets' names are stale.
     names: bool,
 }
@@ -290,10 +325,23 @@ impl Pass<'_> {
         let start = at * BLOCK;
         let end = (start + BLOCK).min(entities.len());
         let mut flags = block.flags.load(Relaxed);
+        let lives = self.lives && flags & HELD != 0;
         let whole =
-            self.full || (self.lives && flags & HELD != 0) || (self.names && flags & NAMED != 0);
+            self.full || (lives && self.lived.is_none()) || (self.names && flags & NAMED != 0);
+        // Rows that read an entity that died or came back.
+        let lived = match self.lived {
+            Some(lived) if lives && !whole => (start..end)
+                .filter(|&row| {
+                    let words = self.hashed.held[row]
+                        .each_ref()
+                        .map(|word| word.load(Relaxed));
+                    Held::reads_any(words, lived)
+                })
+                .fold(0u64, |mask, row| mask | 1 << (row - start)),
+            _ => 0,
+        };
         let mut content = 0u64;
-        if whole || block.changed > self.clean {
+        if whole || lived != 0 || block.changed > self.clean {
             let mask = if whole {
                 u64::MAX >> (BLOCK - (end - start))
             } else {
@@ -303,14 +351,17 @@ impl Pass<'_> {
                 };
                 (start..end)
                     .filter(|&row| stale(row))
-                    .fold(0u64, |mask, row| mask | 1 << (row - start))
+                    .fold(lived, |mask, row| mask | 1 << (row - start))
             };
             if mask != 0 {
                 let mut terms = [0u64; BLOCK];
+                let mut held = [Held::default(); BLOCK];
                 let mut read = 0;
                 for (column, &id) in columns.iter().zip(components) {
                     let key = self.world.components.key(id);
-                    read |= column.add_terms(start, mask, entities, key, self.world, &mut terms);
+                    read |= column.add_terms(
+                        start, mask, entities, key, self.world, &mut terms, &mut held,
+                    );
                 }
                 let mut bits = mask;
                 while bits != 0 {
@@ -318,6 +369,10 @@ impl Pass<'_> {
                     bits &= bits - 1;
                     let old = self.hashed.terms[start + i].swap(terms[i], Relaxed);
                     content = content.wrapping_add(terms[i].wrapping_sub(old));
+                    let words = held[i].words();
+                    for (kept, word) in self.hashed.held[start + i].iter().zip(words) {
+                        kept.store(word, Relaxed);
+                    }
                 }
                 // A block computed whole reads only what it read now.
                 let kept = if whole { flags & MOVED } else { flags };

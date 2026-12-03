@@ -248,3 +248,60 @@ fn networks_no_piece_names_go_alike_in_copies() {
     }
     assert_eq!(world.hash(), copy.hash());
 }
+
+/// A piece moving between tables, as one does that sleeps or wakes, keeps its network without a
+/// rebuild, and what it draws still counts. A piece gone as another comes in one tick rebuilds.
+/// A copy, which looks afresh, steps alike throughout.
+#[test]
+fn pieces_moving_between_tables_keep_their_networks() {
+    let mut world = World::default();
+    let pieces: Vec<Entity> = (0..8)
+        .map(|x| {
+            let power = Power {
+                produce: if x == 0 { 100 } else { 0 },
+                consume: 10,
+                ..Power::default()
+            };
+            world.spawn((at(x as f32, 0.0), power))
+        })
+        .collect();
+    step_networks(&mut world);
+    let mut copy = world.clone();
+    let rebuilt = |world: &World| world.resource::<Networks<Power>>().expect("kept").rebuilt;
+    let before = rebuilt(&world);
+    for tick in 0..16 {
+        let piece = pieces[1 + tick % 7];
+        for world in [&mut world, &mut copy] {
+            if tick % 2 == 0 {
+                world.sleep(piece, None).expect("alive");
+            } else {
+                world.wake(piece).expect("alive");
+            }
+            world.get_mut::<Power>(piece).expect("alive").consume = tick as u32;
+            step_networks(world);
+        }
+        assert_eq!(world.hash(), copy.hash(), "tick {tick}");
+    }
+    assert_eq!(
+        rebuilt(&world),
+        before,
+        "moves between tables rebuild nothing"
+    );
+    let asked: u64 = pieces
+        .iter()
+        .map(|&p| u64::from(world.get::<Power>(p).expect("alive").consume))
+        .sum();
+    assert_eq!(network::<Power>(&world, pieces[0]).consume, asked);
+    for world in [&mut world, &mut copy] {
+        world.despawn(pieces[7]).expect("alive");
+        world.spawn((at(7.0, 0.0), Power::default()));
+        step_networks(world);
+    }
+    assert_eq!(
+        rebuilt(&world),
+        before + 1,
+        "a piece gone and one new rebuild"
+    );
+    assert_eq!(network::<Power>(&world, pieces[0]).pieces, 8);
+    assert_eq!(world.hash(), copy.hash());
+}

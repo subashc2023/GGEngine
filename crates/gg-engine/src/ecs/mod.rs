@@ -83,7 +83,7 @@ pub(crate) use scene::read_scene_from;
 pub(crate) use scene::{MAX_DEPTH, Parsed, float, quote};
 pub use scene::{read_scene, write_scene};
 use table::{AnyColumn, Components, Row};
-pub(crate) use table::{ComponentId, Table};
+pub(crate) use table::{ComponentId, RUN, Table, marked_since};
 
 use crate::assets::Assets;
 use crate::reflect::Reflect;
@@ -349,7 +349,7 @@ pub struct World {
     tables: Vec<Table>,
     /// Each table by sorted component types. Looked up, never iterated, so its random order never
     /// shows.
-    by_signature: HashMap<Box<[ComponentId]>, u32>,
+    by_signature: HashMap<Box<[ComponentId]>, u32, Keyed>,
     components: Components,
     /// The component types of the table an entity moves to.
     scratch: Vec<ComponentId>,
@@ -471,7 +471,7 @@ impl World {
             hashes: Mutex::default(),
             ticks_begun: 0,
             tables: Vec::new(),
-            by_signature: HashMap::new(),
+            by_signature: HashMap::default(),
             components,
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -632,6 +632,7 @@ impl World {
         self.entity_ids[entity.index as usize] = Some(id);
         // It may come back under a handle values hold, as an undone delete does.
         self.lives += 1;
+        self.lived(entity.index);
         let into = &mut self.tables[table as usize];
         let row_at = into.entities().len() as u32;
         for (position, (_, mut from)) in row.into_iter().enumerate() {
@@ -1067,6 +1068,7 @@ impl World {
         self.by_id.remove(&id);
         self.version += 1;
         self.lives += 1;
+        self.lived(index);
         self.meta[index as usize].location = None;
         id
     }
@@ -1134,7 +1136,7 @@ impl World {
             hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
-            by_signature: HashMap::new(),
+            by_signature: HashMap::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),
@@ -1294,6 +1296,40 @@ mod tests {
         let table = &world.tables[at.table as usize];
         let id = world.component::<T>().expect("registered");
         table.changed(id).expect("it has one").row(at.row as usize)
+    }
+
+    /// `marked_since` finds the rows that each row's own tick finds, as rows change, leave and take
+    /// leavers' places across runs.
+    #[test]
+    fn marked_since_finds_the_rows_marked_since_a_tick() {
+        let mut world = World::default();
+        let mut entities: Vec<Entity> = (0..300).map(|i| world.spawn(Index(i))).collect();
+        let (mut state, mut marked) = (3u64, 0);
+        for round in 0..30 {
+            world.advance();
+            let since = world.change_tick() - 1;
+            for _ in 0..5 {
+                let bits = splitmix64(&mut state);
+                let at = (bits % entities.len() as u64) as usize;
+                if bits & 0x100 == 0 {
+                    world.get_mut::<Index>(entities[at]).expect("alive").0 += 1;
+                } else {
+                    world.despawn(entities.swap_remove(at)).expect("alive");
+                }
+            }
+            if round % 3 == 0 {
+                entities.push(world.spawn(Index(round)));
+            }
+            let id = world.component::<Index>().expect("registered");
+            let table = &world.tables[world.location(entities[0]).expect("alive").table as usize];
+            let marks = [table.changed(id).expect("it has one"), table.joined()];
+            let len = table.entities().len();
+            let found: Vec<usize> = marked_since(&marks, len, since).collect();
+            let each = (0..len).filter(|&row| marks.iter().any(|m| m.row(row) > since));
+            assert_eq!(found, each.collect::<Vec<_>>(), "round {round}");
+            marked += found.len();
+        }
+        assert!(marked > 30, "{marked}");
     }
 
     /// Rows keep the tick they last changed at.

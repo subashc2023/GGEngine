@@ -333,7 +333,7 @@ impl AnyColumn for Column {
             if hash::hidden(hidden, entity) {
                 return sum;
             }
-            let term = hash::term(entity, key, world, hidden, &mut 0, |to| {
+            let term = hash::term(entity, key, world, hidden, &mut 0, None, |to| {
                 for slot in self.row(row) {
                     slot.reflect().digest(to);
                 }
@@ -350,6 +350,7 @@ impl AnyColumn for Column {
         key: u64,
         world: &World,
         terms: &mut [u64; hashed::BLOCK],
+        held: &mut [hash::Held; hashed::BLOCK],
     ) -> u8 {
         let mut reads = 0;
         let mut bits = mask;
@@ -357,11 +358,19 @@ impl AnyColumn for Column {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
             let row = start + i;
-            let term = hash::term(rows[row], key, world, &[], &mut reads, |to| {
-                for slot in self.row(row) {
-                    slot.reflect().digest(to);
-                }
-            });
+            let term = hash::term(
+                rows[row],
+                key,
+                world,
+                &[],
+                &mut reads,
+                Some(&mut held[i]),
+                |to| {
+                    for slot in self.row(row) {
+                        slot.reflect().digest(to);
+                    }
+                },
+            );
             terms[i] = terms[i].wrapping_add(term);
         }
         reads

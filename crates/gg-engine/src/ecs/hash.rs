@@ -81,6 +81,60 @@ pub struct Digest<'w> {
     /// [`HELD`] once it read an entity's ID, [`NAMED`] once it read an asset's name. A kept term
     /// that read either goes stale as entities die or names change.
     reads: u8,
+    /// The slots of the entities it read, for a term the world keeps.
+    held: Option<&'w mut Held>,
+}
+
+/// The slots of the entities a row's kept terms read, so a death makes stale only the terms that
+/// read its entity: at most [`Held::MOST`] slots, or past them, any slot.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Held {
+    slots: [u32; Held::MOST],
+    /// How many it read, up to one past `MOST`, which stands for any.
+    count: u8,
+}
+
+impl Held {
+    const MOST: usize = 4;
+
+    /// A slot no entity has: a word's half without a slot.
+    const EMPTY: u32 = u32::MAX;
+
+    /// A word's first half for a row that read more than `MOST`.
+    const ANY: u32 = u32::MAX - 1;
+
+    fn note(&mut self, slot: u32) {
+        if usize::from(self.count) < Self::MOST {
+            self.slots[usize::from(self.count)] = slot;
+        }
+        self.count = (self.count + 1).min(Self::MOST as u8 + 1);
+    }
+
+    /// It as two words to keep, of two slots each.
+    pub(super) fn words(&self) -> [u64; 2] {
+        let count = usize::from(self.count);
+        let slot = |at: usize| match count {
+            _ if count > Self::MOST => Self::ANY,
+            _ if at < count => self.slots[at],
+            _ => Self::EMPTY,
+        };
+        let pair = |a: usize| u64::from(slot(a)) | u64::from(slot(a + 1)) << 32;
+        [pair(0), pair(2)]
+    }
+
+    /// Whether the row whose [`words`](Self::words) are `words` read an entity whose slot
+    /// `lived` marks.
+    pub(super) fn reads_any(words: [u64; 2], lived: &[bool]) -> bool {
+        if words[0] as u32 == Self::ANY {
+            return true;
+        }
+        let slots = words
+            .into_iter()
+            .flat_map(|word| [word as u32, (word >> 32) as u32]);
+        slots
+            .take_while(|&slot| slot != Self::EMPTY)
+            .any(|slot| lived.get(slot as usize).copied().unwrap_or(false))
+    }
 }
 
 impl Digest<'_> {
@@ -116,6 +170,9 @@ impl Digest<'_> {
     /// entity finds it dead.
     pub(crate) fn entity(&mut self, entity: Entity) {
         self.reads |= HELD;
+        if let Some(held) = &mut self.held {
+            held.note(entity.index);
+        }
         let id = self
             .world
             .id(entity)
@@ -251,19 +308,23 @@ pub(super) fn terms<T: Reflect>(
         if self::hidden(hidden, entity) {
             return sum;
         }
-        let term = term(entity, key, world, hidden, &mut 0, |to| value.digest(to));
+        let term = term(entity, key, world, hidden, &mut 0, None, |to| {
+            value.digest(to)
+        });
         sum.wrapping_add(term)
     })
 }
 
 /// The term of `entity`'s component of the type keyed `key`. `digest` writes the component's value.
-/// `hidden` entities read as dead. Or-s into `reads` what the value read ([`Digest`]'s flags).
+/// `hidden` entities read as dead. Or-s into `reads` what the value read ([`Digest`]'s flags), and
+/// notes in `held` the slots of the entities it read.
 pub(super) fn term(
     entity: Entity,
     key: u64,
     world: &World,
     hidden: &[bool],
     reads: &mut u8,
+    held: Option<&mut Held>,
     digest: impl FnOnce(&mut Digest<'_>),
 ) -> u64 {
     let id = world.id(entity).expect("a table's rows are alive");
@@ -273,6 +334,7 @@ pub(super) fn term(
         world,
         hidden,
         reads: 0,
+        held,
     };
     digest(&mut to);
     *reads |= to.reads;
@@ -307,13 +369,54 @@ pub(crate) struct Hashes {
     whole: bool,
     /// The world's count of entities that died or came back, at the last hash.
     lives: u64,
+    /// The slots whose entities died or came back since the last hash, each once, whether each
+    /// is, and how many of the world's lives since they note. While they note every life, a hash
+    /// computes again only the kept terms that read those slots' entities, and else every term
+    /// that read an entity.
+    lived: Vec<u32>,
+    living: Vec<bool>,
+    noted: u64,
     /// The assets' names' serial and counts at the last hash.
     names: Option<(u64, Counts)>,
     /// The component types' revision at the last hash.
     revision: u64,
 }
 
+/// The most slots [`Hashes`] notes between hashes. Past it, as in a world that never hashes, a hash
+/// computes again every term that read an entity.
+const MOST_LIVED: usize = 1 << 16;
+
 impl Hashes {
+    /// Notes that slot `slot`'s entity died or came back.
+    ///
+    /// It allocates only as slots past any before die, or more die between hashes than before.
+    fn lived(&mut self, slot: u32) {
+        let at = slot as usize;
+        if self.living.get(at).copied().unwrap_or(false) {
+            self.noted += 1;
+            return;
+        }
+        if self.lived.len() >= MOST_LIVED {
+            return;
+        }
+        if self.living.len() <= at {
+            self.living.resize(at + 1, false);
+        }
+        self.living[at] = true;
+        self.lived.push(slot);
+        self.noted += 1;
+    }
+
+    /// Forgets the slots noted, as a hash took them.
+    fn hashed_lives(&mut self, lives: u64) {
+        for &slot in &self.lived {
+            self.living[slot as usize] = false;
+        }
+        self.lived.clear();
+        self.noted = 0;
+        self.lives = lives;
+    }
+
     /// Notes that slot `slot`'s children changed.
     ///
     /// It allocates only as slots past any before become parents.
@@ -378,9 +481,11 @@ impl World {
         let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.change_tick.take();
         let names = (self.assets.names(), self.assets.counts());
+        let lives = self.lives.wrapping_sub(hashes.lives);
         let stale = Stale {
             types: hashes.revision != self.components.revision(),
-            lives: hashes.lives != self.lives,
+            lives: lives != 0,
+            lived: (lives == hashes.noted).then_some(&hashes.living[..]),
             names: hashes.names != Some(names),
         };
         let mut content = 0u64;
@@ -394,7 +499,7 @@ impl World {
         }
         layout = absorb(layout, hashes.tree(self));
         hashes.revision = self.components.revision();
-        hashes.lives = self.lives;
+        hashes.hashed_lives(self.lives);
         hashes.names = Some(names);
         drop(hashes);
         WorldHash {
@@ -482,6 +587,12 @@ impl World {
             layout = absorb(layout, cells(state));
         }
         layout
+    }
+
+    /// Notes that slot `slot`'s entity died or came back, for the next hash.
+    pub(super) fn lived(&mut self, slot: u32) {
+        let hashes = self.hashes.get_mut();
+        hashes.unwrap_or_else(PoisonError::into_inner).lived(slot);
     }
 
     /// Notes that slot `slot`'s children changed, for the next hash.
@@ -997,6 +1108,58 @@ mod tests {
         world.despawn(e).expect("alive");
         let after = kept_is_afresh(&world, "after");
         assert_ne!(before.content, after.content);
+    }
+
+    /// Entities named by others' fields: one, or many.
+    #[derive(Clone, Default, crate::Component)]
+    struct Names {
+        one: Option<Entity>,
+        many: Vec<Entity>,
+    }
+
+    /// Deaths and returns between hashes change the kept terms that read the entities, whether a
+    /// row reads one entity or more than a row's slots note, and past the deaths noted between
+    /// hashes.
+    #[test]
+    fn deaths_change_the_kept_terms_that_read_them_alone_or_among_many() {
+        let mut world = World::seeded(5);
+        let mut log = Log::default();
+        let named: Vec<Entity> = (0..300).map(|_| world.spawn(Left(1))).collect();
+        for (n, &one) in named.iter().enumerate() {
+            let many = named.iter().copied().skip(n).step_by(7).take(6).collect();
+            world.spawn(Names {
+                one: Some(one),
+                many: if n % 3 == 0 { many } else { Vec::new() },
+            });
+        }
+        kept_is_afresh(&world, "spawned");
+        let mut rng = Rng(3);
+        for round in 0..40 {
+            for _ in 0..rng.below(6) {
+                let entity = named[rng.below(named.len())];
+                if world.contains(entity) {
+                    let id = world.id(entity).expect("alive");
+                    let delete = crate::ecs::Operation::Delete { entity: id };
+                    let _ = log.apply(&mut world, delete);
+                }
+            }
+            if rng.below(3) == 0 {
+                // An undone delete brings the entity back under its handle.
+                let _ = log.undo(&mut world);
+            }
+            kept_is_afresh(&world, &format!("round {round}"));
+        }
+        // More deaths than a hash notes.
+        let many: Vec<Entity> = (0..MOST_LIVED + 10).map(|_| world.spawn(Left(2))).collect();
+        world.spawn(Names {
+            one: many.last().copied(),
+            many: Vec::new(),
+        });
+        kept_is_afresh(&world, "spawned many");
+        for &entity in &many {
+            world.despawn(entity).expect("alive");
+        }
+        kept_is_afresh(&world, "past the deaths noted");
     }
 
     /// Assets that name a texture otherwise change the kept terms that read its name.

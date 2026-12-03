@@ -515,7 +515,7 @@ impl World {
             hashes: Mutex::default(),
             ticks_begun: self.ticks_begun,
             tables: Vec::new(),
-            by_signature: HashMap::new(),
+            by_signature: HashMap::default(),
             components: self.components.clone(),
             scratch: Vec::new(),
             lists: Vec::new(),

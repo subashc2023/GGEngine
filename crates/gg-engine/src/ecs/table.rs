@@ -461,6 +461,9 @@ pub struct Table {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Changed {
     rows: Vec<u64>,
+    /// Each run of [`RUN`] rows' latest own mark, or later: no row's mark in the run is past it.
+    /// So a look for rows marked since a tick skips the runs before it.
+    runs: Vec<u64>,
     all: u64,
     /// The latest tick of any row or of all rows. No row's tick is past it.
     latest: u64,
@@ -490,9 +493,26 @@ impl Changed {
         self.rows[row]
     }
 
+    /// The latest mark of run `run`'s rows ([`RUN`] rows from `run * RUN`), or later.
+    pub(crate) fn run(&self, run: usize) -> u64 {
+        self.runs[run].max(self.all)
+    }
+
     fn mark(&mut self, row: usize, tick: u64) {
         self.rows[row] = tick;
+        let run = &mut self.runs[row / RUN];
+        *run = (*run).max(tick);
         self.latest = tick;
+    }
+
+    /// Takes row `row`'s mark out, the last row's taking its place.
+    fn swap_remove(&mut self, row: usize) {
+        self.rows.swap_remove(row);
+        if let Some(&moved) = self.rows.get(row) {
+            let run = &mut self.runs[row / RUN];
+            *run = (*run).max(moved);
+        }
+        self.runs.truncate(self.rows.len().div_ceil(RUN));
     }
 
     fn mark_all(&mut self, tick: u64) {
@@ -502,13 +522,37 @@ impl Changed {
 
     /// The bytes its rows' ticks take.
     pub(super) fn bytes(&self) -> usize {
-        self.rows.capacity() * size_of::<u64>()
+        (self.rows.capacity() + self.runs.capacity()) * size_of::<u64>()
     }
 
     fn push(&mut self, tick: u64) {
+        if self.rows.len().is_multiple_of(RUN) {
+            self.runs.push(tick);
+        } else if let Some(run) = self.runs.last_mut() {
+            *run = (*run).max(tick);
+        }
         self.rows.push(tick);
         self.latest = tick;
     }
+}
+
+/// Rows a [`Changed`] run covers.
+pub(crate) const RUN: usize = 64;
+
+/// The rows below `len` that any of `marks` marked after `tick`, in order.
+///
+/// It skips each run of [`RUN`] rows that none marked since, so it costs the runs and the rows of
+/// marked runs, not every row.
+pub(crate) fn marked_since<'m>(
+    marks: &'m [&'m Changed],
+    len: usize,
+    tick: u64,
+) -> impl Iterator<Item = usize> + 'm {
+    let runs = (0..len.div_ceil(RUN)).filter(move |&run| marks.iter().any(|m| m.run(run) > tick));
+    runs.flat_map(move |run| {
+        let rows = run * RUN..len.min((run + 1) * RUN);
+        rows.filter(move |&row| marks.iter().any(|m| m.row(row) > tick))
+    })
 }
 
 impl Table {
@@ -691,7 +735,7 @@ impl Table {
     /// too.
     pub(super) fn take_out(&mut self, position: usize, row: usize, to: &mut dyn AnyColumn) {
         self.columns[position].move_row(row, to);
-        self.changed[position].rows.swap_remove(row);
+        self.changed[position].swap_remove(row);
     }
 
     /// Takes row `row`'s value of component `id` out of its column.
@@ -700,7 +744,7 @@ impl Table {
     /// too.
     pub(super) fn take<T: Component>(&mut self, id: ComponentId, row: usize) -> Option<T> {
         let position = self.position(id)?;
-        self.changed[position].rows.swap_remove(row);
+        self.changed[position].swap_remove(row);
         Some(self.columns[position].vec_mut::<T>().swap_remove(row))
     }
 
@@ -725,11 +769,11 @@ impl Table {
         {
             if let Some(position) = into.position(*id) {
                 column.move_row(row, &mut *into.columns[position]);
-                changed.rows.swap_remove(row);
+                changed.swap_remove(row);
             }
         }
         self.entities.swap_remove(row);
-        self.joined.rows.swap_remove(row);
+        self.joined.swap_remove(row);
         self.hashed.remove(row);
         into.push_entity(entity, tick);
         self.entities.get(row).copied()
@@ -740,10 +784,10 @@ impl Table {
     pub(super) fn swap_remove(&mut self, row: usize) -> Option<Entity> {
         for (column, changed) in self.columns.iter_mut().zip(&mut self.changed) {
             column.swap_remove(row);
-            changed.rows.swap_remove(row);
+            changed.swap_remove(row);
         }
         self.entities.swap_remove(row);
-        self.joined.rows.swap_remove(row);
+        self.joined.swap_remove(row);
         self.hashed.remove(row);
         self.entities.get(row).copied()
     }
@@ -760,11 +804,11 @@ impl Table {
         for (&id, (column, changed)) in self.components.iter().zip(columns) {
             let mut one = components.new_column(id);
             column.move_row(row, &mut *one);
-            changed.rows.swap_remove(row);
+            changed.swap_remove(row);
             taken.push((id, one));
         }
         self.entities.swap_remove(row);
-        self.joined.rows.swap_remove(row);
+        self.joined.swap_remove(row);
         self.hashed.remove(row);
         (taken, self.entities.get(row).copied())
     }
@@ -822,6 +866,7 @@ impl Clone for Table {
         let changed = source.changed.iter().zip(&mut self.changed);
         for (from, to) in changed.chain([(&source.joined, &mut self.joined)]) {
             to.rows.clone_from(&from.rows);
+            to.runs.clone_from(&from.runs);
             (to.all, to.latest) = (from.all, from.latest);
         }
         self.entities.clone_from(&source.entities);
@@ -913,7 +958,9 @@ pub trait AnyColumn: Any + Send + Sync {
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64;
 
     /// Adds to `terms[i]` the term of row `start + i` for each bit `i` set in `mask`, like
-    /// [`digest`](Self::digest)'s. Returns what the terms read ([`hashed`]'s flags).
+    /// [`digest`](Self::digest)'s, noting in `held[i]` the slots of the entities it read. Returns
+    /// what the terms read ([`hashed`]'s flags).
+    #[allow(clippy::too_many_arguments)]
     fn add_terms(
         &self,
         start: usize,
@@ -922,6 +969,7 @@ pub trait AnyColumn: Any + Send + Sync {
         key: u64,
         world: &World,
         terms: &mut [u64; hashed::BLOCK],
+        held: &mut [hash::Held; hashed::BLOCK],
     ) -> u8;
 }
 
@@ -1014,6 +1062,7 @@ impl<T: Component> AnyColumn for Vec<T> {
         key: u64,
         world: &World,
         terms: &mut [u64; hashed::BLOCK],
+        held: &mut [hash::Held; hashed::BLOCK],
     ) -> u8 {
         let mut reads = 0;
         let mut bits = mask;
@@ -1021,9 +1070,17 @@ impl<T: Component> AnyColumn for Vec<T> {
             let i = bits.trailing_zeros() as usize;
             bits &= bits - 1;
             let row = start + i;
-            let term = hash::term(rows[row], key, world, &[], &mut reads, |to| {
-                self[row].digest(to);
-            });
+            let term = hash::term(
+                rows[row],
+                key,
+                world,
+                &[],
+                &mut reads,
+                Some(&mut held[i]),
+                |to| {
+                    self[row].digest(to);
+                },
+            );
             terms[i] = terms[i].wrapping_add(term);
         }
         reads

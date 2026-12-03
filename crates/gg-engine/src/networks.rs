@@ -319,8 +319,12 @@ struct Networks<P> {
     /// that no network holds, by ID.
     ours: Vec<Entity>,
     gone: Vec<(EntityId, Entity)>,
-    /// Each piece table's row count when last looked, by table index; `None` for another table.
-    tables: Vec<Option<usize>>,
+    /// How many pieces the last rebuild found. Between rebuilds, the pieces are those it found
+    /// while their count stays and every piece that joined a table since is one of them, as a piece
+    /// does that moves between tables when it sleeps or wakes.
+    count: usize,
+    /// Rebuilds so far, for tests.
+    rebuilt: u64,
     /// A rebuild's pieces, by ID.
     found: Vec<Found>,
     /// A rebuild's sets: each found piece's parent, by index in `found`.
@@ -404,7 +408,8 @@ impl<P> Default for Networks<P> {
             networks: Vec::new(),
             ours: Vec::new(),
             gone: Vec::new(),
-            tables: Vec::new(),
+            count: 0,
+            rebuilt: 0,
             found: Vec::new(),
             parents: Vec::new(),
             at: Vec::new(),
@@ -449,15 +454,14 @@ impl<P: Piece> Networks<P> {
         };
         let mut rebuild = since.is_none();
         let mut looked = since.is_none();
-        self.tables.resize(world.tables().len(), None);
         self.pieces.resize(world.slots(), Kept::NONE);
-        for (index, rows) in world.tables().iter().enumerate() {
-            let on = rows.has(piece) && rows.has(transform) && !parent.is_some_and(|p| rows.has(p));
-            let len = on.then(|| rows.entities().len());
-            if self.tables[index] != len {
-                (self.tables[index], rebuild, looked) = (len, true, true);
+        let mut count = 0;
+        for rows in world.tables() {
+            if !(rows.has(piece) && rows.has(transform) && !parent.is_some_and(|p| rows.has(p))) {
+                continue;
             }
-            let Some(since) = since.filter(|_| on && !rebuild) else {
+            count += rows.entities().len();
+            let Some(since) = since.filter(|_| !rebuild) else {
                 continue;
             };
             let marks = [
@@ -469,20 +473,15 @@ impl<P: Piece> Networks<P> {
                 continue;
             }
             looked = true;
-            if marks[0].since(since) {
-                rebuild = true;
-                continue;
-            }
-            let every = marks.iter().any(|marks| marks.all_since(since));
             let pieces = rows.column::<P>(piece).expect("it has pieces");
             let transforms = rows
                 .column::<Transform>(transform)
                 .expect("it has transforms");
-            let rows = rows.entities().iter().zip(pieces.iter().zip(transforms));
-            for (row, (&entity, (got, at))) in rows.enumerate() {
-                if !every && !marks.iter().any(|marks| marks.row(row) > since) {
-                    continue;
-                }
+            let entities = rows.entities();
+            for row in crate::ecs::marked_since(&marks, entities.len(), since) {
+                let (entity, got, at) = (entities[row], &pieces[row], &transforms[row]);
+                // A piece that joined this table is one the last rebuild found, moved here, or
+                // new, which rebuilds.
                 let kept = self.pieces[entity.slot()];
                 let network = self.networks.get(kept.network as usize);
                 let same = kept.entity == entity
@@ -502,6 +501,11 @@ impl<P: Piece> Networks<P> {
                 }
                 self.pieces[entity.slot()].sums = sums;
             }
+        }
+        // Every piece now is one found, so the same count is the same pieces. Fewer or more is a
+        // piece gone or new.
+        if count != self.count {
+            (rebuild, looked) = (true, true);
         }
         // A network's entity despawned, its component taken away, or another entity given one,
         // rebuilds them.
@@ -557,6 +561,9 @@ impl<P: Piece> Networks<P> {
             }
         }
         self.found.sort_unstable_by_key(|found| found.id);
+        self.count = self.found.len();
+        // Only the pieces found are kept, so a piece gone since can't pass for one found.
+        self.pieces.fill(Kept::NONE);
         self.at.clear();
         self.at.resize(world.slots(), u32::MAX);
         for (index, found) in self.found.iter().enumerate() {
@@ -608,6 +615,7 @@ impl<P: Piece> Networks<P> {
     /// what it carries over from the networks before.
     fn rebuild(&mut self, world: &mut World) {
         let _zone = gg_core::zone!("rebuild networks");
+        self.rebuilt += 1;
         // The networks before, by where their pieces first name them, and what each held.
         self.olds.clear();
         self.old_at.clear();

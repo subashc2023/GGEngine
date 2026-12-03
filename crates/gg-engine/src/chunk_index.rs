@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 
 use gg_core::math::{DVec2, IVec2};
 
-use crate::ecs::{ComponentId, Table};
+use crate::ecs::{ComponentId, RUN, Table, marked_since};
 use crate::{Component, Entity, EntityId, Parent, Transform, World};
 
 /// A chunk's side, in world units: drawing's and the simulation's.
@@ -273,22 +273,40 @@ impl<T: Component> ChunkIndex<T> {
         let transforms = rows.column::<Transform>(transform).expect("it has one");
         let marks = rows.changed(transform).expect("it has one");
         let mut known = std::mem::take(&mut self.tables[index].entities);
-        let every = !self.tables[index].on || since.is_none_or(|tick| marks.all_since(tick));
-        if swapped {
-            // Entities no longer in the rows they were, to look at once every table has been.
-            for (row, &was) in known.iter().enumerate() {
-                if entities.get(row) != Some(&was) {
-                    self.left.push(was);
-                }
+        let since = since.filter(|&tick| self.tables[index].on && !marks.all_since(tick));
+        let place = |this: &mut Self, row: usize| {
+            let entity = entities[row];
+            let id = world.id(entity).expect("a row's entity is alive");
+            this.place(entity, id, transforms[row].translation.truncate());
+        };
+        match since {
+            None => (0..entities.len()).for_each(|row| place(self, row)),
+            Some(tick) => {
+                marked_since(&[marks], entities.len(), tick).for_each(|row| place(self, row))
             }
         }
-        for (row, (&entity, at)) in entities.iter().zip(transforms).enumerate() {
-            let look = every
-                || since.is_some_and(|tick| marks.row(row) > tick)
-                || (swapped && known.get(row) != Some(&entity));
-            if look {
-                let id = world.id(entity).expect("a row's entity is alive");
-                self.place(entity, id, at.translation.truncate());
+        if swapped {
+            // Rows of other entities than before: those gone, to look at once every table has
+            // been, and those come. Runs alike are passed whole.
+            let len = entities.len().max(known.len());
+            for run in 0..len.div_ceil(RUN) {
+                let rows = run * RUN..len.min((run + 1) * RUN);
+                let within = |of: &[Entity]| rows.start.min(of.len())..rows.end.min(of.len());
+                if entities[within(entities)] == known[within(&known)] {
+                    continue;
+                }
+                for row in rows {
+                    let (was, now) = (known.get(row), entities.get(row));
+                    if was == now {
+                        continue;
+                    }
+                    if let Some(&was) = was {
+                        self.left.push(was);
+                    }
+                    if now.is_some() && since.is_some() {
+                        place(self, row);
+                    }
+                }
             }
         }
         if swapped {
