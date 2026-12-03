@@ -30,6 +30,8 @@ const WIDTH: f32 = 2.0;
 ///   stays upright: a turned entity's box is the upright box round it turned. A sprite flipped
 ///   across (its `rect`'s left past its right) mirrors its boxes across its entity's Y axis.
 /// - An attack box out over another entity's hurt box out hits that entity, and never its own.
+/// - An entity whose [`PlatformerMotor`](crate::PlatformerMotor) is `invulnerable`, as a roll
+///   starts, has no hurt boxes out.
 ///
 /// Hits resolve the same way every run:
 ///
@@ -239,7 +241,13 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
         let placed = world.global_transform(*entity).expect("alive").matrix;
         let (cell, flipped) = shown(world, *entity);
         let hitboxes = world.get::<Hitboxes>(*entity).expect("queried");
+        // A rolling motor's invulnerable frames: its hurt boxes are out of reach.
+        let untouchable =
+            (world.get::<crate::PlatformerMotor>(*entity)).is_some_and(|motor| motor.invulnerable);
         for hitbox in hitboxes.out_on(cell) {
+            if untouchable && hitbox.kind == HitboxKind::Hurt {
+                continue;
+            }
             if hitbox.kind == HitboxKind::Attack && swing.is_none() {
                 *swing = Some(hitbox.swing);
             }

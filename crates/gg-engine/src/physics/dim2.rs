@@ -38,6 +38,7 @@ mod bullet;
 mod character;
 mod joint;
 mod tiles;
+mod motor;
 
 pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
 use character::Character;
@@ -46,6 +47,8 @@ pub(super) use joint::joint_lines;
 pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
 use tiles::TileColliders;
+pub(super) use motor::step as step_motors;
+pub use motor::{MotorEvent, PlatformerMotor};
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
 ///

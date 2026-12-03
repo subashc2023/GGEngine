@@ -441,6 +441,20 @@ function Tally.received(entity, name, event)
 end
 ```
 
+A `PlatformerMotor` beside a `CharacterController2D` moves a platformer's hero from its actions,
+`Walk`, `Jump`, `Dash` and `Roll` by default. Its tuning and its state are fields a script reads
+and sets: `grounded`, `wall` (-1, 0 or 1), `dashes_left`, `dashing`, `invulnerable` and the rest.
+It sends its entity the events `Jumped`, `WallJumped`, `Landed`, `Dashed` and `Rolled`, each with
+the `velocity` it had then. A landing's `velocity` is the fall's, so a script can judge a hard one:
+
+```lua
+function Hero.received(entity, name, event)
+    if name == "Landed" and event.velocity.y < -14 then
+        entity[Hero.camera][gg.component("CameraShake").trauma] += 0.4
+    end
+end
+```
+
 ## Navigation
 
 | Call | Returns | Does |

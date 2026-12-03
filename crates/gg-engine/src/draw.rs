@@ -10,6 +10,7 @@ use crate::fog_of_war::Fogs;
 use crate::font::Fonts;
 use crate::interpolation::{self, Past};
 use crate::jobs;
+use crate::motor_juice::{self, Squashes};
 use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
@@ -49,6 +50,8 @@ pub(crate) struct Scratch {
     meshes_seen: Option<(u64, u64)>,
     emitters: Emitters,
     shifts: Shifts,
+    /// The squash and stretch of juiced motors this frame ([`MotorJuice`](crate::MotorJuice)).
+    squashes: Squashes,
     /// The fog this frame, which the minimaps read too.
     pub(crate) fogs: Fogs,
     /// The rotation this frame's view sees from, which billboards turn to.
@@ -187,10 +190,12 @@ pub(crate) fn draw_world(
         let columns = Columns::of(world);
         scratch.find(&drawn_transforms, columns);
         scratch.shifts.find(&drawn_transforms, view);
+        scratch.squashes.find(&drawn_transforms);
         scratch.fogs.find(&drawn_transforms);
         scratch.lights.find(&drawn_transforms, scratch.view);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
+        motor_juice::draw_afterimages(&drawn_transforms, draws);
     } else {
         scratch.fogs.reset();
     }
@@ -412,6 +417,7 @@ impl Scratch {
             facing,
             view,
             lights,
+            squashes,
             ..
         } = self;
         let facing = *facing;
@@ -432,12 +438,14 @@ impl Scratch {
             let tints = tint.and_then(|id| table.column::<Tint>(id));
             (table, transforms, drawn, tints)
         };
-        // An item's matrix as the tick or `drawn` has it, shifted by parallax if at all.
-        let shifted = |item: &Item, matrix: Mat4| match shifts.any() {
+        // An item's matrix as the tick or `drawn` has it, shifted by parallax and squashed by a
+        // motor's juice if at all.
+        let shifted = |item: &Item, matrix: Mat4| match shifts.any() || squashes.any() {
             false => matrix,
             true => {
                 let table = &tables[segments[item.segment as usize].table as usize];
-                shifts.on(table.entities()[item.row as usize], matrix)
+                let entity = table.entities()[item.row as usize];
+                squashes.on(entity, shifts.on(entity, matrix))
             }
         };
         // Whether fog hides an item's entity this frame.
@@ -805,6 +813,11 @@ impl<'a> DrawnTransforms<'a> {
         self.origin
     }
 
+    /// How far the frame is from the tick before the latest to the latest: 1 at the latest.
+    pub(crate) fn alpha(&self) -> f32 {
+        self.alpha
+    }
+
     /// The world drawn.
     pub(crate) fn world(&self) -> &'a World {
         self.world
@@ -995,6 +1008,7 @@ mod tests {
             facing: _,
             view: _,
             lights: _,
+            squashes: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
