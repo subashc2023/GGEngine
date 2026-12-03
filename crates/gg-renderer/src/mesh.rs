@@ -78,6 +78,9 @@ pub(crate) struct MeshPass {
     /// Whether the last frame's uploads changed what's drawn: a mesh, texture or material came,
     /// changed or went.
     uploaded: bool,
+    /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
+    /// grown.
+    regions: Vec<([u32; 2], [u32; 2])>,
 }
 
 struct GpuShader {
@@ -181,6 +184,7 @@ impl MeshPass {
             skinned: Vec::new(),
             skinned_set: Vec::new(),
             uploaded: false,
+            regions: Vec::new(),
         })
     }
 

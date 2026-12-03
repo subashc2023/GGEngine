@@ -180,6 +180,10 @@ declare gg: {
     tile: (at: vector) -> string?,
     --- Puts one character at `at` on the map `gg.tile` reads, and returns whether the map changed.
     set_tile: (at: vector, symbol: string) -> boolean,
+    --- The name of the material at `at` on the sand grid whose cells reach it, of the lowest entity ID; nil off every grid.
+    sand: (at: vector) -> string?,
+    --- Puts `material` in each cell of every sand grid within `radius` of `at`, only over `over` if given, and returns how many changed.
+    paint_sand: (at: vector, radius: number, material: string, over: string?) -> number,
     --- What a game's UIs show, and what players press and change in them.
     ui: {
         --- Has a text, button, toggle or text field say `text`.

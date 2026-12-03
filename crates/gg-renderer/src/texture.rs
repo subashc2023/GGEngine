@@ -218,8 +218,29 @@ impl Texels {
 pub struct Textures {
     /// Added, filled, replaced or removed since last taken, in order.
     pub(crate) changes: Vec<Change>,
+    /// Writes into written textures since last taken, in order, after the changes.
+    pub(crate) writes: Vec<Write>,
+    /// The writes' pixels, each write's in turn.
+    pub(crate) write_bytes: Vec<u8>,
     /// By index.
     entries: Vec<Entry>,
+}
+
+/// A write of a region of a written texture ([`Textures::write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Write {
+    pub(crate) index: u32,
+    pub(crate) origin: [u32; 2],
+    pub(crate) size: [u32; 2],
+    /// Where its pixels start in the bytes beside the writes.
+    pub(crate) start: usize,
+}
+
+impl Write {
+    /// Its pixels' bytes, RGBA8.
+    pub(crate) fn bytes(&self) -> usize {
+        self.size[0] as usize * self.size[1] as usize * 4
+    }
 }
 
 /// A texture handed out.
@@ -230,6 +251,8 @@ struct Entry {
     reserved: Option<(String, [u32; 2], Texels)>,
     /// Removed for good.
     removed: bool,
+    /// A written texture's size ([`Textures::add_written`]).
+    written: Option<[u32; 2]>,
 }
 
 /// A change [`Uploads::take`](crate::Uploads::take) carries to a renderer.
@@ -242,6 +265,8 @@ pub(crate) enum Change {
     },
     /// A texture's first image, or a replacement.
     Image(Added),
+    /// A written texture added, with its first image: its slot shows it from the frame taking it.
+    Written(Added),
     /// By index.
     Removed(u32),
 }
@@ -318,6 +343,7 @@ impl Textures {
             kind,
             reserved: Some((name.to_owned(), size, texels)),
             removed: false,
+            written: None,
         });
         self.changes.push(Change::Reserved {
             index,
@@ -397,6 +423,10 @@ impl Textures {
             entry.kind,
             "texture {name:?} is replaced by texels of another kind"
         );
+        assert!(
+            entry.written.is_none(),
+            "texture {name:?} is written, so frames write its pixels rather than replace them"
+        );
         let pixels = pixels.into();
         check_pixels(name, size, &pixels, texels)?;
         if entry.removed {
@@ -423,6 +453,94 @@ impl Textures {
             })),
         }
         Ok(())
+    }
+
+    /// Adds a texture of `size` pixels from `pixels` whose pixels frames write in parts
+    /// ([`write`](Self::write)).
+    ///
+    /// `pixels` are sRGB RGBA8 rows with straight alpha, tightly packed, top first, as
+    /// [`add`](Self::add) takes them, one level. Its slot shows them from the frame that takes
+    /// them, without streaming. It suits pixels the CPU changes as the game runs, such as a grid's
+    /// cells. `name` names it in errors and GPU captures. It can't be
+    /// [replaced](Self::replace).
+    ///
+    /// Fails like `add`.
+    pub fn add_written(&mut self, name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Texture> {
+        let texels = Texels::Color(Mipmaps::None);
+        check_pixels(name, size, pixels, texels)?;
+        let index = self.count();
+        if index == PLACED_TEXTURES {
+            return Err(Error::new(
+                "renderer.too_many_textures",
+                format!(
+                    "texture {name:?} is one more than the {PLACED_TEXTURES} a renderer holds, \
+                     the engine's white one among them"
+                ),
+            ));
+        }
+        self.entries.push(Entry {
+            kind: Kind::Color,
+            reserved: None,
+            removed: false,
+            written: Some(size),
+        });
+        self.changes.push(Change::Written(Added {
+            index,
+            name: name.to_owned(),
+            size,
+            pixels: pixels.to_vec(),
+            texels,
+        }));
+        Ok(Texture { index })
+    }
+
+    /// Writes `pixels` into the `size` pixels of written `texture` at `origin`, from the frame
+    /// that takes them.
+    ///
+    /// `pixels` are RGBA8 rows as [`add_written`](Self::add_written) takes them. The texture's
+    /// other pixels keep what they have. The pixels go through the frame's own memory and the
+    /// graphics queue, so a write allocates nothing once its buffers have grown. A removed
+    /// texture stays removed.
+    ///
+    /// # Panics
+    ///
+    /// - If `texture` isn't one of these textures, or wasn't added written.
+    /// - If the region doesn't fit in the texture, or `pixels` doesn't fill it.
+    pub fn write(&mut self, texture: Texture, origin: [u32; 2], size: [u32; 2], pixels: &[u8]) {
+        let Some(entry) = self.entries.get(texture.index as usize) else {
+            panic!("texture {} is one of another `Textures`", texture.index);
+        };
+        let Some([width, height]) = entry.written else {
+            panic!(
+                "texture {} wasn't added by `add_written`, so it isn't written",
+                texture.index
+            );
+        };
+        assert!(
+            origin[0].checked_add(size[0]).is_some_and(|x| x <= width)
+                && origin[1].checked_add(size[1]).is_some_and(|y| y <= height),
+            "a {}x{} region at {origin:?} overflows a {width}x{height} texture",
+            size[0],
+            size[1],
+        );
+        let write = Write {
+            index: texture.index,
+            origin,
+            size,
+            start: self.write_bytes.len(),
+        };
+        assert_eq!(
+            pixels.len(),
+            write.bytes(),
+            "the pixels don't fill a {}x{} region",
+            size[0],
+            size[1],
+        );
+        if entry.removed || pixels.is_empty() {
+            return;
+        }
+        self.write_bytes.extend_from_slice(pixels);
+        self.writes.push(write);
     }
 
     /// Removes `texture`.
@@ -916,6 +1034,8 @@ impl Default for Textures {
     fn default() -> Self {
         let mut textures = Self {
             changes: Vec::new(),
+            writes: Vec::new(),
+            write_bytes: Vec::new(),
             entries: Vec::new(),
         };
         let white = textures
@@ -990,7 +1110,9 @@ mod tests {
         (textures.changes.iter())
             .map(|change| match change {
                 Change::Reserved { index, kind, .. } => Waiting::Slot(*index, *kind),
-                Change::Image(added) => Waiting::Image(added.index, added.size, added.texels),
+                Change::Image(added) | Change::Written(added) => {
+                    Waiting::Image(added.index, added.size, added.texels)
+                }
                 Change::Removed(index) => Waiting::Removed(*index),
             })
             .collect()
@@ -1001,7 +1123,7 @@ mod tests {
         (textures.changes.iter())
             .filter_map(|change| match change {
                 Change::Image(added) => Some(added),
-                Change::Reserved { .. } | Change::Removed(_) => None,
+                Change::Reserved { .. } | Change::Written(_) | Change::Removed(_) => None,
             })
             .collect()
     }

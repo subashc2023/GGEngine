@@ -435,6 +435,7 @@ impl MeshPass {
         for change in uploads.textures.drain(..) {
             self.texture_changed(frame, change)?;
         }
+        self.write_textures(frame, uploads)?;
         (self.materials).write(&self.device, frame, &mut uploads.materials)?;
         self.scene.write(&self.device, frame)?;
         let queued = self.streaming.len();
@@ -503,6 +504,39 @@ impl MeshPass {
         });
     }
 
+    /// Writes `uploads`' writes into their written textures, each run of one texture's writes in
+    /// one copy. A removed texture's are dropped.
+    fn write_textures(&mut self, frame: &mut Frame<'_>, uploads: &mut Uploads) -> Result<()> {
+        if uploads.writes.is_empty() {
+            return Ok(());
+        }
+        let _zone = gg_core::zone!();
+        let (writes, bytes) = (&uploads.writes, &uploads.write_bytes);
+        let mut first = 0;
+        while first < writes.len() {
+            let index = writes[first].index;
+            let end = (writes[first..].iter())
+                .position(|write| write.index != index)
+                .map_or(writes.len(), |run| first + run);
+            let run = &writes[first..end];
+            first = end;
+            let slot = self.textures.get_mut(index as usize);
+            let slot = slot.expect("a renderer samples the textures of one `Textures`");
+            if slot.removed {
+                continue;
+            }
+            self.regions.clear();
+            (self.regions).extend(run.iter().map(|write| (write.origin, write.size)));
+            // A run's pixels follow each other, as its `Textures` wrote them.
+            let start = run[0].start;
+            let pixels = &bytes[start..][..run.iter().map(texture::Write::bytes).sum::<usize>()];
+            frame.write_texture_regions(&mut slot.texture, &self.regions, pixels)?;
+        }
+        uploads.writes.clear();
+        uploads.write_bytes.clear();
+        Ok(())
+    }
+
     /// Makes a slot's texture, queues an image, or removes a texture.
     fn texture_changed(&mut self, frame: &mut Frame<'_>, change: texture::Change) -> Result<()> {
         let Self {
@@ -552,6 +586,29 @@ impl MeshPass {
                         pixels: added.pixels,
                         made: false,
                     },
+                });
+            }
+            texture::Change::Written(added) => {
+                assert_eq!(
+                    added.index as usize,
+                    textures.len(),
+                    "a renderer samples the textures of one `Textures`"
+                );
+                let format = added.texels.format();
+                let mut texture = GpuTexture::placed_with_image(
+                    device,
+                    added.index,
+                    added.size,
+                    format,
+                    &added.name,
+                )?;
+                // Before any pass samples it, so it's never seen undefined.
+                frame.write_texture(&mut texture, [0, 0], added.size, &added.pixels)?;
+                textures.push(TextureSlot {
+                    texture,
+                    kind: added.texels.kind(),
+                    removed: false,
+                    shown: 1,
                 });
             }
             texture::Change::Removed(index) => {

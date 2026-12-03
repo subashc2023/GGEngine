@@ -227,7 +227,7 @@ fn uploads_keep_what_a_frame_left_ahead_of_what_they_take_next() {
     let textures_held: Vec<u32> = (uploads.textures.iter())
         .map(|change| match change {
             texture::Change::Reserved { index, .. } => *index,
-            texture::Change::Image(added) => added.index,
+            texture::Change::Image(added) | texture::Change::Written(added) => added.index,
             texture::Change::Removed(index) => *index,
         })
         .collect();

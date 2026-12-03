@@ -673,6 +673,9 @@ lines.
   - Snapshots, as restarts, rollback and recordings take, keep the tiles as they are.
   - Removing the generator saves the tiles, for a map made by hand from a generated start.
   - Integer hashes, value noise and IEEE arithmetic make the same map on every platform.
+  - A `Sand` grid with `shapes` saves the same way: its cells empty, made again from the shapes
+    as the scene loads. A grid without shapes saves its cells as text of runs, `index*count`, so
+    a settled grid of 512 by 512 cells is about 3 KB.
 
 ## ECS
 
@@ -1185,6 +1188,14 @@ Physics is rapier's, in gg-engine's `physics` module.
     each map's space. A fine map, such as tiles a quarter unit wide, makes round craters.
   - Snapshots keep the chunks' colliders as rapier's shapes: 41 MB of the 46 MB a world of 4,000 by
     1,200 tiles saves whole.
+- **A sand grid's solid cells are a collider per chunk** of 64 by 64 cells, on the `RigidBody2D`
+  on its entity, merged into boxes as a tile map's are. Static and powder cells are solid; liquids
+  and gases aren't.
+  - The step keeps a word per row of each chunk's solid cells. A physics step compares each chunk's
+    words with those it last took and rebuilds only the chunks that differ, so falling sand costs
+    the chunks it falls through.
+  - A save keeps the words only where they differ from the grid's own, which they never do after a
+    step.
 - **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
   `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
   - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,
@@ -1289,6 +1300,24 @@ Animation is gg-engine's `animation` module.
     platform, and rules draw nothing from the world's random numbers.
   - It's a grid of characters, so its scale is a map's, not millions of tiles: the flagship's
     per-tile fields are [Simulation at scale](docs/PLAN.md#roadmap)'s.
+- **Sand grids simulate a material per pixel.** A `Sand` is a grid of cells, each a byte naming
+  one of its materials, and the materials as data: motion (static, powder, liquid or gas),
+  density, flow, decay, reactions and color. `step_animation` steps each grid once a tick, after
+  tile rules and before physics ([sand/step.rs](crates/gg-engine/src/sand/step.rs)).
+  - It's a component of its own, not a `TileMap` with `TileRules`. A tile map is rows of
+    characters drawn as a sprite a tile, which a grid of a quarter of a million cells changing
+    each tick can't afford. A grid is bytes, drawn as one texture.
+  - A step goes bottom row up, each row's direction a roll, so piles and flows lean neither way.
+    A cell moves once a step.
+  - Only awake cells step: a rectangle per chunk of 64 by 64 cells, grown by each change round it,
+    for this step and the next. A cell asleep would do nothing if stepped. So a grid read back from
+    its text, every chunk awake, steps exactly as the grid it was written from, and snapshots,
+    rewind and the world's hash need only the cells.
+  - Rolls hash the seed, the step count and the cell's place, as tile rules' do. Densities and
+    chances compare as `f32` and 24-bit integers. So every platform, replay and peer steps alike.
+  - A grid of 512 by 512 cells, nearly all moving, steps in about 3 ms of a release build's tick on
+    one thread; settled, in about 5 µs. Rows of chunks on the job system's threads, a checkerboard
+    apart, are deferred until a game needs more.
 - **Determinism.**
   - Curves are libm's functions, rotations are glam's slerp, and the rest is `f32` arithmetic.
   - Three reference hashes in `animation/` check them on every platform. They cover tweens and
@@ -1595,6 +1624,17 @@ nothing.
   - With `Settings::visibility_buffer` off, draws shade as they draw, for tests.
 - **Tile maps draw only what the view sees.** Seen straight down through an orthographic camera,
   a map draws the tiles in the view's rectangle and a tile round it. Other views draw every tile.
+- **Sand grids draw as a texture, written where cells changed.** Each grid has a texture of a pixel
+  a cell, sampled nearest, drawn as one sprite. A frame compares each chunk's cells with those the
+  texture shows and writes only the chunks that differ
+  ([sand/drawn.rs](crates/gg-engine/src/sand/drawn.rs)).
+  - It's drawing's alone, like tile light, so a texture follows whatever world a frame draws,
+    rewound or restored.
+  - gg-renderer's written textures (`Textures::add_written`, `Textures::write`) take the regions.
+    The render thread copies them through the frame's arena on the graphics queue, so they need no
+    transfer queue, which lavapipe lacks.
+  - Each cell's shade varies its material's color. Shades move with cells but are drawing's: the
+    hash and the text read only materials.
 - **Tile light floods a tile map each frame, from the tiles in view.** A `TileLight` on a tile map
   lights it by tile: the sky down open columns, glowing tiles, and `TileLamp` entities.
   - It's drawing's alone, like parallax: ticks, hashes and snapshots never see it.

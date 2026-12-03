@@ -14,8 +14,8 @@ use tracing::{debug, info, warn};
 
 use super::api::{
     carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex,
-    nearest_swarmer, play, play_music, play_sound, print, set_param, set_tile, set_time_scale,
-    set_volume, srgb, strike, tile, time_scale, tween, unit_axis, written,
+    nearest_swarmer, paint_sand, play, play_music, play_sound, print, sand, set_param, set_tile,
+    set_time_scale, set_volume, srgb, strike, tile, time_scale, tween, unit_axis, written,
 };
 use super::clock;
 use super::compile::{compiled, compiler};
@@ -205,6 +205,8 @@ impl Host {
         gg.raw_set("carve", lua.create_function(carve)?)?;
         gg.raw_set("tile", lua.create_function(tile)?)?;
         gg.raw_set("set_tile", lua.create_function(set_tile)?)?;
+        gg.raw_set("sand", lua.create_function(sand)?)?;
+        gg.raw_set("paint_sand", lua.create_function(paint_sand)?)?;
         gg.raw_set("tween", lua.create_function(tween)?)?;
         gg.raw_set("play", lua.create_function(play)?)?;
         gg.raw_set("set_param", lua.create_function(set_param)?)?;

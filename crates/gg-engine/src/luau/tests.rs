@@ -1277,6 +1277,54 @@ fn a_script_carves_terrain() {
     assert_eq!(tiles, &["#.#", "...", "#.#"]);
 }
 
+/// Pours sand into its grid once, reading the cell before and after, then paints water only over
+/// air, and fails with a negative radius.
+const POUR: &str = r#"
+local Pour = gg.declare("Pour", { was = "", now = "", poured = -1, watered = -1, outside = "",
+    refused = false })
+
+function Pour.tick(entity, dt)
+    if entity[Pour.poured] >= 0 then return end
+    local at = vector.create(4.5, -4.5, 0)
+    entity[Pour.was] = gg.sand(at) or "none"
+    entity[Pour.poured] = gg.paint_sand(at, 1, "sand")
+    entity[Pour.now] = gg.sand(at) or "none"
+    entity[Pour.watered] = gg.paint_sand(at, 2, "water", "air")
+    entity[Pour.outside] = gg.sand(vector.create(-1, 0, 0)) or "none"
+    entity[Pour.refused] = not pcall(gg.paint_sand, at, -1, "sand")
+end
+
+return Pour
+"#;
+
+/// A script reads a grid's cells where it points, and paints a circle of a material there, over
+/// any or only over one.
+#[test]
+fn a_script_reads_and_paints_sand() {
+    use gg_core::math::Vec4;
+
+    use crate::{Sand, SandMaterial, SandMotion, Transform};
+
+    let dir = Scratch::new("luau-sand");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/pour.luau", POUR)]);
+    let world = cx.world_mut();
+    let materials = ["air", "sand", "water"]
+        .map(|name| SandMaterial::new(name, SandMotion::Powder, 1.0, Vec4::ONE));
+    let grid = world.spawn((Transform::IDENTITY, Sand::new(9, 9, materials.to_vec())));
+    world.add_default(grid, "Pour").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(grid, "Pour", name).expect("a field");
+    assert_eq!(field("was"), Value::String("air".into()));
+    assert_eq!(field("now"), Value::String("sand".into()));
+    // Cells whose middles are within 1 of the middle of cell 4, 4: it and its four sides.
+    assert_eq!(field("poured"), Value::F64(5.0));
+    // Within 2: 13 cells, of which 5 are sand.
+    assert_eq!(field("watered"), Value::F64(8.0));
+    assert_eq!(field("outside"), Value::String("none".into()));
+    assert_eq!(field("refused"), Value::Bool(true));
+}
+
 /// Digs the tile at x 1.5, y -0.5 once, reading it before, and places a torch past the map's rows.
 const DIG: &str = r#"
 local Dig = gg.declare("Dig", { was = "", now = "", outside = true, refused = false })

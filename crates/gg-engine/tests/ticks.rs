@@ -7,7 +7,7 @@
 //! - Hash the world.
 //!
 //! They also run scripts that respawn their entities, a Luau script, flipbooks, tile rules, a
-//! generated tile map and tweens, skinned foxes' state machines (blending, with clips crossing
+//! generated tile map, a sand grid that never settles and tweens, skinned foxes' state machines (blending, with clips crossing
 //! weight 0, cutting, and fading through three states at once), and agents planning and steering
 //! paths round a wall's ends over a navmesh. A quarter of the agents follow flow fields instead,
 //! shared, made again as they turn back, and settling in heaps.
@@ -35,14 +35,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{fs, process, thread};
 
-use gg_engine::math::{DVec3, Quat, Vec3};
+use gg_engine::math::{DVec3, Quat, Vec3, Vec4};
 use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, BlendPoint, BodyType,
     BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Layer, Model, NavAgent,
-    NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Script,
-    Scripts, Sprite, StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules,
-    Transform, Tween, World, run_scripts, step_animation, step_navigation,
+    NavMeshVolume, Neighbors, ParamCondition, ParamTest, ParamValue, Playback, RigidBody3D, Sand,
+    SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script, Scripts, Sprite,
+    StateMotion, StateTransition, Tick, TileGen, TileMap, TileRule, TileRules, Transform, Tween,
+    World, run_scripts, step_animation, step_navigation,
 };
 
 use crate::common::Counted;
@@ -385,6 +386,7 @@ impl Layer for Movers {
             ..TileGen::default()
         };
         world.spawn((Transform::default(), TileMap::default(), generator));
+        world.spawn((Transform::default(), busy_sand()));
         for i in 0..ANIMATED {
             let flipbook = Flipbook {
                 columns: 4,
@@ -798,4 +800,45 @@ fn main() {
         "{CHURNED} ticks that each replaced {REPLACED} of {SUBTREES} parents and their children \
          allocated nothing"
     );
+}
+
+/// A sand grid that never settles: a spout pours sand onto a drain that takes it, round a pool, and
+/// a torch's fire burns to smoke that clears.
+fn busy_sand() -> Sand {
+    let color = Vec4::ONE;
+    let materials = vec![
+        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
+        SandMaterial::new("rock", SandMotion::Static, 3.0, color),
+        SandMaterial::new("spout", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("sand")),
+        SandMaterial::new("sand", SandMotion::Powder, 1.6, color),
+        SandMaterial::new("drain", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("sand", "", 1.0).other("air")),
+        SandMaterial::new("water", SandMotion::Liquid, 1.0, color),
+        SandMaterial::new("torch", SandMotion::Static, 3.0, color)
+            .reacting(SandReaction::new("air", "", 0.5).other("fire")),
+        SandMaterial::new("fire", SandMotion::Gas, 0.1, color).decaying(0.1, "smoke"),
+        SandMaterial::new("smoke", SandMotion::Gas, 0.3, color).decaying(0.05, "air"),
+    ];
+    let rect = |material: &str, [x, y]: [i32; 2], [width, height]: [u32; 2]| SandShape {
+        material: material.to_owned(),
+        form: SandForm::Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        ..SandShape::default()
+    };
+    Sand {
+        shapes: vec![
+            rect("rock", [0, 0], [96, 64]),
+            rect("air", [1, 1], [94, 62]),
+            rect("spout", [10, 1], [6, 1]),
+            rect("drain", [1, 62], [40, 1]),
+            rect("water", [50, 50], [30, 12]),
+            rect("torch", [86, 60], [4, 2]),
+        ],
+        ..Sand::new(96, 64, materials)
+    }
 }

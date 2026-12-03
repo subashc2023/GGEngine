@@ -120,6 +120,27 @@ impl<'a> Frame<'a> {
         size: [u32; 2],
         pixels: &[u8],
     ) -> Result<()> {
+        self.write_texture_regions(texture, &[(origin, size)], pixels)
+    }
+
+    /// Writes `pixels` into `regions` of `texture`'s own image, each an origin and a size, in one
+    /// copy.
+    ///
+    /// `pixels` are each region's pixels in turn, written like
+    /// [`write_texture`](Self::write_texture) writes one region's. This suits regions scattered
+    /// through an image, such as the chunks of a grid that changed. Overlapping regions leave the
+    /// overlap's pixels undefined, as in Vulkan's copies.
+    ///
+    /// # Panics
+    ///
+    /// - Any region meets a condition under which `write_texture` panics.
+    /// - `pixels` aren't the regions' pixels, in order.
+    pub fn write_texture_regions(
+        &mut self,
+        texture: &mut Texture,
+        regions: &[([u32; 2], [u32; 2])],
+        pixels: &[u8],
+    ) -> Result<()> {
         let commands = self.before_passes();
         self.frames
             .device
@@ -135,26 +156,39 @@ impl<'a> Frame<'a> {
             "a texture with mip levels is streamed, not written"
         );
         let [width, height] = image.size();
-        assert!(
-            origin[0].checked_add(size[0]).is_some_and(|x| x <= width)
-                && origin[1].checked_add(size[1]).is_some_and(|y| y <= height),
-            "a {}x{} region at {origin:?} overflows a {width}x{height} texture",
-            size[0],
-            size[1],
-        );
+        let mut bytes = 0u64;
+        for &(origin, size) in regions {
+            assert!(
+                origin[0].checked_add(size[0]).is_some_and(|x| x <= width)
+                    && origin[1].checked_add(size[1]).is_some_and(|y| y <= height),
+                "a {}x{} region at {origin:?} overflows a {width}x{height} texture",
+                size[0],
+                size[1],
+            );
+            bytes += u64::from(size[0]) * u64::from(size[1]) * 4;
+        }
         assert_eq!(
             pixels.len() as u64,
-            u64::from(size[0]) * u64::from(size[1]) * 4,
-            "the pixels don't fill a {}x{} region",
-            size[0],
-            size[1],
+            bytes,
+            "the pixels don't fill {} regions",
+            regions.len()
         );
         // A copy has at least a pixel.
         if pixels.is_empty() {
             return Ok(());
         }
         let staged = self.upload(pixels)?;
-        let region = copy_region(staged.offset, origin, size, 0);
+        let copies = &mut self.frames.scratch.image_copies;
+        copies.clear();
+        let mut offset = staged.offset;
+        for &(origin, size) in regions {
+            let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+            // A region of no pixels copies nothing, and Vulkan refuses an empty extent.
+            if bytes > 0 {
+                copies.push(copy_region(offset, origin, size, 0));
+            }
+            offset += bytes;
+        }
         let device = &self.frames.device;
         // The copy waits for earlier frames on this queue, which may still sample the image.
         let (old_layout, src_stage) = if image.written {
@@ -165,7 +199,7 @@ impl<'a> Frame<'a> {
         let to_copy = to_copy(image.raw)
             .src_stage_mask(src_stage)
             .old_layout(old_layout);
-        // SAFETY: the commands are recording outside a pass, the region fits the image, and the
+        // SAFETY: the commands are recording outside a pass, the regions fit the image, and the
         // staged pixels and the image live until the frame has finished: the arena is reset only
         // after that, and the image retires until then.
         unsafe {
@@ -174,7 +208,7 @@ impl<'a> Frame<'a> {
                 commands,
                 &vk::DependencyInfo::default().image_memory_barriers(slice::from_ref(&to_copy)),
             );
-            copy_to_image(device, commands, staged.buffer, image.raw, &[region]);
+            copy_to_image(device, commands, staged.buffer, image.raw, copies);
             device.raw().cmd_pipeline_barrier2(
                 commands,
                 &vk::DependencyInfo::default()

@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
-use gg_renderer::{Circle, Draws, MeshDraw, Shaders, Sprite};
+use gg_renderer::{Circle, Draws, MeshDraw, Sampler, Shaders, Sprite};
 
 use crate::ecs::{ComponentId, Table};
 use crate::fog_of_war::Fogs;
@@ -14,13 +14,14 @@ use crate::motor_juice::{self, Squashes};
 use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
+use crate::sand::SandTextures;
 use crate::tile_light::{self, TileLights};
 use crate::tile_map::Window;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
-    Billboard, Emissive, Entity, EntityId, Flipbook, Parent, Text, Tick, TileMap, Tint, Transform,
-    World,
+    Billboard, Emissive, Entity, EntityId, Flipbook, Parent, Sand, Text, Tick, TileMap, Tint,
+    Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -61,6 +62,8 @@ pub(crate) struct Scratch {
     pub(crate) view: Option<[Vec2; 2]>,
     /// The light of the maps lit by tile this frame.
     lights: TileLights,
+    /// The textures sand grids draw with.
+    pub(crate) sand: SandTextures,
 }
 
 /// A run of one table's rows at one depth and kind.
@@ -95,6 +98,7 @@ impl PartialEq for Segment {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Tiles,
+    Sand,
     Sprite,
     Circle,
     Text,
@@ -215,6 +219,7 @@ impl Scratch {
         let transform = drawn_transforms.transform;
         let Columns {
             tile_map,
+            sand,
             sprite,
             circle,
             text,
@@ -267,6 +272,7 @@ impl Scratch {
             let blending_rows = &*blending_rows;
             let drawn = [
                 (Kind::Tiles, tile_map.is_some_and(|id| rows.has(id))),
+                (Kind::Sand, sand.is_some_and(|id| rows.has(id))),
                 (Kind::Sprite, sprite.is_some_and(|id| rows.has(id))),
                 (Kind::Circle, circle.is_some_and(|id| rows.has(id))),
                 (Kind::Text, text.is_some_and(|id| rows.has(id))),
@@ -394,6 +400,7 @@ impl Scratch {
         let transform = drawn_transforms.transform;
         let Columns {
             tile_map,
+            sand: _,
             sprite,
             flipbook,
             circle,
@@ -418,6 +425,7 @@ impl Scratch {
             view,
             lights,
             squashes,
+            sand,
             ..
         } = self;
         let facing = *facing;
@@ -493,6 +501,7 @@ impl Scratch {
         };
         // Kept across groups. Each group's segments have different indices.
         let (mut tiles_at, mut sprites_at) = ([None; AT_HAND], [None; AT_HAND]);
+        let mut sands_at = [None; AT_HAND];
         // Seconds into the run as drawn, which plays tiles' frames.
         let seconds = clock.drawn * f64::from(Tick::SECONDS);
         let (mut circles_at, mut meshes_at) = ([None; AT_HAND], [None; AT_HAND]);
@@ -527,6 +536,38 @@ impl Scratch {
                             }
                         }
                     }
+                }
+                Kind::Sand => {
+                    let columns = |index: u32| {
+                        let (_, transforms, drawn, tints) = placing(index);
+                        (transforms, (), drawn, tints)
+                    };
+                    let grids = items.iter().map(|item| {
+                        // A grid without a texture, as one the renderer had no room for, draws
+                        // no pixels.
+                        let Some((texture, [width, height])) = sand.texture(item.id) else {
+                            return (Mat4::ZERO, Sprite::default(), item.id.get());
+                        };
+                        let found = found(&mut sands_at, item.segment, columns);
+                        let (transforms, (), drawn, tints) = found;
+                        let row = item.row as usize;
+                        // Its cells run from its origin along +X and -Y, a unit each.
+                        let size = Vec3::new(width as f32, height as f32, 1.0);
+                        let middle = Vec3::new(size.x / 2.0, -size.y / 2.0, 0.0);
+                        let grid = Mat4::from_translation(middle) * Mat4::from_scale(size);
+                        let sprite = Sprite {
+                            color: tinted(tints, drawn, row),
+                            texture: Some(texture),
+                            sampler: Sampler::NearestClamp,
+                            ..Sprite::default()
+                        };
+                        (
+                            matrix(transforms, drawn, item) * grid,
+                            sprite,
+                            item.id.get(),
+                        )
+                    });
+                    draws.extend_sprites(grids);
                 }
                 Kind::Sprite => {
                     let sprite = sprite.expect("a table has sprites");
@@ -677,6 +718,7 @@ impl Scratch {
 #[derive(Clone, Copy)]
 struct Columns {
     tile_map: Option<ComponentId>,
+    sand: Option<ComponentId>,
     sprite: Option<ComponentId>,
     flipbook: Option<ComponentId>,
     circle: Option<ComponentId>,
@@ -693,6 +735,7 @@ impl Columns {
     fn of(world: &World) -> Self {
         Self {
             tile_map: world.component::<TileMap>(),
+            sand: world.component::<Sand>(),
             sprite: world.component::<Sprite>(),
             flipbook: world.component::<Flipbook>(),
             circle: world.component::<Circle>(),
@@ -1009,6 +1052,7 @@ mod tests {
             view: _,
             lights: _,
             squashes: _,
+            sand: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),

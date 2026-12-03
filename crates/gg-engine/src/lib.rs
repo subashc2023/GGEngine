@@ -23,6 +23,8 @@
 //!   [`Hitboxes`] set per flipbook cell resolve into hits at each tick, as fighting games' do.
 //! - A [`TileMap`]'s [`TileRules`] change its tiles by their neighbors, so fire spreads and water
 //!   flows as data says. [`carve_tiles`] destroys its terrain.
+//! - A [`Sand`] grid's every cell is a material that falls, flows, burns or stays, as in a
+//!   falling-sand game. [`paint_sand`] pours and digs it.
 //! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
 //!   come in around streaming sources and go out as text as each tick ends.
 //! - Operations are authoring changes with inverses, in a log that undoes and redoes them.
@@ -233,6 +235,7 @@ mod renderer_components;
 mod restart;
 mod rewind;
 mod rng;
+mod sand;
 mod scene_change;
 mod scene_files;
 mod schedule;
@@ -388,6 +391,10 @@ use recording::Recorder;
 pub use reflect::Reflect;
 pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
+pub use sand::{
+    Sand, SandCells, SandForm, SandMaterial, SandMotion, SandReaction, SandShape, paint_sand,
+    world_sand,
+};
 pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot};
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
