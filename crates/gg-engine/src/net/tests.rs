@@ -715,20 +715,25 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
     let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
     join(&mut host, &mut joiner);
     let joined = started.elapsed();
-    let from = joiner.next;
+    // The host may have run ahead as the joiner restored, as far as its inputs went. `meet` holds
+    // the one ahead, so the peers compare at a tick both have reached.
+    let from = host.next.max(joiner.next);
     for at in from + 1..from + 60 {
         meet(&mut host, &mut joiner, at);
         let hashes = [&host, &joiner].map(|peer| peer.cx.world().hash());
-        // On a mismatch, says whether a peer's kept terms went stale, and where the worlds part.
-        let afresh = [&host, &joiner].map(|peer| peer.cx.world().hash_afresh(None));
-        assert_eq!(
-            hashes[0],
-            hashes[1],
-            "tick {at}: afresh, the host's {:?} and the joiner's {:?}; first difference {:?}",
-            afresh[0],
-            afresh[1],
-            host.cx.world().difference(joiner.cx.world()),
-        );
+        if hashes[0] != hashes[1] {
+            // Says whether a peer's kept terms went stale, and where the worlds part.
+            let afresh = [&host, &joiner].map(|peer| peer.cx.world().hash_afresh(None));
+            panic!(
+                "tick {at}: the host's {:?} and the joiner's {:?}; afresh, {:?} and {:?}; first \
+                 difference {:?}",
+                hashes[0],
+                hashes[1],
+                afresh[0],
+                afresh[1],
+                host.cx.world().difference(joiner.cx.world()),
+            );
+        }
     }
     assert!(
         crafted(&joiner) > crafted(&host) / 2,
@@ -801,10 +806,17 @@ fn a_peer_counts_its_stalls_and_their_time() {
     let counted = |peer: &mut Peer| (peer.net().stalls.count, peer.net().stalls.total);
     let before = counted(&mut host);
     let stopped = Instant::now();
+    // The host first runs the ticks the joiner's inputs cover, a tick a turn. Where a sleep of a
+    // millisecond takes 15 or so, as on Windows, those turns take 100 ms or so.
+    let mut waited = None;
     while stopped.elapsed() < Duration::from_millis(300) {
         host.turn();
+        if waited.is_none() && host.net().stalls.since.is_some() {
+            waited = Some(stopped.elapsed());
+        }
         thread::sleep(Duration::from_millis(1));
     }
+    let waited = waited.expect("the host waited for the joiner's inputs");
     real_time(
         &mut host,
         &mut joiner,
@@ -814,10 +826,12 @@ fn a_peer_counts_its_stalls_and_their_time() {
     let after = counted(&mut host);
     let stalled = after.1 - before.1;
     assert!(after.0 > before.0, "no stall counted");
-    // 310 ms or so. More with tests on every thread, because their frames wait to turn.
+    // From its first wait, the rest of the 300 ms and 10 ms or so more. More with tests on every
+    // thread, because their frames wait to turn.
+    let least = Duration::from_millis(250).saturating_sub(waited);
     assert!(
-        (Duration::from_millis(250)..Duration::from_millis(600)).contains(&stalled),
-        "{stalled:?} in {} stalls",
+        (least..Duration::from_millis(600)).contains(&stalled),
+        "{stalled:?} in {} stalls, the first {waited:?} after the joiner stopped",
         after.0 - before.0
     );
 }
