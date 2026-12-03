@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 51, "{scenes:?}");
+    assert_eq!(scenes.len(), 55, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1167,6 +1167,221 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
         .translation = to;
     run(world, 2400);
     assert_eq!(settled(world, to, 14.0), 400);
+}
+
+/// The rewind scene's cannon fires balls for ten seconds; holding R plays them back into the cannon
+/// a tick at a time, each world as it was, and letting go runs forward again from there.
+#[test]
+fn the_rewind_scenes_balls_fly_back_while_r_is_held() {
+    use gg_engine::{Circle, Rewind};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("rewind.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let frame = Duration::from_millis(16);
+    let mut ticks = (0..).map(|number| Tick { number });
+    let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+        for tick in ticks.by_ref().take(count) {
+            cx.tick_layer(showcase, tick);
+            showcase.update(cx, frame);
+        }
+    };
+    let hold = |showcase: &mut Showcase, cx: &mut Context, pressed: bool| {
+        let event = Event::Key {
+            key: Key::KeyR,
+            pressed,
+            repeat: false,
+        };
+        let _ = showcase.event(cx, &event);
+    };
+    let balls = |cx: &Context| cx.world().query::<&Circle>().count();
+    let rewind = |cx: &Context| {
+        cx.world()
+            .query::<&Rewind>()
+            .next()
+            .expect("a rewind")
+            .clone()
+    };
+
+    run(&mut showcase, &mut cx, 320);
+    let halfway = cx.world().clone();
+    let at_halfway = balls(&cx);
+    run(&mut showcase, &mut cx, 320);
+    assert_eq!(balls(&cx), 20, "a ball every half second");
+    assert_eq!(rewind(&cx).kept, 10.0);
+    hold(&mut showcase, &mut cx, true);
+    run(&mut showcase, &mut cx, 320);
+    let back = rewind(&cx);
+    assert!(back.rewinding);
+    assert_eq!(back.kept, 5.0);
+    assert_eq!(
+        balls(&cx),
+        at_halfway,
+        "the balls fired since are back in the cannon"
+    );
+    let places = |world: &World| {
+        let mut places: Vec<_> = world
+            .query::<(&Circle, &Transform)>()
+            .map(|(_, at)| at.translation.to_array())
+            .collect();
+        places.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        places
+    };
+    assert_eq!(
+        places(cx.world()),
+        places(&halfway),
+        "each ball where it was"
+    );
+    run(&mut showcase, &mut cx, 400);
+    assert_eq!(balls(&cx), 0, "back to the start and held still there");
+    assert!(!rewind(&cx).rewinding);
+    hold(&mut showcase, &mut cx, false);
+    run(&mut showcase, &mut cx, 64);
+    assert_eq!(balls(&cx), 2, "forward again from the start");
+}
+
+/// The artillery scene's shells carve craters out of its hills as they land, none piling up, and
+/// crates fall into the holes.
+#[test]
+fn the_artillery_scenes_shells_carve_craters() {
+    use gg_engine::{Circle, Name, TileMap};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("artillery.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let solid = |world: &World| {
+        let maps = world.query::<&TileMap>();
+        maps.map(|map| {
+            map.tiles
+                .iter()
+                .map(|row| row.matches('#').count())
+                .sum::<usize>()
+        })
+        .sum::<usize>()
+    };
+    let crates = |world: &World| {
+        let mut heights: Vec<_> = (world.query::<(&Name, &Transform)>())
+            .filter(|(name, _)| name.0.starts_with("Crate"))
+            .map(|(name, at)| (name.0.clone(), at.translation.y))
+            .collect();
+        heights.sort_by(|a, b| a.0.cmp(&b.0));
+        heights
+    };
+    let (whole, before) = (solid(cx.world()), crates(cx.world()));
+    let frame = Duration::from_millis(16);
+    for number in 0..64 * 30 {
+        cx.tick_layer(&mut showcase, Tick { number });
+        showcase.update(&mut cx, frame);
+    }
+    let world = cx.world();
+    let carved = whole - solid(world);
+    assert!(carved > 500, "{carved} of {whole} tiles carved");
+    let shells = world.query::<&Circle>().count();
+    assert!(
+        shells <= 8,
+        "{shells} shells and flashes: each goes as it lands"
+    );
+    let fell = (before.iter().zip(crates(world)))
+        .filter(|((_, was), (_, is))| is < &(was - 0.5))
+        .count();
+    assert!(
+        fell >= 1,
+        "{fell} crates fell: {before:?}, now {:?}",
+        crates(world)
+    );
+}
+
+/// The fortress scene's tile rules burn the fort to ash, and the dam's water cools the lava to
+/// obsidian, the same way in every run.
+#[test]
+fn the_fortress_scenes_rules_burn_and_cool() {
+    use gg_engine::TileMap;
+
+    let run = || {
+        let (mut cx, mut showcase) = loaded();
+        let scene = dir().join("scenes").join("fortress.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        let count = |cx: &Context, tile: char| {
+            let mut maps = cx.world().query::<&TileMap>();
+            let map = maps.next().expect("a map");
+            map.tiles
+                .iter()
+                .map(|row| row.matches(tile).count())
+                .sum::<usize>()
+        };
+        let wood = count(&cx, 'w');
+        let frame = Duration::from_millis(16);
+        let mut burning = 0;
+        for number in 0..64 * 20 {
+            cx.tick_layer(&mut showcase, Tick { number });
+            showcase.update(&mut cx, frame);
+            burning = burning.max(count(&cx, '^'));
+        }
+        assert!(burning > 50, "{burning} tiles burned at once at most");
+        let left = count(&cx, 'w');
+        assert!(left * 2 < wood, "{left} of {wood} wooden tiles left");
+        assert!(count(&cx, 'o') > 5, "lava cooled to obsidian");
+        assert!(count(&cx, '.') > 100, "ash");
+        let mut maps = cx.world().query::<&TileMap>();
+        maps.next().expect("a map").tiles.clone()
+    };
+    assert_eq!(run(), run(), "the same in every run");
+}
+
+/// The scout scene's scouts walk their routes under the fog, exploring the tiles round them as they
+/// go and none past their sight, and the foes they pass are on explored tiles.
+#[test]
+fn the_scout_scenes_scouts_explore_their_routes() {
+    use gg_engine::{FogOfWar, Name, Sight, TileMap};
+
+    let (mut cx, mut showcase) = loaded();
+    let scene = dir().join("scenes").join("scout.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    let world = cx.world_mut();
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    let ground = named(world, "Ground");
+    let explored = |world: &World| {
+        let fog = world.get::<FogOfWar>(ground).expect("fogged");
+        let rows = fog.explored.iter();
+        rows.map(|row| row.chars().filter(|&c| c == gg_engine::EXPLORED).count())
+            .sum::<usize>()
+    };
+    assert_eq!(explored(world), 0, "nothing explored before the first tick");
+    let scouts = ["Scout 1", "Scout 2", "Scout 3"].map(|name| named(world, name));
+    let starts = scouts.map(|scout| world.get::<Transform>(scout).expect("placed").translation);
+    for number in 0..1800 {
+        showcase.tick(world, Tick { number });
+    }
+    let fog = world.get::<FogOfWar>(ground).expect("fogged").clone();
+    assert_eq!(fog.explored.len(), 30);
+    assert!(fog.explored.iter().all(|row| row.len() == 48));
+    let count = explored(world);
+    assert!((400..48 * 30).contains(&count), "{count} tiles explored");
+    for (scout, start) in scouts.into_iter().zip(starts) {
+        let at = world.get::<Transform>(scout).expect("placed").translation;
+        assert!(
+            at.distance(start) > 4.0,
+            "{scout:?} walked from {start} to {at}"
+        );
+        let tile = TileMap::tile_at(at.as_vec3().truncate()).expect("on the map");
+        assert!(
+            fog.is_explored(tile.x, tile.y),
+            "a scout's tile is explored"
+        );
+        let radius = world.get::<Sight>(scout).expect("sees").radius;
+        assert!(radius > 0.0);
+    }
+    for foe in ["Foe 1", "Foe 9"] {
+        let at = world
+            .get::<Transform>(named(world, foe))
+            .expect("placed")
+            .translation;
+        let tile = TileMap::tile_at(at.as_vec3().truncate()).expect("on the map");
+        assert!(fog.is_explored(tile.x, tile.y), "{foe} at {at} was seen");
+    }
 }
 
 /// The talk scene's hero talks to Mira by keys: the line types out, a press shows it whole, the

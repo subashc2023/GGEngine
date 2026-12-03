@@ -132,6 +132,8 @@ declare gg: {
     cast_box: (size: vector, rotation: vector, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
     --- A capsule upright along Y, turned by `rotation`, swept along the line, as `gg.cast_ray`.
     cast_capsule: (height: number, radius: number, rotation: vector, origin: vector, direction: vector, distance: number?, exclude: Entity?) -> (Entity?, vector?, vector?, number?),
+    --- Replaces each tile map's solid tiles within `radius` of `at` with `with`, a space by default, and returns how many.
+    carve: (at: vector, radius: number, with: string?) -> number,
     --- The corners of the shortest path over the navmesh, or nil.
     find_path: (from: vector, to: vector) -> { vector }?,
     --- Eases a field from its value to `to` over `duration` seconds.

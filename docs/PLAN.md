@@ -127,6 +127,15 @@ grows gets a showcase scene, to try in the editor as it lands.
   flipbook cell and resolve in the fixed tick by entity ID, a hit per swing, with hit-stop.
 - Flow fields for many units: done (2026-12-02), `swarm.ron`. Agents heading for one destination
   share a field marched over the navmesh, settle round it in a heap, and find neighbors by a grid.
+- Fog of war and a minimap: done (2026-12-02), `scout.ron`. `Sight`s explore a `FogOfWar` tile
+  map in the tick, `HideInFog` hides foes out of sight, and a `Minimap` draws the maps, fog,
+  markers and view in a corner.
+- Time rewound: done (2026-12-02), `rewind.ron`. A `Rewind` keeps the last seconds of ticks, and
+  `step_rewind` plays them back while its action is held.
+- Destructible terrain: done (2026-12-02), `artillery.ron`. `carve_tiles` and `gg.carve` cut
+  round craters out of tile maps, and physics rebuilds their colliders at the next step.
+- Deep simulation: done (2026-12-02), `fortress.ron`. `TileRules` make a tile map's characters
+  change and move by their neighbors, so fire, water, lava, steam and ash interact as data says.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -242,6 +251,11 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
 | Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
+| Fog of war: lines of sight walls block, soft edges between tiles, fog per player in one session | A game's walls should hide, or two players share a screen |
+| Minimaps: a click that moves the camera, a picture baked for maps of millions of tiles, a turned camera's view | A strategy game steers by its minimap, or a map outgrows a sprite per tile |
+| Destructible terrain: rebuilding only the rows a carve changed, pieces cut loose falling as bodies, carving 3D meshes | A map's rebuild shows in a profile, or a game drops what it undercuts |
+| Tile rules: several neighbors in one rule, counters such as heat or wetness per tile, rules from Luau, stepping only what changed | A game's materials need temperature, or a map past a million tiles steps every tick |
+| Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |
 | `MeshDraw`'s mesh and shader by name: saved, hashed, set and restored as `Sprite.texture` is | A game builds its draws from data, or rebuilds that add assets lose draws code made (DEFECTS' Snapshots) |

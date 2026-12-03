@@ -3,7 +3,7 @@
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
-use crate::{Component, Reflect};
+use crate::{Component, Entity, Reflect, World};
 
 /// A grid of tiles, each a cell of a sheet, drawn as sprites a unit square each.
 ///
@@ -276,6 +276,61 @@ impl TileMap {
         done
     }
 
+    /// Puts `with` in place of each solid tile whose middle is within `radius` of `at`, in the
+    /// entity's space, and returns how many it replaced.
+    ///
+    /// It's how terrain is destroyed: a blast carves a round hole, and physics rebuilds the map's
+    /// colliders at its next step. Tiles that aren't solid stay, so a hole carved twice changes
+    /// nothing the second time. A point or radius that isn't finite, or a radius below 0, carves
+    /// nothing.
+    ///
+    /// Determinism: plain f32 arithmetic, so every platform carves the same tiles.
+    pub fn carve(&mut self, at: Vec2, radius: f32, with: char) -> u32 {
+        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
+            return 0;
+        }
+        let mut encoded = [0; 4];
+        let with = &*with.encode_utf8(&mut encoded);
+        // The rows and columns whose middles can be within reach, clamped to the map.
+        let span = |from: f32| {
+            let first = (from - radius - 0.5).ceil();
+            let last = (from + radius - 0.5).floor();
+            let first = if first > 0.0 { first as usize } else { 0 };
+            (last >= 0.0).then_some(first..=last as usize)
+        };
+        let (Some(rows), Some(columns)) = (span(-at.y), span(at.x)) else {
+            return 0;
+        };
+        let reach = radius * radius;
+        let (mut carved, mut hit) = (0, Vec::new());
+        for row in rows {
+            let Some(text) = self.tiles.get(row) else {
+                break;
+            };
+            let y = -(row as f32) - 0.5 - at.y;
+            let mut places = (text.char_indices()).skip(*columns.start());
+            let mut column = *columns.start();
+            while column <= *columns.end() {
+                let Some((start, symbol)) = places.next() else {
+                    break;
+                };
+                let x = column as f32 + 0.5 - at.x;
+                let solid = self.tile(symbol).is_some_and(|tile| tile.solid);
+                if solid && x * x + y * y <= reach {
+                    hit.push(start..start + symbol.len_utf8());
+                }
+                column += 1;
+            }
+            // Right to left, so each byte range still holds its tile.
+            let text = &mut self.tiles[row];
+            for range in hit.drain(..).rev() {
+                text.replace_range(range, with);
+                carved += 1;
+            }
+        }
+        carved
+    }
+
     /// The middle and size of each of [`solid_rects`](Self::solid_rects), in the entity's space,
     /// scaled across and up by `scale`.
     pub(crate) fn solid_boxes(&self, scale: Vec3) -> impl Iterator<Item = (Vec2, Vec2)> {
@@ -286,6 +341,29 @@ impl TileMap {
             (middle * scale, size * scale)
         })
     }
+}
+
+/// Carves every [`TileMap`] at `at`, in the world, putting `with` in place of each solid tile
+/// whose middle is within `radius`, and returns how many tiles it replaced.
+///
+/// It's [`TileMap::carve`] in each map's space: a map scaled by 0.25 loses four times as many
+/// columns. A scaled map's radius follows its scale across.
+pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 {
+    let maps: Vec<Entity> = (world.query::<(Entity, &TileMap)>())
+        .map(|(entity, _)| entity)
+        .collect();
+    let mut carved = 0;
+    for entity in maps {
+        let placed = world.global_transform(entity).expect("alive").matrix;
+        let scale = placed.matrix3.x_axis.length();
+        let local = (placed.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let map = world.get_mut::<TileMap>(entity).expect("queried");
+        carved += map.carve(local, (f64::from(radius) / scale) as f32, with);
+    }
+    carved
 }
 
 /// An iterator that knows how many items it has left.
@@ -313,6 +391,7 @@ impl<I: Iterator> ExactSizeIterator for Counted<I> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Transform;
 
     fn walled() -> TileMap {
         TileMap {
@@ -394,6 +473,51 @@ mod tests {
         assert_eq!(tile.cell_at(3, 5, 1.1), shown);
         let picked: Vec<_> = (0..16).map(|column| tile.cell_at(column, 0, 0.0)).collect();
         assert!((8..12).all(|cell| picked.contains(&cell)), "{picked:?}");
+    }
+
+    /// Carving replaces the solid tiles within reach, keeps the rest, and clips at the map's edges.
+    #[test]
+    fn carving_clears_solid_tiles_within_reach() {
+        let mut map = walled();
+        assert_eq!(map.carve(TileMap::middle(4, 1), 1.0, ' '), 4);
+        assert_eq!(map.tiles, ["#### ", "#..  ", "#... ", "#####"]);
+        assert_eq!(
+            map.carve(TileMap::middle(4, 1), 1.0, ' '),
+            0,
+            "a hole stays a hole"
+        );
+        let mut map = walled();
+        assert_eq!(map.carve(Vec2::new(-3.0, 3.0), 2.0, ' '), 0, "off the map");
+        assert_eq!(map.carve(Vec2::new(0.5, -0.5), f32::NAN, ' '), 0);
+        assert_eq!(map.carve(Vec2::new(0.5, -0.5), -1.0, ' '), 0);
+        assert_eq!(map.carve(Vec2::new(0.5, -0.5), 0.0, ' '), 1);
+        map.tiles[3] = "é####".into();
+        map.legend.push(Tile::new('é', 1).solid());
+        assert_eq!(map.carve(Vec2::new(1.0, -4.0), 0.75, '.'), 2);
+        assert_eq!(map.tiles[3], "..###");
+    }
+
+    /// Carving the world carves each map in its own space.
+    #[test]
+    fn carving_the_world_follows_each_maps_transform() {
+        let mut world = World::seeded(1);
+        let right = Transform::from_translation(gg_core::math::DVec3::new(10.0, 0.0, 0.0));
+        let big = world.spawn((right, walled()));
+        let small = world.spawn((
+            Transform {
+                scale: Vec3::splat(0.5),
+                ..Transform::default()
+            },
+            walled(),
+        ));
+        // A blast at the small map's tile 0, 3, which the big map doesn't reach.
+        let carved = carve_tiles(&mut world, Vec2::new(0.25, -1.75), 0.3, ' ');
+        assert_eq!(carved, 1);
+        assert_eq!(
+            world.get::<TileMap>(small).expect("a map").tiles[3],
+            " ####"
+        );
+        assert_eq!(world.get::<TileMap>(big), Some(&walled()));
     }
 
     /// Points map to the tiles holding them, and back to those tiles' middles.

@@ -215,6 +215,13 @@ impl Context {
             world.register::<crate::Emissive>()?;
             world.register::<crate::Parallax>()?;
             world.register::<crate::Hitboxes>()?;
+            world.register::<crate::FogOfWar>()?;
+            world.register::<crate::Sight>()?;
+            world.register::<crate::HideInFog>()?;
+            world.register::<crate::Minimap>()?;
+            world.register::<crate::MapMarker>()?;
+            world.register::<crate::Rewind>()?;
+            world.register::<crate::TileRules>()?;
             world.register::<crate::CameraFollow>()?;
             world.register::<crate::CameraShake>()?;
             world.register::<crate::DespawnWhenDone>()?;
@@ -277,6 +284,7 @@ impl Context {
             colliders: false,
             navmesh: false,
             hitboxes: false,
+            stopped: false,
             outline: None,
             outline_root: Vec::new(),
             outline_walk: Vec::new(),

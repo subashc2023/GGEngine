@@ -6,6 +6,7 @@ use gg_core::math::{DVec3, Mat4, Quat, Vec4};
 use gg_renderer::{Circle, Draws, MeshDraw, Shaders, Sprite};
 
 use crate::ecs::ComponentId;
+use crate::fog_of_war::Fogs;
 use crate::font::Fonts;
 use crate::interpolation::{self, Past};
 use crate::jobs;
@@ -45,6 +46,8 @@ pub(crate) struct Scratch {
     meshes_seen: Option<(u64, u64)>,
     emitters: Emitters,
     shifts: Shifts,
+    /// The fog this frame, which the minimaps read too.
+    pub(crate) fogs: Fogs,
 }
 
 /// A run of one table's rows at one z and kind.
@@ -168,10 +171,14 @@ pub(crate) fn draw_world(
         let columns = Columns::of(world);
         scratch.find(&drawn_transforms, columns);
         scratch.shifts.find(&drawn_transforms, view);
+        scratch.fogs.find(&drawn_transforms);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
+    } else {
+        scratch.fogs.reset();
     }
     scratch.emitters.finish(clock, draws);
+    scratch.fogs.draw_world(draws);
 }
 
 impl Scratch {
@@ -354,6 +361,7 @@ impl Scratch {
             groups,
             emitters,
             shifts,
+            fogs,
             ..
         } = self;
         let tables = world.tables();
@@ -380,17 +388,29 @@ impl Scratch {
                 shifts.on(table.entities()[item.row as usize], matrix)
             }
         };
-        let matrix = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| {
+        // Whether fog hides an item's entity this frame.
+        let hidden = |item: &Item| {
+            fogs.any_hidden() && {
+                let table = &tables[segments[item.segment as usize].table as usize];
+                fogs.hides(table.entities()[item.row as usize])
+            }
+        };
+        // An item's matrix as drawn, before parallax shifts it.
+        let unshifted = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| {
             let row = item.row as usize;
-            let matrix = match drawn {
+            match drawn {
                 Drawn::Transforms => transforms[row].matrix_from(origin),
                 Drawn::Blended(blended) => blended[row],
                 Drawn::Placed(entities) => {
                     let place = placed.drawn(world, entities[row]);
                     from_origin(place.expect("a drawn entity is placed").matrix, origin)
                 }
-            };
-            shifted(item, matrix)
+            }
+        };
+        // An item's matrix as drawn, or nothing's for one fog hides, so it draws no pixels.
+        let matrix = |transforms: &[Transform], drawn: Drawn<'_>, item: &Item| match hidden(item) {
+            true => Mat4::ZERO,
+            false => shifted(item, unshifted(transforms, drawn, item)),
         };
         // A row's tint. A child's is its own times its ancestors', as placed. A root's is its own,
         // read from the table's column, so a table without tints costs a multiply by white.
@@ -522,7 +542,8 @@ impl Scratch {
                         let found = found(&mut emitters_at, item.segment, columns);
                         let (transforms, emitted, drawn) = found;
                         let row = item.row as usize;
-                        let at = matrix(transforms, drawn, item);
+                        // Where it draws, even hidden, so its bursts are born where it is.
+                        let at = shifted(item, unshifted(transforms, drawn, item));
                         // Where the latest tick left the emitter. Its bursts are born there.
                         let ticked = shifted(
                             item,
@@ -540,7 +561,9 @@ impl Scratch {
                             },
                         );
                         let particles = emitters.emit(item.id, &emitted[row], at, ticked, clock);
-                        draws.push_particles(particles);
+                        if !hidden(item) {
+                            draws.push_particles(particles);
+                        }
                     }
                 }
             }
@@ -867,6 +890,7 @@ mod tests {
             meshes_seen: _,
             emitters: _,
             shifts: _,
+            fogs: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),

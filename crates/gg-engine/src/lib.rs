@@ -15,8 +15,14 @@
 //!   log through [`tracing`].
 //! - Navigation bakes a navmesh from static colliders and finds paths over it. Agents walk the
 //!   paths round each other.
+//!   [`FogOfWar`] hides a tile map until [`Sight`]s explore it, and a [`Minimap`] shows the map
+//!   small in a corner.
+//! - [`Rewind`] keeps the world's last seconds of ticks and plays them back while an action is
+//!   held ([`step_rewind`]).
 //! - Animation has flipbooks and tweens. The frames emit and own particle emitters' particles.
 //!   [`Hitboxes`] set per flipbook cell resolve into hits at each tick, as fighting games' do.
+//! - A [`TileMap`]'s [`TileRules`] change its tiles by their neighbors, so fire spreads and water
+//!   flows as data says. [`carve_tiles`] destroys its terrain.
 //! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
 //!   come in around streaming sources and go out as text as each tick ends.
 //! - Operations are authoring changes with inverses, in a log that undoes and redoes them.
@@ -148,6 +154,7 @@ mod edits;
 mod environment;
 mod event;
 mod fatal;
+mod fog_of_war;
 mod font;
 mod frame_rate;
 #[cfg(feature = "dev")]
@@ -185,6 +192,7 @@ mod main_loop;
 // code, allowed only in this module.
 #[allow(unsafe_code)]
 mod memory;
+mod minimap;
 mod model;
 mod mouse_look;
 mod name;
@@ -214,6 +222,7 @@ mod render_thread;
 mod renderer_components;
 #[cfg(feature = "dev")]
 mod restart;
+mod rewind;
 mod rng;
 mod scene_change;
 mod scene_files;
@@ -226,6 +235,7 @@ mod sync_test;
 #[cfg(test)]
 mod testing;
 mod tile_map;
+mod tile_rules;
 mod time_scale;
 mod tint;
 mod transform;
@@ -292,6 +302,7 @@ pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, Worl
 pub use egui;
 pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
+pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use font::{Align, Font, Text, TextStyle};
 pub use game_ui::{GameUi, GameUis, UiEvent, UiHost, UiValue};
 /// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
@@ -335,6 +346,7 @@ pub use lens::{DepthOfField, Lens, MotionBlur};
 pub use light::{Light, LightKind};
 pub use luau::{Mods, Scripts};
 use main_loop::run_headless;
+pub use minimap::{MapMarker, Minimap};
 pub use model::{Model, ModelNode, ModelRoot};
 pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
@@ -354,12 +366,14 @@ pub use player_input::{ActionState, UiChange};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;
 pub use reflect::Reflect;
+pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 use snapshot::Snapshot;
-pub use tile_map::{Tile, TileMap};
+pub use tile_map::{Tile, TileMap, carve_tiles};
+pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};
 /// Logging, the way the engine logs: to the run's JSON log, which `gg logs` reads, and to its
@@ -380,7 +394,7 @@ pub mod prelude {
         Entity, Error, Event, Font, GameUi, Key, Layer, Mesh, Model, ModelRoot, MouseButton, Name,
         NavAgent, PadButton, Place, Projection, Ray, Reflect, Rng, Scripts, Shader, Shape, Sound,
         Source, Sprite, Stick, TextStyle, Tick, Tint, Transform, UiChange, UiEvent, UiFolder,
-        UiValue, World, step_animation, step_navigation, step_physics,
+        UiValue, World, step_animation, step_navigation, step_physics, step_rewind,
     };
     // A `Transform`'s translation, and the bodies and colliders most games make.
     pub use crate::math::{DVec2, DVec3};

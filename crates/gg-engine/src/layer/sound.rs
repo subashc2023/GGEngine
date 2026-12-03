@@ -208,9 +208,11 @@ impl Context {
         self.follow_scripts();
     }
 
-    /// Has what plays follow `stopped` and `paused` ([`Playback`](audio::Playback)).
+    /// Has what plays follow `stopped` and `paused` ([`Playback`](audio::Playback)), and fog
+    /// draw while the game isn't stopped.
     #[cfg(feature = "dev")]
     pub(crate) fn follow_playback(&mut self, stopped: bool, paused: bool) {
+        self.stopped = stopped;
         let playback = if stopped {
             audio::Playback::Stopped
         } else if paused {

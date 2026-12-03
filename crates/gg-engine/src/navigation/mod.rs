@@ -348,6 +348,8 @@ impl Clone for Navigation {
 /// what sets destinations (such as scripts) and before physics. Physics moves characters as their
 /// agents set.
 ///
+/// Last, each [`FogOfWar`](crate::FogOfWar) marks the tiles its sights see as explored.
+///
 /// A world that holds agents that no layer steps warns `navigation.unstepped`, once.
 pub fn step_navigation(world: &mut World) {
     let _zone = gg_core::zone!();
@@ -356,6 +358,7 @@ pub fn step_navigation(world: &mut World) {
     }
     refresh(world);
     world.resource_scope(|world, navigation: &mut Navigation| agents::step(navigation, world));
+    crate::fog_of_war::explore(world);
 }
 
 /// Marks a world whose navigation a layer has stepped, so the engine warns of agents where none

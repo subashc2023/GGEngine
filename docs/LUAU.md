@@ -410,6 +410,7 @@ These calls need 2D or 3D physics to have stepped. They read the world as the la
 | `gg.cast_sphere(radius, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A sphere swept along the line. |
 | `gg.cast_box(size, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A box as wide, tall and deep as `size` (a vector), turned by `rotation`, swept. |
 | `gg.cast_capsule(height, radius, rotation, origin, direction, distance?, exclude?)` | as `gg.cast_ray` | A capsule upright along Y, turned by `rotation`, swept. |
+| `gg.carve(at, radius, with?)` | integer | Destroys terrain: puts `with`, one character and a space by default, in place of each solid tile of every `TileMap` whose middle is within `radius` of `at`'s x and y. Returns how many tiles it replaced. Physics rebuilds a carved map's colliders at its next step. Needs no step. |
 
 ```lua
 for _, event in gg.contact_events(entity) do
@@ -787,6 +788,7 @@ What a mod's scripts need:
 | `math.random` | nothing |
 | `gg.tween` | `write:T` of the field's type, and `write:Tweens` |
 | `gg.play` | `write:AnimationPlayer` |
+| `gg.carve` | `write:TileMap` |
 | `gg.set_param` | `write:AnimationStates` |
 
 A call without what it needs fails with `mod.ungranted`, naming the capability.

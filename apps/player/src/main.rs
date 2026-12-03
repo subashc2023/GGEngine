@@ -59,6 +59,10 @@ impl Layer for Player {
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
+        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
+        }
         if let Some(scripts) = &mut self.scripts {
             scripts.run(world);
         }

@@ -486,6 +486,9 @@ pub struct Context {
     navmesh: bool,
     /// Whether the world's hitboxes draw, over the rest.
     hitboxes: bool,
+    /// Whether the simulation is stopped, as the editor's world as edited is: fog then neither
+    /// draws nor hides.
+    stopped: bool,
     /// The color and width a layer outlines `outline_root` in this frame.
     outline: Option<(Vec4, f32)>,
     /// The entity a layer outlines: at most one, in a list so frames don't allocate.

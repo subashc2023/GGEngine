@@ -180,6 +180,10 @@ impl Layer for Game {
     }
 
     fn tick(&mut self, world: &mut World, _: Tick) {
+        // A tick a scene's `Rewind` plays back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
+        }
         // The steer as the input left it. The run's player is 0 outside a session.
         let heading = world.action_state(0, Act::Steer).value;
         for (player, at) in world.query_mut::<(&mut Player, &mut Transform)>() {
@@ -317,8 +321,9 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
 - The start scene, `scenes/main.ron`, holds a camera and a square with the game's `Player`
   component.
 - `actions.ron` binds the arrow keys, WASD and a pad's left stick to the action `Steer`.
-- `src/main.rs` registers `Player`. At each tick it moves the square by `Steer` as the input left
-  it (`World::action_state`), and runs the scripts. Then it steps animation, navigation, physics
+- `src/main.rs` registers `Player`. At each tick it first plays a tick back if a scene's `Rewind`
+  says to (`step_rewind`), and stops there. Otherwise it moves the square by `Steer` as the input
+  left it (`World::action_state`), and runs the scripts. Then it steps animation, navigation, physics
   and cameras (`step_animation`, `step_navigation`, `step_physics`, `step_cameras`). So scripts'
   tweens and clips, `NavAgent`s, bodies and characters move, casts and contacts find what's there,
   and a `CameraFollow` follows its target. A world that holds bodies or agents that no layer steps

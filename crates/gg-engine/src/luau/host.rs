@@ -13,9 +13,9 @@ use mlua::{
 use tracing::{debug, info, warn};
 
 use super::api::{
-    cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex, play, play_music,
-    play_sound, print, set_param, set_time_scale, set_volume, srgb, time_scale, tween, unit_axis,
-    written,
+    carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, hex, play,
+    play_music, play_sound, print, set_param, set_time_scale, set_volume, srgb, time_scale, tween,
+    unit_axis, written,
 };
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
@@ -201,6 +201,7 @@ impl Host {
         gg.raw_set("cast_box", lua.create_function(cast_box)?)?;
         gg.raw_set("cast_capsule", lua.create_function(cast_capsule)?)?;
         gg.raw_set("find_path", lua.create_function(find_path)?)?;
+        gg.raw_set("carve", lua.create_function(carve)?)?;
         gg.raw_set("tween", lua.create_function(tween)?)?;
         gg.raw_set("play", lua.create_function(play)?)?;
         gg.raw_set("set_param", lua.create_function(set_param)?)?;

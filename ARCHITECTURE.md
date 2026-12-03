@@ -783,6 +783,15 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
   - Each tick still steps `Tick::DT`, so the scale changes only when ticks run, never what they do.
   - It is a saved world resource that ticks set. So lockstep peers, rollback and restarts agree.
   - Replays and headless frames run a tick a frame whatever the scale.
+- `step_rewind` plays time backwards: a `Rewind` keeps a copy of the world as each tick starts, and
+  a tick while its action is held puts the newest back instead of running
+  ([rewind.rs](crates/gg-engine/src/rewind.rs)).
+  - The copies are rollback's `World::rewind` into a ring, so a full ring reuses its memory.
+  - Players' actions and the tick's input stay the present's, so letting go runs forward.
+  - The copies are a resource whose copy is empty, so the world's copies, snapshots and hashes hold
+    none. A restored run or a lockstep joiner starts with none kept, so a peer that joins can't
+    rewind past its join with the others.
+  - Whether a tick plays back is input, so replays and peers play back alike.
 - Once the layers have attached, the world changes only at their ticks.
   - `Context::world_mut` panics elsewhere.
   - A tick gets the world but no `Context`. So a tick goes only by the world, its commands and its
@@ -1161,6 +1170,10 @@ Physics is rapier's, in gg-engine's `physics` module.
     boxes. So a room's walls are tens of boxes, not a box a tile, and nothing catches on the seams.
   - The map is text in its component, so a scene diff shows a room's edit, and a step takes in a
     changed map as it takes in a changed box.
+  - Terrain is destroyed by carving: `carve_tiles` and Luau's `gg.carve` replace the solid tiles
+    within a radius of a point, in each map's space. A fine map, such as tiles a quarter unit
+    wide, makes round craters. The next step rebuilds the map's whole compound, because the merge
+    rarely survives an edit.
 - **A character** is a `CharacterController3D` beside a `CapsuleCollider3D`, or a
   `CharacterController2D` beside a `BoxCollider2D` or `CircleCollider2D`.
   - A kinematic character controller moves it at the `velocity` its game sets: rapier's in space,
@@ -1228,6 +1241,17 @@ Animation is gg-engine's `animation` module.
 - `AnimationStates` is a state machine of the animation player's clips.
   - It drives the animation player and leaves the sampling to the animation player.
   - Its state and its time in that state are its fields, so a machine resumes exactly.
+- **Tile rules simulate a tile map's materials as text.** `TileRules` on a tile map holds rules,
+  each "this character beside one of those becomes that" or "moves into that", with a chance per
+  step. `step_animation` steps them first, before physics.
+  - Rules are data, so an agent changes how fire spreads or water flows by editing a scene, while
+    the game runs.
+  - Changes read the step's start, so they spread alike in every direction. Moves read the step
+    as it goes, bottom row up, so a column falls together.
+  - Rolls hash the step count, the tile's place and the rule's index. So runs roll alike on every
+    platform, and rules draw nothing from the world's random numbers.
+  - It's a grid of characters, so its scale is a map's, not millions of tiles: the flagship's
+    per-tile fields are [Simulation at scale](docs/PLAN.md#roadmap)'s.
 - **Determinism.**
   - Curves are libm's functions, rotations are glam's slerp, and the rest is `f32` arithmetic.
   - Three reference hashes in `animation/` check them on every platform. They cover tweens and
@@ -1276,6 +1300,16 @@ promises the same bits on every platform.
     snapshots make them anew.
   - A flowing crowd settles in a heap round its destination, each agent stopping on touching one
     stopped, as [`NavAgent::flow`](crates/gg-engine/src/navigation/mod.rs) says.
+- **Fog of war is a tile map's explored tiles, written in the tick.** A `FogOfWar` on a tile map
+  marks the tiles its `Sight`s see as explored, after agents step.
+  - What's explored is rows of text in the component, like the map's own, so snapshots, hashes,
+    peers and scene files carry it. A row is written only when a tile is newly explored.
+  - What's seen now is drawing's alone: each frame marks it from where sights draw. So it costs
+    the simulation nothing and needs no state between ticks.
+  - Sights see every tile within their radius, through walls. Lines of sight wait for a game whose
+    walls should hide.
+  - `HideInFog` hides an entity on a tile not seen, at draw time only, like parallax's shift.
+  - A stopped game draws no fog and hides nothing, so the editor shows the map whole.
 - **Determinism.**
   - Navigation uses plain `f32` arithmetic, libm's trigonometry and order by entities' IDs, as
     [navigation's root](crates/gg-engine/src/navigation/mod.rs) says.
@@ -1458,6 +1492,12 @@ nothing.
   - The editor's own view shifts layers as the game's camera sees them, so placing by eye matches
     play while that camera stays near the layers' anchor.
   - Overlays draw where an entity is, not where it's shifted to.
+- **Minimaps draw on the canvas from the world.** A `Minimap` draws each tile map's tiles shrunk,
+  the fog, each `MapMarker` and the camera's view, in a corner of the view.
+  - It reads the world as drawn and keeps no state, so it's a component a scene places, without a
+    layer's code.
+  - Tiles draw as their cells shrunk, each a sprite, so a minimap costs a sprite per tile. A map
+    too large for that would bake its picture into a texture instead.
 - **IDs every frame.** The view renders its IDs whether or not anything picks.
   - A pipeline is made for its pass's targets. Leaving the IDs out would take a second pipeline per
     shader, or `VK_EXT_dynamic_rendering_unused_attachments`.

@@ -658,6 +658,7 @@ impl Context {
         let (world, past, placed) = (&self.world, &self.past, &self.placed);
         let (draws, shaders, fonts) = (&mut self.draws, &mut self.shaders, &mut self.fonts);
         let scratch = &mut self.scratch;
+        scratch.fogs.shown = !self.stopped;
         let drawn = (alpha, self.origin);
         // Parallax scrolls by the game's own view, not a development viewport's.
         let view = (self.viewpoint.or(self.seen.map(|(_, seen)| seen))).map(|view| view.position);
@@ -738,8 +739,42 @@ impl Context {
         {
             self.dev.overlays.drew = drew;
         }
+        self.draw_minimaps(alpha);
         // Marks what changes from now until the next frame draws as newer than what this frame saw.
         self.world.advance();
+    }
+
+    /// Draws each [`Minimap`](crate::Minimap) on the canvas, from the game's own view.
+    fn draw_minimaps(&mut self, alpha: f32) {
+        if self.world.component::<crate::Minimap>().is_none() {
+            return;
+        }
+        let (world, past, placed) = (&self.world, &self.past, &self.placed);
+        let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, self.origin)
+        else {
+            return;
+        };
+        let width = self.view.map_or(1920.0, |view| {
+            let [width, height] = view.size.map(|side| side as f32);
+            width / height * crate::CANVAS_HEIGHT
+        });
+        let seen = crate::minimap::Seen {
+            drawn_transforms: &drawn_transforms,
+            fogs: &self.scratch.fogs,
+            viewpoint: self.viewpoint.or(self.seen.map(|(_, seen)| seen)),
+            width,
+        };
+        let middle = [Align::Center; 2];
+        let shaders = &mut self.shaders;
+        let mut canvas = Canvas::new(
+            &mut self.canvas,
+            &mut self.fonts,
+            shaders,
+            middle,
+            None,
+            None,
+        );
+        crate::minimap::draw(&seen, &mut canvas);
     }
 
     /// Draws each of the world's cells' cubes as twelve lines, so the editor's view shows where the

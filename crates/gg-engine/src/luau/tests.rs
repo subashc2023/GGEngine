@@ -1233,6 +1233,50 @@ fn a_script_steers_an_agent_and_finds_paths() {
     assert_eq!(destination(cx.world()), None);
 }
 
+/// Blasts its map at its first tick, keeping how many tiles went, and whether a `with` of two
+/// characters fails.
+const BLAST: &str = r#"
+local Blast = gg.declare("Blast", { carved = -1, refused = false })
+
+function Blast.tick(entity, dt)
+    if entity[Blast.carved] >= 0 then return end
+    entity[Blast.carved] = gg.carve(vector.create(1.5, -1.5, 0), 1, ".")
+    entity[Blast.refused] = not pcall(gg.carve, vector.create(0, 0, 0), 1, "..")
+end
+
+return Blast
+"#;
+
+/// A script carves every tile map's solid tiles within a radius, putting its character in their
+/// place.
+#[test]
+fn a_script_carves_terrain() {
+    use crate::{Tile, TileMap, Transform};
+
+    let dir = Scratch::new("luau-carve");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/blast.luau", BLAST)]);
+    let world = cx.world_mut();
+    let map = TileMap {
+        tiles: vec!["###".into(); 3],
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileMap::default()
+    };
+    let map = world.spawn((Transform::IDENTITY, map));
+    world.add_default(map, "Blast").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    assert_eq!(
+        world.get_field(map, "Blast", "carved").ok(),
+        Some(Value::F64(5.0))
+    );
+    assert_eq!(
+        world.get_field(map, "Blast", "refused").ok(),
+        Some(Value::Bool(true))
+    );
+    let tiles = &world.get::<TileMap>(map).expect("a map").tiles;
+    assert_eq!(tiles, &["#.#", "...", "#.#"]);
+}
+
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.
 ///
 /// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused

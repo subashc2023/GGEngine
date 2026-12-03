@@ -262,6 +262,34 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
     })
 }
 
+/// `gg.carve(at, radius, with)`: [`carve_tiles`](crate::carve_tiles) at `at`'s x and y, putting
+/// `with`, a space by default, in place of each solid tile. Returns how many it replaced.
+///
+/// Fails with `script.bad_argument` for a `with` that isn't one character.
+pub(super) fn carve(
+    _: &Lua,
+    (at, radius, with): (Vector, f64, Option<String>),
+) -> mlua::Result<u32> {
+    shared(|shared| {
+        entities::ticking(shared, "carves tiles")?;
+        let mut chars = with.as_deref().unwrap_or(" ").chars();
+        let (Some(with), None) = (chars.next(), chars.next()) else {
+            let message = format!("`gg.carve`'s with is one character, not {with:?}");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        };
+        shared.needs(
+            || Capability::Write(Some("TileMap".to_owned())),
+            || "carving, which changes every `TileMap`'s tiles,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let mut world = shared.world.borrow_mut();
+        Ok(crate::carve_tiles(&mut world, at, radius as f32, with))
+    })
+}
+
 /// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
 /// seconds and the options table, if any.
 type TweenArgs = (Lua_, Lua_, Lua_, Lua_, Lua_);

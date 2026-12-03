@@ -103,6 +103,18 @@
 //!   cell of their sheet, `textures/fighter.png` (`scripts/fighter.luau`). `Walk` steps, `Jump`
 //!   punches and `Talk` kicks; the rival closes in and swings. Each hit lands once a swing, holds
 //!   both in hit-stop and takes from a health bar. A script outside the repository drew the sheet.
+//! - `rewind.ron`: a cannon fires bouncing balls into an arena while a hero hops about. Holding
+//!   `Rewind` plays the last 10 seconds back a tick at a time: the balls fly back into the cannon
+//!   (`scripts/cannon.luau`, `Rewind`).
+//! - `scout.ron`: three scouts walk their routes over a map under fog of war, each a `Sight` that
+//!   explores the tiles round it (`scripts/scout.luau`). Foes stay hidden until a scout sees them.
+//!   A minimap in the top right shows the map, the fog, everyone seen and the camera's view.
+//! - `artillery.ron`: two mortars lob shells over hills of tiles (`scripts/mortar.luau`). Each
+//!   shell carves a crater out of the tile maps where it lands (`scripts/shell.luau`,
+//!   `gg.carve`), and crates fall into the holes.
+//! - `fortress.ron`: a map of materials whose `TileRules` make a simulation of them. Lava lights
+//!   grass, fire takes wood and burns to ash that falls, and a dam breaks at 6 s
+//!   (`scripts/dam.luau`): water falls, boils on lava into rising steam and cools it to obsidian.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
@@ -145,13 +157,13 @@ use std::time::Duration;
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
-use gg_engine::{Cell, CursorGrab, Grab, Look, MeshDraw, Music};
+use gg_engine::{Cell, CursorGrab, FogOfWar, Grab, Look, MeshDraw, Music, Rewind};
 
 #[cfg(doc)]
 use components::Plasma;
 use components::{Dialogue, Hud, Jukebox, Menu, Tone, Widgets, register};
 use systems::apply;
-use ui::{draw_hud, drive_menu, drive_widgets, on_button, said, write_changed};
+use ui::{draw_hud, draw_rewind, drive_menu, drive_widgets, on_button, said, write_changed};
 
 #[cfg(test)]
 mod tests;
@@ -170,14 +182,15 @@ fn app() -> App {
     app.layer(Showcase::new()).debug_overlays()
 }
 
-/// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, and talk in
-/// `talk.ron`. The layer
+/// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
+/// `talk.ron`, and rewind in `rewind.ron`. The layer
 /// shares them, so the script reads them by name (`gg.action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
     Jump,
     Talk,
+    Rewind,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -441,6 +454,11 @@ impl Showcase {
                 Act::Talk,
                 Binding::Button(Source::PadButton(PadButton::West)),
             ),
+            (Act::Rewind, Binding::Button(Source::Key(Key::KeyR))),
+            (
+                Act::Rewind,
+                Binding::Button(Source::PadButton(PadButton::LeftShoulder)),
+            ),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -456,6 +474,9 @@ impl Showcase {
         let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
                     goes on to the next. `Jump` does the same there";
         actions.describe(Act::Talk, talk);
+        let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
+                      (`Rewind`)";
+        actions.describe(Act::Rewind, rewind);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
                     down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
@@ -505,8 +526,6 @@ impl Layer for Showcase {
         let [from, to] = WORLD_CELLS.map(|cell| Cell(IVec3::from_array(cell)));
         cx.make_cells(WORLD_FOLDER, from, to, world_cell);
         self.scenes = scenes(cx);
-        // Only a scene with a navmesh volume, `navigation.ron`, has a navmesh to show.
-        cx.set_navmesh_shown(true);
         // Only a scene with hitboxes, `hitboxes.ron`, has boxes to show.
         cx.set_hitboxes_shown(true);
         self.assets = Some(Assets::load(cx)?);
@@ -522,6 +541,10 @@ impl Layer for Showcase {
     fn tick(&mut self, world: &mut World, _: Tick) {
         for command in self.commands.drain(..) {
             apply(world, &command);
+        }
+        // A tick played back is the past's: nothing else runs.
+        if step_rewind(world) {
+            return;
         }
         self.scripts.run(world);
         self.ring(world);
@@ -558,6 +581,9 @@ impl Layer for Showcase {
         self.grab
             .set_allowed(cx.world().query::<&Look>().next().is_some());
         self.grab.update(cx);
+        // Scenes with a navmesh volume show it, except under fog, which it would give away.
+        let fogged = cx.world().query::<&FogOfWar>().next().is_some();
+        cx.set_navmesh_shown(!fogged);
         let Some(assets) = &self.assets else {
             return;
         };
@@ -571,6 +597,10 @@ impl Layer for Showcase {
         }
         if let Some(hud) = cx.world().query::<&Hud>().next().copied() {
             draw_hud(cx, hud, font, &mut self.text);
+        }
+        if let Some(rewind) = cx.world().query::<&Rewind>().next() {
+            let shown = (rewind.rewinding, rewind.kept);
+            draw_rewind(cx, shown, font, &mut self.text);
         }
         let (ui, widgets_ui) = (assets.menu, assets.widgets);
         let menu = cx.world().query::<&Menu>().next().cloned();

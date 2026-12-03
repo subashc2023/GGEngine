@@ -346,6 +346,12 @@ impl World {
         acted.map_or(Vec2::ZERO, |acted| acted.value)
     }
 
+    /// Whether any player holds action `action` away from rest.
+    pub(crate) fn action_held_by_any(&self, action: &str) -> bool {
+        let held = |acted: &Acted| acted.action == action && acted.value != Vec2::ZERO;
+        self.acted(held).is_some()
+    }
+
     /// The player who moved action `action` from rest this tick: the lowest, if several did.
     pub(crate) fn action_pressed(&self, action: &str) -> Option<u8> {
         let acted = self.acted(|acted| acted.pressed && acted.action == action);

@@ -106,6 +106,33 @@ pub(crate) fn on_button(at: Vec2) -> bool {
     off.x <= half.x && off.y <= half.y
 }
 
+/// Draws how much time a `Rewind` keeps at the top of the view's canvas, in `font`, writing it
+/// through `text`: `(rewinding, kept)`, as the latest tick left them.
+pub(crate) fn draw_rewind(
+    cx: &mut Context,
+    (rewinding, kept): (bool, f32),
+    font: Font,
+    text: &mut String,
+) {
+    let color = if rewinding {
+        Vec4::new(1.0, 0.55, 0.3, 1.0)
+    } else {
+        Vec4::new(0.62, 0.66, 0.78, 1.0)
+    };
+    let style = TextStyle {
+        font: Some(font),
+        size: 40.0,
+        color,
+        align: [Align::Center, Align::Start],
+    };
+    text.clear();
+    let label = if rewinding { "<< REWINDING" } else { "KEPT" };
+    write!(text, "{label} {kept:.1} s").expect("a string takes any text");
+    let at = Mat4::from_translation(Vec3::new(0.0, -HUD_INSET, 0.0));
+    cx.canvas([Align::Center, Align::Start])
+        .draw_text(at, text, &style);
+}
+
 /// Draws `hud` on the view's canvas in `font`, writing its numbers through `text`.
 pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String) {
     let style = |size: f32, color: Vec4, align: [Align; 2]| TextStyle {
