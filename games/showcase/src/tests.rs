@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 63, "{scenes:?}");
+    assert_eq!(scenes.len(), 64, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -2058,6 +2058,76 @@ fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
         assert_eq!(field(&cx, "placed"), Some(Value::F64(1.0)));
         assert_eq!(world_tile(cx.world(), torch), Some('*'));
         run(&mut showcase, &mut cx, 30);
+        cx.world().hash()
+    };
+    assert_eq!(run(), run(), "the same in every run");
+}
+
+/// The frontier scene's flyer digs into the ground a billion tiles out, flies off until the
+/// chunk dug is dropped, and finds the hole still there as it comes back. The chunks made stay
+/// bounded, and two runs end alike.
+#[test]
+fn the_frontier_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
+    use gg_engine::{Name, TileChunks, world_tile};
+
+    let run = || {
+        let (mut cx, mut showcase) = loaded();
+        let scene = dir().join("scenes").join("frontier.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        let named = |world: &World, name: &str| {
+            let mut found = world.query::<(gg_engine::Entity, &Name)>();
+            found.find(|(_, named)| named.0 == name).expect("named").0
+        };
+        let flyer = named(cx.world(), "Flyer");
+        let frame = Duration::from_millis(16);
+        let mut ticks = (0..).map(|number| Tick { number });
+        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+            for tick in ticks.by_ref().take(count) {
+                cx.tick_layer(showcase, tick);
+                showcase.update(cx, frame);
+            }
+        };
+        let put = |cx: &mut Context, x: f64, y: f64| {
+            let at = cx.world_mut().get_mut::<Transform>(flyer).expect("placed");
+            at.translation.x = x;
+            at.translation.y = y;
+        };
+        run(&mut showcase, &mut cx, 2);
+        let solid = |cx: &Context, tile| !matches!(world_tile(cx.world(), tile), Some(' ' | '.'));
+        // The ground's top under the flyer's start, then the flyer just above it.
+        let x = 0.5;
+        let top = (0..200)
+            .map(|down| Vec2::new(x, -40.5 - down as f32))
+            .find(|&tile| solid(&cx, tile))
+            .expect("ground below");
+        put(&mut cx, f64::from(x), f64::from(top.y) + 2.0);
+        run(&mut showcase, &mut cx, 2);
+        let button = |showcase: &mut Showcase, cx: &mut Context, pressed| {
+            let button = MouseButton::Left;
+            let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
+        };
+        showcase.commands.push(Command::Aim { at: top });
+        button(&mut showcase, &mut cx, true);
+        run(&mut showcase, &mut cx, 10);
+        button(&mut showcase, &mut cx, false);
+        assert_eq!(world_tile(cx.world(), top), Some('.'), "dug");
+        let chunks = |cx: &Context| {
+            let chunks = cx.world().resource::<TileChunks>().expect("made");
+            (chunks.len(), chunks.counts())
+        };
+        let (near, [made, _]) = chunks(&cx);
+        assert!(near > 50 && made >= near as u64, "{near} made of {made}");
+        // Far off: the hole's chunk goes, and as many are made there.
+        put(&mut cx, 100_000.5, f64::from(top.y) + 40.0);
+        run(&mut showcase, &mut cx, 4);
+        let (far, [_, dropped]) = chunks(&cx);
+        assert!(
+            far <= near + 20 && dropped >= near as u64,
+            "{far}, {dropped} dropped"
+        );
+        put(&mut cx, f64::from(x), f64::from(top.y) + 2.0);
+        run(&mut showcase, &mut cx, 4);
+        assert_eq!(world_tile(cx.world(), top), Some('.'), "still dug");
         cx.world().hash()
     };
     assert_eq!(run(), run(), "the same in every run");

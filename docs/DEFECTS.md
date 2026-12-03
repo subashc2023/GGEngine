@@ -41,6 +41,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 
 | Defect | Fix | Worth it when |
 |---|---|---|
+| A straight-down view panics ("an indexed table has sprites") when it draws a world whose `Sprite` component isn't registered. Drawing's chunk index assumes every app registers it, as `App` does | Skip indexing when `Sprite` isn't registered | A tool or test draws a world built without `App`'s registrations |
 | Layers' world draws are placed in 6 cm steps 1,000 km from the origin. The draws (`Context::draw`, `draw_sprite`, `draw_line`) take world positions as `f32` | `f64` positions, or a transform from `Context::origin` | A game draws its own things far from the origin |
 | Colors come out too dark on a swapchain without an sRGB format. That swapchain falls back to the first format offered | Encode sRGB in the shaders that draw to it | A device offers no sRGB format |
 | On a device without swapchain maintenance (`VK_KHR_swapchain_maintenance1` or its EXT twin), a swapchain's semaphores can be destroyed while presents are pending. Device idle doesn't cover pending presents. Closing torn-off windows makes it likelier | Destroy them only after each image's next acquire, or after a later frame's present | Validation reports it on such a device |
