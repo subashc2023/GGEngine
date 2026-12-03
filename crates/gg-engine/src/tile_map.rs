@@ -173,12 +173,6 @@ impl Window {
         rows: [0, u32::MAX],
     };
 
-    /// Whether it holds the tile at `column` of `row`.
-    pub(crate) fn holds(&self, column: u32, row: u32) -> bool {
-        (self.columns[0]..self.columns[1]).contains(&column)
-            && (self.rows[0]..self.rows[1]).contains(&row)
-    }
-
     /// The tiles of the map whose top left is at its space's origin that cover the space's
     /// rectangle from `least` to `most`, and `margin` tiles more each way. `None` where no tile
     /// does.

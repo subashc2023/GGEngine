@@ -114,6 +114,13 @@ impl TileEdits {
         (self.chunks.iter()).map(|(key, delta)| (key.key(), &delta.tiles[..]))
     }
 
+    /// Each changed chunk's key and changed tiles in rows of chunks up to `y`, `y`'s included, in
+    /// order of rows of chunks, then columns.
+    pub(crate) fn rows_to(&self, y: i32) -> impl Iterator<Item = (ChunkKey, &[(u16, char)])> + '_ {
+        let last = Ordered { y, x: i32::MAX };
+        (self.chunks.range(..=last)).map(|(key, delta)| (key.key(), &delta.tiles[..]))
+    }
+
     /// Pushes onto `out` the keys of the chunks whose changed tiles differ from `before`'s, in
     /// order. It costs the chunks either holds, less where they share their list.
     pub(crate) fn changed_from(&self, before: &Self, out: &mut Vec<ChunkKey>) {

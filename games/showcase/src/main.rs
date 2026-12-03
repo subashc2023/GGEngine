@@ -130,16 +130,12 @@
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
 //!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
-//! - `caves.ron`: a world of 4,000 by 1,200 tiles made from a seed (`TileGen`): hills, dirt,
-//!   stone, caves, ore and lava. Light floods it by tile (`TileLight`): the sky down open
-//!   columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and `Jump` jumps;
-//!   `Dig` digs where the mouse points and `Place` places a torch, within reach
-//!   (`scripts/digger.luau`).
-//! - `frontier.ron`: a world of tiles without edges (`TileWorld`), its columns from a billion,
-//!   made from the caves' seed a chunk at a time round the flyer (`StreamingSource`) and where the
-//!   view looks. `Walk` flies, and `Jump` held flies twelve times as fast
-//!   (`scripts/flyer.luau`). `Dig` and `Place` dig and place as in the caves. Chunks far behind
-//!   are dropped, and what was dug in them stays dug.
+//! - `caves.ron`: a world of tiles without edges (`TileWorld`), its columns from a billion, made
+//!   from a seed (`TileGen`) a chunk at a time round the miner (`StreamingSource`) and where the
+//!   view looks: hills, dirt, stone, caves, ore and lava. Light floods it by tile (`TileLight`):
+//!   the sky down open columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and
+//!   `Jump` jumps; `Dig` digs where the mouse points and `Place` places a torch, within reach
+//!   (`scripts/digger.luau`). Chunks far behind are dropped, and what was dug in them stays dug.
 //! - `sand.ron`: a cave of 384 by 216 cells of falling sand (`Sand`), each a material that falls,
 //!   flows, rises, burns or eats. Sand pours through an hourglass onto crates, oil rises through
 //!   water in a basin and floats on it, a torch sets a wooden frame burning to smoke, and acid eats
@@ -243,7 +239,7 @@ fn app() -> App {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron` and `frontier.ron`,
+/// `talk.ron`, rewind in `rewind.ron`, dig and place tiles in `caves.ron`,
 /// paint in `sand.ron`, change the time scale in `village.ron`, and dash and roll in `climb.ron`.
 /// The layer shares them, so the scripts and motors read them by name (`gg.action`,
 /// `PlatformerMotor`).
@@ -594,8 +590,7 @@ impl Showcase {
         let jump = "Jumps every `Walk` and `Hop` entity that stands, leaving the ground at its \
                     `jump_speed` in units a second; a press in the air does nothing. In \
                     `platforms.ron`, with `Walk` held down, drops through a one-way ledge. In \
-                    `bullets.ron`, held, fires the ship's gun. In `frontier.ron`, held, flies \
-                    twelve times as fast";
+                    `bullets.ron`, held, fires the ship's gun";
         actions.describe(Act::Jump, jump);
         let talk = "In `talk.ron`, talks to the townsfolk within reach, and shows a line whole or \
                     goes on to the next. `Jump` does the same there";
@@ -603,12 +598,11 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
-        let dig = "In `caves.ron` and `frontier.ron`, held, digs out the tile where the mouse \
-                   points, within the digger's reach. In `sand.ron`, held, paints the brush where \
-                   the mouse points";
+        let dig = "In `caves.ron`, held, digs out the tile where the mouse points, within the \
+                   digger's reach. In `sand.ron`, held, paints the brush where the mouse points";
         actions.describe(Act::Dig, dig);
-        let place = "In `caves.ron` and `frontier.ron`, places a torch where the mouse points, in \
-                     open air within the digger's reach. In `sand.ron`, takes the next brush";
+        let place = "In `caves.ron`, places a torch where the mouse points, in open air within the \
+                     digger's reach. In `sand.ron`, takes the next brush";
         actions.describe(Act::Place, place);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
                     (positive), from a quarter to 4, so the clock and villagers run slower or \

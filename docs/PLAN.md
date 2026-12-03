@@ -185,9 +185,9 @@ Its milestones, in the order the scale probe set:
 4. **The world's state at scale**, done (2026-12-03): the world's hash recomputes only rows changed
    since the last, snapshot files' worlds are bytes by column, and `World::memory` accounts for
    every byte by table and component.
-5. **A world made as it's explored**, done (2026-12-03), `frontier.ron`: a `TileWorld` makes its
+5. **A world made as it's explored**, done (2026-12-03), `caves.ron`: a `TileWorld` makes its
    chunks from the seed near what needs them and drops them far away, keeping and saving only
-   its edits. Saves, hashes and joiners carry the edits, not the world.
+   its edits, and `TileLight` lights it. Saves, hashes and joiners carry the edits, not the world.
 6. **Colonists**, done (2026-12-03), `colony.ron`: a `PathGrid` finds paths over regions then
    tiles, remaking only changed chunks; rooms flood to doors; workers claim jobs one each by
    priority; needs cost nothing until read.
@@ -378,7 +378,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | ECS speed: systems in parallel, scripts on jobs, cached query matches, sparse storage, resolved paths, children spawned in place | A profile shows it |
 | Simulation at scale: lines, sleep, networks and machines in `apps/player`'s tick; belts' items drawn between ticks; a copied line's reserved room kept | A mod or packaged game uses them, items stutter at high frame rates, or a profile asks |
 | The world's state at scale: `par_for_each` marking rows, not whole columns, so still belts don't hash again; tile maps and sand hashed by chunk; a failed row loading alone, not its whole table; snapshots written without copying the world's bytes; an ID index of our own (45 to 71 bytes an entity) and narrower change ticks; heap bytes for names, texts and tile maps; memory in `gg status` | A profile of a large world's tick, save or memory asks |
-| Worlds made as explored: the map view, tile light, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
+| Worlds made as explored: the map view, minimaps, fog of war and navigation bakes on tile worlds; `f64` points for `world_tile`, `set_world_tile`, `carve_tiles` and their Luau calls, exact only within 2^24 units today; a smaller scene form for many edits (5.7 MB for 10,000 chunks); culling them in tilted and perspective views | A game lights, maps or navigates a tile world, digs far from its origin from a script, or saves a much-dug world as a scene |
 | Colonies: paths and rooms in Luau; hauling items to and from places | A mod or script moves colonists, or a game hauls |
 | Reflection: aliases for renames, undo across reloads that changed fields, field flags, opaque values inside lists and fields | A rename must keep values |
 | Scene files: a version, comments, names past ASCII, saved child order, partial loads, entities kept across levels | A format change, or a game needs it |

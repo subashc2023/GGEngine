@@ -69,7 +69,7 @@ pub(crate) struct Scratch {
     /// the chunks it overlaps. `None` draws them all.
     pub(crate) view: Option<[Vec2; 2]>,
     /// The light of the maps lit by tile this frame.
-    lights: TileLights,
+    pub(crate) lights: TileLights,
     /// This frame's sprites with cutoffs, which draw opaque after the rest, in any order.
     cut: Vec<(Mat4, Sprite, u64)>,
     /// The textures sand grids draw with.
@@ -244,7 +244,9 @@ pub(crate) fn draw_world(
         scratch.shifts.find(&drawn_transforms, view);
         scratch.squashes.find(&drawn_transforms);
         scratch.fogs.find(&drawn_transforms);
-        scratch.lights.find(&drawn_transforms, scratch.view);
+        scratch
+            .lights
+            .find(&drawn_transforms, scratch.view, &mut scratch.tile_worlds);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
         draws.extend_cut_sprites(shaders, scratch.cut.drain(..));
@@ -738,7 +740,12 @@ impl Scratch {
                         match lights.map(id) {
                             Some(lit) => {
                                 draws.extend_shaded_sprites(tiles.map(|(at, sprite, tile)| {
-                                    (at, sprite, lights.corners(lit, tile), id)
+                                    (
+                                        at,
+                                        sprite,
+                                        lights.corners(lit, [tile.x, tile.y].map(i64::from)),
+                                        id,
+                                    )
                                 }))
                             }
                             None => {
@@ -754,7 +761,7 @@ impl Scratch {
                         let entity = table.entities()[row];
                         let tint = tinted(tints, drawn, row);
                         let at = (origin, view);
-                        tile_worlds.draw(world, entity, tint, at, seconds, draws);
+                        tile_worlds.draw(world, entity, tint, at, (seconds, lights), draws);
                     }
                 }
                 Kind::Sand => {

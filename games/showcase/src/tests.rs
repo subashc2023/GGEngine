@@ -115,7 +115,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 65, "{scenes:?}");
+    assert_eq!(scenes.len(), 64, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -2086,11 +2086,13 @@ fn the_dioramas_pixel_art_stands_cut_and_lit_under_a_tilt_shift() {
     );
 }
 
-/// The caves scene's miner digs a hole under its feet and falls into it, then places a torch, and
-/// two runs end alike.
+/// The caves scene's miner, a billion tiles out, digs a hole under its feet and falls into it,
+/// then places a torch that lights the hole. It goes off until the hole's chunk is dropped, and
+/// finds the hole and the torch still there as it comes back. The chunks made stay bounded, and two
+/// runs end alike.
 #[test]
-fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
-    use gg_engine::{CharacterController2D, Name, TileMap, world_tile};
+fn the_caves_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
+    use gg_engine::{CharacterController2D, Name, TileChunks, TileWorld, world_tile};
 
     let run = || {
         let (mut cx, mut showcase) = loaded();
@@ -2120,11 +2122,19 @@ fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
                 .translation;
             Vec2::new(at.x as f32, at.y as f32)
         };
+        let put = |cx: &mut Context, at: Vec2| {
+            let placed = cx.world_mut().get_mut::<Transform>(miner).expect("placed");
+            placed.translation.x = f64::from(at.x);
+            placed.translation.y = f64::from(at.y);
+        };
         let field = |cx: &Context, name| cx.world().get_field(miner, "Digger", name).ok();
 
         run(&mut showcase, &mut cx, 90);
-        let map = cx.world().query::<&TileMap>().next().expect("a map");
-        assert_eq!(map.tiles.len(), 1200, "made from its generator");
+        assert_eq!(
+            cx.world().query::<&TileWorld>().count(),
+            1,
+            "a world of tiles"
+        );
         let controller = cx.world().get::<CharacterController2D>(miner);
         assert!(controller.expect("a character").grounded, "landed");
         // Its feet are 0.8 under its middle: dig the two tiles below them.
@@ -2155,76 +2165,30 @@ fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
         assert_eq!(field(&cx, "placed"), Some(Value::F64(1.0)));
         assert_eq!(world_tile(cx.world(), torch), Some('*'));
         run(&mut showcase, &mut cx, 30);
-        cx.world().hash()
-    };
-    assert_eq!(run(), run(), "the same in every run");
-}
-
-/// The frontier scene's flyer digs into the ground a billion tiles out, flies off until the
-/// chunk dug is dropped, and finds the hole still there as it comes back. The chunks made stay
-/// bounded, and two runs end alike.
-#[test]
-fn the_frontier_scenes_holes_stay_dug_as_their_chunks_go_and_come() {
-    use gg_engine::{Name, TileChunks, world_tile};
-
-    let run = || {
-        let (mut cx, mut showcase) = loaded();
-        let scene = dir().join("scenes").join("frontier.ron");
-        cx.load_scene_file(&scene).expect("the scene loads");
-        let named = |world: &World, name: &str| {
-            let mut found = world.query::<(gg_engine::Entity, &Name)>();
-            found.find(|(_, named)| named.0 == name).expect("named").0
-        };
-        let flyer = named(cx.world(), "Flyer");
-        let frame = Duration::from_millis(16);
-        let mut ticks = (0..).map(|number| Tick { number });
-        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
-            for tick in ticks.by_ref().take(count) {
-                cx.tick_layer(showcase, tick);
-                showcase.update(cx, frame);
-            }
-        };
-        let put = |cx: &mut Context, x: f64, y: f64| {
-            let at = cx.world_mut().get_mut::<Transform>(flyer).expect("placed");
-            at.translation.x = x;
-            at.translation.y = y;
-        };
-        run(&mut showcase, &mut cx, 2);
-        let solid = |cx: &Context, tile| !matches!(world_tile(cx.world(), tile), Some(' ' | '.'));
-        // The ground's top under the flyer's start, then the flyer just above it.
-        let x = 0.5;
-        let top = (0..200)
-            .map(|down| Vec2::new(x, -40.5 - down as f32))
-            .find(|&tile| solid(&cx, tile))
-            .expect("ground below");
-        put(&mut cx, f64::from(x), f64::from(top.y) + 2.0);
-        run(&mut showcase, &mut cx, 2);
-        let button = |showcase: &mut Showcase, cx: &mut Context, pressed| {
-            let button = MouseButton::Left;
-            let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
-        };
-        showcase.commands.push(Command::Aim { at: top });
-        button(&mut showcase, &mut cx, true);
-        run(&mut showcase, &mut cx, 10);
-        button(&mut showcase, &mut cx, false);
-        assert_eq!(world_tile(cx.world(), top), Some('.'), "dug");
         let chunks = |cx: &Context| {
             let chunks = cx.world().resource::<TileChunks>().expect("made");
             (chunks.len(), chunks.counts())
         };
         let (near, [made, _]) = chunks(&cx);
-        assert!(near > 50 && made >= near as u64, "{near} made of {made}");
-        // Far off: the hole's chunk goes, and as many are made there.
-        put(&mut cx, 100_000.5, f64::from(top.y) + 40.0);
+        assert!(near > 20 && made >= near as u64, "{near} made of {made}");
+        // Far off, in the air: the hole's chunk goes, and as many are made there.
+        let back = at(&cx);
+        put(&mut cx, Vec2::new(100_000.5, back.y + 40.0));
         run(&mut showcase, &mut cx, 4);
         let (far, [_, dropped]) = chunks(&cx);
         assert!(
             far <= near + 20 && dropped >= near as u64,
             "{far}, {dropped} dropped"
         );
-        put(&mut cx, f64::from(x), f64::from(top.y) + 2.0);
+        put(&mut cx, back);
         run(&mut showcase, &mut cx, 4);
-        assert_eq!(world_tile(cx.world(), top), Some('.'), "still dug");
+        // The torch took the hole's lower tile.
+        assert_eq!(world_tile(cx.world(), below[0]), Some('.'), "still dug");
+        assert_eq!(
+            world_tile(cx.world(), torch),
+            Some('*'),
+            "the torch still there"
+        );
         cx.world().hash()
     };
     assert_eq!(run(), run(), "the same in every run");

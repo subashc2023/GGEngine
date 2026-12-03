@@ -149,22 +149,34 @@ fn opacity_blocks_light() {
     assert_eq!(through, open, "a wall of no opacity takes nothing");
 }
 
-/// A generated map of 4,000 by 1,200 tiles, lit, with a lamp near its surface's middle.
-fn large() -> World {
-    let generator = crate::TileGen {
+/// The generator of [`large`] and [`large_world`].
+fn generator() -> crate::TileGen {
+    crate::TileGen {
         width: 4000,
         height: 1200,
         surface: 300,
         lava: 100,
         ..crate::TileGen::default()
-    };
+    }
+}
+
+/// The legend of [`large`] and [`large_world`]: rock, grass and dirt solid, ore and lava not.
+fn legend() -> Vec<Tile> {
+    ['g', 'd', '#', 'o', '~']
+        .into_iter()
+        .enumerate()
+        .map(|(cell, symbol)| {
+            let tile = Tile::new(symbol, cell as u32);
+            if cell < 3 { tile.solid() } else { tile }
+        })
+        .collect()
+}
+
+/// A generated map of 4,000 by 1,200 tiles, lit, with a lamp near its surface's middle.
+fn large() -> World {
     let map = TileMap {
-        tiles: generator.generate(),
-        legend: ['g', 'd', '#', 'o', '~']
-            .into_iter()
-            .enumerate()
-            .map(|(cell, symbol)| Tile::new(symbol, cell as u32))
-            .collect(),
+        tiles: generator().generate(),
+        legend: legend(),
         ..TileMap::default()
     };
     let mut world = World::seeded(1);
@@ -172,6 +184,117 @@ fn large() -> World {
     let lamp = Transform::from_translation(DVec3::new(2000.5, -310.5, 0.1));
     world.spawn((lamp, TileLamp::default(), Sprite::default()));
     world
+}
+
+/// [`large`] as a tile world, placed at `x`, its lamp as far from it as [`large`]'s.
+fn large_world(x: f64) -> World {
+    let tiles = TileWorld {
+        legend: legend(),
+        ..TileWorld::default()
+    };
+    let mut world = World::seeded(1);
+    let at = Transform::from_translation(DVec3::new(x, 0.0, 0.0));
+    world.spawn((at, tiles, generator(), lit()));
+    let lamp = Transform::from_translation(DVec3::new(x + 2000.5, -310.5, 0.1));
+    world.spawn((lamp, TileLamp::default(), Sprite::default()));
+    world
+}
+
+/// Digs a shaft from the surface down past the caves at column 2005, rows 280 to 359, in the map
+/// or tile world of `world`.
+fn dig_shaft(world: &mut World) {
+    let generator = generator();
+    for row in 280..360 {
+        for map in world.query_mut::<&mut TileMap>() {
+            map.set(2005, row, ' ');
+        }
+        for tiles in world.query_mut::<&mut TileWorld>() {
+            tiles.set(Some(&generator), [2005, i64::from(row)], ' ');
+        }
+    }
+}
+
+/// A tile world lights its tiles as a map made by the same generator does, with the same lamp and
+/// the same shaft dug: the sky down the shaft, the lamp's glow, the rock's dark.
+#[test]
+fn a_tile_world_lights_as_its_map_does() {
+    let (mut map, mut tiles) = (large(), large_world(0.0));
+    dig_shaft(&mut map);
+    dig_shaft(&mut tiles);
+    for column in (1985..2030).step_by(3) {
+        for row in (276..364).step_by(2) {
+            let at = TileMap::middle(column, row);
+            let [of_map, of_world] = [&map, &tiles].map(|world| light_at(world, at, 20.0));
+            assert!(of_map.is_some(), "tile {column}, {row} lit");
+            assert_eq!(of_map, of_world, "tile {column}, {row}");
+        }
+    }
+    let bottom = light_at(&tiles, TileMap::middle(2005, 359), 20.0).expect("lit");
+    assert!(bottom.x > 0.9, "the sky down the shaft: {bottom}");
+}
+
+/// A tile world a billion tiles out, seen from a frame there, lights as one at the origin: the
+/// tiles lit are placed in `f64`, from the frame's origin.
+#[test]
+fn a_tile_world_far_out_lights_as_near() {
+    const FAR: f64 = 1.0e9;
+    let (mut far, mut near) = (large_world(-FAR), large_world(0.0));
+    for world in [&mut far, &mut near] {
+        dig_shaft(world);
+    }
+    for column in (1985..2030).step_by(3) {
+        for row in (276..364).step_by(2) {
+            let at = TileMap::middle(column, row);
+            let of_far = light_from(&far, DVec3::new(-FAR, 0.0, 0.0), at, 20.0);
+            let of_near = light_from(&near, DVec3::ZERO, at, 20.0);
+            assert!(of_near.is_some(), "tile {column}, {row} lit");
+            assert_eq!(of_far, of_near, "tile {column}, {row}");
+        }
+    }
+}
+
+/// Drawing a lit tile world draws its tiles in view lit, as many as a map's, and its frames
+/// allocate nothing once they have run.
+#[test]
+fn lit_tile_world_frames_allocate_nothing() {
+    let world = large_world(0.0);
+    let past = Past::default();
+    let placed = Placed::of(&world, &past, 1.0);
+    let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let mut scratch = Scratch::default();
+    let mut frame = |scratch: &mut Scratch, draws: &mut Draws, x: f32| {
+        draws.clear();
+        scratch.view = Some([Vec2::new(x - 32.0, -330.0), Vec2::new(x + 32.0, -294.0)]);
+        draw_world(
+            &world,
+            &past,
+            &placed,
+            (1.0, DVec3::ZERO),
+            None,
+            Quat::IDENTITY,
+            0,
+            draws,
+            &mut shaders,
+            &mut fonts,
+            scratch,
+        );
+    };
+    for x in [2000.0, 2010.0] {
+        frame(&mut scratch, &mut draws, x);
+    }
+    assert!(scratch.lights.any(), "lit");
+    assert!(draws.len() > 1000, "{} drawn", draws.len());
+    let (allocated, ()) = crate::allocations::counted(|| {
+        for frame_number in 0..1000 {
+            frame(
+                &mut scratch,
+                &mut draws,
+                2000.0 + (frame_number % 10) as f32,
+            );
+        }
+    });
+    assert_eq!(allocated, 0);
 }
 
 /// Drawing a lit map of 4,000 by 1,200 tiles draws only the tiles in view, and its frames allocate
@@ -223,9 +346,14 @@ fn lit_frames_draw_what_they_see_and_allocate_nothing() {
 #[test]
 #[ignore = "a measurement, run in release"]
 fn lit_frames_probe() {
-    let world = large();
+    for (name, world) in [("map", large()), ("tile world", large_world(0.0))] {
+        lit_frames_probed(name, &world);
+    }
+}
+
+fn lit_frames_probed(name: &str, world: &World) {
     let past = Past::default();
-    let placed = Placed::of(&world, &past, 1.0);
+    let placed = Placed::of(world, &past, 1.0);
     let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
     let mut fonts = Fonts::new(&mut Textures::default());
     let mut scratch = Scratch::default();
@@ -236,7 +364,7 @@ fn lit_frames_probe() {
             let x = 2000.0 + (number % 10) as f32;
             scratch.view = Some([Vec2::new(x - 32.0, -330.0), Vec2::new(x + 32.0, -294.0)]);
             draw_world(
-                &world,
+                world,
                 &past,
                 &placed,
                 (1.0, DVec3::ZERO),
@@ -253,7 +381,7 @@ fn lit_frames_probe() {
         .collect();
     times.sort_by(f64::total_cmp);
     println!(
-        "{} draws: a frame's median {:.3} ms, p95 {:.3} ms",
+        "{name}, {} draws: a frame's median {:.3} ms, p95 {:.3} ms",
         draws.len(),
         times[200],
         times[380]

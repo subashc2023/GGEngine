@@ -1894,9 +1894,12 @@ nothing.
     transfer queue, which lavapipe lacks.
   - Each cell's shade varies its material's color. Shades move with cells but are drawing's: the
     hash and the text read only materials.
-- **Tile light floods a tile map each frame, from the tiles in view.** A `TileLight` on a tile map
-  lights it by tile: the sky down open columns, glowing tiles, and `TileLamp` entities.
+- **Tile light floods a tile map or tile world each frame, from the tiles in view.** A `TileLight`
+  on either lights it by tile: the sky down open columns, glowing tiles, and `TileLamp` entities.
   - It's drawing's alone, like parallax: ticks, hashes and snapshots never see it.
+  - A tile world lights from the chunks drawing keeps made, placed in `f64` from the frame's
+    origin, so it lights as precisely a billion tiles out. Its sky comes from above the
+    generator's surface and its highest edit, because a world has no top.
   - Light spreads a channel at a time by integer levels through a bucket queue, losing `falloff` a
     tile and more through solid tiles. It floods only the view and the farthest any light reaches
     round it, so a world of 4,000 by 1,200 tiles lights in about 0.2 ms.

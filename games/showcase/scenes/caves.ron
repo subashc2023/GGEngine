@@ -3,7 +3,7 @@
         "2b7c40e19d5a63f8": (
             Name: ("Hint"),
             Text: (
-                text: "Walk runs and Jump jumps. Hold the left button to dig where the mouse points, and click the right to place a torch. Ore and lava glow deep down.",
+                text: "Endless, a billion tiles out. Walk runs and Jump jumps. Hold the left button to dig, and click the right to place a torch. What you dig stays dug.",
                 font: None,
                 size: 0.4,
                 color: (0.85, 0.88, 0.95, 1.0),
@@ -13,7 +13,7 @@
                 ],
             ),
             Transform: (
-                translation: (2000.5, -38.0, 0.5),
+                translation: (0.5, -48.5, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -38,7 +38,7 @@
             ),
             Name: ("Camera"),
             Transform: (
-                translation: (2000.5, -41.0, 10.0),
+                translation: (0.5, -53.0, 10.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -94,11 +94,10 @@
                     ),
                 ],
             ),
-            TileMap: (
+            TileWorld: (
                 sheet: Some("e9c2298d6959efbc"),
                 columns: 20,
                 rows: 1,
-                tiles: [],
                 legend: [
                     (
                         symbol: "g",
@@ -161,9 +160,11 @@
                 sampler: NearestClamp,
                 membership: 4294967295,
                 filter: 4294967295,
+                most: 4096,
+                edits: [],
             ),
             Transform: (
-                translation: (0.0, 0.0, 0.0),
+                translation: (-1000000000.0, 0.0, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),
@@ -191,7 +192,7 @@
                 drop_through: false,
             ),
             Digger: (
-                aim: (2003.5, -44.0, 0.0),
+                aim: (3.5, -56.0, 0.0),
                 dug: 0.0,
                 every: 6.0,
                 hole: ".",
@@ -220,12 +221,15 @@
                 cutoff: None,
                 snap: false,
             ),
+            StreamingSource: (
+                radius: 96.0,
+            ),
             TileLamp: (
                 color: (1.0, 0.8, 0.55),
                 radius: 9.0,
             ),
             Transform: (
-                translation: (2000.5, -42.0, 0.2),
+                translation: (0.5, -52.0, 0.2),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (0.8, 1.6, 1.0),
             ),

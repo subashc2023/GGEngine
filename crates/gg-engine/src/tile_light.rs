@@ -1,22 +1,26 @@
-//! Light by tile: a tile map lit by the sky down its open columns, by glowing tiles and by lamps,
-//! flooding from tile to tile, as each frame draws it.
+//! Light by tile: a tile map or tile world lit by the sky down its open columns, by glowing tiles
+//! and by lamps, flooding from tile to tile, as each frame draws it.
 
-use gg_core::math::{Mat4, UVec2, Vec2, Vec3};
+use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3};
 
 #[cfg(test)]
 use crate::World;
 use crate::draw::DrawnTransforms;
+use crate::tile_gen::Layer;
 use crate::tile_map::{Lookup, Window, row_chars};
-use crate::{Component, Reflect, TileMap, Transform};
+use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, chunk_of, local_tile};
+use crate::transform::from_origin;
+use crate::{Component, Entity, EntityId, Reflect, Tile, TileGen, TileMap, TileWorld, Transform};
 
 #[cfg(test)]
 mod tests;
 
-/// Light by tile on the [`TileMap`] of its entity, as a frame draws it: tiles darken by the light
-/// that reaches them, and sprites over the map by the light where they stand.
+/// Light by tile on the [`TileMap`] or [`TileWorld`] of its entity, as a frame draws it: tiles
+/// darken by the light that reaches them, and sprites over the map by the light where they stand.
 ///
 /// - **Sources.** The sky lights each column from the map's top down to its first tile that takes
-///   light (an `opacity` above 0). A character of `tiles` gives off its `emission`. A
+///   light (an `opacity` above 0). A tile world has no top: its sky comes from above its
+///   generator's surface and its highest edit. A character of `tiles` gives off its `emission`. A
 ///   [`TileLamp`] gives off its color.
 /// - **Spread.** Light floods to the four neighbors of each tile, each channel apart, losing
 ///   `falloff` a tile, and the tile's opacity besides as it enters it. A solid tile's opacity is
@@ -27,7 +31,10 @@ mod tests;
 ///   [lit](crate::Sprite::lit) sprite, before the frame's lights shade it.
 /// - **Cost.** Each frame computes it for the tiles in view and as many round them as light
 ///   reaches, so a light out of view still shows. A view that isn't straight down and
-///   orthographic sees a map of at most 262,144 tiles lit whole; a larger one draws unlit.
+///   orthographic sees a map of at most 262,144 tiles lit whole; a larger one draws unlit. It
+///   sees a tile world's tiles within 96 of the frame's origin lit, as many as it draws. A frame
+///   lights at most 524,288 of a tile world's tiles, and a world it would light more of draws
+///   unlit.
 ///
 /// It isn't in the tick or the world's hash: a frame computes it from the world as drawn.
 #[derive(Clone, Debug, PartialEq, Component)]
@@ -123,29 +130,41 @@ impl Default for TileLamp {
 const FULL: f32 = 256.0;
 /// The brightest level a source starts at: 16 times full light.
 const BRIGHTEST: u16 = 4096;
-/// The most tiles a view that isn't straight down lights.
+/// The most tiles of a map a view that isn't straight down lights.
 const MOST_UNSEEN: u64 = 1 << 18;
 
-/// A map lit this frame.
+/// The most tiles of a tile world a frame lights: past it, the world draws unlit.
+const MOST_OF_WORLD: f64 = (1u64 << 19) as f64;
+
+/// The tiles round the frame's origin a view not seen straight down lights in a tile world, each
+/// way, before light's reach: as many as it draws.
+const UNCULLED: f64 = 96.0;
+
+/// A map or tile world lit this frame.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LitMap {
     /// Its entity's ID, which its tiles draw with.
     id: u64,
-    /// Its matrix's inverse, from the frame's origin into the map's space.
+    /// From the frame's origin into the tiles lit's own space, whose origin is the top left corner
+    /// of the top left tile lit. Tile `c`, `r` of them covers x from `c` to `c + 1` and y from
+    /// `-r - 1` to `-r`, so a world billions of tiles across lights as precisely far out.
     inverse: Mat4,
-    /// The tiles lit.
-    window: Window,
+    /// The column and row of the map's or world's top left tile lit.
+    corner: [i64; 2],
+    across: usize,
+    down: usize,
     /// Where its light starts in [`TileLights::light`].
     start: usize,
 }
 
 impl LitMap {
-    fn across(&self) -> usize {
-        (self.window.columns[1] - self.window.columns[0]) as usize
-    }
-
-    fn down(&self) -> usize {
-        (self.window.rows[1] - self.window.rows[0]) as usize
+    /// The tile lit holding `local`, a point in the tiles lit's space: its column and row among
+    /// them.
+    fn holding(&self, local: Vec2) -> Option<[usize; 2]> {
+        let [column, row] = [local.x.floor(), (-local.y).floor()];
+        let fits = |at: f32, count: usize| (0.0..count as f32).contains(&at);
+        (fits(column, self.across) && fits(row, self.down))
+            .then_some([column as usize, row as usize])
     }
 }
 
@@ -167,16 +186,45 @@ pub(crate) struct TileLights {
     buckets: Vec<Vec<u32>>,
     /// By column of a map's tiles lit: whether the sky still comes down it.
     open: Vec<bool>,
+    /// By column of a tile world's tiles lit: the highest row that may take light, its surface or
+    /// an edit above it.
+    tops: Vec<i64>,
+    /// The chunks of a tile world's tiles lit.
+    keys: Vec<ChunkKey>,
     /// By legend index: emission levels and opacity, or `None` for the map's defaults.
     shines: Vec<Option<([u16; 3], u16)>>,
     /// The world's clock's daylight this frame, which each map's sky is times: white without one.
     daylight: Vec3,
 }
 
+/// What a character gives off and the light it takes, as levels, by a legend's `lookup`, its
+/// tiles' `shines`, and `solid`, the light a solid tile takes without a shine of its own.
+fn shine_of(
+    (lookup, legend): (&Lookup<'_>, &[Tile]),
+    shines: &[Option<([u16; 3], u16)>],
+    solid: u16,
+    symbol: char,
+) -> ([u16; 3], u16) {
+    match lookup.index(symbol) {
+        Some(index) => match shines[index] {
+            Some(shine) => shine,
+            None if legend[index].solid => ([0; 3], solid),
+            None => ([0; 3], 0),
+        },
+        None => ([0; 3], 0),
+    }
+}
+
 impl TileLights {
-    /// Lights each [`TileLight`] map as `drawn_transforms` draws it, for a view that sees `view`
-    /// from the frame's origin (`None` for one not straight down).
-    pub(crate) fn find(&mut self, drawn_transforms: &DrawnTransforms<'_>, view: Option<[Vec2; 2]>) {
+    /// Lights each [`TileLight`] map and tile world as `drawn_transforms` draws it, for a view that
+    /// sees `view` from the frame's origin (`None` for one not straight down). A tile world's
+    /// chunks come from `worlds`, which keeps them made for drawing too.
+    pub(crate) fn find(
+        &mut self,
+        drawn_transforms: &DrawnTransforms<'_>,
+        view: Option<[Vec2; 2]>,
+        worlds: &mut WorldsDrawn,
+    ) {
         self.maps.clear();
         self.light.clear();
         self.lamps.clear();
@@ -184,9 +232,8 @@ impl TileLights {
         self.daylight = world
             .clock()
             .map_or(Vec3::ONE, |clock| clock.daylight().truncate());
-        let (Some(lit), Some(map), Some(transform)) = (
+        let (Some(lit), Some(transform)) = (
             world.component::<TileLight>(),
-            world.component::<TileMap>(),
             world.component::<Transform>(),
         ) else {
             return;
@@ -208,30 +255,38 @@ impl TileLights {
                 }
             }
         }
-        for (table, rows) in world.tables().iter().enumerate() {
-            let (Some(lights), Some(maps), true) = (
-                rows.column::<TileLight>(lit),
-                rows.column::<TileMap>(map),
-                rows.has(transform),
-            ) else {
-                continue;
-            };
-            for (row, (light, map)) in lights.iter().zip(maps).enumerate() {
-                let matrix = drawn_transforms.matrix(table, row);
-                let id = world.id(rows.entities()[row]).expect("alive").get();
-                self.light_map(id, matrix, (map, light), view);
+        if let Some(map) = world.component::<TileMap>() {
+            for (table, rows) in world.tables().iter().enumerate() {
+                let (Some(lights), Some(maps), true) = (
+                    rows.column::<TileLight>(lit),
+                    rows.column::<TileMap>(map),
+                    rows.has(transform),
+                ) else {
+                    continue;
+                };
+                for (row, (light, map)) in lights.iter().zip(maps).enumerate() {
+                    let matrix = drawn_transforms.matrix(table, row);
+                    let id = world.id(rows.entities()[row]).expect("alive").get();
+                    self.light_map(id, matrix, (map, light), view);
+                }
+            }
+        }
+        if world.component::<TileWorld>().is_some() {
+            let origin = drawn_transforms.origin();
+            for (entity, light, tiles) in world.query::<(Entity, &TileLight, &TileWorld)>() {
+                let generator = world.get::<TileGen>(entity);
+                let (Some(id), Ok(placed)) = (world.id(entity), world.global_transform(entity))
+                else {
+                    continue;
+                };
+                let lit = (light, tiles, generator);
+                self.light_world((id, placed.matrix), lit, (origin, view), worlds);
             }
         }
     }
 
-    /// Lights `map` by `light`, drawn at `matrix`.
-    fn light_map(
-        &mut self,
-        id: u64,
-        matrix: Mat4,
-        (map, light): (&TileMap, &TileLight),
-        view: Option<[Vec2; 2]>,
-    ) {
+    /// The most tiles `light`'s brightest source reaches, the sky, a lamp or a shine.
+    fn reach(&self, light: &TileLight) -> u32 {
         let falloff = level(light.falloff).max(1);
         let lamps = self.lamps.iter().map(|&(_, color, radius)| {
             let color = color * radius * light.falloff;
@@ -244,7 +299,18 @@ impl TileLights {
         let brightest = lamps
             .chain(shines)
             .fold(level((light.sky * self.daylight).max_element()), u16::max);
-        let reach = u32::from(brightest.div_ceil(falloff));
+        u32::from(brightest.div_ceil(falloff))
+    }
+
+    /// Lights `map` by `light`, drawn at `matrix`.
+    fn light_map(
+        &mut self,
+        id: u64,
+        matrix: Mat4,
+        (map, light): (&TileMap, &TileLight),
+        view: Option<[Vec2; 2]>,
+    ) {
+        let reach = self.reach(light);
         let inverse = matrix.inverse();
         let rows = u32::try_from(map.tiles.len()).unwrap_or(u32::MAX);
         let window = match view.and_then(|view| seen(view, matrix, inverse)) {
@@ -266,58 +332,130 @@ impl TileLights {
         if window.rows[0] >= window.rows[1] {
             return;
         }
+        let Window { columns, rows } = window;
+        let corner = Vec3::new(columns[0] as f32, -(rows[0] as f32), 0.0);
         let lit = LitMap {
             id,
-            inverse,
-            window,
+            inverse: Mat4::from_translation(-corner) * inverse,
+            corner: [i64::from(columns[0]), i64::from(rows[0])],
+            across: (columns[1] - columns[0]) as usize,
+            down: (rows[1] - rows[0]) as usize,
             start: self.light.len(),
         };
-        self.seed(map, light, &lit);
-        let tiles = lit.across() * lit.down();
-        self.light.resize(lit.start + tiles, light.ambient);
-        for channel in 0..3 {
-            self.flood(&lit, channel);
-            let out = &mut self.light[lit.start..];
-            for (light, &level) in out.iter_mut().zip(&self.levels) {
-                light[channel] = light[channel].max(f32::from(level) / FULL);
-            }
-        }
-        self.maps.push(lit);
+        self.seed_map(map, light, &lit, window);
+        self.seed_lamps(light, &lit);
+        self.spread(light, lit);
     }
 
-    /// Fills `seeds` and `costs` for `lit`'s tiles of `map`.
-    fn seed(&mut self, map: &TileMap, light: &TileLight, lit: &LitMap) {
+    /// Lights the tile world of ID `id`, placed at `matrix`, by `light`, its tiles `tiles` made by
+    /// `generator`, for a frame from `origin` whose view sees `view`.
+    fn light_world(
+        &mut self,
+        (id, matrix): (EntityId, DAffine3),
+        (light, tiles, generator): (&TileLight, &TileWorld, Option<&TileGen>),
+        (origin, view): (DVec3, Option<[Vec2; 2]>),
+        worlds: &mut WorldsDrawn,
+    ) {
+        let inverse = matrix.inverse();
+        // The view's corners, else the tiles drawing draws round the origin, in columns and rows.
+        let (least, most) = match view {
+            Some([least, most]) => {
+                let corners = [
+                    [least.x, least.y],
+                    [most.x, least.y],
+                    [least.x, most.y],
+                    [most.x, most.y],
+                ];
+                let corners = corners.map(|[x, y]| {
+                    let at = origin.truncate() + DVec2::new(f64::from(x), f64::from(y));
+                    local_tile(&inverse, at)
+                });
+                let least = corners.iter().fold(DVec2::INFINITY, |it, &at| it.min(at));
+                let most = corners
+                    .iter()
+                    .fold(DVec2::NEG_INFINITY, |it, &at| it.max(at));
+                (least, most)
+            }
+            None => {
+                let at = local_tile(&inverse, origin.truncate());
+                (at - UNCULLED, at + UNCULLED)
+            }
+        };
+        let margin = f64::from(self.reach(light)) + 1.0;
+        let [left, right] = [(least.x - margin).floor(), (most.x + margin).ceil()];
+        let [top, bottom] = [(least.y - margin).floor(), (most.y + margin).ceil()];
+        // Within 2^53 tiles, as `TileWorld::tile_at` reaches.
+        let fits = |at: f64| (-9.0e15..9.0e15).contains(&at);
+        let area = (right - left) * (bottom - top);
+        if !([left, right, top, bottom].into_iter().all(fits) && area > 0.0) || area > MOST_OF_WORLD
+        {
+            return;
+        }
+        let corner = [left as i64, top as i64];
+        let at = DAffine3::from_translation(DVec3::new(left, -top, 0.0));
+        let lit = LitMap {
+            id: id.get(),
+            inverse: from_origin(matrix * at, origin).inverse(),
+            corner,
+            across: (right - left) as usize,
+            down: (bottom - top) as usize,
+            start: self.light.len(),
+        };
+        // The chunks the tiles lit are in, made where drawing keeps its own.
+        let mut keys = std::mem::take(&mut self.keys);
+        keys.clear();
+        let side = i64::from(SIDE);
+        let last = [
+            corner[0] + lit.across as i64 - 1,
+            corner[1] + lit.down as i64 - 1,
+        ];
+        let [x0, y0] = corner.map(|at| at.div_euclid(side));
+        let [x1, y1] = last.map(|at| at.div_euclid(side));
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if let (Ok(x), Ok(y)) = (i32::try_from(x), i32::try_from(y)) {
+                    keys.push([x, y]);
+                }
+            }
+        }
+        let made = worlds.made(id, generator, &keys);
+        self.seed_world(light, tiles, &lit, made);
+        self.fill_world(light, tiles, &lit, (made, &keys));
+        self.keys = keys;
+        self.seed_lamps(light, &lit);
+        self.spread(light, lit);
+    }
+
+    /// Readies the scratch for `tiles` tiles of a map or world of `legend`, lit by `light`.
+    fn prepare(&mut self, legend: &[Tile], light: &TileLight, tiles: usize) {
+        let falloff = level(light.falloff).max(1);
+        self.shines.clear();
+        self.shines.extend(legend.iter().map(|tile| {
+            let shine = light.tiles.iter().find(|shine| shine.symbol == tile.symbol);
+            shine.map(|shine| (shine.emission.to_array().map(level), level(shine.opacity)))
+        }));
+        self.seeds.clear();
+        self.seeds.resize(tiles, [0; 3]);
+        self.costs.clear();
+        self.costs.resize(tiles, falloff);
+    }
+
+    /// Fills `seeds` and `costs` for `lit`'s tiles of `map`, the tiles of `window`.
+    fn seed_map(&mut self, map: &TileMap, light: &TileLight, lit: &LitMap, window: Window) {
+        self.prepare(&map.legend, light, lit.across * lit.down);
         let Self {
             seeds,
             costs,
             shines,
             open,
-            lamps,
             ..
         } = self;
-        let (across, down) = (lit.across(), lit.down());
-        let Window { columns, rows } = lit.window;
+        let across = lit.across;
+        let Window { columns, rows } = window;
         let falloff = level(light.falloff).max(1);
         let solid = level(light.solid);
         let lookup = Lookup::new(&map.legend);
-        shines.clear();
-        shines.extend(map.legend.iter().map(|tile| {
-            let shine = light.tiles.iter().find(|shine| shine.symbol == tile.symbol);
-            shine.map(|shine| (shine.emission.to_array().map(level), level(shine.opacity)))
-        }));
-        seeds.clear();
-        seeds.resize(across * down, [0; 3]);
-        costs.clear();
-        costs.resize(across * down, falloff);
-        // What a character gives off and takes.
-        let shine = |symbol: char| match lookup.index(symbol) {
-            Some(index) => match shines[index] {
-                Some(shine) => shine,
-                None if map.legend[index].solid => ([0; 3], solid),
-                None => ([0; 3], 0),
-            },
-            None => ([0; 3], 0),
-        };
+        let shine = |symbol| shine_of((&lookup, &map.legend), shines, solid, symbol);
         // The sky lights each column down to its first tile that takes light, from the map's top.
         let sky = (light.sky * self.daylight).to_array().map(level);
         open.clear();
@@ -344,23 +482,174 @@ impl TileLights {
                 }
             }
         }
-        for &(at, color, radius) in lamps.iter() {
+    }
+
+    /// Finds, for `lit`'s tiles of a tile world, whether the sky comes down each column to the top
+    /// row lit: into `open`. `made` makes its tiles.
+    ///
+    /// A world has no top, so the sky comes from above every tile that may take light: the
+    /// generator's surface and every edit. It costs the rows from there down to the first tile
+    /// that takes light, and the edits above the tiles lit.
+    fn seed_world(&mut self, light: &TileLight, tiles: &TileWorld, lit: &LitMap, made: &Made) {
+        self.prepare(&tiles.legend, light, lit.across * lit.down);
+        let Self {
+            shines, open, tops, ..
+        } = self;
+        let solid = level(light.solid);
+        let lookup = Lookup::new(&tiles.legend);
+        let shine = |symbol| shine_of((&lookup, &tiles.legend), shines, solid, symbol);
+        let maker = made.maker();
+        let [first, top] = lit.corner;
+        open.clear();
+        tops.clear();
+        // Air that takes light keeps the sky out everywhere.
+        let air = maker.map_or(' ', |maker| maker.symbol(Layer::Air));
+        if shine(air).1 > 0 {
+            open.resize(lit.across, false);
+            return;
+        }
+        let surface = |column| maker.map_or(i64::MAX, |maker| maker.column(column).0);
+        tops.extend((first..first + lit.across as i64).map(surface));
+        let side = i64::from(SIDE);
+        let last_row = i32::try_from(top.div_euclid(side)).unwrap_or(i32::MAX);
+        for (key, edits) in tiles.edits.rows_to(last_row) {
+            let [x, y] = chunk_corner(key);
+            for &(place, _) in edits {
+                let place = i64::from(place);
+                let [column, row] = [x + place % side, y + place / side];
+                let Ok(index) = usize::try_from(column - first) else {
+                    continue;
+                };
+                if row < top && index < lit.across {
+                    tops[index] = tops[index].min(row);
+                }
+            }
+        }
+        for (index, &highest) in tops.iter().enumerate() {
+            let column = first + index as i64;
+            let profile = maker.map(|maker| maker.column(column));
+            let mut row = highest;
+            let closed = loop {
+                if row >= top {
+                    break false;
+                }
+                let edited =
+                    chunk_of([column, row]).and_then(|(key, place)| tiles.edits.get(key, place));
+                let symbol = edited.unwrap_or_else(|| match (maker, profile) {
+                    (Some(maker), Some(profile)) => maker.symbol(maker.layer(column, row, profile)),
+                    _ => ' ',
+                });
+                if shine(symbol).1 > 0 {
+                    break true;
+                }
+                row += 1;
+            };
+            open.push(!closed);
+        }
+    }
+
+    /// Fills `seeds` and `costs` for `lit`'s tiles of `tiles`, from the chunks `keys` of `made`
+    /// and the world's edits, and seeds the sky down the columns `open` says it reaches.
+    fn fill_world(
+        &mut self,
+        light: &TileLight,
+        tiles: &TileWorld,
+        lit: &LitMap,
+        (made, keys): (&Made, &[ChunkKey]),
+    ) {
+        let Self {
+            seeds,
+            costs,
+            shines,
+            open,
+            ..
+        } = self;
+        let falloff = level(light.falloff).max(1);
+        let solid = level(light.solid);
+        let lookup = Lookup::new(&tiles.legend);
+        let shine = |symbol| shine_of((&lookup, &tiles.legend), shines, solid, symbol);
+        let maker = made.maker();
+        let [first, top] = lit.corner;
+        let (across, down) = (lit.across as i64, lit.down as i64);
+        let side = i64::from(SIDE);
+        let mut put = |column: i64, row: i64, symbol: char| {
+            let tile = ((row - top) * across + column - first) as usize;
+            let (emission, taken) = shine(symbol);
+            costs[tile] = falloff.saturating_add(taken);
+            seeds[tile] = emission;
+        };
+        for &key in keys {
+            let [x, y] = chunk_corner(key);
+            let columns = first.max(x)..(first + across).min(x + side);
+            let rows = top.max(y)..(top + down).min(y + side);
+            let layers = made.get(key);
+            for row in rows.clone() {
+                for column in columns.clone() {
+                    let place = ((row - y) * side + column - x) as usize;
+                    let symbol = match (maker, layers) {
+                        (Some(maker), Some(layers)) => maker.symbol_of(layers[place]),
+                        (Some(maker), None) => maker.symbol_at(column, row),
+                        (None, _) => ' ',
+                    };
+                    put(column, row, symbol);
+                }
+            }
+            for &(place, symbol) in tiles.edits.chunk(key) {
+                let place = i64::from(place);
+                let [column, row] = [x + place % side, y + place / side];
+                if columns.contains(&column) && rows.contains(&row) {
+                    put(column, row, symbol);
+                }
+            }
+        }
+        // The sky lights each column down to its first tile that takes light.
+        let sky = (light.sky * self.daylight).to_array().map(level);
+        for (column, open) in open.iter_mut().enumerate() {
+            for row in 0..lit.down {
+                let tile = row * lit.across + column;
+                if costs[tile] > falloff {
+                    *open = false;
+                }
+                if !*open {
+                    break;
+                }
+                let seed = &mut seeds[tile];
+                *seed = [0, 1, 2].map(|c| seed[c].max(sky[c]));
+            }
+        }
+    }
+
+    /// Seeds each lamp's light into `lit`'s tiles.
+    fn seed_lamps(&mut self, light: &TileLight, lit: &LitMap) {
+        for &(at, color, radius) in &self.lamps {
             let local = lit.inverse.transform_point3(at.extend(0.0)).truncate();
-            let held = |tile: &UVec2| lit.window.holds(tile.x, tile.y);
-            let Some(tile) = TileMap::tile_at(local).filter(held) else {
+            let Some([column, row]) = lit.holding(local) else {
                 continue;
             };
-            let index = (tile.y - rows[0]) as usize * across + (tile.x - columns[0]) as usize;
             let given = (color * radius * light.falloff).to_array().map(level);
-            let seed = &mut seeds[index];
+            let seed = &mut self.seeds[row * lit.across + column];
             *seed = [0, 1, 2].map(|c| seed[c].max(given[c]));
         }
+    }
+
+    /// Floods the seeds through `lit`'s tiles, each channel apart, and keeps their light.
+    fn spread(&mut self, light: &TileLight, lit: LitMap) {
+        let tiles = lit.across * lit.down;
+        self.light.resize(lit.start + tiles, light.ambient);
+        for channel in 0..3 {
+            self.flood(&lit, channel);
+            let out = &mut self.light[lit.start..];
+            for (light, &level) in out.iter_mut().zip(&self.levels) {
+                light[channel] = light[channel].max(f32::from(level) / FULL);
+            }
+        }
+        self.maps.push(lit);
     }
 
     /// Floods channel `channel` of `seeds` through `lit`'s tiles into `levels`, each tile taking
     /// the most light any source gives it: a source's level less the costs of the tiles on the way.
     fn flood(&mut self, lit: &LitMap, channel: usize) {
-        let (across, down) = (lit.across(), lit.down());
+        let (across, down) = (lit.across, lit.down);
         self.levels.clear();
         self.levels
             .extend(self.seeds.iter().map(|seed| seed[channel]));
@@ -402,25 +691,24 @@ impl TileLights {
         !self.maps.is_empty()
     }
 
-    /// The lit map of the entity of ID `id`, if it's lit.
+    /// The lit map or tile world of the entity of ID `id`, if it's lit.
     pub(crate) fn map(&self, id: u64) -> Option<&LitMap> {
         self.maps.iter().find(|lit| lit.id == id)
     }
 
-    /// The light of tile `tile` of `lit`, the nearest lit tile's for one outside the tiles lit.
+    /// The light of `lit`'s tile `column`, `row` among the tiles lit, the nearest lit tile's for
+    /// one outside them.
     fn tile(&self, lit: &LitMap, column: i64, row: i64) -> Vec3 {
-        let Window { columns, rows } = lit.window;
-        let column = column.clamp(i64::from(columns[0]), i64::from(columns[1]) - 1);
-        let row = row.clamp(i64::from(rows[0]), i64::from(rows[1]) - 1);
-        let at = (row - i64::from(rows[0])) as usize * lit.across()
-            + (column - i64::from(columns[0])) as usize;
-        self.light[lit.start + at]
+        let column = column.clamp(0, lit.across as i64 - 1) as usize;
+        let row = row.clamp(0, lit.down as i64 - 1) as usize;
+        self.light[lit.start + row * lit.across + column]
     }
 
-    /// The light at the corners of tile `tile` of `lit`: bottom left, bottom right, top right and
-    /// top left, each the mean of the four tiles that meet there.
-    pub(crate) fn corners(&self, lit: &LitMap, tile: UVec2) -> [Vec3; 4] {
-        let (column, row) = (i64::from(tile.x), i64::from(tile.y));
+    /// The light at the corners of the tile at `tile`, a column and row of `lit`'s map or world:
+    /// bottom left, bottom right, top right and top left, each the mean of the four tiles that
+    /// meet there.
+    pub(crate) fn corners(&self, lit: &LitMap, tile: [i64; 2]) -> [Vec3; 4] {
+        let [column, row] = [tile[0] - lit.corner[0], tile[1] - lit.corner[1]];
         let meet = |left: i64, top: i64| {
             let sum = self.tile(lit, left, top)
                 + self.tile(lit, left + 1, top)
@@ -441,7 +729,7 @@ impl TileLights {
     pub(crate) fn at(&self, at: Vec2) -> Option<Vec3> {
         self.maps.iter().find_map(|lit| {
             let local = lit.inverse.transform_point3(at.extend(0.0)).truncate();
-            TileMap::tile_at(local).filter(|t| lit.window.holds(t.x, t.y))?;
+            lit.holding(local)?;
             // From the middle of the tile up and left of it.
             let x = local.x - 0.5;
             let y = -local.y - 0.5;
@@ -516,11 +804,19 @@ pub(crate) fn shown(view: Option<[Vec2; 2]>, matrix: Mat4) -> Option<Window> {
 /// `height` world units and twice as wide sees it, centered there.
 #[cfg(test)]
 pub(crate) fn light_at(world: &World, at: Vec2, height: f32) -> Option<Vec3> {
+    light_from(world, DVec3::ZERO, at, height)
+}
+
+/// [`light_at`] for a frame from `origin`, `at` from it.
+#[cfg(test)]
+pub(crate) fn light_from(world: &World, origin: DVec3, at: Vec2, height: f32) -> Option<Vec3> {
     let past = crate::interpolation::Past::default();
     let placed = crate::placed::Placed::default();
-    let drawn = DrawnTransforms::new(world, &past, &placed, 1.0, gg_core::math::DVec3::ZERO)?;
+    let drawn = DrawnTransforms::new(world, &past, &placed, 1.0, origin)?;
     let mut lights = TileLights::default();
+    let mut worlds = WorldsDrawn::default();
+    worlds.begin();
     let half = Vec2::new(height, height / 2.0);
-    lights.find(&drawn, Some([at - half, at + half]));
+    lights.find(&drawn, Some([at - half, at + half]), &mut worlds);
     lights.at(at)
 }

@@ -5,6 +5,7 @@ use gg_renderer::{Draws, Sprite};
 
 use super::made::{Made, around, local_tile};
 use super::{AREA, ChunkKey, SIDE, TileWorld, chunk_corner};
+use crate::tile_light::TileLights;
 use crate::tile_map::Lookup;
 use crate::transform::from_origin;
 use crate::{Entity, EntityId, TileGen, World};
@@ -32,7 +33,8 @@ pub(crate) struct WorldsDrawn {
     worlds: Vec<(EntityId, Made, u64)>,
     frame: u64,
     keys: Vec<ChunkKey>,
-    sprites: Vec<(Mat4, Sprite, u64)>,
+    /// Each tile's sprite: where, its sprite, its world's ID, and its column and row, for light.
+    sprites: Vec<(Mat4, Sprite, u64, [i64; 2])>,
 }
 
 impl WorldsDrawn {
@@ -53,7 +55,8 @@ impl WorldsDrawn {
         self.worlds.iter().map(|(_, made, _)| made.len()).sum()
     }
 
-    /// Draws `entity`'s tile world, tinted by `tint`, `seconds` into the run, into `draws`.
+    /// Draws `entity`'s tile world, tinted by `tint`, `seconds` into the run, into `draws`, lit by
+    /// `lights` where they light it.
     ///
     /// It draws the chunks `view` overlaps, a rectangle from `origin`, seen straight down, at most
     /// 8 chunks each way from the chunk at its middle. Without a view, it draws those within 96
@@ -65,7 +68,7 @@ impl WorldsDrawn {
         entity: Entity,
         tint: Vec4,
         (origin, view): (DVec3, Option<[Vec2; 2]>),
-        seconds: f64,
+        (seconds, lights): (f64, &TileLights),
         draws: &mut Draws,
     ) {
         let (Some(tiles), Some(id), Ok(placed)) = (
@@ -95,20 +98,11 @@ impl WorldsDrawn {
                 &mut self.keys,
             ),
         }
-        let frame = self.frame;
-        let at = self.worlds.binary_search_by_key(&id, |(it, ..)| *it);
-        let at = at.unwrap_or_else(|at| {
-            self.worlds.insert(at, (id, Made::default(), frame));
-            at
-        });
-        let (_, made, drawn) = &mut self.worlds[at];
-        *drawn = frame;
-        made.renew(generator);
-        made.want(&self.keys, frame, MOST_KEPT.max(self.keys.len()));
-        made.drop_before(frame.saturating_sub(KEPT_FRAMES));
+        let keys = std::mem::take(&mut self.keys);
+        let made = made_for(&mut self.worlds, self.frame, (id, generator), &keys);
         self.sprites.clear();
         let looks = Looks::new(tiles, tint, seconds);
-        for &key in &self.keys {
+        for &key in &keys {
             let Some(layers) = made.get(key) else {
                 continue;
             };
@@ -126,8 +120,49 @@ impl WorldsDrawn {
                 &mut self.sprites,
             );
         }
-        draws.extend_sprites(self.sprites.drain(..));
+        self.keys = keys;
+        match lights.map(id.get()) {
+            Some(lit) => draws.extend_shaded_sprites(
+                (self.sprites.drain(..))
+                    .map(|(at, sprite, id, tile)| (at, sprite, lights.corners(lit, tile), id)),
+            ),
+            None => draws.extend_sprites(
+                (self.sprites.drain(..)).map(|(at, sprite, id, _)| (at, sprite, id)),
+            ),
+        }
     }
+
+    /// The chunks of the world of ID `id`, made by `generator`, once each of `keys` is made, as
+    /// [`draw`](Self::draw) keeps them: so tile light reads the chunks drawing draws.
+    pub(crate) fn made(
+        &mut self,
+        id: EntityId,
+        generator: Option<&TileGen>,
+        keys: &[ChunkKey],
+    ) -> &Made {
+        made_for(&mut self.worlds, self.frame, (id, generator), keys)
+    }
+}
+
+/// World `id`'s chunks of `worlds`, made by `generator`, once each of `keys` is made and stamped
+/// with `frame`, and those not wanted for [`KEPT_FRAMES`] dropped.
+fn made_for<'w>(
+    worlds: &'w mut Vec<(EntityId, Made, u64)>,
+    frame: u64,
+    (id, generator): (EntityId, Option<&TileGen>),
+    keys: &[ChunkKey],
+) -> &'w mut Made {
+    let at = worlds.binary_search_by_key(&id, |(it, ..)| *it);
+    let at = at.unwrap_or_else(|at| {
+        worlds.insert(at, (id, Made::default(), frame));
+        at
+    });
+    let (_, made, drawn) = &mut worlds[at];
+    *drawn = frame;
+    made.renew(generator);
+    made.want(keys, frame, MOST_KEPT.max(keys.len()));
+    made.drop_before(frame.saturating_sub(KEPT_FRAMES));
+    made
 }
 
 /// Pushes onto `keys` the chunks overlapping the quadrilateral of `corners`, columns and rows of
@@ -188,7 +223,7 @@ impl<'w> Looks<'w> {
         corner: [i64; 2],
         at: Mat4,
         id: EntityId,
-        out: &mut Vec<(Mat4, Sprite, u64)>,
+        out: &mut Vec<(Mat4, Sprite, u64, [i64; 2])>,
     ) {
         let tiles = self.tiles;
         let (columns, rows) = (tiles.columns.max(1), tiles.rows.max(1));
@@ -219,7 +254,8 @@ impl<'w> Looks<'w> {
                 ..Sprite::default()
             };
             let middle = Vec3::new(x as f32 + 0.5, -(y as f32) - 0.5, 0.0);
-            out.push((at * Mat4::from_translation(middle), sprite, id.get()));
+            let at = at * Mat4::from_translation(middle);
+            out.push((at, sprite, id.get(), [column, row]));
         }
     }
 }
