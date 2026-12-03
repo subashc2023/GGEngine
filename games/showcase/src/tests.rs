@@ -1180,7 +1180,7 @@ fn the_swarm_scenes_units_follow_one_field_to_the_flag() {
 fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
     use std::collections::BTreeSet;
 
-    use gg_engine::{Asleep, Belt, Machine, Name, PipeNetwork, PowerNetwork};
+    use gg_engine::{Belt, Machine, Name, PipeNetwork, PowerNetwork};
 
     let (mut cx, mut showcase) = loaded();
     let scene = dir().join("scenes").join("factory.ron");
@@ -1202,7 +1202,8 @@ fn the_factory_scenes_items_ride_the_lines_to_the_sink() {
     for tick in ticks.by_ref().take(1200) {
         world.start_tick(tick);
         showcase.tick(world, tick);
-        slept += usize::from(world.get::<Asleep>(smelter).is_some());
+        let rest = world.get::<Machine>(smelter).expect("a machine").asleep;
+        slept += usize::from(rest.is_some());
         let grid = world.query::<&PowerNetwork>().next().expect("a grid");
         drawn.insert(grid.consume);
     }

@@ -151,10 +151,24 @@ impl Deferred {
 
     /// Queues taking `entity`'s component of type `T` away, like [`World::remove`].
     pub fn remove<T: Writable>(&mut self, entity: Entity) {
+        self.remove_by(
+            entity,
+            |world, entity| world.remove::<T>(entity).map(drop),
+            type_name::<T>(),
+        );
+    }
+
+    /// Queues taking a component named `name` away from `entity` by `remove`.
+    pub(crate) fn remove_by(
+        &mut self,
+        entity: Entity,
+        remove: fn(&mut World, Entity) -> Result<()>,
+        name: &'static str,
+    ) {
         self.edits.push(Edit::Remove {
             entity,
-            remove: |world, entity| world.remove::<T>(entity).map(drop),
-            name: type_name::<T>(),
+            remove,
+            name,
         });
     }
 

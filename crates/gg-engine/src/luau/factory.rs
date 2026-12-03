@@ -132,8 +132,8 @@ fn sleep(_: &Lua, (entity, ticks): (Lua_, Lua_)) -> mlua::Result<()> {
     })
 }
 
-/// `gg.wake(entity)`: takes `entity`'s [`Asleep`](crate::Asleep) away. Returns whether it slept.
-/// Needs `write:Asleep`.
+/// `gg.wake(entity)`: wakes `entity`, as [`World::wake`](crate::World::wake) does. Returns whether
+/// it slept or rested. Needs `write:Asleep`.
 fn wake(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
     shared(|shared| {
         ticking(shared, "wakes an entity")?;

@@ -5,11 +5,12 @@
 use gg_core::math::Vec4;
 use tracing::warn;
 
-use crate::ecs::{Without, Writable};
+use crate::ecs::{ComponentId, Writable, marked_since};
 use crate::happenings::Happening;
+use crate::sleep::{Due, Wheel};
 use crate::{
-    Asleep, Belt, Component, Data, DataValue, Entity, ItemLooks, Power, PowerNetwork, Reflect,
-    Sprite, Tick, World, wake_due,
+    Asleep, Belt, Component, Data, DataValue, Entity, EntityId, ItemLooks, Power, PowerNetwork,
+    Reflect, Sprite, Tick, World, wake_due,
 };
 
 /// The most kinds of items a recipe takes, and the most it makes: a [`Machine`] holds a count of
@@ -33,11 +34,13 @@ const RETRY: u64 = 8;
 ///   at most 10 times.
 /// - **Outputs.** At the craft's end, it puts the outputs at its output's start, in item name
 ///   order, while there's room. Without an output, it sinks them.
-/// - **Sleeping.** It sleeps ([`Asleep`]) while it crafts, until its craft is done. Starved, it
-///   sleeps until woken if its input's `wakes` names it, and otherwise tries again 8 ticks on. With
-///   its output full, it tries again 8 ticks on.
+/// - **Resting.** It rests in its own `asleep` while it crafts, until its craft is done. Starved,
+///   it rests until woken if its input's `wakes` names it, and otherwise tries again 8 ticks on.
+///   With its output full, it tries again 8 ticks on. Its rest is a field, not an [`Asleep`]
+///   component, so resting moves no row between tables. [`World::wake`] wakes it, and an
+///   [`Asleep`] component holds it asleep besides, as on any entity.
 /// - **Errors.** A machine whose kind or recipe isn't in the data, or whose kind doesn't craft its
-///   recipe, warns (`machine.unknown`) and sleeps until woken.
+///   recipe, warns (`machine.unknown`) and rests until woken.
 /// - **Hooks.** A finished craft is heard by the machine's scripts' `crafted` hook in the next tick
 ///   (docs/LUAU.md).
 #[derive(Clone, Debug, PartialEq, Reflect)]
@@ -59,6 +62,8 @@ pub struct Machine {
     pub put: u32,
     /// How many crafts it has finished.
     pub made: u32,
+    /// Its rest: `None` while awake, else until when, as an [`Asleep`]'s `until` says.
+    pub asleep: Option<Asleep>,
 }
 
 impl Default for Machine {
@@ -72,6 +77,7 @@ impl Default for Machine {
             done_at: None,
             put: 0,
             made: 0,
+            asleep: None,
         }
     }
 }
@@ -89,6 +95,7 @@ impl Component for Machine {
 impl Writable for Machine {}
 
 /// What a machine's prototype and recipe say, copied out of the data for one visit.
+#[derive(Clone, Copy)]
 struct Plan {
     /// Its inputs' kinds and counts, in name order: `inputs` of them.
     takes: [(u32, u32); MACHINE_SLOTS],
@@ -164,53 +171,186 @@ impl Plan {
     }
 }
 
-/// The entities [`step_machines`] visits, kept for its memory.
+/// What [`step_machines`] knows of a world's machines: those due a visit, and memory.
+///
+/// A machine is due once its rest ends: awake, or resting until a tick that has come. A copy is
+/// empty, so a restored world looks at every machine once, and what's due follows from the
+/// machines alone.
 #[derive(Default)]
-struct Busy(Vec<Entity>);
+struct Busy {
+    /// The serial of the world looked at, and its change tick when last looked.
+    seen: Option<(u64, u64)>,
+    /// Machines by the tick their rest ends; an awake one at tick 0.
+    wheel: Wheel,
+    /// A step's due entries, and its visits by ID, kept for their room.
+    ready: Vec<Due>,
+    visits: Vec<(EntityId, Entity)>,
+    plans: Plans,
+}
 
-/// Empty: a copy grows its own memory.
+/// Empty: a copy looks at every machine afresh.
 impl Clone for Busy {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-/// Steps every awake [`Machine`] once, by `data`'s prototypes: wakes those due ([`wake_due`]), then
-/// has each finish its craft, take its inputs and start the next, in ID order. Returns how many
-/// crafts finished.
+impl Busy {
+    /// Queues the machines of `world` that joined a table or changed since it last looked, or all
+    /// of them for another world or an earlier tick than the last.
+    fn update(&mut self, world: &World, machine: ComponentId, tick: u64) {
+        let mut since = match self.seen {
+            Some((serial, seen)) if serial == world.serial() => Some(seen),
+            _ => None,
+        };
+        // Stale entries pile up as machines rest again; past twice the machines, start again.
+        let machines: usize = (world.tables().iter())
+            .filter(|rows| rows.has(machine))
+            .map(|rows| rows.entities().len())
+            .sum();
+        let wheel = &mut self.wheel;
+        if wheel.queued() > 2 * machines + 1024 || wheel.next().is_none_or(|next| tick + 1 < next) {
+            since = None;
+        }
+        if since.is_none() {
+            wheel.start(tick);
+        }
+        for rows in world.tables().iter().filter(|rows| rows.has(machine)) {
+            let marks = [rows.joined(), rows.changed(machine).expect("it has them")];
+            if since.is_some_and(|tick| !marks.iter().any(|marks| marks.since(tick))) {
+                continue;
+            }
+            let machines = rows.column::<Machine>(machine).expect("it has them");
+            let entities = rows.entities();
+            let queue = |row: usize| {
+                let until = match machines[row].asleep {
+                    None => 0,
+                    Some(Asleep { until: Some(until) }) => until,
+                    Some(Asleep { until: None }) => return,
+                };
+                let entity = entities[row];
+                let id = world.id(entity).expect("a row's entity is alive");
+                wheel.push(Due { until, id, entity });
+            };
+            match since {
+                Some(tick) => marked_since(&marks, entities.len(), tick).for_each(queue),
+                None => (0..entities.len()).for_each(queue),
+            }
+        }
+    }
+
+    /// Takes the machines due a visit at tick `now` into `visits`, by ID, each once: those awake,
+    /// and those resting until `now` or before, without an [`Asleep`] component.
+    fn take_due(&mut self, world: &World, now: u64) {
+        self.ready.clear();
+        self.wheel.take_due(now, &mut self.ready);
+        self.visits.clear();
+        for due in &self.ready {
+            // An entry is stale if the machine rested again, changed or despawned since.
+            let Some(machine) = world.get::<Machine>(due.entity) else {
+                continue;
+            };
+            let due_now = match machine.asleep {
+                None => true,
+                Some(Asleep { until }) => until == Some(due.until),
+            };
+            if due_now
+                && world.id(due.entity) == Some(due.id)
+                && world.get::<Asleep>(due.entity).is_none()
+            {
+                self.visits.push((due.id, due.entity));
+            }
+        }
+        self.visits.sort_unstable();
+        self.visits.dedup();
+    }
+}
+
+/// Plans looked up in a step, by kind and recipe, so a step reads the data once for each pair.
+///
+/// Entries keep their names' memory from step to step, so steady steps don't allocate; each step
+/// looks afresh, because the data may differ.
+#[derive(Default)]
+struct Plans {
+    entries: Vec<(String, String, Result<Plan, &'static str>)>,
+    /// The entries this step filled.
+    used: usize,
+}
+
+impl Plans {
+    /// The plan of `machine` in `data`, looked up once a step.
+    fn of(&mut self, data: &Data, machine: &Machine) -> Result<Plan, &'static str> {
+        let (kind, recipe) = (machine.kind.as_str(), machine.recipe.as_str());
+        let found = (self.entries[..self.used].iter())
+            .find(|(k, r, _)| k == kind && r == recipe)
+            .map(|(.., plan)| *plan);
+        if let Some(plan) = found {
+            return plan;
+        }
+        let plan = Plan::of(data, machine);
+        if self.used == self.entries.len() {
+            self.entries.push((String::new(), String::new(), plan));
+        }
+        let entry = &mut self.entries[self.used];
+        entry.0.clear();
+        entry.0.push_str(kind);
+        entry.1.clear();
+        entry.1.push_str(recipe);
+        entry.2 = plan;
+        self.used += 1;
+        plan
+    }
+}
+
+/// Steps every [`Machine`] due once, by `data`'s prototypes, and returns how many crafts finished.
+///
+/// It wakes the sleepers due ([`wake_due`]). Then each machine awake, or whose rest has ended,
+/// finishes its craft, takes its inputs and starts the next, in ID order.
 ///
 /// Call it before [`step_belts`](crate::step_belts) and
 /// [`step_networks`](crate::step_networks), as a factory's tick starts. It costs the machines
-/// awake, never all of them, and steady ticks allocate nothing.
+/// due, never all of them, and steady ticks allocate nothing.
 pub fn step_machines(world: &mut World, tick: Tick, data: &Data) -> usize {
     wake_due(world, tick);
-    if world.component::<Machine>().is_none() {
+    let Some(machine) = world.component::<Machine>() else {
         return 0;
-    }
+    };
     let _zone = gg_core::zone!();
     if world.resource::<Busy>().is_none() {
         world.insert_resource(Busy::default());
     }
-    let visited = world.resource_scope(|world, Busy(busy): &mut Busy| {
-        busy.clear();
-        let awake = world.query::<(Entity, &Machine, Without<Asleep>)>();
-        busy.extend(awake.map(|(entity, ..)| entity));
-        busy.sort_unstable_by_key(|&entity| world.id(entity));
-        let visits = busy
-            .iter()
-            .map(|&entity| visit(world, entity, tick.number, data));
-        visits.filter(|&finished| finished).count()
+    let finished = world.resource_scope(|world, busy: &mut Busy| {
+        busy.update(world, machine, tick.number);
+        busy.take_due(world, tick.number);
+        busy.plans.used = 0;
+        let mut finished = 0;
+        for at in 0..busy.visits.len() {
+            let (id, entity) = busy.visits[at];
+            let plan = busy
+                .plans
+                .of(data, world.get::<Machine>(entity).expect("due"));
+            finished += usize::from(visit(world, entity, tick.number, plan));
+            // A visit queues its machine's next rest itself, so the next look skips its marks.
+            let rest = world.get::<Machine>(entity).expect("due").asleep;
+            if let Some(Asleep { until: Some(until) }) = rest {
+                busy.wheel.push(Due { until, id, entity });
+            }
+        }
+        busy.seen = Some((world.serial(), world.change_tick()));
+        finished
     });
-    visited.expect("inserted")
+    // Marks from here on are past the visits'.
+    world.advance();
+    finished.expect("inserted")
 }
 
-/// One awake machine's tick at tick `now`. Returns whether a craft finished.
-fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
-    let machine = world.get::<Machine>(entity).expect("busy");
-    let plan = match Plan::of(data, machine) {
+/// One due machine's tick at tick `now`, by its `plan`. Returns whether a craft finished.
+fn visit(world: &mut World, entity: Entity, now: u64, plan: Result<Plan, &'static str>) -> bool {
+    let machine = world.get::<Machine>(entity).expect("due");
+    let plan = match plan {
         Ok(plan) => plan,
         Err(what) => {
-            let id = world.id(entity).expect("busy");
+            let id = world.id(entity).expect("due");
             let (kind, recipe) = (&machine.kind, &machine.recipe);
             warn!(
                 code = "machine.unknown",
@@ -218,10 +358,10 @@ fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
                 kind = %kind,
                 recipe = %recipe,
                 "Entity {id}'s Machine of kind `{kind}` crafting `{recipe}` names what the mods' \
-                 data doesn't hold ({what}), so it sleeps until woken"
+                 data doesn't hold ({what}), so it rests until woken"
             );
             draw(world, entity, 0);
-            world.sleep(entity, None).expect("busy");
+            world.get_mut::<Machine>(entity).expect("due").asleep = Some(Asleep { until: None });
             return false;
         }
     };
@@ -244,9 +384,10 @@ fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
     }
     if let Some(done) = done_at {
         if done > now {
-            // Woken early, as by an item arriving: it sleeps on.
-            world.get_mut::<Machine>(entity).expect("busy").held = held;
-            world.sleep(entity, Some(done)).expect("busy");
+            // Woken early, as by an item arriving: it rests on.
+            let machine = world.get_mut::<Machine>(entity).expect("due");
+            machine.held = held;
+            machine.asleep = Some(Asleep { until: Some(done) });
             return false;
         }
         while put < plan.made() {
@@ -261,10 +402,12 @@ fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
             put += 1;
         }
         if put < plan.made() {
-            let machine = world.get_mut::<Machine>(entity).expect("busy");
-            (machine.held, machine.put) = (held, put);
             draw(world, entity, 0);
-            world.sleep(entity, Some(now + RETRY)).expect("busy");
+            let machine = world.get_mut::<Machine>(entity).expect("due");
+            (machine.held, machine.put) = (held, put);
+            machine.asleep = Some(Asleep {
+                until: Some(now + RETRY),
+            });
             return false;
         }
         (done_at, put, finished) = (None, 0, true);
@@ -286,14 +429,23 @@ fn visit(world: &mut World, entity: Entity, now: u64, data: &Data) -> bool {
         let wakes = input.and_then(|line| world.get::<Belt>(line)?.wakes);
         (wakes != Some(entity)).then_some(now + RETRY)
     };
-    let machine = world.get_mut::<Machine>(entity).expect("busy");
+    let machine = world.get_mut::<Machine>(entity).expect("due");
     (machine.held, machine.done_at, machine.put) = (held, done_at, put);
     machine.made += u32::from(finished);
-    world.sleep(entity, until).expect("busy");
+    machine.asleep = Some(Asleep { until });
     if finished {
         world.happened(Happening::Crafted { machine: entity });
     }
     finished
+}
+
+/// Ends `entity`'s [`Machine`]'s rest, if it has one that rests. Returns whether it rested.
+pub(crate) fn wake_machine(world: &mut World, entity: Entity) -> bool {
+    let rests = (world.get::<Machine>(entity)).is_some_and(|machine| machine.asleep.is_some());
+    if rests {
+        world.get_mut::<Machine>(entity).expect("a machine").asleep = None;
+    }
+    rests
 }
 
 /// The share of `entity`'s ask its network would cover were it to draw `watts`: 1 without a
@@ -487,7 +639,7 @@ mod tests {
         assert!(smelted[1] * 3 < smelted[0] * 2, "{smelted:?}");
     }
 
-    /// A machine whose recipe isn't its kind's, or isn't in the data, warns and sleeps until woken.
+    /// A machine whose recipe isn't its kind's, or isn't in the data, warns and rests until woken.
     #[test]
     fn a_machine_of_what_the_data_lacks_warns_and_sleeps() {
         let logged = crate::testing::logged();
@@ -496,7 +648,7 @@ mod tests {
         world.get_mut::<Machine>(smelter).expect("alive").recipe = "ore".to_owned();
         world.get_mut::<Machine>(miner).expect("alive").kind = "drill".to_owned();
         run(&mut world, &data, 4);
-        let asleep = |entity| world.get::<Asleep>(entity).copied();
+        let asleep = |entity| world.get::<Machine>(entity).expect("a machine").asleep;
         assert_eq!(
             (asleep(miner), asleep(smelter)),
             (Some(Asleep { until: None }), Some(Asleep { until: None }))

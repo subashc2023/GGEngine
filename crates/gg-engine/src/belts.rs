@@ -34,8 +34,9 @@ pub const BELT_STEPS: u32 = 256;
 ///   line blocks the lines feeding it.
 /// - **Points.** [`insert`](Self::insert) and [`take`](Self::take) give and take items at any point,
 ///   as an inserter does, where there's room or an item.
-/// - **Waking.** As an item comes to rest at the front, the step wakes `wakes`, taking its
-///   [`Asleep`](crate::Asleep) away: a machine starved of input sleeps until its input arrives.
+/// - **Waking.** As an item comes to rest at the front, the step wakes `wakes`, as
+///   [`World::wake`](crate::World::wake) does: a machine starved of input rests until its input
+///   arrives.
 /// - **State.** It's a component, so the hash, snapshots, rewinds, peers and scene files carry its
 ///   items. `moving` is the step's: the items ahead of it are packed. 0 is always right, and a
 ///   scene may leave it so.

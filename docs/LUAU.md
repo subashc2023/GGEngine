@@ -525,7 +525,7 @@ through these calls and fields.
 | `gg.belt_insert(line, at, kind)` | boolean | Puts an item of `kind` `at` steps from `line`'s start (256 a unit), where the items either side are far enough. Returns whether it went on. |
 | `gg.belt_take(line, at, reach)` | number or nil | Takes the item nearest `at` steps from `line`'s start, within `reach` steps, and returns its kind. `gg.belt_take(line, length, 0)` takes the item at rest at the front. |
 | `gg.sleep(entity, ticks?)` | | Puts `entity` to sleep (`Asleep`) for `ticks` ticks, at least 1, or until woken for nil. Machines and colonists asleep skip their ticks; scripts still tick it. |
-| `gg.wake(entity)` | boolean | Wakes `entity`. Returns whether it slept. |
+| `gg.wake(entity)` | boolean | Wakes `entity`, and ends a machine's rest. Returns whether it slept or rested. |
 | `gg.post_job(column, row, kind, options?)` | entity | Spawns a `Job` of `kind`, 0 to 63, at that tile. `options` may hold `priority` and `work`, whole numbers, `touch` and `repeat`, booleans, and `grid`, an entity. Another option is `script.bad_option`. |
 | `gg.cancel_job(job)` | boolean | Despawns `job`, so its worker lets it go. Returns whether it had a `Job`. An entity with children is `script.bad_argument`. |
 | `gg.job_at(job)` | number, number or nil | The column and row of `job`'s tile. |

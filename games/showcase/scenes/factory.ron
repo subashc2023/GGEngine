@@ -215,6 +215,7 @@
                 done_at: None,
                 put: 0,
                 made: 0,
+                asleep: None,
             ),
             Name: ("Miner"),
             Power: (
@@ -258,6 +259,7 @@
                 done_at: None,
                 put: 0,
                 made: 0,
+                asleep: None,
             ),
             Name: ("Smelter"),
             Power: (
@@ -301,6 +303,7 @@
                 done_at: None,
                 put: 0,
                 made: 0,
+                asleep: None,
             ),
             Name: ("Miner"),
             Power: (

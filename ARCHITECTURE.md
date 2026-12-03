@@ -1493,7 +1493,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 | `Asleep` | A row's tick to wake at, or none | The rows that fell asleep or wake |
 | `Belt` | A line's items as gaps to the item ahead | About one gap's change a line |
 | `Pipe`, `Power` | Networks of pieces that reach each other | The networks, and the pieces changed |
-| `Machine` | A craft of a mods' recipe: its inputs held, its end, its outputs put | The machines awake |
+| `Machine` | A craft of a mods' recipe: its inputs held, its end, its outputs put, its rest | The machines whose rest ends |
 
 - **State is components; what's kept about it is resources whose copies are empty.** Items,
   sleepers and networks' contents are components, so hashes, snapshots, rewinds, peers and scene
@@ -1504,9 +1504,13 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
   by table, with their reach and cuts outside the world, and keeps quads. The simulation's holds
   entities by ID, for queries every peer answers alike. One structure for both would make each pay
   for the other's.
-- **Sleeping is a table move.** An `Asleep` row goes to a table of its own, so a query with
-  `Without<Asleep>` skips it whole. `wake_due` wakes by tick number in (tick, ID) order; an event,
-  such as an item arriving at a line's front (`Belt::wakes`), wakes at once.
+- **Sleeping is a table move; a machine's rest isn't.** An `Asleep` row goes to a table of its
+  own, so a query with `Without<Asleep>` skips it whole. `wake_due` wakes by tick number in (tick,
+  ID) order; an event, such as an item arriving at a line's front (`Belt::wakes`), wakes at once
+  (`World::wake`).
+  - A machine rests in a field of its own (`Machine::asleep`), because a wave of crafts would move
+    thousands of rows a tick. `step_machines` keeps the rests' ends in a wheel, as the sleepers'
+    is, and visits only the machines due, in ID order.
 - **A line's items are gaps, as Factorio's transport lines are.** Moving them changes one gap: the
   first that isn't packed. Lines move on the job system's threads. Hand-offs follow, each line
   taking at most one item a tick, from the waiting feeder of least ID. So the outcome doesn't hang
@@ -1526,7 +1530,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 - **Machines craft what mods' data says.** A `Machine` names a `machine` and a `recipe` of the
   frozen `Data`, by name, so scene files and mods name them alike. A visit reads the prototypes
   afresh, a few lookups, so nothing kept can go stale when mods load again.
-  - A machine sleeps through its craft, and while starved until its input's front wakes it. An
+  - A machine rests through its craft, and while starved until its input's front wakes it. An
     arrival during a craft takes the next craft's input, so a fed machine never waits between
     crafts.
   - It draws its prototype's power only while it crafts. A craft's ticks follow the share of its

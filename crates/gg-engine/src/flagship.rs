@@ -349,25 +349,21 @@ fn spawn_factory(world: &mut World, scale: Scale) {
         let machines: Vec<Entity> = (0..LOOP)
             .map(|n| {
                 let smelts = n.is_multiple_of(2);
+                // Machines built over time craft out of step: each starts on a tick of its own.
+                let starts = mix(u64::from(at * LOOP + n)) % 60;
                 let machine = Machine {
                     kind: if smelts { "smelter" } else { "recycler" }.to_owned(),
                     recipe: if smelts { "plate" } else { "ore" }.to_owned(),
+                    asleep: Some(Asleep {
+                        until: Some(starts),
+                    }),
                     ..Machine::default()
                 };
                 let power = Power {
                     reach: 1.5,
                     ..Power::default()
                 };
-                // Machines built over time craft out of step: each starts on a tick of its own.
-                let starts = mix(u64::from(at * LOOP + n)) % 60;
-                world.spawn((
-                    placed(n, 0.0),
-                    machine,
-                    power,
-                    Asleep {
-                        until: Some(starts),
-                    },
-                ))
+                world.spawn((placed(n, 0.0), machine, power))
             })
             .collect();
         let lines: Vec<Entity> = (0..LOOP)

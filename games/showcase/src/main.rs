@@ -164,10 +164,10 @@
 //!
 //! - `factory.ron`: a factory whose items ride transport lines (`Belt`): miners put ore on, a
 //!   line turns two corners, and another side-loads onto it. The machines (`Machine`) craft the
-//!   recipes of the game's own mod (`mods/factory/data.luau`). The smelter sleeps (`Asleep`) while
-//!   it crafts, and until ore arrives at its line's front while it starves. A generator's power
-//!   reaches the machines through poles (`Power`), short of what they draw as they craft, so they
-//!   craft slower. The mod's sink takes whatever comes to the last line's front
+//!   recipes of the game's own mod (`mods/factory/data.luau`). The smelter rests (`Machine`'s
+//!   `asleep`) while it crafts, and until ore arrives at its line's front while it starves. A
+//!   generator's power reaches the machines through poles (`Power`), short of what they draw as
+//!   they craft, so they craft slower. The mod's sink takes whatever comes to the last line's front
 //!   (`mods/factory/sink.luau`). A pump fills a row of pipes (`Pipe`), which shade as their network
 //!   fills.
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
