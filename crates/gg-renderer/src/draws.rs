@@ -134,6 +134,21 @@ impl Draws {
         self.extend_quads(sprite::SHADER, sprites);
     }
 
+    /// Draws each of `sprites` like [`extend_sprites`](Self::extend_sprites), each sprite's
+    /// colors times a light that blends smoothly between its corners.
+    ///
+    /// Each sprite comes with its corners' light: linear RGB at its bottom left, bottom right, top
+    /// right and top left, each channel 0 to 1, held to about 2% of its square root. Tiles lit by
+    /// the light at their corners show no edges between them. A [lit](Sprite::lit) sprite takes
+    /// the corners' mean instead, as its color.
+    pub fn extend_shaded_sprites(
+        &mut self,
+        sprites: impl ExactSizeIterator<Item = (Mat4, Sprite, [Vec3; 4], u64)>,
+    ) {
+        let sprites = sprites.map(|(at, sprite, corners, id)| (at, sprite.params_in(corners), id));
+        self.extend_quads(sprite::SHADER, sprites);
+    }
+
     /// Draws `circle` among those that blend ([`Circle`]), with the engine's circle shader.
     ///
     /// `shaders` adds the shader when first asked. `transform` takes the circle's space, where it

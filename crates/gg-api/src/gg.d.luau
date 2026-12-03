@@ -164,6 +164,10 @@ declare gg: {
     srgb: (r: number, g: number, b: number, a: number?) -> vector,
     --- Linear RGBA from a hex color in sRGB: `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
     hex: (text: string) -> vector,
+    --- The character at `at` on the tile map whose rows reach it, of the lowest entity ID; a space past its row's end; nil off every map.
+    tile: (at: vector) -> string?,
+    --- Puts one character at `at` on the map `gg.tile` reads, and returns whether the map changed.
+    set_tile: (at: vector, symbol: string) -> boolean,
     --- What a game's UIs show, and what players press and change in them.
     ui: {
         --- Has a text, button, toggle or text field say `text`.

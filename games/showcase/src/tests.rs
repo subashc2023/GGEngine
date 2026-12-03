@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 56, "{scenes:?}");
+    assert_eq!(scenes.len(), 57, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1872,4 +1872,78 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
     );
+}
+
+/// The caves scene's miner digs a hole under its feet and falls into it, then places a torch, and
+/// two runs end alike.
+#[test]
+fn the_caves_scenes_miner_digs_down_and_places_a_torch() {
+    use gg_engine::{CharacterController2D, Name, TileMap, world_tile};
+
+    let run = || {
+        let (mut cx, mut showcase) = loaded();
+        let scene = dir().join("scenes").join("caves.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        let named = |world: &World, name: &str| {
+            let mut found = world.query::<(gg_engine::Entity, &Name)>();
+            found.find(|(_, named)| named.0 == name).expect("named").0
+        };
+        let miner = named(cx.world(), "Miner");
+        let frame = Duration::from_millis(16);
+        let mut ticks = (0..).map(|number| Tick { number });
+        let mut run = |showcase: &mut Showcase, cx: &mut Context, count: usize| {
+            for tick in ticks.by_ref().take(count) {
+                cx.tick_layer(showcase, tick);
+                showcase.update(cx, frame);
+            }
+        };
+        let button = |showcase: &mut Showcase, cx: &mut Context, button, pressed| {
+            let _ = showcase.event(cx, &Event::MouseButton { button, pressed });
+        };
+        let at = |cx: &Context| {
+            let at = cx
+                .world()
+                .get::<Transform>(miner)
+                .expect("placed")
+                .translation;
+            Vec2::new(at.x as f32, at.y as f32)
+        };
+        let field = |cx: &Context, name| cx.world().get_field(miner, "Digger", name).ok();
+
+        run(&mut showcase, &mut cx, 90);
+        let map = cx.world().query::<&TileMap>().next().expect("a map");
+        assert_eq!(map.tiles.len(), 1200, "made from its generator");
+        let controller = cx.world().get::<CharacterController2D>(miner);
+        assert!(controller.expect("a character").grounded, "landed");
+        // Its feet are 0.8 under its middle: dig the two tiles below them.
+        let stood = at(&cx);
+        let below = [1.3, 2.3].map(|down| stood - Vec2::Y * down);
+        let open = |tile| matches!(world_tile(cx.world(), tile), Some(' ' | '.'));
+        assert!(!below.iter().any(|&tile| open(tile)));
+        button(&mut showcase, &mut cx, MouseButton::Left, true);
+        for tile in below {
+            showcase.commands.push(Command::Aim { at: tile });
+            run(&mut showcase, &mut cx, 20);
+        }
+        button(&mut showcase, &mut cx, MouseButton::Left, false);
+        assert_eq!(field(&cx, "dug"), Some(Value::F64(2.0)));
+        assert!(
+            below
+                .iter()
+                .all(|&tile| world_tile(cx.world(), tile) == Some('.'))
+        );
+        let fell = stood.y - at(&cx).y;
+        assert!((fell - 2.0).abs() < 0.1, "fell {fell} into the hole");
+        // A torch in the hole, where the miner stands.
+        let torch = at(&cx);
+        showcase.commands.push(Command::Aim { at: torch });
+        button(&mut showcase, &mut cx, MouseButton::Right, true);
+        run(&mut showcase, &mut cx, 2);
+        button(&mut showcase, &mut cx, MouseButton::Right, false);
+        assert_eq!(field(&cx, "placed"), Some(Value::F64(1.0)));
+        assert_eq!(world_tile(cx.world(), torch), Some('*'));
+        run(&mut showcase, &mut cx, 30);
+        cx.world().hash()
+    };
+    assert_eq!(run(), run(), "the same in every run");
 }

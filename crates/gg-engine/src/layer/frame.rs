@@ -3,7 +3,7 @@
 use std::mem;
 
 use bytemuck::NoUninit;
-use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
+use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{
     Antialiasing, Circle, ColorGrading, Line, MAX_PICKS, MIN_RENDER_SCALE, Mesh, Projection,
     Shader, Sprite, Tonemapper, Viewpoint, Viewport,
@@ -618,6 +618,8 @@ impl Context {
     /// the entities, a development build draws the viewport's grid, unless the frame is bare. The
     /// grid is drawn as seen from the viewpoint the frame sees from so far.
     pub(crate) fn draw_world(&mut self, alpha: f32, time: f32, ticks: u64) {
+        // A stopped game's generated maps show too.
+        crate::tile_gen::fill(&mut self.world);
         self.past.resolve(&self.world);
         let held = self.world.component::<MeshDraw>();
         self.placed.place(&self.world, held);
@@ -667,8 +669,19 @@ impl Context {
         let from = self.dev.viewport.viewpoint.or(self.viewpoint);
         #[cfg(not(feature = "dev"))]
         let from = self.viewpoint;
-        let from = from.or(self.seen.map(|(_, seen)| seen));
+        // A camera's own view is fitted to its pixel art, as the frame will draw it.
+        let camera = (from.is_none()).then_some(self.seen).flatten();
+        let fitted = camera.map(|(id, seen)| {
+            let art = camera::pixel_art(world, id);
+            let size = self.view.map(|view| view.size);
+            (art.zip(size)).map_or(seen, |(art, size)| art.fitted(seen, size))
+        });
+        let from = from.or(fitted);
         let facing = from.map_or(Quat::IDENTITY, |from| from.rotation);
+        scratch.view = from.and_then(|from| {
+            let size = self.view.map(|view| view.size);
+            view_rect(&from, size, self.origin)
+        });
         draw::draw_world(
             world, past, placed, drawn, view, facing, ticks, draws, shaders, fonts, scratch,
         );
@@ -1079,6 +1092,36 @@ impl Context {
 /// power of two, so the origin is exact in `f32`. Positions within a step of the origin differ by
 /// less than 0.25 mm in `f32`.
 const ORIGIN_STEP: f64 = 1024.0;
+
+/// What `viewpoint` sees of a view `size` pixels across and down, from `origin`, if it looks
+/// straight down without perspective: its least and most corners on the XY plane, a unit wider
+/// each way.
+///
+/// The view's size is the last frame's. Before a frame, it's taken as four times as wide as
+/// high, which no view is wider than.
+fn view_rect(viewpoint: &Viewpoint, size: Option<[u32; 2]>, origin: DVec3) -> Option<[Vec2; 2]> {
+    let Projection::Orthographic { height, .. } = viewpoint.projection else {
+        return None;
+    };
+    let rotation = viewpoint.rotation;
+    let back = rotation * Vec3::Z;
+    if !(back.z > 0.9999 && height.is_finite() && height > 0.0) {
+        return None;
+    }
+    let aspect = match size {
+        Some([across, down]) if across > 0 && down > 0 => across as f32 / down as f32,
+        _ => 4.0,
+    };
+    let half = Vec2::new(height * aspect, height) / 2.0;
+    let (right, up) = (
+        (rotation * Vec3::X).truncate(),
+        (rotation * Vec3::Y).truncate(),
+    );
+    let extent = right.abs() * half.x + up.abs() * half.y + Vec2::ONE;
+    let middle = (viewpoint.position - origin).truncate().as_vec2();
+    let rect = [middle - extent, middle + extent];
+    rect.iter().all(|corner| corner.is_finite()).then_some(rect)
+}
 
 /// The origin of the next frame, after a frame drawn from `origin` whose view saw from `at`.
 ///

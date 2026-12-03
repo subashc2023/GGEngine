@@ -290,6 +290,45 @@ pub(super) fn carve(
     })
 }
 
+/// `gg.tile(at)`: [`world_tile`](crate::world_tile) at `at`'s x and y, as a one-character
+/// string, or nil where no map's rows reach.
+pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+    shared(|shared| {
+        shared.needs(
+            || Capability::Read(Some("TileMap".to_owned())),
+            || "reading a tile, which reads `TileMap`s,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let world = shared.world.borrow();
+        Ok(crate::world_tile(&world, at).map(String::from))
+    })
+}
+
+/// `gg.set_tile(at, symbol)`: [`set_world_tile`](crate::set_world_tile) at `at`'s x and y.
+/// Returns whether the map changed.
+///
+/// Fails with `script.bad_argument` for a `symbol` that isn't one character.
+pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<bool> {
+    shared(|shared| {
+        entities::ticking(shared, "sets tiles")?;
+        let mut chars = symbol.chars();
+        let (Some(symbol), None) = (chars.next(), chars.next()) else {
+            let message = format!("`gg.set_tile`'s symbol is one character, not {symbol:?}");
+            return Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )));
+        };
+        shared.needs(
+            || Capability::Write(Some("TileMap".to_owned())),
+            || "setting a tile, which changes a `TileMap`,".to_owned(),
+        )?;
+        let at = Vec2::new(at.x(), at.y());
+        let mut world = shared.world.borrow_mut();
+        Ok(crate::set_world_tile(&mut world, at, symbol))
+    })
+}
+
 /// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
 /// seconds and the options table, if any.
 type TweenArgs = (Lua_, Lua_, Lua_, Lua_, Lua_);

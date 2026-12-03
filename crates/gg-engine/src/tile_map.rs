@@ -3,7 +3,7 @@
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
-use crate::{Component, Entity, Reflect, World};
+use crate::{Component, Entity, EntityId, Reflect, World};
 
 /// A grid of tiles, each a cell of a sheet, drawn as sprites a unit square each.
 ///
@@ -158,6 +158,125 @@ fn spread(column: u32, row: u32) -> u64 {
     x ^ (x >> 31)
 }
 
+/// Columns and rows of a map, each from the first up to the last, left out. The rest of the map is
+/// outside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Window {
+    pub(crate) columns: [u32; 2],
+    pub(crate) rows: [u32; 2],
+}
+
+impl Window {
+    /// The whole map, however large.
+    pub(crate) const ALL: Self = Self {
+        columns: [0, u32::MAX],
+        rows: [0, u32::MAX],
+    };
+
+    /// Whether it holds the tile at `column` of `row`.
+    pub(crate) fn holds(&self, column: u32, row: u32) -> bool {
+        (self.columns[0]..self.columns[1]).contains(&column)
+            && (self.rows[0]..self.rows[1]).contains(&row)
+    }
+
+    /// The tiles of the map whose top left is at its space's origin that cover the space's
+    /// rectangle from `least` to `most`, and `margin` tiles more each way. `None` where no tile
+    /// does.
+    pub(crate) fn covering(least: Vec2, most: Vec2, margin: u32) -> Option<Self> {
+        // Saturating casts: a rectangle past the map's edges clamps to them.
+        let margin = margin as f32;
+        let [left, right] = [least.x.floor() - margin, most.x.ceil() + margin];
+        let [top, bottom] = [(-most.y).floor() - margin, (-least.y).ceil() + margin];
+        let cast = |x: f32| if x > 0.0 { x as u32 } else { 0 };
+        let window = Self {
+            columns: [cast(left), cast(right)],
+            rows: [cast(top), cast(bottom)],
+        };
+        let empty = window.columns[0] >= window.columns[1] || window.rows[0] >= window.rows[1];
+        (!empty && [left, right, top, bottom].iter().all(|x| !x.is_nan())).then_some(window)
+    }
+}
+
+/// What each character of a legend is: the index of its tile, the legend's first for it.
+///
+/// It finds an ASCII character's tile in a table, and any other's by going through the legend.
+#[derive(Clone, Copy)]
+pub(crate) struct Lookup<'m> {
+    ascii: [u16; 128],
+    legend: &'m [Tile],
+}
+
+impl<'m> Lookup<'m> {
+    /// No tile, in `ascii`.
+    const NONE: u16 = u16::MAX;
+
+    pub(crate) fn new(legend: &'m [Tile]) -> Self {
+        let mut ascii = [Self::NONE; 128];
+        // Last to first, so the first for a character counts.
+        for (index, tile) in legend.iter().enumerate().rev() {
+            let mut chars = tile.symbol.chars();
+            if let (Some(symbol), None) = (chars.next(), chars.next())
+                && symbol.is_ascii()
+                && index < usize::from(Self::NONE)
+            {
+                ascii[symbol as usize] = index as u16;
+            }
+        }
+        Self { ascii, legend }
+    }
+
+    /// The index of `symbol`'s tile in the legend.
+    pub(crate) fn index(&self, symbol: char) -> Option<usize> {
+        match symbol.is_ascii() && self.legend.len() < usize::from(Self::NONE) {
+            true => {
+                let index = self.ascii[symbol as usize];
+                (index != Self::NONE).then_some(usize::from(index))
+            }
+            false => self.legend.iter().position(|tile| tile.is(symbol)),
+        }
+    }
+
+    /// `symbol`'s tile.
+    pub(crate) fn tile(&self, symbol: char) -> Option<&'m Tile> {
+        self.index(symbol).map(|index| &self.legend[index])
+    }
+
+    /// Whether `symbol`'s tile is solid.
+    pub(crate) fn solid(&self, symbol: char) -> bool {
+        self.tile(symbol).is_some_and(|tile| tile.solid)
+    }
+}
+
+/// The characters of `text` from column `from` up to column `to`, as many as it has.
+///
+/// A row that is ASCII as far as `to` is read by its bytes, without counting its characters.
+pub(crate) fn row_chars(text: &str, from: u32, to: u32) -> RowChars<'_> {
+    let end = (to as usize).min(text.len());
+    let bytes = &text.as_bytes()[..end];
+    if bytes.is_ascii() {
+        return RowChars::Ascii(bytes[(from as usize).min(end)..].iter());
+    }
+    let count = to.saturating_sub(from) as usize;
+    RowChars::Other(text.chars().skip(from as usize).take(count))
+}
+
+/// [`row_chars`]' iterator.
+pub(crate) enum RowChars<'t> {
+    Ascii(std::slice::Iter<'t, u8>),
+    Other(std::iter::Take<std::iter::Skip<std::str::Chars<'t>>>),
+}
+
+impl Iterator for RowChars<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        match self {
+            Self::Ascii(bytes) => bytes.next().map(|&byte| char::from(byte)),
+            Self::Other(chars) => chars.next(),
+        }
+    }
+}
+
 impl TileMap {
     /// The tile of `symbol`, the legend's first for it.
     pub fn tile(&self, symbol: char) -> Option<&Tile> {
@@ -167,7 +286,44 @@ impl TileMap {
     /// The character at `column` of `row`, if the map has one there.
     pub fn symbol(&self, column: u32, row: u32) -> Option<char> {
         let row = self.tiles.get(row as usize)?;
-        row.chars().nth(column as usize)
+        row_chars(row, column, column.saturating_add(1)).next()
+    }
+
+    /// Puts `symbol` at `column` of `row`, and returns whether that changed the map.
+    ///
+    /// A row shorter than `column` is filled out with spaces, up to the map's widest row. A place
+    /// past that, or below the last row, isn't set.
+    pub fn set(&mut self, column: u32, row: u32, symbol: char) -> bool {
+        let Some(text) = self.tiles.get(row as usize) else {
+            return false;
+        };
+        let at = column as usize;
+        let found = match text.as_bytes().get(..=at).is_some_and(<[u8]>::is_ascii) {
+            true => Some((at, char::from(text.as_bytes()[at]))),
+            false => text.char_indices().nth(at),
+        };
+        let mut encoded = [0; 4];
+        let with = &*symbol.encode_utf8(&mut encoded);
+        match found {
+            Some((_, was)) if was == symbol => false,
+            Some((start, was)) => {
+                self.tiles[row as usize].replace_range(start..start + was.len_utf8(), with);
+                true
+            }
+            // Past its row's end is a space already.
+            None if symbol == ' ' => false,
+            None => {
+                let width = self.tiles.iter().map(|text| text.chars().count()).max();
+                if at >= width.unwrap_or(0) {
+                    return false;
+                }
+                let text = &mut self.tiles[row as usize];
+                let count = text.chars().count();
+                text.extend(std::iter::repeat_n(' ', at - count));
+                text.push_str(with);
+                true
+            }
+        }
     }
 
     /// The column and row of the tile holding `point`, in the entity's space, if it's on the map's
@@ -192,8 +348,18 @@ impl TileMap {
             .is_some_and(|tile| tile.solid)
     }
 
-    /// Each tile drawn by an entity at `matrix`, `seconds` into the run, tinted by `tint`, with
-    /// where it draws: row by row from the top, each row left to right.
+    /// The rows of `window` the map has, each with its index.
+    fn rows_of(&self, window: Window) -> impl Iterator<Item = (u32, &String)> + Clone {
+        let [from, to] = window.rows;
+        (0..)
+            .zip(&self.tiles)
+            .skip(from as usize)
+            .take((to - from) as usize)
+    }
+
+    /// Each tile of `window` drawn by an entity at `matrix`, `seconds` into the run, tinted by
+    /// `tint`, with where it draws and its column and row: row by row from the top, each row left
+    /// to right.
     ///
     /// It allocates nothing. It looks each tile up twice: once to count them, because the renderer
     /// makes room for them all at once.
@@ -202,30 +368,36 @@ impl TileMap {
         matrix: Mat4,
         tint: Vec4,
         seconds: f64,
-    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite)> + '_ {
+        window: Window,
+    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, UVec2)> + '_ {
         let (columns, rows) = (self.columns.max(1), self.rows.max(1));
         let last = columns.saturating_mul(rows) - 1;
         let size = Vec2::new(columns as f32, rows as f32);
         let color = self.color * tint;
-        let symbols = self.tiles.iter().flat_map(|text| text.chars());
+        let lookup = Lookup::new(&self.legend);
+        let [from, to] = window.columns;
+        let symbols = (self.rows_of(window)).flat_map(|(_, text)| row_chars(text, from, to));
         let left = symbols
-            .filter(|&symbol| self.tile(symbol).is_some())
+            .filter(|&symbol| lookup.index(symbol).is_some())
             .count();
-        let tiles = (0..).zip(&self.tiles).flat_map(move |(row, text)| {
-            (0..).zip(text.chars()).filter_map(move |(column, symbol)| {
-                let tile = self.tile(symbol)?;
-                let cell = tile.cell_at(column, row, seconds).min(last);
-                let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
-                let sprite = Sprite {
-                    color,
-                    texture: self.sheet,
-                    rect: [at / size, (at + Vec2::ONE) / size],
-                    sampler: self.sampler,
-                    ..Sprite::default()
-                };
-                let middle = Self::middle(column, row).extend(0.0);
-                Some((matrix * Mat4::from_translation(middle), sprite))
-            })
+        let tiles = self.rows_of(window).flat_map(move |(row, text)| {
+            (from..)
+                .zip(row_chars(text, from, to))
+                .filter_map(move |(column, symbol)| {
+                    let tile = lookup.tile(symbol)?;
+                    let cell = tile.cell_at(column, row, seconds).min(last);
+                    let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
+                    let sprite = Sprite {
+                        color,
+                        texture: self.sheet,
+                        rect: [at / size, (at + Vec2::ONE) / size],
+                        sampler: self.sampler,
+                        ..Sprite::default()
+                    };
+                    let middle = Self::middle(column, row).extend(0.0);
+                    let place = UVec2::new(column, row);
+                    Some((matrix * Mat4::from_translation(middle), sprite, place))
+                })
         });
         Counted { tiles, left }
     }
@@ -235,18 +407,29 @@ impl TileMap {
     ///
     /// Each row's runs of solid tiles merge with the runs of the same columns in the rows below.
     pub fn solid_rects(&self) -> Vec<[UVec2; 2]> {
+        let mut done = Vec::new();
+        self.solid_rects_in(Window::ALL, &mut done);
+        done
+    }
+
+    /// Puts in `done` the [`solid_rects`](Self::solid_rects) of `window`'s tiles alone, as if the
+    /// rest of the map had none.
+    pub(crate) fn solid_rects_in(&self, window: Window, done: &mut Vec<[UVec2; 2]>) {
+        done.clear();
+        let lookup = Lookup::new(&self.legend);
         // Runs of the row above still open: start column, end column, top row.
         let mut open: Vec<(u32, u32, u32)> = Vec::new();
         let mut runs: Vec<(u32, u32)> = Vec::new();
-        let mut done = Vec::new();
-        let rows = u32::try_from(self.tiles.len()).unwrap_or(u32::MAX);
-        for row in 0..=rows {
+        let [first, end] = window.rows;
+        let rows = u32::try_from(self.tiles.len()).unwrap_or(u32::MAX).min(end);
+        let [from, to] = window.columns;
+        for row in first..=rows {
             runs.clear();
-            if let Some(text) = self.tiles.get(row as usize) {
+            if let Some(text) = self.tiles.get(row as usize).filter(|_| row < rows) {
                 let mut start = None;
-                let mut column = 0;
-                for symbol in text.chars() {
-                    let solid = self.tile(symbol).is_some_and(|tile| tile.solid);
+                let mut column = from;
+                for symbol in row_chars(text, from, to) {
+                    let solid = lookup.solid(symbol);
                     match (solid, start) {
                         (true, None) => start = Some(column),
                         (false, Some(from)) => {
@@ -274,7 +457,6 @@ impl TileMap {
             }
         }
         done.sort_unstable_by_key(|[at, _]| (at.y, at.x));
-        done
     }
 
     /// Puts `with` in place of each solid tile whose middle is within `radius` of `at`, in the
@@ -303,6 +485,7 @@ impl TileMap {
             return 0;
         };
         let reach = radius * radius;
+        let lookup = Lookup::new(&self.legend);
         let (mut carved, mut hit) = (0, Vec::new());
         for row in rows {
             let Some(text) = self.tiles.get(row) else {
@@ -316,8 +499,7 @@ impl TileMap {
                     break;
                 };
                 let x = column as f32 + 0.5 - at.x;
-                let solid = self.tile(symbol).is_some_and(|tile| tile.solid);
-                if solid && x * x + y * y <= reach {
+                if lookup.solid(symbol) && x * x + y * y <= reach {
                     hit.push(start..start + symbol.len_utf8());
                 }
                 column += 1;
@@ -365,6 +547,56 @@ pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 
         carved += map.carve(local, (f64::from(radius) / scale) as f32, with);
     }
     carved
+}
+
+/// The map whose tile holds `at`, in the world, with that tile's column and row: of the maps whose
+/// rows reach `at`, the one of the lowest entity ID.
+///
+/// A map's rows reach a point right of its left edge, below its top and above its last row's
+/// bottom, however long the row.
+fn map_at(world: &World, at: Vec2) -> Option<(Entity, UVec2)> {
+    let mut found: Option<(EntityId, Entity, UVec2)> = None;
+    for (entity, map) in world.query::<(Entity, &TileMap)>() {
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let local = (placed.matrix.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let Some(tile) = TileMap::tile_at(local).filter(|tile| (tile.y as usize) < map.tiles.len())
+        else {
+            continue;
+        };
+        let id = world.id(entity).expect("alive");
+        if found.is_none_or(|(lowest, ..)| id < lowest) {
+            found = Some((id, entity, tile));
+        }
+    }
+    found.map(|(_, entity, tile)| (entity, tile))
+}
+
+/// The character at `at`, in the world, on the [`TileMap`] whose rows reach it: of several, the
+/// one of the lowest entity ID. A space past its row's end. `None` where no map's rows reach.
+///
+/// It reads the map as it is now, as [`set_world_tile`] left it.
+pub fn world_tile(world: &World, at: Vec2) -> Option<char> {
+    let (entity, tile) = map_at(world, at)?;
+    let map = world.get::<TileMap>(entity).expect("found");
+    Some(map.symbol(tile.x, tile.y).unwrap_or(' '))
+}
+
+/// Puts `symbol` at `at`, in the world, on the map [`world_tile`] reads, and returns whether that
+/// changed the map. See [`TileMap::set`].
+///
+/// It's how a game digs and builds tile by tile. Physics takes the change in at its next step,
+/// rebuilding only the colliders of the chunks it changed.
+pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
+    let Some((entity, tile)) = map_at(world, at) else {
+        return false;
+    };
+    let map = world.get_mut::<TileMap>(entity).expect("found");
+    map.set(tile.x, tile.y, symbol)
 }
 
 /// An iterator that knows how many items it has left.
@@ -448,12 +680,12 @@ mod tests {
     fn tiles_draw_their_cells_where_they_are() {
         let mut map = walled();
         map.tiles = vec!["#.".into(), " ?".into()];
-        let drawn: Vec<_> = map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0).collect();
+        let drawn: Vec<_> = (map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, Window::ALL)).collect();
         assert_eq!(drawn.len(), 2);
-        let (at, wall) = drawn[0];
+        let (at, wall, _) = drawn[0];
         assert_eq!(at.w_axis.truncate(), Vec3::new(0.5, -0.5, 0.0));
         assert_eq!(wall.rect, [Vec2::new(0.0, 0.5), Vec2::new(0.25, 1.0)]);
-        let (at, floor) = drawn[1];
+        let (at, floor, _) = drawn[1];
         assert_eq!(at.w_axis.truncate(), Vec3::new(1.5, -0.5, 0.0));
         assert_eq!(floor.rect, [Vec2::ZERO, Vec2::new(0.25, 0.5)]);
     }
@@ -539,5 +771,24 @@ mod tests {
             TileMap::tile_at(TileMap::middle(7, 3)),
             Some(UVec2::new(7, 3))
         );
+    }
+
+    /// A tile set replaces its character, a short row fills out to it with spaces, and a place past
+    /// the widest row or the last isn't set.
+    #[test]
+    fn setting_a_tile_changes_only_its_character() {
+        let mut map = TileMap {
+            tiles: vec!["#é#".into(), "#".into()],
+            ..TileMap::default()
+        };
+        assert!(map.set(2, 0, '.'));
+        assert!(!map.set(2, 0, '.'), "already so");
+        assert!(map.set(2, 1, '*'));
+        assert!(!map.set(1, 1, ' '), "past the row's end is a space");
+        assert_eq!(map.tiles, ["#é.", "# *"]);
+        assert!(!map.set(3, 0, '#'), "past the widest row");
+        assert!(!map.set(0, 2, '#'), "below the last row");
+        assert!(map.set(1, 0, 'x'));
+        assert_eq!(map.symbol(1, 0), Some('x'));
     }
 }

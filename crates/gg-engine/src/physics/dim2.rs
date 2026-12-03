@@ -20,7 +20,7 @@ use rapier2d::prelude::{
     ColliderHandle, ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
     InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, Pose,
     QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation,
-    SharedShape, SoftBodySet, Vector,
+    SoftBodySet, Vector,
 };
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,7 @@ use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, TileMap, 
 mod bullet;
 mod character;
 mod joint;
+mod tiles;
 
 pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
 use character::Character;
@@ -44,6 +45,7 @@ pub use character::CharacterController2D;
 pub(super) use joint::joint_lines;
 pub use joint::{Joint2D, JointKind2D};
 use joint::{Jointed, SavedJoint};
+use tiles::TileColliders;
 
 /// A body 2D physics moves at each [`step_physics`](crate::step_physics), in the XY plane.
 ///
@@ -350,8 +352,9 @@ struct Linked {
     transform: Transform,
     box_collider: Option<BoxCollider2D>,
     circle_collider: Option<CircleCollider2D>,
-    /// The collider of its `TileMap`'s solid tiles, if it has one with any.
-    tiles: Option<ColliderHandle>,
+    /// The colliders of its `TileMap`'s solid tiles, a chunk's each, and the map as the last step
+    /// took it in.
+    tiles: TileColliders,
     tile_map: Option<TileMap>,
     /// The body's turn as rapier gave it. The next step writes the change into the transform.
     angle: f64,
@@ -499,11 +502,18 @@ struct SavedLinked {
     circle_collider: Option<String>,
     angle: f64,
     /// Its tile map's collider and the map. A body without a map saves neither, so it saves as it
-    /// did before tile maps.
+    /// did before tile maps. A save before chunks has `tiles`, the whole map's collider; a save
+    /// since has `chunks`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tiles: Option<ColliderHandle>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tile_map: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chunks: Option<TileColliders>,
+    /// Whether the map is the entity's own as saved, so `tile_map` isn't written: a large map
+    /// is written once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    map_as_saved: bool,
 }
 
 /// Saved through rapier's own serialization as RON, so a world restored in another process steps
@@ -532,8 +542,13 @@ impl Saved for Physics2D {
             box_collider: linked.box_collider.as_ref().map(|it| value(it)),
             circle_collider: linked.circle_collider.as_ref().map(|it| value(it)),
             angle: linked.angle,
-            tiles: linked.tiles,
-            tile_map: linked.tile_map.as_ref().map(|it| value(it)),
+            tiles: None,
+            tile_map: (linked.tile_map.as_ref())
+                .filter(|&map| Some(map) != world.get::<TileMap>(linked.entity))
+                .map(|it| value(it)),
+            chunks: (!linked.tiles.chunks.is_empty()).then(|| linked.tiles.clone()),
+            map_as_saved: (linked.tile_map.as_ref())
+                .is_some_and(|map| Some(map) == world.get::<TileMap>(linked.entity)),
         });
         let characters = (self.characters.linked.iter()).map(|character| SavedCharacter {
             entity: id(character.entity),
@@ -615,10 +630,15 @@ impl Saved for Physics2D {
                 circle_collider: circled
                     .map(|text| world.component_from_text(text))
                     .transpose()?,
-                tiles: body.tiles,
-                tile_map: (body.tile_map.as_ref())
-                    .map(|text| world.component_from_text(text))
-                    .transpose()?,
+                tiles: body
+                    .chunks
+                    .unwrap_or_else(|| TileColliders::whole(body.tiles)),
+                tile_map: match body.map_as_saved {
+                    true => world.get::<TileMap>(entity(body.entity)).cloned(),
+                    false => (body.tile_map.as_ref())
+                        .map(|text| world.component_from_text(text))
+                        .transpose()?,
+                },
                 angle: body.angle,
             });
         }
@@ -651,9 +671,14 @@ impl Saved for Physics2D {
         let rapier = &mut saved.rapier;
         let body_of = |it: &Linked| {
             let [boxed, round] = it.colliders;
-            (it.entity, it.body, [boxed, round, it.tiles])
+            let colliders = [boxed, round].into_iter().flatten();
+            (
+                it.entity,
+                it.body,
+                colliders.chain(it.tiles.handles()).collect(),
+            )
         };
-        let character_of = |it: &Character| (it.entity, it.body, [Some(it.collider), None, None]);
+        let character_of = |it: &Character| (it.entity, it.body, vec![it.collider]);
         let bodies_of = (linked.iter().map(body_of)).chain(characters.iter().map(character_of));
         let mut bodies = HashSet::with_capacity(linked.len() + characters.len());
         let mut entities = HashSet::with_capacity(linked.len() + characters.len());
@@ -678,7 +703,7 @@ impl Saved for Physics2D {
             let on = |collider: &ColliderHandle| {
                 rapier.colliders.get(*collider).and_then(Collider::parent) == Some(handle)
             };
-            if !colliders.iter().flatten().all(on) {
+            if !colliders.iter().all(on) {
                 let what = "names a collider that isn't on its rigid body";
                 return Err(refused(entity, what));
             }
@@ -1115,15 +1140,17 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
             circle_collider == linked.circle_collider,
             circle_collider.map(|it| it.collider(scale)),
         ),
-        (
-            linked.tiles,
-            same_tiles,
-            // Made only where it's needed, because merging a map's rows costs more than a box.
-            (!same_tiles || rescaled)
-                .then(|| tile_map.and_then(|map| tiles_collider(map, scale)))
-                .flatten(),
-        ),
     ];
+    // The chunks' colliders hold while the map does. Else the whole map's is made afresh in their
+    // place, only where it's needed, because merging a map's rows costs more than a box.
+    let chunks = (linked.tiles.handles()).map(|handle| (Some(handle), same_tiles, None));
+    let whole = (!same_tiles || rescaled)
+        .then(|| tile_map.and_then(|map| tiles_collider(map, scale)))
+        .flatten();
+    let slots = slots
+        .into_iter()
+        .chain(chunks)
+        .chain(whole.map(|made| (None, false, Some(made))));
     Changed::of(rapier, (entity, linked.body), (transform, was), slots)
 }
 
@@ -1263,11 +1290,10 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     for (handle, made) in colliders.iter_mut().zip(made) {
         replace(rapier, handle, made, body);
     }
-    let mut tiles = None;
-    let made = tile_map
-        .as_ref()
-        .and_then(|map| tiles_collider(map, transform.scale));
-    replace(rapier, &mut tiles, made, body);
+    let mut tiles = TileColliders::default();
+    if let Some(map) = &tile_map {
+        tiles.build(rapier, map, transform.scale, body);
+    }
     Linked {
         entity,
         body,
@@ -1367,10 +1393,20 @@ fn take_changes(
         let made = circle_collider.map(|made| made.collider(transform.scale));
         replace(rapier, round, made, linked.body);
     }
-    if tile_map != linked.tile_map.as_ref() || rescaled {
-        let made = tile_map.and_then(|map| tiles_collider(map, transform.scale));
-        replace(rapier, &mut linked.tiles, made, linked.body);
-        linked.tile_map = tile_map.cloned();
+    match (tile_map, &mut linked.tile_map) {
+        (Some(map), Some(was)) => {
+            let scaled = (transform.scale, rescaled);
+            (linked.tiles).take(rapier, (map, was), scaled, linked.body);
+        }
+        (Some(map), None) => {
+            (linked.tiles).build(rapier, map, transform.scale, linked.body);
+            linked.tile_map = Some(map.clone());
+        }
+        (None, Some(_)) => {
+            linked.tiles.clear(rapier, linked.body);
+            linked.tile_map = None;
+        }
+        (None, None) => {}
     }
     linked.rigid_body = rigid_body;
     linked.transform = transform;
@@ -1434,19 +1470,9 @@ fn body_type(body_type: BodyType) -> RigidBodyType {
 ///
 /// Its tiles don't slide on each other's edges, because the boxes are as few as the rows let them
 /// be, and as wide. It has no density, like a static body's, and no friction, like a wall's.
+#[cfg(feature = "dev")]
 fn tiles_collider(map: &TileMap, scale: Vec3) -> Option<Collider> {
-    let boxes: Vec<_> = (map.solid_boxes(scale))
-        .map(|(middle, size)| {
-            let half = size.abs() * 0.5;
-            let shape = SharedShape::cuboid(half.x.into(), half.y.into());
-            (Pose::from_translation(vector(middle)), shape)
-        })
-        .collect();
-    if boxes.is_empty() {
-        return None;
-    }
-    let shape = ColliderBuilder::compound(boxes).density(0.0).friction(0.0);
-    Some(met(shape, false, map.membership, map.filter).build())
+    tiles::boxes_collider(map, &map.solid_rects(), scale)
 }
 
 fn replace(
@@ -2687,7 +2713,7 @@ mod tests {
         crate_at(&mut world, 2.5, -1.5, 0.3);
         step(&mut world, 30);
         let physics = world.resource::<Physics2D>().expect("stepped");
-        assert_eq!(physics.links.get(open).expect("linked").tiles, None);
+        assert!(physics.links.get(open).expect("linked").tiles.is_empty());
         let mut text = String::new();
         world.save_whole(&mut text).expect("saved");
         let mut loaded = World::seeded(1);
@@ -2706,5 +2732,87 @@ mod tests {
         step(&mut world, 60);
         step(&mut loaded, 60);
         assert_eq!(loaded.hash(), world.hash(), "stepped on");
+    }
+
+    /// A static map of solid rock `width` tiles across and `height` down, its top at y 0.
+    fn rock(world: &mut World, width: usize, height: usize) -> Entity {
+        let map = TileMap {
+            tiles: vec!["#".repeat(width); height],
+            legend: vec![crate::Tile::new('#', 0).solid()],
+            ..TileMap::default()
+        };
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, map))
+    }
+
+    fn chunks(world: &World, entity: Entity) -> Vec<Option<ColliderHandle>> {
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        physics
+            .links
+            .get(entity)
+            .expect("linked")
+            .tiles
+            .chunks
+            .clone()
+    }
+
+    /// A tile dug rebuilds only its chunk's collider; a map's rows emptied leave it none.
+    #[test]
+    fn digging_rebuilds_only_the_chunk_dug() {
+        let mut world = World::seeded(3);
+        let rock = rock(&mut world, 96, 64);
+        step(&mut world, 1);
+        let before = chunks(&world, rock);
+        assert_eq!(before.len(), 6, "3 chunks across, 2 down");
+        assert!(before.iter().all(Option::is_some));
+        // Column 40, row 5: chunk 1 of the top row.
+        assert!(crate::set_world_tile(
+            &mut world,
+            Vec2::new(40.5, -5.5),
+            ' '
+        ));
+        step(&mut world, 1);
+        let after = chunks(&world, rock);
+        for (chunk, (was, now)) in before.iter().zip(&after).enumerate() {
+            assert_eq!(
+                was == now,
+                chunk != 1,
+                "chunk {chunk}: {was:?} then {now:?}"
+            );
+        }
+        let map = world.get_mut::<TileMap>(rock).expect("a map");
+        map.tiles.iter_mut().for_each(String::clear);
+        step(&mut world, 1);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        assert!(physics.links.get(rock).expect("linked").tiles.is_empty());
+    }
+
+    /// A character standing on rock falls into a hole dug under it, and stands on the hole's floor.
+    #[test]
+    fn a_character_falls_into_a_hole_dug_under_it() {
+        let mut world = World::seeded(4);
+        rock(&mut world, 64, 40);
+        let at = Transform::from_translation(DVec3::new(32.0, 1.5, 0.0));
+        let boxed = BoxCollider2D {
+            size: Vec2::new(0.8, 1.8),
+            ..BoxCollider2D::default()
+        };
+        let character = world.spawn((at, CharacterController2D::default(), boxed));
+        step(&mut world, 60);
+        let y = transform(&world, character).translation.y;
+        assert!((y - 0.9).abs() < 0.05, "stands on the rock: {y}");
+        // A hole 2 wide and 5 deep under it, across chunks 0 and 1's border.
+        for row in 0..5 {
+            for column in [31, 32] {
+                let at = TileMap::middle(column, row);
+                assert!(crate::set_world_tile(&mut world, at, ' '));
+            }
+        }
+        step(&mut world, 120);
+        let y = transform(&world, character).translation.y;
+        assert!((y - -4.1).abs() < 0.05, "stands on the hole's floor: {y}");
     }
 }

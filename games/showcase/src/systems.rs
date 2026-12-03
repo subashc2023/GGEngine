@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 
 use gg_engine::prelude::*;
+use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationStates, Curve, Ease, Joint3D, MeshDraw, ParamValue, ParticleEmitter, Text, Tween,
     turn_looks,
@@ -42,6 +43,18 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
         }
         Command::Scene { ref path } => world.change_scene(path),
         Command::Look { by } => turn_looks(world, by),
+        Command::Aim { at } => {
+            // A world without the script's type has no digger to aim.
+            let Ok(diggers) = world.entities(Some("Digger")) else {
+                return;
+            };
+            let diggers: Vec<Entity> = diggers.collect();
+            let at = Value::Vec3(at.extend(0.0));
+            for digger in diggers {
+                // A script edited to drop `aim`, or to make it another kind, leaves it unaimed.
+                let _ = world.set_field(digger, "Digger", "aim", &at);
+            }
+        }
     }
 }
 

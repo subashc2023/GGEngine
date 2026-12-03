@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec3, Vec4};
+use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Circle, Draws, MeshDraw, Shaders, Sprite};
 
 use crate::ecs::{ComponentId, Table};
@@ -13,6 +13,8 @@ use crate::jobs;
 use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
+use crate::tile_light::{self, TileLights};
+use crate::tile_map::Window;
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
@@ -51,6 +53,11 @@ pub(crate) struct Scratch {
     pub(crate) fogs: Fogs,
     /// The rotation this frame's view sees from, which billboards turn to.
     facing: Quat,
+    /// What this frame's view sees, from the frame's origin, seen straight down: its least and
+    /// most corners. Tile maps draw only the tiles it shows. `None` draws them all.
+    pub(crate) view: Option<[Vec2; 2]>,
+    /// The light of the maps lit by tile this frame.
+    lights: TileLights,
 }
 
 /// A run of one table's rows at one depth and kind.
@@ -181,6 +188,7 @@ pub(crate) fn draw_world(
         scratch.find(&drawn_transforms, columns);
         scratch.shifts.find(&drawn_transforms, view);
         scratch.fogs.find(&drawn_transforms);
+        scratch.lights.find(&drawn_transforms, scratch.view);
         scratch.order(world);
         scratch.draw(&drawn_transforms, columns, clock, draws, shaders, fonts);
     } else {
@@ -288,8 +296,6 @@ impl Scratch {
             let maps = tile_map.and_then(|id| rows.column::<TileMap>(id));
             let farthest = |row: usize| {
                 let map = &maps.expect("it has tile maps")[row];
-                let across = map.tiles.iter().map(|tiles| tiles.chars().count()).max();
-                let [across, down] = [across.unwrap_or(0) as f64, map.tiles.len() as f64];
                 let matrix = kept(row);
                 let toward = match straight {
                     true => matrix.translation.z,
@@ -297,6 +303,12 @@ impl Scratch {
                 };
                 let x = back.dot(matrix.matrix3.x_axis);
                 let y = back.dot(matrix.matrix3.y_axis);
+                // Counted only where it counts, because a large map's rows are long.
+                let across = match x < 0.0 {
+                    true => map.tiles.iter().map(|tiles| tiles.chars().count()).max(),
+                    false => None,
+                };
+                let [across, down] = [across.unwrap_or(0) as f64, map.tiles.len() as f64];
                 toward + (across * x).min(0.0) + (-down * y).min(0.0)
             };
             for (kind, _) in drawn.into_iter().filter(|&(_, drawn)| drawn) {
@@ -398,9 +410,12 @@ impl Scratch {
             shifts,
             fogs,
             facing,
+            view,
+            lights,
             ..
         } = self;
         let facing = *facing;
+        let (view, lights) = (*view, &*lights);
         let tables = world.tables();
         // A segment's table, transforms, what its rows draw by, and its tints if it has them. Only
         // meshes read emissives.
@@ -490,9 +505,19 @@ impl Scratch {
                         let row = item.row as usize;
                         let at = matrix(transforms, drawn, item);
                         let tint = tinted(tints, drawn, row);
-                        let tiles = maps[row].sprites(at, tint, seconds);
+                        let window = tile_light::shown(view, at).unwrap_or(Window::ALL);
+                        let tiles = maps[row].sprites(at, tint, seconds, window);
                         let id = item.id.get();
-                        draws.extend_sprites(tiles.map(|(at, sprite)| (at, sprite, id)));
+                        match lights.map(id) {
+                            Some(lit) => {
+                                draws.extend_shaded_sprites(tiles.map(|(at, sprite, tile)| {
+                                    (at, sprite, lights.corners(lit, tile), id)
+                                }))
+                            }
+                            None => {
+                                draws.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id)))
+                            }
+                        }
                     }
                 }
                 Kind::Sprite => {
@@ -515,6 +540,12 @@ impl Scratch {
                         }
                         sprite.color *= tinted(tints, drawn, row);
                         let at = turned(transforms, drawn, item, billboards);
+                        // Over a map lit by tile, the light where it stands.
+                        if lights.any()
+                            && let Some(light) = lights.at(at.w_axis.truncate().truncate())
+                        {
+                            sprite.color *= light.extend(1.0);
+                        }
                         (at, sprite, item.id.get())
                     }));
                 }
@@ -962,6 +993,8 @@ mod tests {
             shifts: _,
             fogs: _,
             facing: _,
+            view: _,
+            lights: _,
         } = scratch;
         [
             (segments.as_ptr().addr(), segments.capacity()),
@@ -2119,8 +2152,9 @@ mod tests {
         let mut want = Draws::default();
         want.draw_scene();
         let id = |entity: Entity| world.id(entity).expect("alive").get();
-        let tiles = floor.sprites(floor_at.matrix_from(DVec3::ZERO), Vec4::ONE, 0.0);
-        want.extend_sprites(tiles.map(|(at, sprite)| (at, sprite, id(floor_entity))));
+        let at = floor_at.matrix_from(DVec3::ZERO);
+        let tiles = floor.sprites(at, Vec4::ONE, 0.0, Window::ALL);
+        want.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id(floor_entity))));
         for (entity, at, sprite) in standing {
             let turned = feet.turn(at.matrix_from(DVec3::ZERO), facing);
             sprite_of(&mut want, turned, sprite, world.id(entity).expect("alive"));
