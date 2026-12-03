@@ -41,6 +41,8 @@
 //!   also has volume buses.
 //! - Lockstep runs each tick between two peers on both peers' inputs.
 //! - Windowed runs keep the pipeline cache's file.
+//! - A [`Clock`] keeps the game's time of day, day, weekday and season, and the daylight they
+//!   make. A [`Schedule`] walks its entity to places at times of day, by weekday and season.
 //!
 //! Development builds (`dev`) add:
 //!
@@ -132,6 +134,7 @@ mod cells;
 // Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod chrome;
+mod clock;
 #[doc(hidden)]
 pub mod cook;
 mod cooked;
@@ -228,6 +231,7 @@ mod rewind;
 mod rng;
 mod scene_change;
 mod scene_files;
+mod schedule;
 mod script;
 mod shape;
 mod skins;
@@ -294,6 +298,7 @@ pub use camera::{
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use canvas::{CANVAS_HEIGHT, Canvas};
 pub use cells::{Cell, Cells, Streamed, StreamingSource};
+pub use clock::{Clock, Daylight};
 pub use debug_overlays::DebugOverlays;
 #[doc(inline)]
 pub use dock::Ui;
@@ -371,6 +376,7 @@ use recording::Recorder;
 pub use reflect::Reflect;
 pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
+pub use schedule::{Schedule, ScheduleArrived, ScheduleClip, ScheduleEntry, Spot};
 pub use script::{Script, run_scripts};
 pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};

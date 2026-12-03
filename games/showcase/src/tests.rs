@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 56, "{scenes:?}");
+    assert_eq!(scenes.len(), 57, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1872,4 +1872,107 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
     );
+}
+
+/// The village scene's villagers keep their schedules: at chosen hours of a Monday, a Saturday and
+/// a winter's Monday, each is at the place of an entry that began two or more hours before, and the
+/// script on it heard it arrive. Two runs hash alike.
+#[test]
+fn the_village_scenes_villagers_keep_their_schedules() {
+    use gg_engine::{Clock, Name, Schedule, Spot};
+
+    let open = || {
+        let (mut cx, showcase) = loaded();
+        let scene = dir().join("scenes").join("village.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        (cx, showcase, 0)
+    };
+    let frame = Duration::from_millis(16);
+    // Runs ticks until the clock is at `hour` of `day`.
+    let until = |(cx, showcase, number): &mut (Context, Showcase, u64), day: u32, hour: f64| {
+        let at = |cx: &Context| {
+            let clock = cx.world().clock().expect("a clock");
+            (clock.day, clock.hours())
+        };
+        while at(cx).0 < day || (at(cx).0 == day && at(cx).1 < hour) {
+            cx.tick_layer(showcase, Tick { number: *number });
+            showcase.update(cx, frame);
+            *number += 1;
+        }
+    };
+    let named = |world: &World, name: &str| {
+        let mut found = world.query::<(gg_engine::Entity, &Name)>();
+        found.find(|(_, named)| named.0 == name).expect("named").0
+    };
+    // Each villager whose entry began two hours or more ago stands at its place, arrived, and
+    // its script heard where. Returns how many it checked.
+    let kept = |world: &World| {
+        let clock = world.clock().expect("a clock").clone();
+        let mut checked = 0;
+        for (entity, schedule, name) in world.query::<(gg_engine::Entity, &Schedule, &Name)>() {
+            let current = schedule.current(&clock);
+            assert_eq!(schedule.entry, current.map(|at| at as u32), "{}", name.0);
+            let entry = &schedule.entries[current.expect("an entry holds")];
+            let began = (clock.hours() - f64::from(entry.at)).rem_euclid(24.0);
+            if began < 2.0 {
+                continue;
+            }
+            let (place, heard) = match &entry.place {
+                Spot::Point(at) => (*at, String::new()),
+                Spot::Named(place) => {
+                    let at = world.get::<Transform>(named(world, place)).expect("placed");
+                    (at.translation.as_vec3().truncate(), place.clone())
+                }
+            };
+            let at = world.get::<Transform>(entity).expect("placed").translation;
+            let off = at.as_vec3().truncate().distance(place);
+            assert!(
+                schedule.arrived && off < 0.3,
+                "{} is {off} off {place}",
+                name.0
+            );
+            let field = world.get_field(entity, "Villager", "place");
+            assert_eq!(field.ok(), Some(Value::String(heard)), "{}", name.0);
+            checked += 1;
+        }
+        checked
+    };
+    let heard =
+        |world: &World, name: &str| world.get_field(named(world, name), "Villager", "place");
+    let shop = Value::String("Shop Counter".to_owned());
+
+    let mut run = open();
+    until(&mut run, 1, 11.5);
+    assert!(kept(run.0.world()) >= 3);
+    assert_eq!(heard(run.0.world(), "Ada").ok(), Some(shop.clone()));
+    until(&mut run, 1, 22.5);
+    assert_eq!(kept(run.0.world()), 5, "everyone home or on watch");
+    // Saturday's own entries: Cleo goes to the field and then the square, Dov plays by the field.
+    run.0.world_mut().clock_mut().expect("a clock").set(6, 8.0);
+    until(&mut run, 6, 16.5);
+    assert_eq!(kept(run.0.world()), 5);
+    let saturday = |world: &World, name: &str| {
+        let schedule = world
+            .get::<Schedule>(named(world, name))
+            .expect("scheduled");
+        let entry = schedule.entry.expect("an entry") as usize;
+        schedule.entries[entry].weekdays.clone()
+    };
+    assert_eq!(saturday(run.0.world(), "Cleo"), ["Saturday", "Sunday"]);
+    assert_eq!(saturday(run.0.world(), "Dov"), ["Saturday", "Sunday"]);
+    // A winter's Monday: Bram shops in the morning instead of working the field.
+    run.0.world_mut().clock_mut().expect("a clock").set(85, 7.0);
+    until(&mut run, 85, 10.9);
+    let clock: &Clock = run.0.world().clock().expect("a clock");
+    assert_eq!((clock.weekday(), clock.season()), ("Monday", "Winter"));
+    kept(run.0.world());
+    let shop_floor = Value::String("Shop Floor".to_owned());
+    assert_eq!(heard(run.0.world(), "Bram").ok(), Some(shop_floor));
+
+    let hashed = || {
+        let mut run = open();
+        until(&mut run, 1, 8.0);
+        run.0.world().hash()
+    };
+    assert_eq!(hashed(), hashed(), "the same in every run");
 }

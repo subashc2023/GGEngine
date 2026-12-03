@@ -125,6 +125,11 @@
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
 //!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
+//! - `village.ron`: a village of houses, a shop, a square and a field under a `Clock` whose day
+//!   lasts three minutes. Five villagers keep `Schedule`s, walking round walls to work, meals and
+//!   bed, some otherwise on weekends or in winter (`scripts/villager.luau`). The daylight tints the
+//!   village from dawn to night (`scripts/daylit.luau`), and the HUD shows the day and time. `Time`
+//!   halves and doubles the time scale (`scripts/timekeeper.luau`).
 //!
 //! # Sponza and Bistro
 //!
@@ -168,7 +173,10 @@ use gg_engine::{Cell, CursorGrab, FogOfWar, Grab, Look, MeshDraw, Music, Rewind}
 use components::Plasma;
 use components::{Dialogue, Hud, Jukebox, Menu, Tone, Widgets, register};
 use systems::apply;
-use ui::{draw_hud, draw_rewind, drive_menu, drive_widgets, on_button, said, write_changed};
+use ui::{
+    draw_clock, draw_hud, draw_rewind, drive_menu, drive_widgets, on_button, said, write_changed,
+    write_clock,
+};
 
 #[cfg(test)]
 mod tests;
@@ -188,7 +196,7 @@ fn app() -> App {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, and rewind in `rewind.ron`. The layer
+/// `talk.ron`, rewind in `rewind.ron`, and change the time scale in `village.ron`. The layer
 /// shares them, so the script reads them by name (`gg.action`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
@@ -196,6 +204,7 @@ enum Act {
     Jump,
     Talk,
     Rewind,
+    Time,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -464,6 +473,20 @@ impl Showcase {
                 Act::Rewind,
                 Binding::Button(Source::PadButton(PadButton::LeftShoulder)),
             ),
+            (
+                Act::Time,
+                Binding::Axis {
+                    negative: Source::Key(Key::BracketLeft),
+                    positive: Source::Key(Key::BracketRight),
+                },
+            ),
+            (
+                Act::Time,
+                Binding::Axis {
+                    negative: Source::Key(Key::Minus),
+                    positive: Source::Key(Key::Equal),
+                },
+            ),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -482,6 +505,10 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
+        let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
+                    (positive), from a quarter to 4, so the clock and villagers run slower or \
+                    faster";
+        actions.describe(Act::Time, time);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
                     down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
@@ -586,9 +613,10 @@ impl Layer for Showcase {
         self.grab
             .set_allowed(cx.world().query::<&Look>().next().is_some());
         self.grab.update(cx);
-        // Scenes with a navmesh volume show it, except under fog, which it would give away.
+        // Scenes with a navmesh volume show it, except under fog, which it would give away, and
+        // by a clock, whose daylight it would cover.
         let fogged = cx.world().query::<&FogOfWar>().next().is_some();
-        cx.set_navmesh_shown(!fogged);
+        cx.set_navmesh_shown(!fogged && cx.world().clock().is_none());
         let Some(assets) = &self.assets else {
             return;
         };
@@ -606,6 +634,11 @@ impl Layer for Showcase {
         if let Some(rewind) = cx.world().query::<&Rewind>().next() {
             let shown = (rewind.rewinding, rewind.kept);
             draw_rewind(cx, shown, font, &mut self.text);
+        }
+        let scale = cx.world().time_scale();
+        if let Some(clock) = cx.world().clock() {
+            write_clock(clock, scale, &mut self.text);
+            draw_clock(cx, font, &self.text);
         }
         let (ui, widgets_ui) = (assets.menu, assets.widgets);
         let menu = cx.world().query::<&Menu>().next().cloned();

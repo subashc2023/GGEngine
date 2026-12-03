@@ -2756,6 +2756,73 @@ fn a_script_sets_and_reads_the_time_scale_and_a_mod_sets_it_with_a_grant() {
     assert_eq!(world.time_scale(), 0.5);
 }
 
+/// A script reads the world's clock and sets it on to the next morning; nil and false without a
+/// clock. A mod reads it with `read:Clock` and sets it with `write:Clock`.
+#[test]
+fn a_script_reads_and_sets_the_clock_and_a_mod_needs_its_grants() {
+    use crate::grant::Grant;
+    use crate::{Clock, Daylight};
+    use gg_core::math::Vec4;
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let none = "return gg.clock() == nil, gg.set_clock(2, 6)";
+    let ran = called::<(bool, bool)>(&mut host, &mut world, none).expect("ran");
+    assert_eq!(ran, (true, false));
+    let mut clock = Clock {
+        daylight: vec![Daylight {
+            hour: 0.0,
+            color: Vec4::new(0.5, 0.4, 0.3, 1.0),
+        }],
+        ..Clock::default()
+    };
+    clock.set(9, 21.75);
+    world.spawn(clock);
+    let read = "local c = gg.clock()\n\
+                return c.day, c.hour, c.minute, c.hours, c.weekday, c.season, c.day_of_season, \
+                c.daylight.y";
+    let ran = called::<(u32, u32, u32, f64, String, String, u32, f32)>(&mut host, &mut world, read);
+    let ran = ran.expect("read");
+    assert_eq!(
+        ran,
+        (
+            9,
+            21,
+            45,
+            21.75,
+            "Tuesday".to_owned(),
+            "Spring".to_owned(),
+            9,
+            0.4
+        )
+    );
+    let sleep = "return gg.set_clock(gg.clock().day + 1, 6, 30)";
+    assert!(called::<bool>(&mut host, &mut world, sleep).expect("set"));
+    let clock = world.clock().expect("a clock");
+    assert_eq!((clock.day, clock.minute), (10, 390.0));
+    for text in [
+        "gg.set_clock(0, 6)",
+        "gg.set_clock(1.5, 6)",
+        "gg.set_clock(2, \"six\")",
+        "gg.set_clock(2, 1 / 0)",
+    ] {
+        let ran = called::<()>(&mut host, &mut world, text);
+        assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
+    }
+
+    let held = Held::new("almanac".to_owned(), Grant::default());
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    let ran = called::<()>(&mut modded, &mut world, "gg.clock()");
+    assert_eq!(code_of(&ran), Some("mod.ungranted"));
+    let grant = Grant::parse(["read:Clock"]).expect("a grant");
+    let held = Held::new("almanac".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    let day = called::<u32>(&mut modded, &mut world, "return gg.clock().day").expect("read");
+    assert_eq!(day, 10);
+    let ran = called::<bool>(&mut modded, &mut world, "return gg.set_clock(1, 0)");
+    assert_eq!(code_of(&ran), Some("mod.ungranted"));
+}
+
 /// `gg.srgb` and `gg.hex` give the linear colors Rust's `math::srgb` and `math::hex` do, a chunk
 /// included. Text that isn't a hex color, and a channel that isn't a number, are refused.
 #[test]

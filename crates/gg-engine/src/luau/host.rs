@@ -17,6 +17,7 @@ use super::api::{
     play_music, play_sound, print, set_param, set_time_scale, set_volume, srgb, time_scale, tween,
     unit_axis, written,
 };
+use super::clock;
 use super::compile::{compiled, compiler};
 #[cfg(feature = "dev")]
 use super::debugger;
@@ -220,6 +221,7 @@ impl Host {
         finding::install(&lua, &gg)?;
         ui::install(&lua, &gg)?;
         action::install(&lua, &gg)?;
+        clock::install(&lua, &gg)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         if modules {

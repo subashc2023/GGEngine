@@ -228,6 +228,8 @@ impl Context {
             world.register::<crate::DespawnWhenDone>()?;
             world.register::<crate::PixelArt>()?;
             world.register::<crate::TileMap>()?;
+            world.register::<crate::Clock>()?;
+            world.register::<crate::Schedule>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

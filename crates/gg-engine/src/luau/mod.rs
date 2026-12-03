@@ -31,6 +31,7 @@ use fields::handle_of;
 mod action;
 mod api;
 mod bytecode;
+mod clock;
 mod compile;
 mod contacts;
 #[cfg(feature = "dev")]
