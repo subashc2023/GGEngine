@@ -1469,10 +1469,10 @@ promises the same bits on every platform.
 
 ## Simulation at scale
 
-A factory's tick costs what's busy, not what exists. Four pieces of gg-engine make that so, each a
+A factory's tick costs what's busy, not what exists. Five pieces of gg-engine make that so, each a
 system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs),
-[sleep.rs](crates/gg-engine/src/sleep.rs), [belts.rs](crates/gg-engine/src/belts.rs) and
-[networks.rs](crates/gg-engine/src/networks.rs).
+[sleep.rs](crates/gg-engine/src/sleep.rs), [belts.rs](crates/gg-engine/src/belts.rs),
+[networks.rs](crates/gg-engine/src/networks.rs) and [machines.rs](crates/gg-engine/src/machines.rs).
 
 | Piece | What it keeps | A tick costs |
 |---|---|---|
@@ -1480,6 +1480,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 | `Asleep` | A row's tick to wake at, or none | The rows that fell asleep or wake |
 | `Belt` | A line's items as gaps to the item ahead | About one gap's change a line |
 | `Pipe`, `Power` | Networks of pieces that reach each other | The networks, and the pieces changed |
+| `Machine` | A craft of a mods' recipe: its inputs held, its end, its outputs put | The machines awake |
 
 - **State is components; what's kept about it is resources whose copies are empty.** Items,
   sleepers and networks' contents are components, so hashes, snapshots, rewinds, peers and scene
@@ -1509,6 +1510,17 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
     afresh and one rebuilding from the last tick agree.
   - Fluid is one pool per network, as Factorio 2.0's fluid segments are. Power is producers and
     consumers with a satisfaction, and nothing stored.
+- **Machines craft what mods' data says.** A `Machine` names a `machine` and a `recipe` of the
+  frozen `Data`, by name, so scene files and mods name them alike. A visit reads the prototypes
+  afresh, a few lookups, so nothing kept can go stale when mods load again.
+  - A machine sleeps through its craft, and while starved until its input's front wakes it. An
+    arrival during a craft takes the next craft's input, so a fed machine never waits between
+    crafts.
+  - It draws its prototype's power only while it crafts. A craft's ticks follow the share of its
+    network's ask that production would cover with its own draw counted, from integer sums, so
+    peers agree.
+  - Recipes take and make at most 4 kinds of items, so a machine's held items are a fixed array
+    and its ticks don't allocate.
 - **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
   for them ([memory.rs](crates/gg-engine/src/ecs/memory.rs)). `engine.perf` logs its total as
   `world_bytes`, and the scale probes print it by part.

@@ -50,6 +50,7 @@
 //! - Factories run at scale. A [`ChunkIndex`] finds what's where by chunk, an [`Asleep`] row costs
 //!   ticks nothing until [`wake_due`] or an event wakes it, a [`Belt`] moves its items as gaps, and
 //!   [`Pipe`]s and [`Power`] pieces form networks that ticks solve whole ([`step_networks`]).
+//!   [`Machine`]s craft the recipes mods declare in their [`Data`] ([`step_machines`]).
 //! - Colonies run on tile grids ([`step_colony`]). [`Walker`]s find paths over a [`PathGrid`]'s
 //!   regions, then its tiles; [`Worker`]s claim [`Job`]s one each; [`Needs`] send them to the jobs
 //!   that fill them; and rooms are flooded up to doors ([`World::room_at`]).
@@ -207,6 +208,7 @@ mod lens;
 mod light;
 mod loader;
 mod luau;
+mod machines;
 mod main_loop;
 // The process's memory counts come from C functions on Windows and macOS. Calling them is unsafe
 // code, allowed only in this module.
@@ -385,6 +387,7 @@ pub use layer::{
 pub use lens::{DepthOfField, Lens, MotionBlur, TiltShift};
 pub use light::{Light, LightKind};
 pub use luau::{GameMod, Mods, Scripts};
+pub use machines::{MACHINE_SLOTS, Machine, step_machines};
 use main_loop::run_headless;
 pub use minimap::{MapMarker, Minimap};
 pub use model::{Model, ModelNode, ModelRoot};

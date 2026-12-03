@@ -18,7 +18,7 @@ use gg_core::math::Vec3;
 /// - **Digested.** [`digest`](Self::digest) is a function of the values alone. A lockstep host
 ///   refuses a peer whose data's digest differs, as it refuses another build.
 ///
-/// The engine reads three kinds itself, as docs/LUAU.md says: `item`, `recipe` and
+/// The engine reads three kinds itself, as [`Machine`](crate::Machine) says: `item`, `recipe` and
 /// `machine`. Other kinds are the game's and its mods'.
 #[derive(Clone, Default)]
 pub struct Data(Arc<Frozen>);

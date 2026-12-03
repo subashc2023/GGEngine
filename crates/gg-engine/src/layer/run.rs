@@ -244,6 +244,7 @@ impl Context {
             world.register::<crate::Collector2D>()?;
             world.register::<crate::Asleep>()?;
             world.register::<crate::Belt>()?;
+            world.register::<crate::Machine>()?;
             world.register::<crate::ItemLooks>()?;
             world.register::<crate::Pipe>()?;
             world.register::<crate::PipeNetwork>()?;

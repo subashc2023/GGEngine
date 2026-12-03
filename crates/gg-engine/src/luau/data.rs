@@ -295,6 +295,12 @@ fn check(name: &str, kinds: &BTreeMap<String, BTreeMap<String, Prototype>>) -> R
                     "recipe `{recipe}`'s `{side}` isn't a table of items' counts"
                 ));
             };
+            if listed.len() > crate::MACHINE_SLOTS {
+                return bad(format!(
+                    "recipe `{recipe}`'s `{side}` names more than {} items",
+                    crate::MACHINE_SLOTS
+                ));
+            }
             for (item, count) in listed {
                 if !items.contains_key(item) {
                     return bad(format!(
@@ -468,6 +474,11 @@ mod tests {
             (
                 "data.extend({{type = \"machine\", name = \"m\", recipes = {\"none\"}}})",
                 "machine `m`'s `recipes`",
+            ),
+            (
+                "data.extend({{type = \"recipe\", name = \"r\", time = 1,\n\
+                    inputs = {a = 1, b = 1, c = 1, d = 1, e = 1}}})",
+                "names more than 4 items",
             ),
             ("data.raw.item.ore.color = 3", "item `ore`'s `color`"),
             ("data.raw.item.ore.f = function() end", "].f` is a function"),

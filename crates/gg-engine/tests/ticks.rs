@@ -14,6 +14,7 @@
 //! shared, made again as they turn back, and settling in heaps. A factory's items go round rings of
 //! transport lines, its machines sleep until a tick or an arriving item wakes them, one moving
 //! across chunks of the index a query reads, and its pipes and power networks split and join.
+//! Miners and smelters craft the recipes of the game's own mod's data, drawing power as they craft.
 //! Colonists find paths between rooms, claim jobs posted again as they're done, and eat when
 //! hungry, while a door between rooms shuts and opens.
 //!
@@ -45,13 +46,13 @@ use gg_engine::math::{DVec2, DVec3, Quat, Vec3, Vec4};
 use gg_engine::reflect::Value;
 use gg_engine::{
     AnimationParam, AnimationPlayer, AnimationState, AnimationStates, Asleep, Belt, BlendPoint,
-    BodyType, BoxCollider3D, Component, Context, Curve, Entity, Flipbook, Job, Layer, Model,
-    NavAgent, NavMeshVolume, Need, Needs, Neighbors, ParamCondition, ParamTest, ParamValue,
-    PathGrid, Pipe, Playback, Power, RigidBody3D, Sand, SandForm, SandMaterial, SandMotion,
-    SandReaction, SandShape, Script, Scripts, Sprite, StateMotion, StateTransition,
-    StreamingSource, Tick, Tile, TileGen, TileMap, TileRule, TileRules, TileWorld, Transform,
-    Tween, Walker, Worker, World, run_scripts, step_animation, step_belts, step_colony,
-    step_navigation, step_networks, wake_due,
+    BodyType, BoxCollider3D, Component, Context, Curve, Data, Entity, Flipbook, GameMod, Grant,
+    Job, Layer, Machine, Model, Mods, NavAgent, NavMeshVolume, Need, Needs, Neighbors,
+    ParamCondition, ParamTest, ParamValue, PathGrid, Pipe, Playback, Power, RigidBody3D, Sand,
+    SandForm, SandMaterial, SandMotion, SandReaction, SandShape, Script, Scripts, Sprite,
+    StateMotion, StateTransition, StreamingSource, Tick, Tile, TileGen, TileMap, TileRule,
+    TileRules, TileWorld, Transform, Tween, Walker, Worker, World, run_scripts, step_animation,
+    step_belts, step_colony, step_machines, step_navigation, step_networks, wake_due,
 };
 
 use crate::common::Counted;
@@ -144,6 +145,21 @@ const CRAFTERS: usize = 2_000;
 const PIPES: usize = 64;
 const CONSUMERS: usize = 32;
 
+/// Chains of a miner, a line and a smelter that crafts by the game's own mod's data.
+const CHAINS: usize = 64;
+
+/// The game's own mod: ore, plates, and machines that mine and smelt them.
+const MANIFEST: &str = "(name: \"base\", version: \"1.0.0\", game: \"\", capabilities: [], \
+    data: [\"data.luau\"])";
+const DATA: &str = "data.extend({\n\
+    {type = \"item\", name = \"ore\"},\n\
+    {type = \"item\", name = \"plate\"},\n\
+    {type = \"recipe\", name = \"ore\", time = 0.125, outputs = {ore = 1}},\n\
+    {type = \"recipe\", name = \"plate\", time = 0.25, inputs = {ore = 2}, outputs = {plate = 1}},\n\
+    {type = \"machine\", name = \"miner\"},\n\
+    {type = \"machine\", name = \"smelter\", power = 20},\n\
+})\n";
+
 /// A machine: it works a tick, then sleeps `rest` ticks, or until its input wakes it for 0.
 #[derive(Clone, Component)]
 struct Crafter {
@@ -159,6 +175,9 @@ struct Factory {
     pipes: Vec<Entity>,
     consumers: Vec<Entity>,
     pole: Option<Entity>,
+    /// The chains' smelters, and the data they craft by.
+    smelters: Vec<Entity>,
+    data: Data,
     /// Crafters woken by tick number, and found near a point through the index.
     woken: usize,
     near: usize,
@@ -241,10 +260,39 @@ impl Factory {
             };
             self.consumers.push(world.spawn((at, consumer)));
         }
+        for x in 0..CHAINS {
+            let at = Transform {
+                translation: DVec3::new(x as f64 * 3.0, -100.0, 0.0),
+                ..Transform::default()
+            };
+            // Each chain's network is its smelter and a generator that covers it.
+            let generator = Power {
+                produce: 20,
+                ..Power::default()
+            };
+            world.spawn((at, generator));
+            let smelter = world.spawn((at, Power::default()));
+            let line = world.spawn(Belt {
+                length: 128,
+                wakes: Some(smelter),
+                ..Belt::default()
+            });
+            let machine = |kind: &str, input, output| Machine {
+                kind: kind.to_owned(),
+                recipe: if kind == "miner" { "ore" } else { "plate" }.to_owned(),
+                input,
+                output,
+                ..Machine::default()
+            };
+            (world.insert(smelter, machine("smelter", Some(line), None))).expect("alive");
+            world.spawn(machine("miner", None, Some(line)));
+            self.smelters.push(smelter);
+        }
     }
 
     fn tick(&mut self, world: &mut World, tick: Tick) {
         self.woken += wake_due(world, tick);
+        step_machines(world, tick, &self.data);
         let (crafters, later) = world.query_deferred::<(Entity, &mut Crafter, Without<Asleep>)>();
         for (entity, crafter, ()) in crafters {
             crafter.made += 1;
@@ -603,6 +651,7 @@ struct Movers {
     corners: usize,
     factory: Factory,
     colony: Colonists,
+    mods: Option<Mods>,
 }
 
 impl Layer for Movers {
@@ -755,6 +804,15 @@ impl Layer for Movers {
         }
         self.factory.attach(world);
         self.colony.attach(world);
+        // After the types the ticks spawn register, as a game loads mods.
+        let own = GameMod {
+            manifest: MANIFEST,
+            files: &[("data.luau", DATA)],
+        };
+        let mods = Mods::load_with(cx, Grant::all(), &[own]);
+        self.factory.data = mods.data();
+        assert_eq!(self.factory.data.len(), 6, "the game's own mod loaded");
+        self.mods = Some(mods);
     }
 
     fn tick(&mut self, world: &mut World, tick: Tick) {
@@ -1001,6 +1059,7 @@ fn main() {
         corners: 0,
         factory: Factory::default(),
         colony: Colonists::default(),
+        mods: None,
     };
     movers.load(&mut cx).expect("loaded");
     movers.attach(&mut cx);
@@ -1023,6 +1082,9 @@ fn main() {
         movers.faded = 0;
         let (woken, near) = (movers.factory.woken, movers.factory.near);
         let reposted = movers.colony.reposted;
+        let smelted_before: u32 = (movers.factory.smelters.iter())
+            .map(|&smelter| cx.world().get::<Machine>(smelter).expect("alive").made)
+            .sum();
         let counted = allocations(|| ticks(&mut movers, &mut cx, &mut number, COUNTED));
         assert_eq!(
             counted.allocations, 0,
@@ -1055,6 +1117,17 @@ fn main() {
             movers.colony.reposted > reposted + 10,
             "colonists did {} jobs on {on}",
             movers.colony.reposted - reposted
+        );
+        let smelted = |world: &World| {
+            let smelters = movers.factory.smelters.iter();
+            let made = smelters.map(|&smelter| world.get::<Machine>(smelter).expect("alive").made);
+            made.sum::<u32>()
+        };
+        // The count must cover machines crafting by the data, woken by their input.
+        assert!(
+            smelted(cx.world()) > smelted_before + CHAINS as u32 * 8,
+            "the smelters made {} plates on {on}",
+            smelted(cx.world()) - smelted_before
         );
         let woken_by_input = |world: &World| {
             let crafters = movers.factory.crafters[..RINGS].iter();

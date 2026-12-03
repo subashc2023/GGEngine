@@ -830,7 +830,7 @@ data.raw.recipe.plate.time = 0.4
   | :- | :- | :- |
   | `item` | `color` | a vector: its color on belts |
   | `recipe` | `time` | seconds above 0, at a machine's speed of 1 |
-  | `recipe` | `inputs`, `outputs` | items' names to whole counts from 1 to 65535 |
+  | `recipe` | `inputs`, `outputs` | at most 4 items' names, each to a whole count from 1 to 65535 |
   | `machine` | `power` | the power it draws as it crafts, a whole number from 0 |
   | `machine` | `speed` | how fast it crafts, above 0; 1 if absent |
   | `machine` | `recipes` | a list of the recipes' names it crafts |
