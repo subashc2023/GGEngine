@@ -18,7 +18,7 @@ use gg_engine::egui::{
 };
 use tracing::warn;
 
-use crate::sound::{Spectrograms, is_sound};
+use crate::sound::{Ears, Spectrograms, is_sound};
 
 /// The width of an entry's cell, in points.
 const CELL: f32 = 88.0;
@@ -169,8 +169,9 @@ impl Assets {
     /// First come Back, off at the root and while searching, and where the folder shown is. Then
     /// come the search field and the folder's entries or the search's finds, or why they couldn't
     /// be listed. The panel lists first if the listing is older than [`RELIST`] or of another
-    /// search. A click's choice and a search's finds show from the next frame.
-    pub fn show(&mut self, ui: &mut egui::Ui) {
+    /// search. A click's choice and a search's finds show from the next frame. A sound's
+    /// spectrogram plays through `ears`.
+    pub fn show(&mut self, ui: &mut egui::Ui, ears: &mut dyn Ears) {
         let now = Instant::now();
         let search = self.search.trim().to_lowercase();
         let fresh = |listed: &Listed| now.duration_since(listed.at) < RELIST;
@@ -219,7 +220,7 @@ impl Assets {
             Some(Chosen::Spectrogram(path)) => self.spectrograms.open(path),
             None => {}
         }
-        self.spectrograms.show(ui.ctx());
+        self.spectrograms.show(ui.ctx(), ears);
     }
 
     /// Says where the folder shown is: the root's name, then the folders down to it, such as
@@ -645,6 +646,7 @@ pub(crate) mod tests {
     use gg_engine::egui::{Event, Modifiers, PointerButton, Pos2, RawInput};
 
     use super::*;
+    use crate::sound::tests::Heard;
 
     /// A test's own empty directory in the OS's temp directory.
     ///
@@ -790,7 +792,7 @@ pub(crate) mod tests {
             events,
             ..RawInput::default()
         };
-        let mut output = ctx.run_ui(input, |ui| assets.show(ui));
+        let mut output = ctx.run_ui(input, |ui| assets.show(ui, &mut Heard::default()));
         // Like the renderer would.
         output.textures_delta.clear();
         texts(&output.shapes)

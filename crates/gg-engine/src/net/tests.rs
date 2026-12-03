@@ -1513,11 +1513,11 @@ fn peers_stream_cells_in_step(rollback: bool) {
         let at = world.get::<crate::Transform>(entity).expect("placed");
         assert_eq!(at.translation.x, 12.0, "as it was left");
     }
+    // A peer rolls back only where the other's command came after it ran that tick. A peer that
+    // was waiting at that tick, as on a loaded runner, doesn't. So only one of them must.
     if rollback {
-        for peer in [&mut host, &mut joiner] {
-            let [rollbacks, ..] = peer.net().rolled;
-            assert!(rollbacks > 0, "rolled back");
-        }
+        let rollbacks = [&mut host, &mut joiner].map(|peer| peer.net().rolled[0]);
+        assert!(rollbacks.iter().any(|&n| n > 0), "rollbacks {rollbacks:?}");
     }
     let codes: Vec<String> = logged.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost", "cells.refused"];

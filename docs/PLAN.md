@@ -204,6 +204,30 @@ Its milestones, in the order the scale probe set:
    flagship's tick averages 4.1 ms, with 6.0 at worst; one thread's worst, 16.6 ms, is in
    DEFECTS.md.
 
+**Sound from outcomes.** An agent makes the sounds a game needs, judged by numbers because it
+can't hear: a recording or a description is the target, and a sound is near it when their
+spectrograms are.
+
+- A sound is tones (partials whose pitch and level move), noise (whose spectrum's shape moves) and
+  transients. Most effects fit: impacts, whooshes, engines, screeches, UI sounds and ambiences.
+- Voices, music and rich foley fit badly, so sound files take recordings too, pitched, stretched,
+  filtered and layered.
+
+Its milestones:
+
+1. **Listening**, done (2026-12-03): the editor's spectrogram window plays a sound, a selection
+   or from a marker, looping if asked, and zooms and pans time and frequency, drawing what's shown
+   again at its pixels; the cursor reads time, frequency and level.
+2. **Comparing**: `gg spectrogram A --against B` draws where two sounds differ and names the
+   regions that differ most, by time, band, level and pitch; the editor flips between them.
+3. **Sound files**: a `.sound` file of oscillators, noise, filters, envelopes, FM, curves over time
+   and recordings, rendered at load from a seed, reloaded as it's saved, with ranges for variants.
+4. **Fitting a recording**: `gg sound fit` tracks a recording's partials and noise into a short
+   `.sound` file; the editor draws its pitch lines and noise bands over the spectrogram to drag.
+5. **Fitting automatically**: a search over a sound file's numbers that brings its distance to the
+   target down.
+6. Maybe: painting the spectrogram's pixels, made sound by Griffin-Lim; recording in the editor.
+
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
 as templates and tests. The late 1980s are under Open.
@@ -341,7 +365,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | UI focus: repeats while a pad holds, kept in a panel, wrapping; sounds named in the file | Long menus, dialogs, or menus alike |
 | Sounds: their distances, spatialization, Doppler, occlusion; volume, pitch and stop as they play; over 128 at once; pausing minimized | A game needs it |
 | Music: loop points, layers, resuming, following the time scale; buses with effects; volumes kept per user; a real-time audio thread; decoding whole to check it | A game mixes audio |
-| Sounds seen: a live view of the mix, spectrograms of a time range or of one channel, a sound played from its spectrogram's window | Someone mixes a game |
+| Sounds seen: a live view of the mix, spectrograms of one channel | Someone mixes a game |
 | A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 
 ### Input
@@ -470,6 +494,19 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The demos' optional feel: topdown on 2D character controllers, camera shake in rts and fps, an fps hit-stop | A demo's feel is tuned |
 
 ## Open questions
+
+- **What a spectrogram's painting edits.**
+  - The choices: the pixels, made sound by phase reconstruction, or the sound file's pitch lines
+    and noise bands drawn over the image.
+  - Recommendation: the file's lines and bands. Pixels made sound come out smeared and phasey,
+    while lines and bands stay clean and stay editable as text.
+  - Decide before Sound from outcomes' milestone 4.
+- **Whether sound files render at load or play live.**
+  - Live, a game's numbers drive their parameters: a tire's screech follows its slip. That needs
+    synthesis on the audio thread, which is deferred (a real-time audio thread).
+  - Recommendation: render at load first, so the loop of target, file and distance works, and play
+    live once a game drives a sound by its numbers.
+  - Decide before Sound from outcomes' milestone 3.
 
 - **Where uploads go on a device whose transfer queue copies only whole images** (granularity 0, 0,
   0).

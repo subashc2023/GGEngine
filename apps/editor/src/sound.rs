@@ -1,31 +1,59 @@
-//! A sound's spectrogram in a window of its own, opened from the Assets panel.
+//! A sound's spectrogram in a window of its own, opened from the Assets panel, to look at and
+//! listen to.
 //!
 //! It decodes and draws on a thread, as the tool API's `spectrogram` does (gg-api's
-//! `Spectrogram` says how the image reads), and labels the image's axes and what the sound
+//! `Spectrogram` says how the image reads), and labels the image's axes and what the part shown
 //! measures.
+//!
+//! - Play, or Space with the pointer over the window, plays the selection, else from the marker
+//!   or the left edge to the end. Loop loops it. A line follows what plays.
+//! - A click sets the marker, a drag selects a stretch of time, and a double click shows the whole
+//!   sound again.
+//! - Cmd+scroll (Ctrl+scroll off macOS) or a pinch zooms time about the cursor; with Option (Alt)
+//!   held, frequency. Scrolling pans either way.
+//! - Below the image: the time, frequency and level under the cursor.
+//! - The image draws again for what's shown, at the window's pixels, on a thread. Until then the
+//!   last image stretches to fit.
 
 use std::fs;
 use std::io::Read as _;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use gg_api::SoundFacts;
-use gg_engine::egui::{self, Align2, Color32, FontId, Grid, Id, Sense, Stroke, vec2};
-use gg_engine::math::libm::log2f;
+use gg_engine::egui::{
+    self, Align2, Color32, FontId, Grid, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, pos2, vec2,
+};
+use gg_engine::math::libm::{floor, log2f, log10, pow, powf};
+use gg_engine::{Context, DecodedSound, SoundImage, SoundSpan};
 use tracing::warn;
 
-/// The image's columns and rows.
-const SIZE: [u32; 2] = [1024, 256];
+/// The first image's columns and rows, drawn before the window's size is known.
+const FIRST: [u32; 2] = [1024, 256];
+
+/// The most columns and rows an image takes, so it draws again quickly.
+const MOST: [u32; 2] = [1600, 800];
 
 /// The most bytes a sound's file may hold to be shown: a game's music's most.
 const MOST_BYTES: u64 = 64 << 20;
 
-/// The frequencies labeled beside the image, which its dashed lines mark.
-const MARKED: [(f32, &str); 3] = [(100.0, "100 Hz"), (1_000.0, "1 kHz"), (10_000.0, "10 kHz")];
-
 /// The width of the frequencies' labels beside the image, in points.
-const LABELS: f32 = 48.0;
+const LABELS: f32 = 56.0;
+
+/// The image's height over its width, and its least height in points.
+const TALL: f32 = 0.4;
+const LEAST_HEIGHT: f32 = 160.0;
+
+/// The shortest stretch of time shown, in frames, and the fewest octaves.
+const SHORTEST: f64 = 64.0;
+const FEWEST_OCTAVES: f32 = 1.0 / 12.0;
+
+/// The colors of the selection, the marker and the line that follows what plays.
+const SELECTED: Color32 = Color32::from_rgba_premultiplied(40, 60, 90, 60);
+const MARKER: Color32 = Color32::from_rgb(120, 200, 255);
+const PLAYHEAD: Color32 = Color32::from_rgb(120, 255, 140);
 
 /// Whether the file at `path` is one a spectrogram decodes: WAV, Ogg Vorbis, FLAC or MP3, by its
 /// extension in any case.
@@ -40,10 +68,36 @@ pub fn is_sound(path: &Path) -> bool {
     })
 }
 
+/// What plays a sound to listen to it: the editor's [`Context`], or a test's.
+pub trait Ears {
+    /// [`Context::listen`].
+    fn listen(&mut self, sound: &DecodedSound, seconds: [f64; 2], looping: bool);
+    /// [`Context::listening`].
+    fn listening(&self) -> Option<f64>;
+    /// [`Context::stop_listening`].
+    fn stop_listening(&mut self);
+}
+
+impl Ears for Context {
+    fn listen(&mut self, sound: &DecodedSound, seconds: [f64; 2], looping: bool) {
+        Context::listen(self, sound, seconds, looping);
+    }
+
+    fn listening(&self) -> Option<f64> {
+        Context::listening(self)
+    }
+
+    fn stop_listening(&mut self) {
+        Context::stop_listening(self);
+    }
+}
+
 /// The spectrogram shown, if any: one at a time.
 #[derive(Default)]
 pub struct Spectrograms {
     shown: Option<Shown>,
+    /// Whether to stop what plays at the next frame, because its sound is no longer shown.
+    stop: bool,
 }
 
 struct Shown {
@@ -52,13 +106,79 @@ struct Shown {
 }
 
 enum State {
-    Drawing(Receiver<Result<gg_engine::SoundImage, String>>),
-    Drawn {
-        texture: egui::TextureHandle,
-        facts: SoundFacts,
-    },
+    Decoding(Receiver<Result<(DecodedSound, SoundImage), String>>),
+    Looking(Box<Looked>),
     /// Why it couldn't be drawn, which was logged.
     Failed(String),
+}
+
+/// A sound decoded and drawn, as the window looks at it.
+struct Looked {
+    sound: DecodedSound,
+    /// What the window shows, kept within the sound.
+    span: SoundSpan,
+    drawn: Drawn,
+    /// The image drawing again, on its thread.
+    redrawing: Option<Receiver<SoundImage>>,
+    /// Seconds from and to, in order.
+    selection: Option<[f64; 2]>,
+    marker: Option<f64>,
+    looping: bool,
+    /// Where the drag selecting started, in seconds.
+    held: Option<f64>,
+}
+
+/// The last image drawn, its pixels taken to its texture.
+struct Drawn {
+    texture: egui::TextureHandle,
+    image: SoundImage,
+}
+
+impl Drawn {
+    fn new(ctx: &egui::Context, path: &Path, mut image: SoundImage) -> Self {
+        let size = image.size.map(|side| side as usize);
+        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &image.pixels);
+        image.pixels = Vec::new();
+        let name = format!("spectrogram {}", path.display());
+        let texture = ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR);
+        Self { texture, image }
+    }
+}
+
+/// Where a span shows in a rectangle: time left to right, frequency bottom up in octaves.
+#[derive(Clone, Copy)]
+struct Axes {
+    rect: Rect,
+    span: SoundSpan,
+}
+
+impl Axes {
+    fn length(&self) -> f64 {
+        self.span.seconds[1] - self.span.seconds[0]
+    }
+
+    fn octaves(&self) -> f32 {
+        log2f(self.span.hz[1] / self.span.hz[0])
+    }
+
+    fn seconds(&self, x: f32) -> f64 {
+        let along = f64::from((x - self.rect.min.x) / self.rect.width());
+        self.span.seconds[0] + along * self.length()
+    }
+
+    fn x(&self, seconds: f64) -> f32 {
+        let along = (seconds - self.span.seconds[0]) / self.length();
+        self.rect.min.x + along as f32 * self.rect.width()
+    }
+
+    fn hz(&self, y: f32) -> f32 {
+        let up = (self.rect.max.y - y) / self.rect.height();
+        self.span.hz[0] * powf(2.0, self.octaves() * up)
+    }
+
+    fn y(&self, hz: f32) -> f32 {
+        self.rect.max.y - log2f(hz / self.span.hz[0]) / self.octaves() * self.rect.height()
+    }
 }
 
 impl Spectrograms {
@@ -68,61 +188,431 @@ impl Spectrograms {
         self.shown.as_ref().map(|shown| shown.path.as_path())
     }
 
-    /// Starts drawing the spectrogram of the sound at `path`, in place of any shown.
+    /// Starts drawing the spectrogram of the sound at `path`, in place of any shown, whose sound
+    /// stops.
     pub fn open(&mut self, path: PathBuf) {
         let (send, drawn) = mpsc::channel();
         let read = path.clone();
         thread::spawn(move || {
-            let _ = send.send(draw(&read));
+            let _ = send.send(decode(&read));
         });
+        self.stop |= self.shown.is_some();
         self.shown = Some(Shown {
             path,
-            state: State::Drawing(drawn),
+            state: State::Decoding(drawn),
         });
     }
 
-    /// Shows the window, while a spectrogram is open.
+    /// Shows the window, while a spectrogram is open, playing through `ears`.
     ///
-    /// The window says it's drawing until the thread is done, then shows the image with its axes
-    /// and what the sound measures, or why it couldn't be drawn. Closing it drops the spectrogram.
-    pub fn show(&mut self, ctx: &egui::Context) {
-        let Some(shown) = &mut self.shown else {
+    /// The window says it's decoding until the thread is done, then shows the image with its
+    /// controls and axes, and what the part shown measures, or why it couldn't be drawn. Closing
+    /// it drops the spectrogram and stops its sound.
+    pub fn show(&mut self, ctx: &egui::Context, ears: &mut dyn Ears) {
+        if mem::take(&mut self.stop) {
+            ears.stop_listening();
+        }
+        let Some(Shown { path, state }) = &mut self.shown else {
             return;
         };
-        if let State::Drawing(drawing) = &shown.state {
-            let done = match drawing.try_recv() {
-                Ok(done) => Some(done),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Disconnected) => Some(Err("its thread panicked".to_owned())),
-            };
-            shown.state = match done {
-                None => {
-                    ctx.request_repaint();
-                    return show_window(ctx, &mut self.shown);
+        if let State::Decoding(decoding) = state {
+            match decoding.try_recv() {
+                Err(TryRecvError::Empty) => ctx.request_repaint(),
+                Ok(Ok((sound, image))) => {
+                    *state = State::Looking(Box::new(Looked::new(ctx, path, sound, image)));
                 }
-                Some(Ok(image)) => {
-                    let size = image.size.map(|side| side as usize);
-                    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &image.pixels);
-                    let name = format!("spectrogram {}", shown.path.display());
-                    let texture = ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR);
-                    State::Drawn {
-                        texture,
-                        facts: image.facts,
-                    }
+                done => {
+                    let why = match done {
+                        Ok(Err(why)) => why,
+                        _ => "its thread panicked".to_owned(),
+                    };
+                    let shown = path.display();
+                    warn!(code = "editor.no_spectrogram", path = %shown, "{why}");
+                    *state = State::Failed(why);
                 }
-                Some(Err(why)) => {
-                    let path = shown.path.display();
-                    warn!(code = "editor.no_spectrogram", path = %path, "{why}");
-                    State::Failed(why)
-                }
-            };
+            }
         }
-        show_window(ctx, &mut self.shown);
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let mut open = true;
+        egui::Window::new(format!("Spectrogram: {name}"))
+            .id(Id::unique("gg editor spectrogram"))
+            .open(&mut open)
+            .default_width(720.0)
+            .resizable(true)
+            .show(ctx, |ui| match state {
+                State::Decoding(_) => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Decoding");
+                    });
+                }
+                State::Failed(why) => {
+                    ui.colored_label(ui.visuals().error_fg_color, why.as_str());
+                }
+                State::Looking(looked) => looked.show(ui, path, ears),
+            });
+        if !open {
+            self.shown = None;
+            ears.stop_listening();
+        }
     }
 }
 
-/// Reads and draws the sound at `path`, or says why it can't.
-fn draw(path: &Path) -> Result<gg_engine::SoundImage, String> {
+impl Looked {
+    fn new(ctx: &egui::Context, path: &Path, sound: DecodedSound, image: SoundImage) -> Self {
+        Self {
+            span: image.span,
+            drawn: Drawn::new(ctx, path, image),
+            sound,
+            redrawing: None,
+            selection: None,
+            marker: None,
+            looping: false,
+            held: None,
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui, path: &Path, ears: &mut dyn Ears) {
+        let window = ui.max_rect();
+        let playing = ears.listening();
+        let space = ui.rect_contains_pointer(window)
+            && !ui.ctx().egui_wants_keyboard_input()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
+        self.controls(ui, playing, space, ears);
+        let width = (ui.available_width() - LABELS).max(64.0);
+        let height = (width * TALL).max(LEAST_HEIGHT);
+        let line = ui.text_style_height(&egui::TextStyle::Small);
+        let (rect, _) = ui.allocate_exact_size(vec2(LABELS + width, height + line), Sense::hover());
+        let shown = Rect::from_min_size(rect.min + vec2(LABELS, 0.0), vec2(width, height));
+        let response = ui.interact(shown, ui.scope_id().with("image"), Sense::click_and_drag());
+        self.handle(
+            ui,
+            &response,
+            Axes {
+                rect: shown,
+                span: self.span,
+            },
+            playing,
+            ears,
+        );
+        let axes = Axes {
+            rect: shown,
+            span: self.span,
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let size = [width, height].map(|side| (side * ppp).round() as u32);
+        let size = [0, 1].map(|axis| size[axis].clamp(1, MOST[axis]));
+        self.redraw(ui.ctx(), path, size);
+        let playing = ears.listening();
+        if playing.is_some() {
+            ui.ctx().request_repaint();
+        }
+        self.paint(ui, rect, axes, playing, response.hover_pos());
+        self.readout(ui, axes, response.hover_pos());
+        ui.add_space(6.0);
+        measured(ui, &self.drawn.image);
+    }
+
+    /// Play or Stop, Loop, and what's selected, with buttons to zoom to it and to reset the zoom.
+    fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        playing: Option<f64>,
+        space: bool,
+        ears: &mut dyn Ears,
+    ) {
+        ui.horizontal(|ui| {
+            let label = if playing.is_some() { "Stop" } else { "Play" };
+            let tip = "Space: plays the selection, else from the marker or the left edge";
+            if ui.button(label).on_hover_text(tip).clicked() || space {
+                if playing.is_some() {
+                    ears.stop_listening();
+                } else {
+                    self.play(ears);
+                }
+            }
+            let tip = "Plays it over and over, from the next play";
+            ui.checkbox(&mut self.looping, "Loop").on_hover_text(tip);
+            ui.separator();
+            match (self.selection, self.marker) {
+                (Some([from, to]), _) => {
+                    let digits = digits(to - from) + 1;
+                    ui.label(format!(
+                        "{from:.digits$} s to {to:.digits$} s ({:.digits$} s)",
+                        to - from
+                    ));
+                    if ui.button("Zoom to it").clicked() {
+                        self.span = self.kept_in_time([from, to]);
+                    }
+                    if ui.button("Clear").clicked() {
+                        self.selection = None;
+                    }
+                }
+                (None, Some(at)) => {
+                    let digits = digits(self.span.seconds[1] - self.span.seconds[0]) + 2;
+                    ui.label(format!("From {at:.digits$} s"));
+                }
+                (None, None) => {
+                    ui.weak("Drag to select, click to mark");
+                }
+            }
+            let whole = self.sound.whole();
+            if ui
+                .add_enabled(self.span != whole, egui::Button::new("Reset zoom"))
+                .on_hover_text("Shows the whole sound. A double click on it does too")
+                .clicked()
+            {
+                self.span = whole;
+            }
+        });
+    }
+
+    /// Plays the selection, else from the marker or the left edge to the end.
+    fn play(&self, ears: &mut dyn Ears) {
+        let seconds = self.selection.unwrap_or_else(|| {
+            let from = self.marker.unwrap_or(self.span.seconds[0]);
+            [from, self.sound.seconds()]
+        });
+        ears.listen(&self.sound, seconds, self.looping);
+    }
+
+    /// Zooms, pans, marks and selects from the image's input.
+    fn handle(
+        &mut self,
+        ui: &egui::Ui,
+        response: &egui::Response,
+        axes: Axes,
+        playing: Option<f64>,
+        ears: &mut dyn Ears,
+    ) {
+        let length = self.sound.seconds();
+        let at = |x: f32| axes.seconds(x).clamp(0.0, length);
+        if let Some(pointer) = response.hover_pos() {
+            let (zoom, scroll, alt) = ui.input(|input| {
+                (
+                    input.zoom_delta(),
+                    input.smooth_scroll_delta,
+                    input.modifiers.alt,
+                )
+            });
+            if zoom != 1.0 && alt {
+                self.zoom_pitch(zoom, axes.hz(pointer.y));
+            } else if zoom != 1.0 {
+                self.zoom_time(f64::from(zoom), axes.seconds(pointer.x));
+            }
+            if scroll != egui::Vec2::ZERO {
+                let late = -f64::from(scroll.x / axes.rect.width()) * axes.length();
+                let [from, to] = self.span.seconds.map(|seconds| seconds + late);
+                self.span = self.kept_in_time([from, to]);
+                let up = scroll.y / axes.rect.height() * axes.octaves();
+                self.span = self.kept_in_pitch(self.span.hz.map(|hz| hz * powf(2.0, up)));
+            }
+        }
+        if response.drag_started() {
+            let origin = ui.input(|input| input.pointer.press_origin());
+            self.held = origin.map(|origin| at(origin.x));
+        }
+        if response.dragged()
+            && let (Some(from), Some(pointer)) = (self.held, response.interact_pointer_pos())
+        {
+            let to = at(pointer.x);
+            self.selection = (to != from).then_some([from.min(to), from.max(to)]);
+        }
+        if response.drag_stopped() {
+            self.held = None;
+        }
+        if response.double_clicked() {
+            self.span = self.sound.whole();
+        } else if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            self.marker = Some(at(pointer.x));
+            self.selection = None;
+            if playing.is_some() {
+                self.play(ears);
+            }
+        }
+    }
+
+    /// Zooms time by `by` about `about` seconds, which stays where it shows.
+    fn zoom_time(&mut self, by: f64, about: f64) {
+        let [from, to] = self.span.seconds;
+        let shortest = SHORTEST / f64::from(self.sound.rate());
+        let length = ((to - from) / by).clamp(shortest, self.sound.seconds().max(shortest));
+        let start = about - (about - from) * length / (to - from);
+        self.span = self.kept_in_time([start, start + length]);
+    }
+
+    /// Zooms frequency by `by` about `about` Hz, which stays where it shows.
+    fn zoom_pitch(&mut self, by: f32, about: f32) {
+        let [low, high] = self.span.hz;
+        let whole = self.sound.whole().hz;
+        let octaves = log2f(high / low);
+        let most = log2f(whole[1] / whole[0]);
+        let zoomed = (octaves / by).clamp(FEWEST_OCTAVES.min(most), most);
+        let below = log2f(about / low) / octaves * zoomed;
+        let low = about / powf(2.0, below);
+        self.span = self.kept_in_pitch([low, low * powf(2.0, zoomed)]);
+    }
+
+    /// The span shown from and to `seconds`, moved within the sound but as long.
+    fn kept_in_time(&self, [from, to]: [f64; 2]) -> SoundSpan {
+        let end = self.sound.seconds();
+        let length = (to - from).min(end);
+        let from = from.clamp(0.0, (end - length).max(0.0));
+        self.sound.within(SoundSpan {
+            seconds: [from, from + length],
+            hz: self.span.hz,
+        })
+    }
+
+    /// The span shown from and to `hz`, moved within the sound's frequencies but as many octaves.
+    fn kept_in_pitch(&self, [low, high]: [f32; 2]) -> SoundSpan {
+        let whole = self.sound.whole().hz;
+        let octaves = log2f(high / low).min(log2f(whole[1] / whole[0]));
+        let most = whole[1] / powf(2.0, octaves);
+        let low = low.clamp(whole[0], most.max(whole[0]));
+        self.sound.within(SoundSpan {
+            seconds: self.span.seconds,
+            hz: [low, low * powf(2.0, octaves)],
+        })
+    }
+
+    /// Takes the image drawn again, or starts drawing it again for what's shown at `size`.
+    fn redraw(&mut self, ctx: &egui::Context, path: &Path, size: [u32; 2]) {
+        if let Some(drawing) = &self.redrawing {
+            match drawing.try_recv() {
+                Ok(image) => self.drawn = Drawn::new(ctx, path, image),
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint();
+                    return;
+                }
+                // Its thread panicked, and the next frame tries again.
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.redrawing = None;
+        }
+        let image = &self.drawn.image;
+        if image.span == self.span && image.size == size {
+            return;
+        }
+        let (send, drawn) = mpsc::channel();
+        let (sound, span) = (self.sound.clone(), self.span);
+        thread::spawn(move || {
+            let _ = send.send(sound.draw(size, span));
+        });
+        self.redrawing = Some(drawn);
+        ctx.request_repaint();
+    }
+
+    /// The image where its span shows, the selection, the marker, what plays and the cursor's
+    /// lines, with the axes' labels round it.
+    fn paint(
+        &self,
+        ui: &egui::Ui,
+        rect: Rect,
+        axes: Axes,
+        playing: Option<f64>,
+        hovered: Option<Pos2>,
+    ) {
+        let shown = axes.rect;
+        let painter = ui.painter_at(shown);
+        painter.rect_filled(shown, 0.0, Color32::BLACK);
+        let drawn = &self.drawn.image.span;
+        let placed = Rect::from_min_max(
+            pos2(axes.x(drawn.seconds[0]), axes.y(drawn.hz[1])),
+            pos2(axes.x(drawn.seconds[1]), axes.y(drawn.hz[0])),
+        );
+        let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        painter.image(self.drawn.texture.id(), placed, whole, Color32::WHITE);
+        let across = |seconds: f64, color: Color32| {
+            let x = axes.x(seconds);
+            painter.line_segment(
+                [pos2(x, shown.min.y), pos2(x, shown.max.y)],
+                Stroke::new(1.0, color),
+            );
+        };
+        if let Some([from, to]) = self.selection {
+            let band = Rect::from_x_y_ranges(axes.x(from)..=axes.x(to), shown.y_range());
+            painter.rect_filled(band, 0.0, SELECTED);
+            across(from, MARKER);
+            across(to, MARKER);
+        } else if let Some(at) = self.marker {
+            across(at, MARKER);
+        }
+        if let Some(at) = playing {
+            across(at, PLAYHEAD);
+        }
+        if let Some(pointer) = hovered {
+            let faint = Color32::from_white_alpha(60);
+            across(axes.seconds(pointer.x), faint);
+            painter.line_segment(
+                [pos2(shown.min.x, pointer.y), pos2(shown.max.x, pointer.y)],
+                Stroke::new(1.0, faint),
+            );
+        }
+        let painter = ui.painter_at(rect);
+        let color = ui.visuals().weak_text_color();
+        let line = ui.text_style_height(&egui::TextStyle::Small);
+        let font = FontId::proportional(line * 0.9);
+        for (hz, label) in pitch_ticks(axes, line * 2.0) {
+            let y = axes.y(hz);
+            let at = pos2(shown.min.x - 4.0, y);
+            painter.text(at, Align2::RIGHT_CENTER, label, font.clone(), color);
+            let tick = [at + vec2(2.0, 0.0), pos2(shown.min.x, y)];
+            painter.line_segment(tick, Stroke::new(1.0, color));
+        }
+        let (step, times) = time_ticks(axes, 70.0);
+        let digits = digits(step);
+        for seconds in times {
+            let x = axes.x(seconds);
+            let label = format!("{seconds:.digits$} s");
+            painter.text(
+                pos2(x, shown.max.y + 1.0),
+                Align2::CENTER_TOP,
+                label,
+                font.clone(),
+                color,
+            );
+        }
+    }
+
+    /// The time, frequency and level under the cursor, or how to read them.
+    fn readout(&self, ui: &mut egui::Ui, axes: Axes, hovered: Option<Pos2>) {
+        let Some(pointer) = hovered else {
+            ui.weak("Point at the image for its time, frequency and level");
+            return;
+        };
+        let (seconds, hz) = (axes.seconds(pointer.x), axes.hz(pointer.y));
+        let digits = digits(axes.length()) + 2;
+        let level = match self.level(seconds, hz) {
+            Some(db) if db > SoundFacts::FLOOR_DB => format!("{db:.1} dBFS"),
+            Some(_) => "silent".to_owned(),
+            None => "drawing".to_owned(),
+        };
+        ui.label(format!("{seconds:.digits$} s   {}   {level}", hertz(hz)));
+    }
+
+    /// The level the image drawn shows at `seconds` and `hz`, if it shows them.
+    fn level(&self, seconds: f64, hz: f32) -> Option<f32> {
+        let image = &self.drawn.image;
+        let drawn = Axes {
+            rect: Rect::from_min_size(Pos2::ZERO, vec2(image.size[0] as f32, image.size[1] as f32)),
+            span: image.span,
+        };
+        let [x, y] = [drawn.x(seconds), drawn.y(hz)];
+        let inside =
+            (0.0..image.size[0] as f32).contains(&x) && (0.0..image.size[1] as f32).contains(&y);
+        let at = y as usize * image.size[0] as usize + x as usize;
+        inside.then(|| image.levels[at])
+    }
+}
+
+/// Reads and decodes the sound at `path`, and draws it whole, or says why it can't.
+fn decode(path: &Path) -> Result<(DecodedSound, SoundImage), String> {
     let file =
         fs::File::open(path).map_err(|error| format!("Can't read {}: {error}", path.display()))?;
     let mut bytes = Vec::new();
@@ -136,89 +626,98 @@ fn draw(path: &Path) -> Result<gg_engine::SoundImage, String> {
             MOST_BYTES >> 20
         ));
     }
-    gg_engine::spectrogram(path, bytes, SIZE).map_err(|error| error.to_string())
+    let sound = DecodedSound::decode(path, bytes).map_err(|error| error.to_string())?;
+    let image = sound.draw(FIRST, sound.whole());
+    Ok((sound, image))
 }
 
-/// Shows `shown`'s window, and drops it once closed.
-fn show_window(ctx: &egui::Context, shown: &mut Option<Shown>) {
-    let Some(Shown { path, state }) = shown.as_ref() else {
-        return;
+/// Round values from `from` to `to`, at least `least` apart: steps of 1, 2 or 5 times a power of
+/// 10. Gives the step and the values.
+fn round_steps(from: f64, to: f64, least: f64) -> (f64, Vec<f64>) {
+    let power = pow(10.0, floor(log10(least.max(f64::MIN_POSITIVE))));
+    let step = [1.0, 2.0, 5.0, 10.0]
+        .map(|times| times * power)
+        .into_iter()
+        .find(|&step| step >= least)
+        .unwrap_or(10.0 * power);
+    let first = (from / step).ceil() as i64;
+    let last = (to / step).floor() as i64;
+    let values = (first..=last).map(|at| at as f64 * step).collect();
+    (step, values)
+}
+
+/// The times labeled below the image, at least `apart` points apart, and their step.
+fn time_ticks(axes: Axes, apart: f32) -> (f64, Vec<f64>) {
+    let least = axes.length() * f64::from(apart / axes.rect.width());
+    round_steps(axes.span.seconds[0], axes.span.seconds[1], least)
+}
+
+/// The frequencies labeled beside the image, at least `apart` points apart, with their labels.
+///
+/// Over two octaves or more, 1, 2 and 5 times powers of 10, or fewer of them where they crowd;
+/// over fewer, round steps in Hz.
+fn pitch_ticks(axes: Axes, apart: f32) -> Vec<(f32, String)> {
+    let [low, high] = axes.span.hz;
+    if axes.octaves() < 2.0 {
+        let least = f64::from(high - low) * f64::from(apart / axes.rect.height());
+        let (_, values) = round_steps(f64::from(low), f64::from(high), least);
+        return (values.into_iter())
+            .map(|hz| (hz as f32, hertz(hz as f32)))
+            .collect();
+    }
+    let decades = |times: &[f32]| -> Vec<f32> {
+        let first = floor(log10(f64::from(low))) as i32;
+        let last = log10(f64::from(high)).ceil() as i32;
+        (first..=last)
+            .flat_map(|power| {
+                times
+                    .iter()
+                    .map(move |&times| times * powf(10.0, power as f32))
+            })
+            .filter(|hz| (low..=high).contains(hz))
+            .collect()
     };
-    let name = path
-        .file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy();
-    let mut open = true;
-    egui::Window::new(format!("Spectrogram: {name}"))
-        .id(Id::unique("gg editor spectrogram"))
-        .open(&mut open)
-        .default_width(640.0)
-        .resizable(true)
-        .show(ctx, |ui| match state {
-            State::Drawing(_) => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Decoding");
-                });
-            }
-            State::Failed(why) => {
-                ui.colored_label(ui.visuals().error_fg_color, why.as_str());
-            }
-            State::Drawn { texture, facts } => {
-                image(ui, texture, facts);
-                ui.add_space(6.0);
-                measured(ui, facts);
-            }
-        });
-    if !open {
-        *shown = None;
+    let spaced = |values: &[f32]| {
+        (values.windows(2)).all(|pair| (axes.y(pair[0]) - axes.y(pair[1])).abs() >= apart)
+    };
+    let values = [&[1.0, 2.0, 5.0][..], &[1.0, 3.0][..], &[1.0][..]]
+        .map(decades)
+        .into_iter()
+        .find(|values| spaced(values))
+        .unwrap_or_default();
+    values.into_iter().map(|hz| (hz, hertz(hz))).collect()
+}
+
+/// `hz` as a label: in Hz below 1 kHz, else in kHz, with as many digits as a round value needs.
+fn hertz(hz: f32) -> String {
+    let trimmed = |value: f32, digits: usize| {
+        let text = format!("{value:.digits$}");
+        let text = if text.contains('.') {
+            text.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            &text
+        };
+        text.to_owned()
+    };
+    if hz >= 1_000.0 {
+        format!("{} kHz", trimmed(hz / 1_000.0, 2))
+    } else {
+        format!("{} Hz", trimmed(hz, 1))
     }
 }
 
-/// The image across the window's width, with its frequencies labeled on the left and its times
-/// below.
-fn image(ui: &mut egui::Ui, texture: &egui::TextureHandle, facts: &SoundFacts) {
-    let width = (ui.available_width() - LABELS).max(64.0);
-    let height = width * SIZE[1] as f32 / SIZE[0] as f32;
-    let line = ui.text_style_height(&egui::TextStyle::Small);
-    let (rect, _) = ui.allocate_exact_size(vec2(LABELS + width, height + line), Sense::hover());
-    let shown = egui::Rect::from_min_size(rect.min + vec2(LABELS, 0.0), vec2(width, height));
-    let painter = ui.painter_at(rect);
-    let whole = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-    painter.image(texture.id(), shown, whole, Color32::WHITE);
-    let color = ui.visuals().weak_text_color();
-    let font = FontId::proportional(line * 0.9);
-    let octaves = log2f(facts.high_hz / facts.low_hz);
-    for (hz, label) in MARKED {
-        if !(facts.low_hz..facts.high_hz).contains(&hz) {
-            continue;
-        }
-        let y = shown.max.y - log2f(hz / facts.low_hz) / octaves * height;
-        let at = egui::pos2(shown.min.x - 4.0, y);
-        painter.text(at, Align2::RIGHT_CENTER, label, font.clone(), color);
-        let tick = [at + vec2(2.0, 0.0), egui::pos2(shown.min.x, y)];
-        painter.line_segment(tick, Stroke::new(1.0, color));
+/// The decimals that tell times `step` seconds apart: from 0 for whole seconds to 5.
+fn digits(step: f64) -> usize {
+    if step <= 0.0 {
+        return 5;
     }
-    let below = shown.max.y + 1.0;
-    painter.text(
-        egui::pos2(shown.min.x, below),
-        Align2::LEFT_TOP,
-        "0 s",
-        font.clone(),
-        color,
-    );
-    let end = format!("{:.2} s", facts.seconds);
-    painter.text(
-        egui::pos2(shown.max.x, below),
-        Align2::RIGHT_TOP,
-        end,
-        font,
-        color,
-    );
+    (-floor(log10(step))).clamp(0.0, 5.0) as usize
 }
 
-/// What the sound measures, a row each.
-fn measured(ui: &mut egui::Ui, facts: &SoundFacts) {
+/// What the image measures, a row each: what it shows and how finely, then the facts of its
+/// stretch of the sound.
+fn measured(ui: &mut egui::Ui, image: &SoundImage) {
+    let facts = &image.facts;
     let level = |db: f32| {
         if db <= SoundFacts::FLOOR_DB {
             "silent".to_owned()
@@ -227,7 +726,25 @@ fn measured(ui: &mut egui::Ui, facts: &SoundFacts) {
         }
     };
     let [below, middle, above] = facts.bands.map(|share| share * 100.0);
+    let [from, to] = image.span.seconds;
+    let digits = digits(to - from) + 1;
     let rows = [
+        (
+            "Shown",
+            format!(
+                "{from:.digits$} s to {to:.digits$} s, {} to {}",
+                hertz(facts.low_hz),
+                hertz(facts.high_hz)
+            ),
+        ),
+        (
+            "Resolution",
+            format!(
+                "frames of {:.1} ms, {:.1} Hz apart",
+                image.window * 1_000.0,
+                1.0 / image.window
+            ),
+        ),
         (
             "Length",
             format!("{:.3} s at {} Hz", facts.seconds, facts.rate),
@@ -261,11 +778,37 @@ fn measured(ui: &mut egui::Ui, facts: &SoundFacts) {
 }
 
 #[cfg(test)]
-mod tests {
-    use gg_engine::egui::{Pos2, RawInput, Rect};
+pub(crate) mod tests {
+    use gg_engine::egui::{Event, PointerButton, RawInput};
 
     use super::*;
     use crate::assets::tests::{Scratch, texts};
+
+    /// Ears that play nothing, but keep what they were asked, and say they're playing where a
+    /// test says.
+    #[derive(Debug, Default)]
+    pub(crate) struct Heard {
+        /// Each play's seconds and whether it loops.
+        pub(crate) asked: Vec<([f64; 2], bool)>,
+        pub(crate) at: Option<f64>,
+        pub(crate) stops: usize,
+    }
+
+    impl Ears for Heard {
+        fn listen(&mut self, _: &DecodedSound, seconds: [f64; 2], looping: bool) {
+            self.asked.push((seconds, looping));
+            self.at = Some(seconds[0]);
+        }
+
+        fn listening(&self) -> Option<f64> {
+            self.at
+        }
+
+        fn stop_listening(&mut self) {
+            self.stops += 1;
+            self.at = None;
+        }
+    }
 
     /// A WAV file of a 1 kHz square wave, 16-bit mono at 48 kHz, a tenth of a second.
     fn buzz() -> Vec<u8> {
@@ -292,27 +835,114 @@ mod tests {
         bytes
     }
 
-    /// Runs frames of `spectrograms` until `done` holds of the text drawn, or panics after 10 s.
-    fn shown_until(
-        ctx: &egui::Context,
-        spectrograms: &mut Spectrograms,
-        done: impl Fn(&[(String, Rect)]) -> bool,
-    ) -> Vec<(String, Rect)> {
-        let started = std::time::Instant::now();
-        loop {
+    /// A window and its ears, run a frame at a time in a 900 by 700 screen.
+    struct Run {
+        ctx: egui::Context,
+        spectrograms: Spectrograms,
+        ears: Heard,
+    }
+
+    impl Run {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                spectrograms: Spectrograms::default(),
+                ears: Heard::default(),
+            }
+        }
+
+        /// Runs a frame with `events`, and returns the text it drew.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<(String, Rect)> {
             let input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                events,
                 ..RawInput::default()
             };
-            let mut output = ctx.run_ui(input, |ui| spectrograms.show(ui.ctx()));
+            let (spectrograms, ears) = (&mut self.spectrograms, &mut self.ears);
+            let mut output = self
+                .ctx
+                .run_ui(input, |ui| spectrograms.show(ui.ctx(), ears));
             output.textures_delta.clear();
-            let drawn = texts(&output.shapes);
-            if done(&drawn) {
-                return drawn;
-            }
-            assert!(started.elapsed().as_secs() < 10, "never done: {drawn:?}");
-            thread::sleep(std::time::Duration::from_millis(5));
+            texts(&output.shapes)
         }
+
+        /// Runs frames until `done` holds of the text drawn and no image is drawing, or panics
+        /// after 10 s.
+        fn until(&mut self, done: impl Fn(&[(String, Rect)]) -> bool) -> Vec<(String, Rect)> {
+            let started = std::time::Instant::now();
+            loop {
+                let drawn = self.frame(Vec::new());
+                let drawing = self
+                    .looked()
+                    .is_some_and(|looked| looked.redrawing.is_some());
+                if done(&drawn) && !drawing {
+                    return drawn;
+                }
+                assert!(started.elapsed().as_secs() < 10, "never done: {drawn:?}");
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        /// Opens the buzz and runs until it's drawn at the window's size, returning the text.
+        fn buzzing(&mut self, scratch: &Scratch) -> Vec<(String, Rect)> {
+            let path = scratch.0.join("buzz.wav");
+            fs::write(&path, buzz()).expect("written");
+            self.spectrograms.open(path);
+            self.until(has("Loudest"))
+        }
+
+        fn looked(&self) -> Option<&Looked> {
+            match &self.spectrograms.shown.as_ref()?.state {
+                State::Looking(looked) => Some(looked),
+                _ => None,
+            }
+        }
+
+        fn click(&mut self, at: Pos2) {
+            let button = |pressed| Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            let button = |pos, pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![button(from, true)]);
+            for part in 1..=4 {
+                self.frame(vec![Event::PointerMoved(from.lerp(to, part as f32 / 4.0))]);
+            }
+            self.frame(vec![button(to, false)]);
+        }
+    }
+
+    /// Whether the text drawn holds `text` exactly.
+    fn has(text: &str) -> impl Fn(&[(String, Rect)]) -> bool {
+        let text = text.to_owned();
+        move |drawn| drawn.iter().any(|(shown, _)| *shown == text)
+    }
+
+    /// Where `text` was drawn.
+    fn find(drawn: &[(String, Rect)], text: &str) -> Rect {
+        let found = drawn.iter().find(|(shown, _)| shown == text);
+        found.unwrap_or_else(|| panic!("{text}: {drawn:?}")).1
+    }
+
+    /// The image's left and right edges and a row inside it, from its first and last time
+    /// labels, which center on its edges below it.
+    fn image(drawn: &[(String, Rect)]) -> (f32, f32, f32) {
+        let [first, last] = ["0.00 s", "0.10 s"].map(|label| find(drawn, label));
+        (first.center().x, last.center().x, first.min.y - 40.0)
     }
 
     /// Sounds are known by extension, in any case.
@@ -332,44 +962,196 @@ mod tests {
     }
 
     /// A sound's window shows its image's axes and what it measures. One that doesn't decode says
-    /// why, and closing drops it.
+    /// why, and closing drops it and stops its sound.
     #[test]
     fn a_window_shows_a_sounds_spectrogram_and_facts() {
         let scratch = Scratch::new("spectrogram");
-        let path = scratch.0.join("buzz.wav");
-        fs::write(&path, buzz()).expect("written");
-        let ctx = egui::Context::default();
-        let mut spectrograms = Spectrograms::default();
-        spectrograms.open(path);
-        let has = |text: &str| {
-            let text = text.to_owned();
-            move |drawn: &[(String, Rect)]| drawn.iter().any(|(shown, _)| *shown == text)
-        };
-        let drawn = shown_until(&ctx, &mut spectrograms, has("Loudest"));
+        let mut run = Run::new();
+        let drawn = run.buzzing(&scratch);
         for text in [
             "Spectrogram: buzz.wav",
+            "Play",
+            "100 Hz",
             "1 kHz",
             "10 kHz",
-            "0 s",
+            "0.00 s",
             "0.10 s",
             "1008 Hz",
+            "frames of 42.7 ms, 23.4 Hz apart",
         ] {
-            assert!(
-                drawn.iter().any(|(shown, _)| shown == text),
-                "{text}: {drawn:?}"
-            );
+            assert!(has(text)(&drawn), "{text}: {drawn:?}");
         }
         let noise = scratch.0.join("noise.wav");
         fs::write(&noise, b"noise").expect("written");
-        spectrograms.open(noise);
+        run.spectrograms.open(noise);
         let failed = |drawn: &[(String, Rect)]| {
             drawn
                 .iter()
                 .any(|(shown, _)| shown.contains("doesn't decode"))
         };
-        shown_until(&ctx, &mut spectrograms, failed);
-        spectrograms.shown = None;
-        let none = shown_until(&ctx, &mut spectrograms, |_| true);
+        run.until(failed);
+        assert_eq!(run.ears.stops, 1, "the buzz's window was replaced");
+        run.spectrograms.shown = None;
+        let none = run.until(|_| true);
         assert!(none.is_empty(), "{none:?}");
+    }
+
+    /// Play plays from the left edge to the end, then shows Stop, which stops it. Space plays too,
+    /// looping once Loop is on.
+    #[test]
+    fn play_plays_and_stop_stops() {
+        let scratch = Scratch::new("spectrogram-play");
+        let mut run = Run::new();
+        let drawn = run.buzzing(&scratch);
+        run.click(find(&drawn, "Play").center());
+        assert_eq!(run.ears.asked, [([0.0, 0.1], false)]);
+        let drawn = run.frame(Vec::new());
+        run.click(find(&drawn, "Stop").center());
+        assert_eq!((run.ears.stops, run.ears.at), (1, None));
+        run.click(find(&drawn, "Loop").center());
+        let (left, right, y) = image(&drawn);
+        let space = Event::Key {
+            key: Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        run.frame(vec![Event::PointerMoved(pos2((left + right) / 2.0, y))]);
+        run.frame(vec![space]);
+        assert_eq!(run.ears.asked[1], ([0.0, 0.1], true));
+    }
+
+    /// A drag selects a stretch, which Play plays; a click marks where to play from instead, and
+    /// while playing plays from there. The cursor's time, frequency and level show below.
+    #[test]
+    fn a_drag_selects_and_a_click_marks() {
+        let scratch = Scratch::new("spectrogram-select");
+        let mut run = Run::new();
+        let drawn = run.buzzing(&scratch);
+        let (left, right, y) = image(&drawn);
+        let x = |seconds: f32| left + (right - left) * seconds / 0.1;
+        run.drag(pos2(x(0.02), y), pos2(x(0.06), y));
+        let [from, to] = run
+            .looked()
+            .and_then(|looked| looked.selection)
+            .expect("selected");
+        assert!(
+            (from - 0.02).abs() < 0.001 && (to - 0.06).abs() < 0.001,
+            "{from} {to}"
+        );
+        let drawn = run.frame(Vec::new());
+        assert!(
+            drawn
+                .iter()
+                .any(|(text, _)| text.starts_with("0.020 s to 0.060 s")),
+            "{drawn:?}"
+        );
+        run.click(find(&drawn, "Play").center());
+        assert_eq!(run.ears.asked, [([from, to], false)]);
+        run.click(pos2(x(0.05), y));
+        let looked = run.looked().expect("drawn");
+        assert_eq!(looked.selection, None);
+        let marker = looked.marker.expect("marked");
+        assert!((marker - 0.05).abs() < 0.001, "{marker}");
+        assert_eq!(run.ears.asked[1], ([marker, 0.1], false), "played from it");
+        let kilohertz = find(&drawn, "1 kHz").center().y;
+        let drawn = run.frame(vec![Event::PointerMoved(pos2(x(0.03), kilohertz))]);
+        let readout = drawn.iter().find(|(text, _)| text.ends_with("dBFS"));
+        let (readout, _) = readout.unwrap_or_else(|| panic!("{drawn:?}"));
+        assert!(
+            readout.starts_with("0.030") && readout.contains("Hz"),
+            "{readout}"
+        );
+    }
+
+    /// A pinch or Cmd+scroll zooms time about the cursor, which stays where it shows; with
+    /// Option, frequency. Scrolling pans, within the sound, and a double click shows it whole
+    /// again, drawn again for what's shown.
+    #[test]
+    fn zooming_and_panning_keep_within_the_sound() {
+        let scratch = Scratch::new("spectrogram-zoom");
+        let mut run = Run::new();
+        let drawn = run.buzzing(&scratch);
+        let (left, right, y) = image(&drawn);
+        let at = pos2(left + (right - left) * 0.25, y);
+        run.frame(vec![Event::PointerMoved(at)]);
+        run.frame(vec![Event::Zoom(4.0)]);
+        let span = run.looked().expect("drawn").span;
+        let [from, to] = span.seconds;
+        assert!((to - from - 0.025).abs() < 1e-9, "{span:?}");
+        // The cursor was a quarter across, at 0.025 s as the labels place it, and still is.
+        assert!((from + (to - from) * 0.25 - 0.025).abs() < 1e-4, "{span:?}");
+        let whole = run.looked().expect("drawn").sound.whole();
+        assert_eq!(span.hz, whole.hz);
+        run.frame(vec![
+            Event::ModifiersChanged(Modifiers::ALT),
+            Event::Zoom(2.0),
+        ]);
+        run.frame(vec![Event::ModifiersChanged(Modifiers::NONE)]);
+        let hz = run.looked().expect("drawn").span.hz;
+        let octaves = log2f(hz[1] / hz[0]);
+        assert!(
+            (octaves * 2.0 - log2f(whole.hz[1] / whole.hz[0])).abs() < 1e-3,
+            "{hz:?}"
+        );
+        // Far left: the span stops at the sound's start, as long as it was. egui smooths the
+        // wheel over frames.
+        run.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(4_000.0, 0.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        }]);
+        for _ in 0..120 {
+            if run.looked().expect("drawn").span.seconds[0] == 0.0 {
+                break;
+            }
+            run.frame(Vec::new());
+        }
+        run.until(|_| true);
+        let span = run.looked().expect("drawn").span;
+        assert_eq!(span.seconds[0], 0.0);
+        assert!((span.seconds[1] - 0.025).abs() < 1e-9, "{span:?}");
+        let drawn = run.looked().expect("drawn").drawn.image.span;
+        assert_eq!(drawn, span, "drawn again for what's shown");
+        run.frame(vec![Event::PointerMoved(at)]);
+        for pressed in [true, false, true, false] {
+            run.frame(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+        assert_eq!(run.looked().expect("drawn").span, whole);
+    }
+
+    /// Round steps are 1, 2 or 5 times a power of 10, and labels say Hz or kHz as round values
+    /// need.
+    #[test]
+    fn steps_and_labels_are_round() {
+        let (step, values) = round_steps(0.0, 0.1, 0.011);
+        let shown: Vec<String> = values.iter().map(|value| format!("{value:.2}")).collect();
+        assert_eq!(
+            (step, shown.join(" ")),
+            (0.02, "0.00 0.02 0.04 0.06 0.08 0.10".to_owned())
+        );
+        assert_eq!(round_steps(0.31, 1.0, 0.3).1, vec![0.5, 1.0]);
+        assert_eq!(
+            round_steps(985.0, 1_050.0, 20.0).1,
+            vec![1_000.0, 1_020.0, 1_040.0]
+        );
+        for (hz, label) in [
+            (440.0, "440 Hz"),
+            (23.4375, "23.4 Hz"),
+            (1_000.0, "1 kHz"),
+            (1_070.0, "1.07 kHz"),
+            (20_000.0, "20 kHz"),
+        ] {
+            assert_eq!(hertz(hz), label);
+        }
+        assert_eq!([1.0, 0.02, 0.0005, 30.0].map(digits), [0, 2, 4, 0]);
     }
 }

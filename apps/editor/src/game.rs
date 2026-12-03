@@ -26,7 +26,8 @@
 //! - Logs shows `gg run`'s events, build errors among them; the game's events, as the API's `logs`
 //!   follows them; and what the game and the build print.
 //! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem. A
-//!   sound's file shows its spectrogram ([`sound`](crate::sound)). [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
+//!   sound's file shows its spectrogram, to zoom through and listen to ([`sound`](crate::sound)).
+//!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
 //! - The view's Paint tool draws the picked tile map's tiles through the Inspector's link, from a
 //!   palette of its sheet's cells over the view ([`paint`](crate::paint)).
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is
@@ -752,7 +753,7 @@ impl Layer for Game {
         }
         let assets = &mut self.assets;
         ui.panel("Assets", |ui| match assets {
-            Some(assets) => assets.show(ui),
+            Some(assets) => assets.show(ui, cx),
             None => {
                 ui.weak("Not in a game's project");
             }

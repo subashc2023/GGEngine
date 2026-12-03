@@ -2130,6 +2130,11 @@ thread: what plays follows from the world, and never feeds it.
 - **Sounds are seen as spectrograms** in development builds, because agents can't hear.
   - The tool API's `spectrogram` decodes a file as a sound loads and draws it on the PNG thread, so
     frames go on. The editor's Assets panel draws one on a thread of its own.
+  - The editor zooms one in time and frequency and draws what's shown again at its pixels. A frame
+    of the spectrum widens as the zoom favors pitch and narrows as it favors time, because one
+    window can't see both finely.
+  - The editor plays a sound to listen to it on its own output's main bus, outside its run, so
+    pausing, stopping and the time scale don't touch it.
   - Frequencies are spaced in octaves, as ears hear them, with levels from -80 dBFS as Audacity
     shows them. The answer's numbers say what the image can't: peak, RMS, clipping, silences and
     the spectrum's centroid and bands.

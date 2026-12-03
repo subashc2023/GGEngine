@@ -24,6 +24,7 @@ use crate::camera::{Move, Tool};
 use crate::file::Choice;
 use crate::handles::Reading;
 use crate::overlay::Mode;
+use crate::sound::tests::Heard;
 use crate::tests::{SCALE, VIEW, reading};
 use crate::view::{OUTLINE, OUTLINE_WIDTH};
 use crate::viewport::Parts;
@@ -2797,7 +2798,7 @@ fn a_texture_dragged_from_the_assets_panel_is_let_go_on_the_view() {
             let response = ui.interact(view, egui::Id::unique("test view"), sense);
             if let Some(assets) = &mut game.assets {
                 let builder = egui::UiBuilder::new().max_rect(panel);
-                ui.scope_builder(builder, |ui| assets.show(ui));
+                ui.scope_builder(builder, |ui| assets.show(ui, &mut Heard::default()));
             }
             game.take_drop(ui.ctx(), &response, Some(place), 1.0);
         });

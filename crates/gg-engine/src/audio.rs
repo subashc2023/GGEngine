@@ -21,7 +21,7 @@ mod spectrogram;
 pub(crate) use decode::MAX_MUSIC;
 pub(crate) use decode::{Encoded, decode, read_music};
 #[cfg(feature = "dev")]
-pub use spectrogram::{SoundImage, spectrogram};
+pub use spectrogram::{DecodedSound, SoundImage, SoundSpan, spectrogram};
 
 use std::mem;
 use std::sync::Arc;
@@ -436,6 +436,10 @@ pub(crate) struct Audio<B: Backend = CpalBackend> {
     /// The names queued that no music has, each warned of once.
     unknown_music: Vec<Arc<str>>,
     playback: Playback,
+    /// The sound a tool plays to listen to it ([`Audio::listen`]), and the second of the sound its
+    /// play starts at.
+    #[cfg(feature = "dev")]
+    listening: Option<(StaticSoundHandle, f64)>,
 }
 
 impl<B: Backend> Default for Audio<B> {
@@ -454,6 +458,8 @@ impl<B: Backend> Default for Audio<B> {
             unknown: Vec::new(),
             unknown_music: Vec::new(),
             playback: Playback::default(),
+            #[cfg(feature = "dev")]
+            listening: None,
         }
     }
 }
@@ -739,6 +745,54 @@ impl<B: Backend> Audio<B> {
         {
             let handle = self.start_music(music, 0.0, fade);
             self.now_playing = Some((music, fade, handle));
+        }
+    }
+
+    /// Plays `sound` from `seconds[0]` to `seconds[1]`, looping if `looping`, in place of any it
+    /// played before ([`Context::listen`]).
+    ///
+    /// It plays on the main bus, outside the run: neither pausing, stopping nor the time scale
+    /// touch it. Plays nothing while the output isn't open, and warns `audio.not_heard` if the
+    /// mixer is full.
+    ///
+    /// [`Context::listen`]: crate::Context::listen
+    #[cfg(feature = "dev")]
+    pub(crate) fn listen(&mut self, sound: &DecodedSound, seconds: [f64; 2], looping: bool) {
+        self.stop_listening();
+        let Output::Open(mixer) = &mut self.output else {
+            return;
+        };
+        let span = sound.within(SoundSpan {
+            seconds,
+            hz: sound.whole().hz,
+        });
+        let [from, to] = span.seconds;
+        let mut data = sound.data.slice(from..to);
+        if looping {
+            data = data.loop_region(0.0..);
+        }
+        match mixer.manager.play(data) {
+            Ok(handle) => self.listening = Some((handle, from)),
+            Err(error) => warn!(
+                code = "audio.not_heard",
+                "The sound listened to can't play: {error}"
+            ),
+        }
+    }
+
+    /// Where the sound listened to is playing, in seconds from its start. `None` once it ended or
+    /// stopped, or when nothing was.
+    #[cfg(feature = "dev")]
+    pub(crate) fn listening(&self) -> Option<f64> {
+        let (handle, from) = self.listening.as_ref()?;
+        (handle.state() != PlaybackState::Stopped).then(|| from + handle.position())
+    }
+
+    /// Stops the sound listened to, if any, within kira's quickest fade.
+    #[cfg(feature = "dev")]
+    pub(crate) fn stop_listening(&mut self) {
+        if let Some((mut handle, _)) = self.listening.take() {
+            handle.stop(tween(Duration::ZERO));
         }
     }
 

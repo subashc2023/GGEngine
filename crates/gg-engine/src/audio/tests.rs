@@ -808,3 +808,32 @@ fn a_sound_queued_at_a_pitch_of_zero_is_refused() {
     };
     World::default().play_sound_with(Sound(0), Place::Nowhere, options);
 }
+
+/// A sound listened to plays its span, from where the span starts, and ends with it. Looping, it
+/// plays the span over, through the run stopping, until it's stopped.
+#[cfg(feature = "dev")]
+#[test]
+fn a_sound_listened_to_plays_its_span_and_loops() {
+    let mut audio = mocked();
+    // A second long. Each render plays 30 ms.
+    let sound = DecodedSound {
+        data: silence(48_000),
+    };
+    assert_eq!(audio.listening(), None);
+    audio.listen(&sound, [0.5, 0.56], false);
+    render(&mut audio);
+    let at = audio.listening().expect("playing");
+    assert!((0.5..0.56).contains(&at), "{at}");
+    render(&mut audio);
+    render(&mut audio);
+    assert_eq!(audio.listening(), None, "ended with its span");
+    audio.listen(&sound, [0.5, 0.56], true);
+    audio.follow(Playback::Stopped);
+    for _ in 0..5 {
+        render(&mut audio);
+        let at = audio.listening().expect("looping");
+        assert!((0.5..0.56).contains(&at), "{at}");
+    }
+    audio.stop_listening();
+    assert_eq!(audio.listening(), None);
+}

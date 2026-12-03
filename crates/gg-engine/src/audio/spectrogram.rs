@@ -1,28 +1,42 @@
 //! Sounds seen: a sound's spectrogram as an image, and what it measures. Development builds only.
 //!
 //! The tool API's `spectrogram` writes it for agents, which can't hear (gg-api's [`Spectrogram`]
-//! says how to read it). Tools such as the editor call [`spectrogram`] on a file's bytes.
+//! says how to read it). Tools such as the editor decode a file's bytes ([`DecodedSound`]), draw
+//! any span of it in time and frequency, and listen to it ([`Context::listen`]).
 //!
 //! [`Spectrogram`]: gg_api::Spectrogram
+//! [`Context::listen`]: crate::Context::listen
 
+use std::fmt;
 use std::path::Path;
 
 use gg_api::SoundFacts;
 use gg_core::Result;
-use gg_core::math::libm::{cosf, log2f, log10f, powf, sinf};
+use gg_core::math::libm::{cosf, log2, log2f, log10f, powf, sinf};
 use kira::Frame;
+use kira::sound::static_sound::StaticSoundData;
 
 use super::decode::{MAX_SOUND_FRAMES, decode_bytes};
 
-/// Samples a frame of the spectrum takes: 46 ms at 44.1 kHz, so bins 21.5 Hz apart.
+/// Samples a frame of the spectrum takes when the whole sound is drawn: 46 ms at 44.1 kHz, so
+/// bins 21.5 Hz apart.
 const WINDOW: usize = 2048;
+
+/// The fewest and most samples a frame of the spectrum takes, as a span zoomed in time or in
+/// frequency trades one's detail for the other's.
+const WINDOWS: [usize; 2] = [256, 16_384];
+
+/// The most samples an image's frames of the spectrum take in all, so a redraw takes about a
+/// tenth of a second in an unoptimized build. A wide image takes narrower windows, and fewer a
+/// column.
+const MOST_SAMPLES: usize = 1 << 24;
 
 /// The most frames of the spectrum a column takes the loudest of.
 ///
 /// A column spans the sound's frames over its width. Up to four windows cover a column, half a
-/// window apart, so a column of up to 4,096 frames is drawn whole: some 47 s at 44.1 kHz over
-/// 512 columns. A longer column's four windows spread out, so a quick sound between them can go
-/// unseen.
+/// window apart, so a column of up to two windows' frames is drawn whole: some 47 s at 44.1 kHz
+/// over 512 columns, the whole sound drawn. A longer column's four windows spread out, so a quick
+/// sound between them can go unseen.
 const PER_COLUMN: usize = 4;
 
 /// The quietest level drawn, in dBFS: it and below are black. Audacity's default range.
@@ -38,7 +52,7 @@ const AUDIBLE: f32 = 0.001;
 /// The frequencies the dashed gray lines mark.
 const GUIDES: [f32; 3] = [100.0, 1_000.0, 10_000.0];
 
-/// The lowest frequency drawn, unless a bin is wider.
+/// The lowest frequency drawn, unless a bin of the whole sound's window is wider.
 const LOWEST: f32 = 20.0;
 
 /// Where the bands of [`SoundFacts::bands`] meet.
@@ -52,11 +66,126 @@ pub struct SoundImage {
     /// Columns and rows.
     pub size: [u32; 2],
     pub pixels: Vec<u8>,
+    /// Each pixel's level in dBFS, rows top first: the loudest bin of its row in its column's
+    /// windows, [`SoundFacts::FLOOR_DB`] for silence or quieter.
+    pub levels: Vec<f32>,
+    /// What it shows, within the sound's.
+    pub span: SoundSpan,
+    /// The seconds a frame of the spectrum takes: wider sees pitch finer, narrower time.
+    pub window: f64,
+    /// What the span's frames measure. Its `low_hz` and `high_hz` are the span's.
     pub facts: SoundFacts,
 }
 
-/// Decodes the sound file in `bytes`, read from `path`, and draws its spectrogram `size` pixels
-/// across and down.
+/// Part of a sound in time and frequency, as a spectrogram shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundSpan {
+    /// From and to, in seconds from the sound's start, left to right.
+    pub seconds: [f64; 2],
+    /// From and to in Hz, bottom to top, spaced evenly in octaves.
+    pub hz: [f32; 2],
+}
+
+/// A sound's file decoded whole, to see and listen to. Clones share its frames.
+#[derive(Clone)]
+pub struct DecodedSound {
+    pub(crate) data: StaticSoundData,
+}
+
+impl fmt::Debug for DecodedSound {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DecodedSound")
+            .field("frames", &self.data.frames.len())
+            .field("rate", &self.data.sample_rate)
+            .finish()
+    }
+}
+
+impl DecodedSound {
+    /// Decodes the sound file in `bytes`, read from `path`: WAV, Ogg Vorbis, FLAC or MP3, decoded
+    /// as a sound is.
+    ///
+    /// # Errors
+    ///
+    /// - `engine.bad_sound`: the file doesn't decode, or decodes to more than a sound may hold,
+    ///   some 6 minutes at 48 kHz.
+    pub fn decode(path: &Path, bytes: Vec<u8>) -> Result<Self> {
+        let name = path.file_stem().map(|stem| stem.to_string_lossy());
+        let data = decode_bytes(&name.unwrap_or_default(), path, bytes, MAX_SOUND_FRAMES)?;
+        Ok(Self { data })
+    }
+
+    /// Frames a second.
+    pub fn rate(&self) -> u32 {
+        self.data.sample_rate
+    }
+
+    /// Its length in seconds.
+    pub fn seconds(&self) -> f64 {
+        self.data.frames.len() as f64 / f64::from(self.rate())
+    }
+
+    /// All of it: its length, from 20 Hz, or its window's bin if wider, to half its rate.
+    pub fn whole(&self) -> SoundSpan {
+        let rate = self.rate() as f32;
+        SoundSpan {
+            seconds: [0.0, self.seconds()],
+            hz: [LOWEST.max(rate / WINDOW as f32), rate / 2.0],
+        }
+    }
+
+    /// `span`, kept within [`whole`](Self::whole): at least a frame long and a cent high.
+    pub fn within(&self, span: SoundSpan) -> SoundSpan {
+        let whole = self.whole();
+        let frame = 1.0 / f64::from(self.rate());
+        let length = whole.seconds[1].max(frame);
+        let from = span.seconds[0].clamp(0.0, length - frame);
+        let to = span.seconds[1].clamp(from + frame, length);
+        // A cent is 1/1200 of an octave.
+        let cent = powf(2.0, 1.0 / 1_200.0);
+        let low = span.hz[0].clamp(whole.hz[0], whole.hz[1] / cent);
+        let high = span.hz[1].clamp(low * cent, whole.hz[1]);
+        SoundSpan {
+            seconds: [from, to],
+            hz: [low, high],
+        }
+    }
+
+    /// Draws `span` of it (kept [`within`](Self::within) it) `size` pixels across and down.
+    ///
+    /// Zoomed in frequency more than in time, a frame of the spectrum takes more samples, so it
+    /// sees pitch finer; zoomed in time more, fewer, so it sees time finer. The whole sound takes
+    /// 2,048 samples. An image's frames take at most 2²⁴ samples in all, so a wide image's
+    /// windows are narrower, and fewer a column.
+    ///
+    /// # Panics
+    ///
+    /// - A side of `size` is 0.
+    pub fn draw(&self, size: [u32; 2], span: SoundSpan) -> SoundImage {
+        let zone = gg_core::zone!();
+        zone.text("a sound's spectrogram");
+        assert!(
+            size.iter().all(|&side| side > 0),
+            "a spectrogram of no area"
+        );
+        let span = self.within(span);
+        let whole = self.whole();
+        let length = |span: &SoundSpan| span.seconds[1] - span.seconds[0];
+        let octaves = |span: &SoundSpan| f64::from(log2f(span.hz[1] / span.hz[0]));
+        let time = whole.seconds[1].max(length(&span)) / length(&span);
+        let pitch = octaves(&whole) / octaves(&span);
+        let samples = WINDOW as f64 * pitch / time;
+        // At least a window a column.
+        let widest = (MOST_SAMPLES / size[0] as usize).max(WINDOWS[0]);
+        let most = WINDOWS[1].min(1 << widest.ilog2());
+        let [fewest, most] = [WINDOWS[0], most].map(|n| f64::from(n.trailing_zeros()));
+        let window = 1 << log2(samples).round().clamp(fewest, most) as u32;
+        draw(&self.data.frames, self.rate(), size, span, window)
+    }
+}
+
+/// Decodes the sound file in `bytes`, read from `path`, and draws its whole spectrogram `size`
+/// pixels across and down.
 ///
 /// The file is WAV, Ogg Vorbis, FLAC or MP3, decoded as a sound is.
 ///
@@ -69,32 +198,34 @@ pub struct SoundImage {
 ///
 /// - A side of `size` is 0.
 pub fn spectrogram(path: &Path, bytes: Vec<u8>, size: [u32; 2]) -> Result<SoundImage> {
-    let zone = gg_core::zone!();
-    zone.text(path.display());
-    assert!(
-        size.iter().all(|&side| side > 0),
-        "a spectrogram of no area"
-    );
-    let name = path.file_stem().map(|stem| stem.to_string_lossy());
-    let decoded = decode_bytes(&name.unwrap_or_default(), path, bytes, MAX_SOUND_FRAMES)?;
-    Ok(draw(&decoded.frames, decoded.sample_rate, size))
+    let sound = DecodedSound::decode(path, bytes)?;
+    Ok(sound.draw(size, sound.whole()))
 }
 
-/// The spectrogram of `frames` at `rate` frames a second, `size` pixels across and down.
-fn draw(frames: &[Frame], rate: u32, size: [u32; 2]) -> SoundImage {
+/// The spectrogram of `span` of `frames` at `rate` frames a second, `size` pixels across and
+/// down, a frame of the spectrum taking `n` samples.
+///
+/// Windows at the span's edges read the frames beyond it, and silence beyond the sound.
+fn draw(frames: &[Frame], rate: u32, size: [u32; 2], span: SoundSpan, n: usize) -> SoundImage {
     let [width, height] = size.map(|side| side as usize);
-    let fft = Fft::new(WINDOW);
-    let hz = rate as f32 / WINDOW as f32;
-    let (low_hz, high_hz) = (LOWEST.max(hz), rate as f32 / 2.0);
+    let fft = Fft::new(n);
+    let hz = rate as f32 / n as f32;
+    let [low_hz, high_hz] = span.hz;
     // Each row's frequency, bottom up, spaced evenly in octaves.
     let octaves = log2f(high_hz / low_hz);
     let row_hz = |row: usize| low_hz * powf(2.0, octaves * row as f32 / height as f32);
-    // The bins each row takes the loudest of: those between its frequency and the next row's.
+    // The bins each row takes the loudest of: those between its frequency and the next row's, or
+    // the one nearest its middle.
     let rows: Vec<(usize, usize)> = (0..height)
         .map(|row| {
-            let from = (row_hz(row) / hz).round() as usize;
-            let to = (row_hz(row + 1) / hz).round() as usize;
-            (from.min(WINDOW / 2), to.clamp(from + 1, WINDOW / 2 + 1))
+            let [from, to] = [row, row + 1].map(|row| row_hz(row) / hz);
+            let middle = (row_hz(row) * powf(2.0, octaves / (2.0 * height as f32)) / hz).round();
+            let (from, to) = if to.round() > from.round() {
+                (from.round() as usize, to.round() as usize)
+            } else {
+                (middle as usize, middle as usize + 1)
+            };
+            (from.min(n / 2), to.clamp(from.min(n / 2) + 1, n / 2 + 1))
         })
         .collect();
     let guides: Vec<usize> = (GUIDES.iter())
@@ -102,34 +233,38 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2]) -> SoundImage {
         .map(|&guide| height - 1 - (log2f(guide / low_hz) / octaves * height as f32) as usize)
         .collect();
     let mut pixels = vec![0; width * height * 4];
+    let mut levels = vec![SoundFacts::FLOOR_DB; width * height];
     // Energy by bin over every window drawn, for the spectrum's facts.
-    let mut energy = vec![0.0f64; WINDOW / 2 + 1];
-    let mut loudest = vec![0.0f32; WINDOW / 2 + 1];
-    let mut window = vec![(0.0, 0.0); WINDOW];
+    let mut energy = vec![0.0f64; n / 2 + 1];
+    let mut loudest = vec![0.0f32; n / 2 + 1];
+    let mut window = vec![(0.0, 0.0); n];
+    let rate_f = f64::from(rate);
+    let [first, last] = span.seconds.map(|seconds| seconds * rate_f);
+    let frame_at = |column: usize| first + (last - first) * column as f64 / width as f64;
+    let most = (MOST_SAMPLES / (width * n)).clamp(1, PER_COLUMN);
     for column in 0..width {
-        let span = [column, column + 1].map(|at| at * frames.len() / width);
-        let windows = (span[1] - span[0])
-            .div_ceil(WINDOW / 2)
-            .clamp(1, PER_COLUMN);
+        let [start, end] = [column, column + 1].map(frame_at);
+        let windows = (((end - start) / (n / 2) as f64).ceil() as usize).clamp(1, most);
         loudest.fill(0.0);
         for at in 0..windows {
             // Each window's middle, evenly through the column.
-            let middle = span[0] + (span[1] - span[0]) * (2 * at + 1) / (2 * windows);
-            let start = middle as isize - WINDOW as isize / 2;
+            let middle = start + (end - start) * (2 * at + 1) as f64 / (2 * windows) as f64;
+            let begin = middle.round() as isize - n as isize / 2;
             for (offset, slot) in window.iter_mut().enumerate() {
-                let frame = usize::try_from(start + offset as isize).ok();
+                let frame = usize::try_from(begin + offset as isize).ok();
                 let frame = frame.and_then(|frame| frames.get(frame));
                 let mono = frame.map_or(0.0, |frame| (frame.left + frame.right) / 2.0);
                 *slot = (mono * fft.hann[offset], 0.0);
             }
             fft.transform(&mut window);
-            for (bin, &(re, im)) in window[..=WINDOW / 2].iter().enumerate() {
+            for (bin, &(re, im)) in window[..=n / 2].iter().enumerate() {
                 let power = re * re + im * im;
                 energy[bin] += f64::from(power);
                 loudest[bin] = loudest[bin].max(power);
             }
         }
-        let clipped = frames[span[0]..span[1].max(span[0])]
+        let [from, to] = [start.floor(), end.ceil()].map(|at| (at as usize).min(frames.len()));
+        let clipped = frames[from..to.max(from)]
             .iter()
             .any(|frame| frame.left.abs() >= FULL_SCALE || frame.right.abs() >= FULL_SCALE);
         for (row, &(from, to)) in rows.iter().enumerate() {
@@ -137,7 +272,9 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2]) -> SoundImage {
             // A full-scale sine's bin has the window's sum over 2 as its magnitude: 0 dBFS.
             let amplitude = 2.0 * power.sqrt() / fft.sum;
             let shown = height - 1 - row;
-            let mut color = colormap((decibels(amplitude) - QUIETEST) / -QUIETEST);
+            let level = decibels(amplitude);
+            levels[shown * width + column] = level;
+            let mut color = colormap((level - QUIETEST) / -QUIETEST);
             // Dashes 4 pixels long.
             if guides.contains(&shown) && column / 4 % 2 == 0 {
                 color = color.map(|channel| channel / 2 + 64);
@@ -149,16 +286,27 @@ fn draw(frames: &[Frame], rate: u32, size: [u32; 2]) -> SoundImage {
             pixels[at..at + 4].copy_from_slice(&[color[0], color[1], color[2], 255]);
         }
     }
+    let [from, to] = [first.floor(), last.ceil()].map(|at| (at as usize).min(frames.len()));
+    let facts = facts(&frames[from..to.max(from)], rate, n, &energy, span.hz);
     SoundImage {
         size,
         pixels,
-        facts: facts(frames, rate, &energy, [low_hz, high_hz]),
+        levels,
+        span,
+        window: n as f64 / rate_f,
+        facts,
     }
 }
 
-/// What `frames` at `rate` measure, with `energy` by bin over the windows drawn, and the
-/// spectrogram's lowest and highest frequencies.
-fn facts(frames: &[Frame], rate: u32, energy: &[f64], [low_hz, high_hz]: [f32; 2]) -> SoundFacts {
+/// What `frames` at `rate` measure, with `energy` by bin of windows of `n` samples over the
+/// windows drawn, and the spectrogram's lowest and highest frequencies.
+fn facts(
+    frames: &[Frame],
+    rate: u32,
+    n: usize,
+    energy: &[f64],
+    [low_hz, high_hz]: [f32; 2],
+) -> SoundFacts {
     let samples = || frames.iter().flat_map(|frame| [frame.left, frame.right]);
     let peak = samples().map(f32::abs).fold(0.0, f32::max);
     let squares: f64 = samples().map(|sample| f64::from(sample * sample)).sum();
@@ -170,7 +318,7 @@ fn facts(frames: &[Frame], rate: u32, energy: &[f64], [low_hz, high_hz]: [f32; 2
     let first = frames.iter().position(audible).unwrap_or(frames.len());
     let last = frames.iter().rposition(audible).map_or(0, |last| last + 1);
     let seconds = |frames: usize| frames as f64 / f64::from(rate);
-    let hz = rate as f32 / WINDOW as f32;
+    let hz = rate as f32 / n as f32;
     // The bin at 0 Hz is an offset, not a sound.
     let heard = || energy.iter().enumerate().skip(1);
     let total: f64 = heard().map(|(_, &energy)| energy).sum();
@@ -296,6 +444,24 @@ impl Fft {
 mod tests {
     use super::*;
 
+    /// `frames` at 48 kHz, drawn whole `size` pixels across and down.
+    fn draw_whole(frames: &[Frame], size: [u32; 2]) -> SoundImage {
+        let sound = decoded(frames);
+        sound.draw(size, sound.whole())
+    }
+
+    /// `frames` at 48 kHz, as decoded.
+    fn decoded(frames: &[Frame]) -> DecodedSound {
+        DecodedSound {
+            data: StaticSoundData {
+                sample_rate: 48_000,
+                frames: frames.into(),
+                settings: Default::default(),
+                slice: None,
+            },
+        }
+    }
+
     /// `seconds` of a sine of `hz` at `amplitude`, at 48 kHz.
     fn sine(hz: f32, amplitude: f32, seconds: f32) -> Vec<Frame> {
         let count = (48_000.0 * seconds) as usize;
@@ -323,7 +489,7 @@ mod tests {
     #[test]
     fn a_sine_is_seen_at_its_frequency() {
         let frames = sine(1_000.0, 0.5, 1.0);
-        let image = draw(&frames, 48_000, [64, 128]);
+        let image = draw_whole(&frames, [64, 128]);
         let facts = &image.facts;
         assert!((facts.peak_db - -6.02).abs() < 0.05, "{facts:?}");
         assert!((facts.rms_db - -9.03).abs() < 0.05, "{facts:?}");
@@ -349,10 +515,10 @@ mod tests {
         let mut frames = vec![Frame::ZERO; 4_800];
         frames.extend(sine(440.0, 0.5, 0.5));
         frames.extend(vec![Frame::ZERO; 9_600]);
-        let facts = draw(&frames, 48_000, [32, 32]).facts;
+        let facts = draw_whole(&frames, [32, 32]).facts;
         assert!((facts.silent[0] - 0.1).abs() < 0.001, "{facts:?}");
         assert!((facts.silent[1] - 0.2).abs() < 0.001, "{facts:?}");
-        let quiet = draw(&[Frame::ZERO; 1_000], 48_000, [8, 8]);
+        let quiet = draw_whole(&[Frame::ZERO; 1_000], [8, 8]);
         let floor = SoundFacts::FLOOR_DB;
         assert_eq!((quiet.facts.peak_db, quiet.facts.rms_db), (floor, floor));
         assert_eq!(quiet.facts.bands, [0.0; 3]);
@@ -370,7 +536,7 @@ mod tests {
         for frame in &mut frames[..10] {
             *frame = Frame::from_mono(1.0);
         }
-        let image = draw(&frames, 48_000, [16, 16]);
+        let image = draw_whole(&frames, [16, 16]);
         assert_eq!(image.facts.clipped, 20);
         assert_eq!(pixel(&image, 0, 0), [255, 0, 0, 255]);
         assert_ne!(pixel(&image, 15, 0), [255, 0, 0, 255]);
@@ -382,13 +548,67 @@ mod tests {
         let low = sine(100.0, 0.5, 1.0);
         let high = sine(8_000.0, 0.5, 1.0);
         let mixed: Vec<Frame> = (low.iter().zip(&high)).map(|(a, b)| *a + *b).collect();
-        let facts = draw(&mixed, 48_000, [32, 64]).facts;
+        let facts = draw_whole(&mixed, [32, 64]).facts;
         let [lows, mids, highs] = facts.bands;
         assert!(
             (lows - 0.5).abs() < 0.02 && (highs - 0.5).abs() < 0.02,
             "{facts:?}"
         );
         assert!(mids < 0.02, "{facts:?}");
+    }
+
+    /// Zoomed in pitch, the window widens and two tones 30 Hz apart part, with a quieter row
+    /// between them; zoomed in time it narrows. Each pixel keeps its level.
+    #[test]
+    fn a_span_zoomed_in_pitch_parts_close_tones() {
+        let [low, high] = [sine(1_000.0, 0.25, 1.0), sine(1_030.0, 0.25, 1.0)];
+        let both: Vec<Frame> = (low.iter().zip(&high)).map(|(a, b)| *a + *b).collect();
+        let sound = decoded(&both);
+        let narrow = SoundSpan {
+            seconds: [0.25, 0.75],
+            hz: [960.0, 1_070.0],
+        };
+        let image = sound.draw([8, 110], narrow);
+        assert_eq!(image.span, narrow);
+        assert_eq!(image.window, 16_384.0 / 48_000.0);
+        // Rows top first, a row about a hertz high: the tones at 1,030 and 1,000 Hz are rows 40
+        // and 70 or so.
+        let level = |row: usize| image.levels[row * 8 + 4];
+        let peak = |rows: std::ops::Range<usize>| rows.map(level).fold(f32::MIN, f32::max);
+        let [upper, lower] = [peak(35..46), peak(65..76)];
+        let between = level(55);
+        assert!(upper > -16.0 && lower > -16.0, "{upper} {lower}");
+        assert!(between < upper - 20.0, "{between} {upper}");
+        let whole = sound.draw([8, 110], sound.whole());
+        assert_eq!(whole.window, 2_048.0 / 48_000.0);
+        let quick = SoundSpan {
+            seconds: [0.5, 0.51],
+            hz: sound.whole().hz,
+        };
+        assert_eq!(sound.draw([8, 8], quick).window, 256.0 / 48_000.0);
+    }
+
+    /// A span is kept within the sound: at least a frame long, a cent high, and within its
+    /// frequencies.
+    #[test]
+    fn a_span_is_kept_within_the_sound() {
+        let sound = decoded(&sine(100.0, 0.5, 0.5));
+        let whole = sound.whole();
+        assert_eq!(whole.seconds, [0.0, 0.5]);
+        assert_eq!(whole.hz, [23.4375, 24_000.0]);
+        let kept = sound.within(SoundSpan {
+            seconds: [0.7, -1.0],
+            hz: [5.0, 1e9],
+        });
+        let frame = 1.0 / 48_000.0;
+        assert_eq!(kept.seconds, [0.5 - frame, 0.5]);
+        assert_eq!(kept.hz, whole.hz);
+        let flat = sound.within(SoundSpan {
+            seconds: [0.1, 0.1],
+            hz: [440.0, 440.0],
+        });
+        assert_eq!(flat.seconds, [0.1, 0.1 + frame]);
+        assert!(flat.hz[1] > 440.0 && flat.hz[1] < 440.3, "{flat:?}");
     }
 
     /// A file decodes and draws, and one that isn't audio fails as a sound would.

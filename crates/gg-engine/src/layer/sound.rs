@@ -189,6 +189,32 @@ impl Context {
         self.audio.volume(bus)
     }
 
+    /// Plays `sound` from `seconds[0]` to `seconds[1]` of it, looping if `looping`, to listen to
+    /// it: the editor's spectrogram window does. Development builds only.
+    ///
+    /// It replaces any sound listened to before. It plays on the main bus, outside the run, so
+    /// neither pausing, stopping nor the time scale touch it. `seconds` is kept within the sound,
+    /// at least a frame long. Opens the output if it isn't yet; a run without sound plays nothing.
+    /// Warns `audio.not_heard` if the mixer is full.
+    #[cfg(feature = "dev")]
+    pub fn listen(&mut self, sound: &audio::DecodedSound, seconds: [f64; 2], looping: bool) {
+        self.audio.open();
+        self.audio.listen(sound, seconds, looping);
+    }
+
+    /// Where the sound [`listen`](Self::listen) plays is, in seconds from its start. `None` once
+    /// it ended or stopped, or when nothing plays.
+    #[cfg(feature = "dev")]
+    pub fn listening(&self) -> Option<f64> {
+        self.audio.listening()
+    }
+
+    /// Stops the sound [`listen`](Self::listen) plays, if any.
+    #[cfg(feature = "dev")]
+    pub fn stop_listening(&mut self) {
+        self.audio.stop_listening();
+    }
+
     /// Plays and empties what the world's ticks queued, once each tick has run.
     ///
     /// That is the sounds ([`World::play_sound`]), the music ([`World::play_music`]) and the
