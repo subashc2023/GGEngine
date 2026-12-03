@@ -123,6 +123,8 @@ grows gets a showcase scene, to try in the editor as it lands.
   aimed fans.
 - Parallax: done (2026-12-02), `parallax.ron`. `Parallax` layers draw shifted by a share of the
   game's view and wrap endlessly; only drawing moves them.
+- Frame-exact hitboxes: done (2026-12-02), `hitboxes.ron`. Hurt and attack boxes are set per
+  flipbook cell and resolve in the fixed tick by entity ID, a hit per swing, with hit-stop.
 - Flow fields for many units: done (2026-12-02), `swarm.ron`. Agents heading for one destination
   share a field marched over the navmesh, settle round it in a heap, and find neighbors by a grid.
 
@@ -238,6 +240,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
 | Depth modes: draws that ignore it, skyboxes that test it, decals, alpha-cut sprites that write it | Each with its first user |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
+| Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
 | Games' shaders: the view's size without parameters, GPU-table parameters past 64 bytes, data textures, wave ops, a fog module | A shader needs one |

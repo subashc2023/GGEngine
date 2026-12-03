@@ -16,6 +16,7 @@
 //! - Navigation bakes a navmesh from static colliders and finds paths over it. Agents walk the
 //!   paths round each other.
 //! - Animation has flipbooks and tweens. The frames emit and own particle emitters' particles.
+//!   [`Hitboxes`] set per flipbook cell resolve into hits at each tick, as fighting games' do.
 //! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
 //!   come in around streaming sources and go out as text as each tick ends.
 //! - Operations are authoring changes with inverses, in a log that undoes and redoes them.
@@ -155,6 +156,7 @@ mod game_ui;
 mod gltf;
 pub mod grant;
 pub mod grid;
+mod hitboxes;
 #[cfg(feature = "dev")]
 mod hot_reload;
 mod image;
@@ -320,6 +322,7 @@ pub use gg_renderer::{
 };
 #[doc(inline)]
 pub use grant::Grant;
+pub use hitboxes::{Hit, Hitbox, HitboxKind, Hitboxes};
 pub use image::decode_rgba8;
 pub use input::Input;
 #[doc(inline)]

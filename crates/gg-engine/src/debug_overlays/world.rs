@@ -970,6 +970,32 @@ mod tests {
         assert_eq!(adds_lines(&mut cx, Overlay::Colliders), 12);
     }
 
+    /// Hitboxes outline the boxes out on their entity's cell, by the overlay or the layers'
+    /// setting.
+    #[test]
+    fn hitboxes_outline_the_boxes_out_on_their_cell() {
+        use crate::{Hitbox, HitboxKind, Hitboxes};
+
+        let mut cx = Context::seeded(1);
+        let later = Hitbox {
+            kind: HitboxKind::Attack,
+            first: 1,
+            ..Hitbox::default()
+        };
+        let hitboxes = Hitboxes {
+            boxes: vec![Hitbox::default(), later],
+            ..Hitboxes::default()
+        };
+        cx.world_mut().spawn((Transform::IDENTITY, hitboxes));
+        let one = adds_lines(&mut cx, Overlay::Hitboxes);
+        drawn(&mut cx, Some(Overlay::Hitboxes));
+        let drew = cx.dev.overlays.drew[Overlay::Hitboxes as usize];
+        assert_eq!(drew, 4, "the hurt box's four sides alone");
+        let off = drawn(&mut cx, None);
+        cx.set_hitboxes_shown(true);
+        assert_eq!(drawn(&mut cx, None), off + one, "shown by the layers");
+    }
+
     #[test]
     fn names_label_roots_by_name_else_id_but_not_parts() {
         let mut cx = Context::seeded(1);

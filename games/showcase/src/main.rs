@@ -99,6 +99,10 @@
 //! - `swarm.ron`: 400 units spawned in a hall, following one flow field through doors and round
 //!   pillars to a flag, and settling round it (`scripts/rally.luau`). `Walk` moves the flag, and
 //!   the Navigation overlay shows the field's arrows.
+//! - `hitboxes.ron`: two fighters whose hurt boxes (blue) and attack boxes (red) change with each
+//!   cell of their sheet, `textures/fighter.png` (`scripts/fighter.luau`). `Walk` steps, `Jump`
+//!   punches and `Talk` kicks; the rival closes in and swings. Each hit lands once a swing, holds
+//!   both in hit-stop and takes from a health bar. A script outside the repository drew the sheet.
 //! - `cells.ron`: an 8 by 8 grid of 64 m cells in `scenes/cells`, streaming in and out round a
 //!   walking character.
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
@@ -503,6 +507,8 @@ impl Layer for Showcase {
         self.scenes = scenes(cx);
         // Only a scene with a navmesh volume, `navigation.ron`, has a navmesh to show.
         cx.set_navmesh_shown(true);
+        // Only a scene with hitboxes, `hitboxes.ron`, has boxes to show.
+        cx.set_hitboxes_shown(true);
         self.assets = Some(Assets::load(cx)?);
         Ok(())
     }

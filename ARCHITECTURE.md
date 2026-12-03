@@ -1179,6 +1179,18 @@ Physics is rapier's, in gg-engine's `physics` module.
   - A hit despawns the bullet and sends the struck entity the event `BulletHit`. Events are the
     world's, so rollback and replays keep hits.
   - A `BulletEmitter2D` fires volleys: rings, spirals and fans aimed at an entity.
+- **Hitboxes are boxes per flipbook cell, which `step_physics` resolves last.** A `Hitboxes`
+  holds hurt and attack boxes, each out on a run of its entity's flipbook's cells.
+  - They resolve after bodies and characters move, so boxes are where the tick leaves entities and
+    cells. A tick's hits are all found before any applies, so attacks that meet trade.
+  - Attackers go in the order of their IDs, then boxes in list order, then defenders by ID. So every
+    peer and replay finds the same hits.
+  - Boxes stay upright in the world: rapier and its broad phase stay out of it. A fight has a few
+    boxes, and `f64` adds and multiplies give the same bits on every platform.
+  - A swing hits each entity once. The attacker's component keeps the swing and what it struck, so
+    snapshots and rollback keep them.
+  - A hit is the events `Hit` and `HitLanded`, as bullets' hits are. Hit-stop is a count on the
+    component and a wait on the flipbook's `delay`, so it needs no time scale.
 - **A kinematic body goes where its game sets it** by a velocity for that step, unless the speed
   cap or rapier's turn limit couldn't take it there. So a tween or script moving a lift carries what
   rides it. A body set further is put there.
