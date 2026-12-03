@@ -1,4 +1,4 @@
-use gg_core::math::{DVec3, Quat};
+use gg_core::math::{DVec3, Quat, Vec4};
 use gg_renderer::{Draws, Shaders, Sprite, Textures};
 
 use super::*;
@@ -65,6 +65,34 @@ fn the_surface_is_lit_and_the_rock_dark() {
     assert!(top.x < 1.0 && top.x > 0.5, "the rock's top: {top}");
     let deep = light(&world, 5, 14);
     assert_eq!(deep, Vec3::splat(0.01), "ambient only, deep down");
+}
+
+/// The world's clock colors the sky by its daylight: a blue night dims the surface, reaches less
+/// far into the rock than the day did, and leaves the glow underground as it was.
+#[test]
+fn the_clocks_daylight_colors_the_sky() {
+    let mut world = world_of(ground(), lit());
+    let glow = light(&world, 18, 21);
+    let night = Vec4::new(0.1, 0.1, 0.3, 1.0);
+    let daylight = vec![crate::Daylight {
+        hour: 0.0,
+        color: night,
+    }];
+    world.spawn((crate::Clock {
+        daylight,
+        ..crate::Clock::default()
+    },));
+    let open = light(&world, 5, 2);
+    assert!(
+        open.abs_diff_eq(night.truncate(), 0.01),
+        "open sky at night: {open}"
+    );
+    let top = light(&world, 5, 4);
+    assert!(
+        top.z < 0.3 && top.cmpge(Vec3::splat(0.01)).all(),
+        "the rock's top: {top}"
+    );
+    assert_eq!(light(&world, 18, 21), glow, "the lava's glow");
 }
 
 /// A closed pocket is dark but for its lava, which lights it red, most near the lava.

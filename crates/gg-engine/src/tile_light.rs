@@ -32,7 +32,8 @@ mod tests;
 /// It isn't in the tick or the world's hash: a frame computes it from the world as drawn.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct TileLight {
-    /// The sky's light, linear RGB: 1 is full light. A day's cycle changes it.
+    /// The sky's light, linear RGB: 1 is full light. The world's [`Clock`](crate::Clock) colors
+    /// it by its daylight, so a day's cycle darkens the surface at night.
     #[reflect(color, default = Vec3::ONE)]
     pub sky: Vec3,
     /// The least light of any tile, linear RGB, so the deepest cave isn't quite black.
@@ -168,6 +169,8 @@ pub(crate) struct TileLights {
     open: Vec<bool>,
     /// By legend index: emission levels and opacity, or `None` for the map's defaults.
     shines: Vec<Option<([u16; 3], u16)>>,
+    /// The world's clock's daylight this frame, which each map's sky is times: white without one.
+    daylight: Vec3,
 }
 
 impl TileLights {
@@ -178,6 +181,9 @@ impl TileLights {
         self.light.clear();
         self.lamps.clear();
         let world = drawn_transforms.world();
+        self.daylight = world
+            .clock()
+            .map_or(Vec3::ONE, |clock| clock.daylight().truncate());
         let (Some(lit), Some(map), Some(transform)) = (
             world.component::<TileLight>(),
             world.component::<TileMap>(),
@@ -237,7 +243,7 @@ impl TileLights {
             .map(|shine| level(shine.emission.max_element()));
         let brightest = lamps
             .chain(shines)
-            .fold(level(light.sky.max_element()), u16::max);
+            .fold(level((light.sky * self.daylight).max_element()), u16::max);
         let reach = u32::from(brightest.div_ceil(falloff));
         let inverse = matrix.inverse();
         let rows = u32::try_from(map.tiles.len()).unwrap_or(u32::MAX);
@@ -313,7 +319,7 @@ impl TileLights {
             None => ([0; 3], 0),
         };
         // The sky lights each column down to its first tile that takes light, from the map's top.
-        let sky = light.sky.to_array().map(level);
+        let sky = (light.sky * self.daylight).to_array().map(level);
         open.clear();
         open.resize(across, true);
         let mut still_open = across;

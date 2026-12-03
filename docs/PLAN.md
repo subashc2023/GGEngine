@@ -139,7 +139,18 @@ grows gets a showcase scene, to try in the editor as it lands.
 - Isometric sorting, sprites baked from 3D models and lit sprites: done (2026-12-02), `iso.ron`.
   Blended draws sort along a tilted view, `Billboard`s stand facing it, and lit sprites shade by
   the normal and surface sheets `gg-cook bake` draws of a glTF model.
-- 2D light by Radiance Cascades: next. Until it lands, lit sprites take the 3D lights.
+- Worlds dug through and light by tile: done (2026-12-03), `caves.ron`. `TileGen` makes a world
+  from a seed and saves as its generator, tile colliders rebuild by 32-tile chunk, maps draw only
+  what's in view, `gg.tile` and `gg.set_tile` dig and build, and `TileLight` floods light from the
+  sky, glowing tiles and `TileLamp`s, its sky colored by the clock's daylight.
+- Schedules: done (2026-12-03), `village.ron`. A `Clock` keeps the day, time, weekday, season and
+  daylight in the tick, and `Schedule`s walk NPCs to places by hour, weekday and season.
+- Movement's feel: done (2026-12-03), `climb.ron`. A `PlatformerMotor` gives coyote time, jump
+  buffering, apex hang, 8-way dashes, wall jumps, corner correction and a roll hitboxes skip, and
+  `MotorJuice` draws squash and afterimages.
+- Tens of thousands of foes: done (2026-12-03), `horde.ron`. `Swarmer2D` foes without bodies seek,
+  keep apart on a grid, take bullets', `Strike2D`s' and `gg.strike`'s hits, and drop `Pickup2D`s;
+  30,000 step in about 3 ms.
 
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
@@ -257,7 +268,10 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |
 | Fog of war: lines of sight walls block, soft edges between tiles, fog per player in one session | A game's walls should hide, or two players share a screen |
 | Minimaps: a click that moves the camera, a picture baked for maps of millions of tiles, a turned camera's view | A strategy game steers by its minimap, or a map outgrows a sprite per tile |
-| Destructible terrain: rebuilding only the rows a carve changed, pieces cut loose falling as bodies, carving 3D meshes | A map's rebuild shows in a profile, or a game drops what it undercuts |
+| Destructible terrain: pieces cut loose falling as bodies, carving 3D meshes | A game drops what it undercuts |
+| Dug worlds: tile colliders rebuilt from the map on load in place of rapier's saved shapes (41 of a 4,000 by 1,200 world's 46 MB save); changed tiles marked as set, in place of each step comparing the whole map with its last copy (4.8 MB); culling for tilted and perspective views; minimaps, collider outlines and navigation bakes by chunk | Saves of large worlds take too long, a large map's step shows in a profile, or a dug world is seen at an angle |
+| Tile light: back walls that stop the sky down a dug shaft, light brighter than 1 at corners, maps past 262,144 tiles in views that aren't straight down | A game's caves look wrong, or its light blooms |
+| 2D light by Radiance Cascades: soft light and shadows from any shape, beyond tiles. Until then lit sprites off a tile map take the 3D lights | A game's light needs shapes that aren't tiles |
 | Tile rules: several neighbors in one rule, counters such as heat or wetness per tile, rules from Luau, stepping only what changed | A game's materials need temperature, or a map past a million tiles steps every tick |
 | Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |
 | Lines with joins, circles by screen size; outlines of hidden parts, of hovers, of several entities, by jump flooding | Each with its first user |
@@ -267,7 +281,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | `VK_KHR_pipeline_binary` (ash 0.38 lacks it); the pipeline cache saved as it fills, and pruned | ash gains it, crash restarts slow, or it grows |
 | Requiring Slang 2026.11 (SDK 1.4.363), dropping `decorate_non_uniform`; dev builds run away from their build's slangc | When required, or builds move |
 | Layers' textures: mips, anisotropy, spaced sheets, one cell tiled, made from pixels, resized live; sprites snapped to the texel grid | A game's 2D art needs it |
-| Tile maps: tiles a script reads and sets, layers, autotiled walls, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
+| Tile maps: layers, autotiled walls, sloped or one-way tiles, chunks drawn from a cache | A script digs or builds rooms, or a map's tiles cost a frame |
 | glTF that `add_model` refuses or ignores: morph targets, over 4 joints, cameras, sparse accessors, transmission, Draco | Each with its first model |
 | Materials: back-face culling for games' meshes, emission in physical units | A game needs one |
 | SMAA's other presets, T2x, S2x and 4x, edges by depth or color; FXAA; graphics options beyond antialiasing, vsync, a frame cap and borderless fullscreen: exclusive fullscreen and resolutions | A game needs them |
@@ -388,6 +402,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Animation: root motion, layers and masks, events, IK, 2D blend spaces, shared machine assets, sub-machines, shared bind poses | Movement needs it |
 | Flipbooks of spaced sheets, with clips and events; tweens of other entities and deeper fields, in sequences, with end events | Each with its first game use |
 | Navigation: off-mesh links, area costs, tiled navmeshes, moving obstacles, crowds past ORCA; a 2D bake that counts a cell covered by any overlap, not its middle | A game's agents need it |
+| Schedules: a walk clip while walking, places that move mid-walk, entities set at their places after a clock jump, entries by day of the month | A village game needs one |
+| A platformer motor's jump out of a dash, ground pound, and a dash freeze that stops the world | A game's movement needs them |
+| Hordes: piercing bullets, knockback per bullet, sweeps and whips past circles, kills by `strike_swarm` credited, copies of prefabs of several entities, flow fields past one field's reach, faster steering round a moving target (8 ms at 30,000) | A survivors game's weapons or maps need them |
 | Recast's regions, a navmesh per agent size, partial paths, a neighbor grid, agents facing where they go | Paths bend, sizes differ, or hundreds of agents |
 
 ### Networking and worlds

@@ -225,6 +225,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Replanning does too much work. A bake replans every agent, and a failed A* visits every reachable polygon | Replan only agents whose corridors cross changed polygons | Bakes come often, or many agents can't reach |
 | An agent pushed far off its path may stick behind a wall. Agents keep no corridor, so the agent heads for its next corner | Keep a polygon corridor and pull it from where the agent is | Agents visibly stall in crowds |
 | An agent's line bends about a degree whenever neighbors are near. ORCA nudges the agent to the right | Nudge only where the velocity obstacle is head on | Someone notices the sidestep |
+| A `NavAgent` moved only by its transform can stick for good just off the navmesh's edge at a wall's corner. `walk` snaps it back only within one step's length | Snap an agent back to the nearest point of the navmesh from any distance | A game's agents move without a character controller |
 | Dense crowds crossing each other clear slowly. When 100 agents swapped sides of a small walled arena, 52 to 64 arrived in 17 s | Crowds beyond ORCA, or ORCA lines for the navmesh's edges | A game's crowds cross through each other |
 
 ## A game's UI

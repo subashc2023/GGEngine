@@ -1606,6 +1606,8 @@ nothing.
     corners in the texture slots an unlit sprite leaves unused, so the sprite stays 64 bytes.
   - Sprites on the map take the light where they stand. A lit sprite takes the corners' mean as its
     color, beside the frame's lights.
+  - The world's `Clock` colors each map's sky by its daylight, so night darkens the surface and a
+    day's cycle needs no script.
 
 ### Light
 
