@@ -29,7 +29,7 @@ mod dim3;
 pub use contacts::{Contact, ContactEvent};
 pub use dim2::{
     BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CharacterController2D, CircleCollider2D,
-    Joint2D, JointKind2D, Physics2D, RigidBody2D,
+    Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor, RigidBody2D,
 };
 pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,
@@ -58,7 +58,9 @@ pub enum BodyType {
 ///
 /// It's a system for a layer's tick, after what sets bodies' velocities, such as scripts.
 ///
-/// Each dimension first takes in what changed since its last step:
+/// First it runs each [`PlatformerMotor`]'s tick, which sets its character's velocity.
+///
+/// Each dimension then takes in what changed since its last step:
 ///
 /// - Bodies. A body is made, in query order, for each entity that has come to have a
 ///   [`RigidBody2D`] or [`RigidBody3D`] and a [`Transform`]. It's taken out where either is gone.
@@ -85,6 +87,7 @@ pub fn step_physics(world: &mut World) {
     if world.resource::<Stepped>().is_none() {
         world.insert_resource(Stepped);
     }
+    dim2::step_motors(world);
     dim2::step(world);
     dim3::step(world);
     crate::hitboxes::step(world);

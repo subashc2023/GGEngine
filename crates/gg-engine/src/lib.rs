@@ -196,6 +196,7 @@ mod main_loop;
 mod memory;
 mod minimap;
 mod model;
+mod motor_juice;
 mod mouse_look;
 mod name;
 mod navigation;
@@ -351,6 +352,7 @@ pub use luau::{Mods, Scripts};
 use main_loop::run_headless;
 pub use minimap::{MapMarker, Minimap};
 pub use model::{Model, ModelNode, ModelRoot};
+pub use motor_juice::MotorJuice;
 pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
 pub use navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D, Navigation, step_navigation};
@@ -365,6 +367,7 @@ pub use physics::{
     Contact, ContactEvent, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D, MeshCollider3D,
     Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D, step_physics,
 };
+pub use physics::{MotorEvent, PlatformerMotor};
 pub use player_input::{ActionState, UiChange};
 pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;

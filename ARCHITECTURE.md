@@ -1224,6 +1224,17 @@ Physics is rapier's, in gg-engine's `physics` module.
   - The hash reads colliders' `sensor`, `membership` and `filter` only while they aren't their
     defaults (`#[reflect(hashed_when_set)]`). So a world that sets none of them hashes as it would
     without them.
+- **A platformer's feel is a `PlatformerMotor`**, which turns actions into its 2D character's
+  velocity first in `step_physics`, before characters move.
+  - Each feel is a field: acceleration on the ground and in the air, coyote time, jump buffering,
+    a cut jump, apex hang, fall caps, 8-way dashes, wall slides and jumps, corner correction, a
+    dash's ledge pop and a dodge roll whose invulnerability hitboxes skip.
+  - Times are whole ticks, rounded once, so a dash covers its distance exactly. Probes are rapier's
+    queries in the order of entities' IDs. So the motor is deterministic as characters are.
+  - Its state is its component's, so the hash, snapshots and rewinds hold it, and scripts read it.
+  - Its juice is drawn only: `MotorJuice` squashes, stretches and trails afterimages from the
+    motor's tick counters and the frame's alpha, so the hash never sees it. Dust and shake are the
+    particle and camera components' own, which a script sets on the motor's events.
 
 ## Animation
 

@@ -112,7 +112,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 56, "{scenes:?}");
+    assert_eq!(scenes.len(), 57, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -1872,4 +1872,203 @@ fn the_iso_scenes_props_stand_lit_as_they_were_baked() {
         !turn(&cx).abs_diff_eq(turn_before, 1e-3),
         "the lamp circled"
     );
+}
+
+/// The climb scene's climber, driven by keys as a player would, climbs the course to the goal:
+/// up the step and a one-way ledge, a jump and dash over the gap, wall jumps up the shaft, and a
+/// dash up through the ceiling's hole whose corner it clips. The goal starts the run again, and
+/// the HUD shows the best time. Two runs hash alike.
+#[test]
+fn the_climb_scenes_climber_climbs_to_the_goal_by_keys() {
+    use gg_engine::{CharacterController2D, Name, PlatformerMotor};
+
+    let run = || {
+        let (mut cx, mut showcase) = loaded();
+        let scene = dir().join("scenes").join("climb.ron");
+        cx.load_scene_file(&scene).expect("the scene loads");
+        let climber = {
+            let mut found = cx.world().query::<(gg_engine::Entity, &Name)>();
+            found
+                .find(|(_, named)| named.0 == "Climber")
+                .expect("named")
+                .0
+        };
+        let frame = Duration::from_millis(16);
+        let key = |showcase: &mut Showcase, cx: &mut Context, key: Key, pressed: bool| {
+            let event = Event::Key {
+                key,
+                pressed,
+                repeat: false,
+            };
+            let _ = showcase.event(cx, &event);
+        };
+        let field = |cx: &Context, name: &str| match cx.world().get_field(climber, "Climb", name) {
+            Ok(Value::F64(value)) => value,
+            other => panic!("{other:?}"),
+        };
+        // What the bot holds, and the tick it lets go of jump.
+        let (mut left, mut right, mut jump_until) = (false, false, 0);
+        let mut phase = 0;
+        let mut dashed = false;
+        let mut clipping = false;
+        let mut highest = 0.0_f64;
+        for number in 0..64 * 40 {
+            let (at, controller, motor) = {
+                let world = cx.world();
+                let at = world.get::<Transform>(climber).expect("placed").translation;
+                let controller = *world.get::<CharacterController2D>(climber).expect("one");
+                let motor = world.get::<PlatformerMotor>(climber).expect("one").clone();
+                (at, controller, motor)
+            };
+            highest = highest.max(at.y);
+            let grounded = controller.grounded;
+            let rising = controller.velocity.y;
+            let (mut want_left, mut want_right) = (left, right);
+            let mut jump = 0;
+            let mut dash = false;
+            let mut up = false;
+            match phase {
+                // Right, up the step, and up through the one-way ledge.
+                0 => {
+                    want_right = true;
+                    if grounded && (4.3..5.5).contains(&at.x) {
+                        jump = 10;
+                    }
+                    if grounded && at.x >= 8.3 && (2.4..3.0).contains(&at.y) {
+                        jump = 30;
+                    }
+                    if grounded && at.y > 4.4 && at.x >= 11.0 {
+                        want_right = false;
+                        phase = 1;
+                    }
+                }
+                // Left, up onto the first ledge.
+                1 => {
+                    want_left = true;
+                    if grounded && (4.4..5.0).contains(&at.y) && at.x <= 9.8 {
+                        jump = 30;
+                    }
+                    if grounded && at.y > 6.4 && at.x <= 2.2 {
+                        want_left = false;
+                        phase = 2;
+                    }
+                }
+                // Right, a jump and a dash over the gap.
+                2 => {
+                    want_right = true;
+                    if grounded && at.y > 6.4 && at.x >= 5.3 && !dashed {
+                        jump = 30;
+                    }
+                    if !grounded && rising < 2.0 && !dashed && at.y > 6.4 {
+                        dash = true;
+                        dashed = true;
+                    }
+                    if grounded && dashed {
+                        assert!(at.y > 6.4, "fell into the gap at {at}");
+                        phase = 3;
+                    }
+                }
+                // Up the shaft, a wall jump off each wall in turn.
+                3 => {
+                    if grounded && at.y < 7.0 {
+                        want_right = true;
+                        want_left = false;
+                        if at.x > 17.5 {
+                            jump = 30;
+                        }
+                    } else if motor.wall != 0 && !grounded && rising < 4.0 && number > jump_until {
+                        jump = 30;
+                        want_right = motor.wall < 0;
+                        want_left = motor.wall > 0;
+                    }
+                    if grounded && at.y > 18.4 {
+                        want_right = false;
+                        want_left = false;
+                        phase = 4;
+                    }
+                }
+                // Left, up onto the third ledge, to under the ceiling's hole.
+                4 => {
+                    want_left = true;
+                    if grounded && at.y > 18.4 && at.y < 19.0 && at.x <= 10.8 {
+                        jump = 30;
+                    }
+                    if grounded && at.y > 20.4 && at.x <= 4.1 {
+                        want_left = false;
+                        phase = 5;
+                    }
+                }
+                // Stopped, it clips the hole's right corner. A jump and a dash up get it through.
+                5 => {
+                    if grounded && controller.velocity.x == 0.0 {
+                        clipping = at.x + 0.375 > 4.0;
+                        jump = 30;
+                        phase = 6;
+                    }
+                }
+                6 => {
+                    if rising < 9.0 {
+                        up = true;
+                        dash = true;
+                        phase = 7;
+                    }
+                }
+                // Right, along the ceiling to the goal.
+                _ => {
+                    want_right = motor.dashing == 0 && at.y > 24.0;
+                }
+            }
+            for (held, want, which) in [
+                (&mut left, want_left, Key::ArrowLeft),
+                (&mut right, want_right, Key::ArrowRight),
+            ] {
+                if *held != want {
+                    key(&mut showcase, &mut cx, which, want);
+                    *held = want;
+                }
+            }
+            if jump > 0 {
+                key(&mut showcase, &mut cx, Key::Space, true);
+                jump_until = number + jump;
+            } else if number == jump_until {
+                key(&mut showcase, &mut cx, Key::Space, false);
+            }
+            if up {
+                key(&mut showcase, &mut cx, Key::ArrowUp, true);
+            }
+            if dash {
+                key(&mut showcase, &mut cx, Key::KeyX, true);
+            }
+            cx.tick_layer(&mut showcase, Tick { number });
+            showcase.update(&mut cx, frame);
+            if dash {
+                key(&mut showcase, &mut cx, Key::KeyX, false);
+            }
+            if up {
+                key(&mut showcase, &mut cx, Key::ArrowUp, false);
+            }
+            if field(&cx, "climbs") >= 1.0 {
+                break;
+            }
+        }
+        assert_eq!(
+            field(&cx, "climbs"),
+            1.0,
+            "phase {phase}, highest {highest}"
+        );
+        assert!(clipping, "it stood clipping the hole's corner");
+        let best = field(&cx, "best");
+        assert!(best > 64.0 * 5.0 && best < 64.0 * 30.0, "{best} ticks");
+        let shown = format!("BEST {:.2}", best / 64.0);
+        let mut texts = cx.world().query::<&gg_engine::Text>();
+        assert!(texts.any(|text| text.text.contains(&shown)), "{shown}");
+        let start = cx
+            .world()
+            .get::<Transform>(climber)
+            .expect("placed")
+            .translation;
+        assert!(start.y < 2.0, "back at the start: {start}");
+        (cx.world().hash(), best)
+    };
+    assert_eq!(run(), run(), "the same in every run");
 }

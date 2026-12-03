@@ -125,6 +125,12 @@
 //! - `world.ron`: 1,024 m cells reaching 1,000 km out. [`world_cell`] makes them. Two fliers 1,000
 //!   km apart cross the world in 32 s, and each is a streaming source. A gate of the cells' models
 //!   at the east one's start keeps them loaded, as a server's session loads nothing as it plays.
+//! - `climb.ron`: a climb of tiles against the clock, moved by a `PlatformerMotor`: a step, one-way
+//!   ledges, a gap to jump and dash over, a shaft to wall-jump up, and a hole in a ceiling that
+//!   corner correction gets a dash up through. The goal at the top starts the run again, and a
+//!   HUD shows its time (`scripts/climber.luau`). `MotorJuice` squashes and stretches the climber
+//!   and trails its dashes; landings raise dust, and hard ones shake the camera. `Walk` runs,
+//!   `Jump` jumps, `Dash` dashes and `Roll` rolls.
 //!
 //! # Sponza and Bistro
 //!
@@ -188,14 +194,16 @@ fn app() -> App {
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
-/// `talk.ron`, and rewind in `rewind.ron`. The layer
-/// shares them, so the script reads them by name (`gg.action`).
+/// `talk.ron`, rewind in `rewind.ron`, and dash and roll in `climb.ron`. The layer
+/// shares them, so the scripts and motors read them by name (`gg.action`, `PlatformerMotor`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Act {
     Walk,
     Jump,
     Talk,
     Rewind,
+    Dash,
+    Roll,
 }
 
 /// What the mouse, the menus and the page keys do, queued for the next tick. Recordings keep them.
@@ -464,6 +472,17 @@ impl Showcase {
                 Act::Rewind,
                 Binding::Button(Source::PadButton(PadButton::LeftShoulder)),
             ),
+            (Act::Dash, Binding::Button(Source::Key(Key::KeyX))),
+            (Act::Dash, Binding::Button(Source::Key(Key::ShiftLeft))),
+            (
+                Act::Dash,
+                Binding::Button(Source::PadButton(PadButton::East)),
+            ),
+            (Act::Roll, Binding::Button(Source::Key(Key::KeyC))),
+            (
+                Act::Roll,
+                Binding::Button(Source::PadButton(PadButton::North)),
+            ),
         ]);
         bound.expect("the game's bindings are each of one kind, of other sources");
         // What `gg actions` says each control does.
@@ -482,6 +501,12 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
+        let dash = "In `climb.ron`, dashes the climber's `PlatformerMotor` 3.5 units the way `Walk` \
+                    holds, one of eight, or the way it faces; one dash between landings";
+        actions.describe(Act::Dash, dash);
+        let roll = "In `climb.ron`, rolls the climber along the ground the way it faces, \
+                    invulnerable for the roll's first 0.2 seconds";
+        actions.describe(Act::Roll, roll);
         let look = "In `listen.ron`, turns the camera while the cursor is grabbed, \
                     `Look.sensitivity` radians a unit: right turns right, lowering `Look.yaw`, and \
                     down looks down, lowering `Look.pitch`. The pitch stops at `Look.min_pitch` \
