@@ -12,8 +12,9 @@ opens with that SPDX line. Nothing else in the repository imports it, and no cra
 
 - Try code on a worker: `gg art run FILE.py`, or `--code`. A worker reads `gg_blender` anew when
   one of its files changes, so an edit shows on the next run without a restart.
-- The tests are Rust: [tools/art/tests](../art/tests) drive real workers, and skip without
-  Blender. Run them with `cargo test -p gg-art`.
+- The tests are Rust and skip without Blender. [tools/art/tests](../art/tests) drive real workers:
+  `cargo test -p gg-art`. [tools/cook/tests/kinds.rs](../cook/tests/kinds.rs) bakes the terrain's
+  kinds in the engine and checks their seams: `cargo test -p cook --test kinds`.
 - Blender's own Python and numpy are all there is: no packages to install.
 - Never drive the user's open Blender. Workers start from factory settings and an empty file.
 
@@ -39,6 +40,7 @@ Each of these failed silently once.
 - **`normals_split_custom_set` stores normals as 16-bit angles**, up to 0.01 off. A FLOAT_VECTOR
   corner attribute named `custom_normal` is exact.
 - **Selected-to-active bakes sample once a texel:** supersample them.
+- **`bmesh.ops.dissolve_limit` below about 0.01 radians merges nothing**, even faces exactly flat.
 - **Data maps** render through the Raw view with dither off. The Vector Transform node's camera
   space has +Z into the picture.
 

@@ -497,6 +497,7 @@ dependencies = [
  "bcdec_rs",
  "ctt",
  "gg-api",
+ "gg-art",
  "gg-engine",
  "half",
  "meshopt",

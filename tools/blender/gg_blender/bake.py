@@ -8,10 +8,11 @@ image on the model's UV map, and the model gets one plain material reading those
 
 import contextlib
 
+import bmesh
 import bpy
 import numpy as np
 
-from .scene import _only_selected, cycles
+from .scene import _only_selected, cycles, edit, unwrap
 
 # The importer and exporter find glTF's occlusion through a group of this name. The importer
 # reuses any group so named, so it carries every socket the importer gives it.
@@ -74,6 +75,18 @@ def bake(ob, name, size=1024, ao=True, ao_distance=None, samples=16, ao_samples=
     ob.data.materials.clear()
     ob.data.materials.append(material)
     return {"color": color, "orm": orm, "normal": normal, "material": material}
+
+
+def finish(ob, name, size=256, ao=True, samples=16):
+    """`ob` unwrapped (`gg.unwrap`) and baked (`gg.bake`) at `size`: a prop ready to export.
+
+    Its n-gons are triangulated first: the exporter can't give them tangents. Returns what
+    `gg.bake` does.
+    """
+    with edit(ob) as bm:
+        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
+    unwrap(ob)
+    return bake(ob, name, size=size, ao=ao, samples=samples)
 
 
 def _principled(material):

@@ -228,8 +228,8 @@ its own folder. What the engine still needs for them:
     - Sheets in a look, done (2026-12-04): the baker draws in a look, framed by a tile or a
       pivot, with shadow, glow and tint maps, packed with gutters and described in `.sheet`;
       `gg art bake`, `lint`, `status` and `build`; recipes rebuilt under `gg run`.
-    - The terrain's kinds: seamless tile sets made periodic on a torus, rocks, kit pieces, trees
-      and grass, each checked against the engine's frames.
+    - The terrain's kinds, done (2026-12-04): `gg`'s grounds as dual-grid sets periodic on a
+      torus, cliffs and ramps, rocks, trees and grass tufts, each baked and checked by the engine.
     - 2D: the Craft apps installed by `gg setup` and driven by `gg art craft`, with Craft steps as
       a recipe's stage. Pixel-art passes: hard alpha, one palette fitted in OKLab, outlines inside
       the silhouette, posterized normals. Textures kept exact past BC7 by import settings.
@@ -239,7 +239,8 @@ its own folder. What the engine still needs for them:
       `.sheet`, which packages cook; gutters round cells, so mipmaps under a linear sampler don't
       bleed; tiles taller than a cell, standing on their tile and drawn nearest last.
     - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
-      ramps, trees, rocks and the bridge, packed in the legend's layout.
+      ramps, trees, rocks and the bridge, packed in the legend's layout. Grounds turn `Dual`, as
+      lit pieces can't be turned.
 13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
     viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
     tile.

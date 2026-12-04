@@ -397,3 +397,39 @@ fn models_share_a_framing_in_columns() {
     assert_eq!(pixel(&baked, &baked.colors, 32, 10)[3], 0);
     assert_eq!(pixel(&baked, &baked.colors, 32, 192 + 10)[3], 255);
 }
+
+/// A tile's piece lies on the grid as modeled: a slab on its tile's back left quarter, glTF's -Z
+/// and -X, draws at its cell's top left in row 0, and a quarter turn counterclockwise later.
+#[test]
+fn a_tiles_piece_keeps_its_quarters() {
+    if skipped() {
+        return;
+    }
+    let slab = Part {
+        min: [-0.5, 0.0, -0.5],
+        max: [0.0, 0.01, 0.0],
+        ..block(0.01)
+    };
+    let path = model("quarter", &[slab]);
+    let options = Bake {
+        frame: Frame::Tile(1.0),
+        directions: 4,
+        light: None,
+        ..oblique()
+    };
+    let baked = bake(&[&path], &options).expect("the slab bakes");
+    let covered = |row: u32, x: u32, y: u32| {
+        let [left, top] = baked.at(0, row);
+        pixel(&baked, &baked.colors, left + x, top + y)[3] > 128
+    };
+    let top = baked.cell[1] - 64;
+    let quarters =
+        |row| [(16, 16), (48, 16), (16, 48), (48, 48)].map(|(x, y)| covered(row, x, top + y));
+    // Turned a quarter counterclockwise, seen from above, the back left quarter is the front left.
+    assert_eq!(quarters(0), [true, false, false, false], "row 0 as modeled");
+    assert_eq!(
+        quarters(1),
+        [false, false, true, false],
+        "row 1 a quarter turn"
+    );
+}

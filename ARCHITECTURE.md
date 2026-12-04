@@ -589,6 +589,9 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     whatever rises above it; things on a tile line up with no offset. A pivot frame fits the
     models round their origin at the look's pixels per metre, so sprites of one look share a
     scale. Without pixels per metre, a pivot frame fits the cell.
+  - **Directions.** A sprite's row 0 faces +X, as a turning sprite's rows count from there. A
+    tile's piece belongs to the grid, so its row 0 is the model as made, front to −Y, and later
+    rows turn it from there.
   - **Shadow.** The key light squashes each model onto the ground. The map is black, its alpha
     the shadow's coverage, so the game draws it under the sprite at any strength. A light below
     the horizon draws none.
@@ -600,7 +603,20 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     of columns. Gutters round each cell repeat its edge pixels in every map, so mipmaps and a
     linear sampler don't bleed. Cells are at most 1024 pixels a side, and sheets 8192.
   - **Description.** `<name>.sheet` (RON) beside `<name>.png` and `<name>.<map>.png` says the
-    look, the models, the maps, the cell and gutter, the scale, the pivot and the glow's peak.
+    look, the models, the maps, the cell and gutter, the tile, the scale, the pivot and the glow's
+    peak.
+- **The terrain's kinds are library functions.** `tools/blender`'s `gg` makes each from a seed,
+  and tools/cook's `kinds` test bakes them all in the engine and checks them.
+  - **Ground sets** are `Joins::Dual`'s 16 pieces, never `Turned`'s 5. Pieces are lit by their
+    normals, which a quarter turn would point wrong.
+  - **Seams.** Materials repeat every tile through 4D noise on a torus, and masks through numpy
+    noise made periodic by its spectrum. A piece's edge reads only the two tiles beside it. So
+    any two pieces that share those tiles meet.
+  - **Cliffs** are a dual-grid set too: each piece raises its quadrants a level, a metre by
+    default, which is a tile's height on screen in `oblique`. It keeps only the raised top and
+    its walls, which stand on the ground set's pieces.
+  - **Ramps** are one wedge baked in four directions. **Props** (rocks, trees, grass tufts) stand
+    on their pivot within budgets of 400, 1,000 and 100 triangles.
 - **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
   Blender stages are Python. Everything outside Blender is Rust.
 - **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.

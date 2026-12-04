@@ -255,6 +255,10 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         gutter: baked.gutter,
         columns: baked.columns,
         directions: baked.directions,
+        tile: match options.frame {
+            Frame::Tile(side) => Some(side),
+            Frame::Pivot => None,
+        },
         pixels_per_metre: baked.pixels_per_metre,
         y_scale: options.y_scale,
         span: baked.span,

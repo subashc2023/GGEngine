@@ -30,8 +30,12 @@ pub struct Sheet {
     /// Models across a sheet: model `m` is column `m % columns`.
     pub columns: u32,
     /// Cells a model has, one per direction, down: row `k` faces `k` of them counterclockwise
-    /// from the ground's +X.
+    /// from the ground's +X. A tile's pieces turn from the model as made instead, its front to
+    /// -Y.
     pub directions: u32,
+    /// The side in metres of the ground's square that framed each cell, for a tile's pieces;
+    /// `None` for cells framed round the models' origin.
+    pub tile: Option<f32>,
     /// Screen pixels a metre across.
     pub pixels_per_metre: f32,
     /// What screen y is stretched by: 1 / sin(pitch) for a look whose ground is square on
@@ -106,6 +110,7 @@ mod tests {
             gutter: 2,
             columns: 2,
             directions: 1,
+            tile: Some(1.0),
             pixels_per_metre: 64.0,
             y_scale: std::f32::consts::SQRT_2,
             span: 1.0,

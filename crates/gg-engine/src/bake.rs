@@ -29,7 +29,9 @@ use crate::{Transform, gltf};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bake {
     /// The directions each model faces, a row each: row `k` faces `k` of `directions` turns
-    /// counterclockwise from the ground's +X, seen from above.
+    /// counterclockwise from the ground's +X, seen from above. A [`Frame::Tile`] bake's rows turn
+    /// from the model as made instead, its front to the ground's -Y, so row 0 lies on the grid as
+    /// modeled.
     pub directions: u32,
     /// A cell's side, in pixels, which the models are fit into when `pixels_per_metre` is `None`.
     pub cell: u32,
@@ -185,7 +187,7 @@ const CHANNELS: [Channel; 5] = [
 /// - **Seen.** Orthographically, as from [`Bake::camera`], screen y stretched by
 ///   [`Bake::y_scale`], a model's +Y up in the world's +Z, as a glTF model stands on a 2D world's
 ///   ground. Row `k` turns its front (+Z, as glTF faces) to `k` of `directions` turns
-///   counterclockwise from the ground's +X.
+///   counterclockwise from the ground's +X, or from -Y for a tile's pieces ([`Bake::directions`]).
 /// - **Framed.** Every cell of every model is framed alike, as [`Bake::frame`] says, so the
 ///   origin is at the same pixel of each.
 /// - **Drawn.** Each pixel averages 4 samples down and 4 × `y_scale` across, of the channels'
@@ -772,11 +774,16 @@ enum Pass {
 /// From the model's space (+Y up, facing +Z) to the world's, its front turned to row `k`'s
 /// direction on the ground (+Z up).
 fn face(bake: &Bake, k: u32) -> Mat4 {
-    let facing = k as f32 / bake.directions as f32 * TAU;
+    let turned = k as f32 / bake.directions as f32 * TAU;
     // Standing: the model's +Y up the ground's +Z, its front (+Z) to the ground's -Y, a quarter
-    // turn clockwise from +X. Then turned to face `facing`.
+    // turn clockwise from +X. A sprite's row 0 then turns to face +X; a tile's piece stays as
+    // modeled, its quadrants where they were made.
+    let start = match bake.frame {
+        Frame::Pivot => FRAC_PI_2,
+        Frame::Tile(_) => 0.0,
+    };
     let standing = Quat::from_rotation_x(FRAC_PI_2);
-    Mat4::from_quat(Quat::from_rotation_z(facing + FRAC_PI_2) * standing)
+    Mat4::from_quat(Quat::from_rotation_z(turned + start) * standing)
 }
 
 /// Flattens the world onto the ground (z = 0) along `light`, toward it, with z above 0.

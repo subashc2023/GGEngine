@@ -1,0 +1,247 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Procedural materials for terrain: grounds that repeat every tile, stone, bark and leaves.
+
+Each is one Principled BSDF fed by noise, which `gg.bake` turns into images. Colors are linear
+RGB. A `seed` moves the noise, so two seeds of one kind differ while keeping their look.
+"""
+
+import bpy
+
+from .field import torus
+
+# Ground kinds' colors (dark, light, speck), roughness and how strong their bump is.
+GROUNDS = {
+    "grass": ((0.035, 0.09, 0.02), (0.09, 0.2, 0.035), (0.16, 0.22, 0.05), 0.9, 0.4),
+    "dirt": ((0.08, 0.045, 0.022), (0.17, 0.1, 0.05), (0.24, 0.2, 0.16), 0.95, 0.5),
+    "sand": ((0.42, 0.33, 0.19), (0.6, 0.5, 0.3), (0.35, 0.28, 0.18), 0.9, 0.25),
+    "stone": ((0.12, 0.12, 0.11), (0.3, 0.29, 0.27), (0.05, 0.05, 0.05), 0.8, 0.7),
+    "snow": ((0.62, 0.66, 0.72), (0.86, 0.88, 0.92), (0.7, 0.75, 0.82), 0.6, 0.2),
+}
+
+
+def ground(name, kind="grass", period=1.0, seed=0, scale=1.0):
+    """A ground that repeats every `period` metres in x and y: one of `GROUNDS`' kinds.
+
+    Two noises make it: a broad one for patches between dark and light, and fine Voronoi cells
+    for specks, both 4D on a torus. `scale` sizes both: 2 halves their features.
+    """
+    dark, light, speck, roughness, bump = GROUNDS[kind]
+    material, tree, surface = _new(name)
+    vector, w = torus(tree, period)
+    vector, w = _seeded(tree, vector, w, seed)
+    broad = _noise4(tree, vector, w, 4.0 * scale, detail=6.0, roughness=0.55)
+    fine = _voronoi4(tree, vector, w, 40.0 * scale)
+    patches = _ramp(tree, broad.outputs["Fac"], [(0.3, dark), (0.7, light)])
+    specks = _mix(tree, patches, speck, _step(tree, fine.outputs["Distance"], 0.18))
+    tree.links.new(specks, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = roughness
+    height = _add(tree, broad.outputs["Fac"], fine.outputs["Distance"], 0.5)
+    _bump(tree, surface, height, bump, 0.02)
+    return material
+
+
+def stone(name, color=(0.2, 0.19, 0.17), moss=None, seed=0, period=None, scale=1.0):
+    """Stone for rocks and cliffs' faces: mottled, cracked by Voronoi's edges, bumped.
+
+    `moss`, a color, covers faces turned up, fully where they're within about 30° of flat. `period`
+    makes it repeat every that many metres in x and y, for a set's pieces, with z read up its
+    walls; else it reads the object's coordinates.
+    """
+    material, tree, surface = _new(name)
+    if period:
+        vector, w = torus(tree, period, height=1.0)
+        vector, w = _seeded(tree, vector, w, seed)
+        mottle = _noise4(tree, vector, w, 3.0 * scale, detail=5.0, roughness=0.6)
+        cracks = _voronoi4(tree, vector, w, 6.0 * scale, feature="DISTANCE_TO_EDGE")
+    else:
+        vector = _object(tree, seed)
+        mottle = _noise3(tree, vector, 3.0 * scale, detail=5.0, roughness=0.6)
+        cracks = _voronoi3(tree, vector, 6.0 * scale, feature="DISTANCE_TO_EDGE")
+    dark = tuple(c * 0.45 for c in color)
+    light = tuple(min(1.0, c * 1.5) for c in color)
+    base = _ramp(tree, mottle.outputs["Fac"], [(0.25, dark), (0.75, light)])
+    crack = _step(tree, cracks.outputs["Distance"], 0.03)
+    base = _mix(tree, base, tuple(c * 0.3 for c in color), crack)
+    if moss is not None:
+        base = _mix(tree, base, moss, _upward(tree, 0.5, 0.85))
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = 0.85
+    height = _add(tree, mottle.outputs["Fac"], cracks.outputs["Distance"], 2.0)
+    _bump(tree, surface, height, 0.6, 0.03)
+    return material
+
+
+def bark(name, color=(0.07, 0.045, 0.025), seed=0):
+    """Bark: furrows up the trunk, from noise stretched along z."""
+    material, tree, surface = _new(name)
+    vector = _object(tree, seed)
+    stretch = tree.nodes.new("ShaderNodeVectorMath")
+    stretch.operation = "MULTIPLY"
+    tree.links.new(vector, stretch.inputs[0])
+    stretch.inputs[1].default_value = (1.0, 1.0, 0.15)
+    furrows = _noise3(tree, stretch.outputs["Vector"], 20.0, detail=3.0, roughness=0.5)
+    dark = tuple(c * 0.5 for c in color)
+    base = _ramp(tree, furrows.outputs["Fac"], [(0.35, dark), (0.65, color)])
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = 0.9
+    _bump(tree, surface, furrows.outputs["Fac"], 0.8, 0.02)
+    return material
+
+
+def leaves(name, color=(0.04, 0.12, 0.025), seed=0):
+    """Leaves massed into a crown: clumps of light and shade, bumped as many small leaves."""
+    material, tree, surface = _new(name)
+    vector = _object(tree, seed)
+    clumps = _noise3(tree, vector, 3.0, detail=3.0, roughness=0.5)
+    small = _voronoi3(tree, vector, 30.0)
+    dark = tuple(c * 0.5 for c in color)
+    light = tuple(min(1.0, c * 1.8) for c in color)
+    base = _ramp(tree, clumps.outputs["Fac"], [(0.3, dark), (0.7, light)])
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = 0.75
+    height = _add(tree, clumps.outputs["Fac"], small.outputs["Distance"], 1.0)
+    _bump(tree, surface, height, 0.7, 0.03)
+    return material
+
+
+def _new(name):
+    material = bpy.data.materials.new(name)
+    material.use_nodes = True
+    tree = material.node_tree
+    surface = next(n for n in tree.nodes if n.bl_idname == "ShaderNodeBsdfPrincipled")
+    return material, tree, surface
+
+
+def _seeded(tree, vector, w, seed):
+    """`vector` and `w` moved by `seed`, which keeps them periodic: a constant shift."""
+    if not seed:
+        return vector, w
+    shift = tree.nodes.new("ShaderNodeVectorMath")
+    shift.operation = "ADD"
+    tree.links.new(vector, shift.inputs[0])
+    shift.inputs[1].default_value = (seed * 13.37, seed * 7.71, seed * 3.19)
+    lift = tree.nodes.new("ShaderNodeMath")
+    lift.operation = "ADD"
+    tree.links.new(w, lift.inputs[0])
+    lift.inputs[1].default_value = seed * 5.3
+    return shift.outputs["Vector"], lift.outputs["Value"]
+
+
+def _object(tree, seed):
+    coords = tree.nodes.new("ShaderNodeTexCoord")
+    shift = tree.nodes.new("ShaderNodeVectorMath")
+    shift.operation = "ADD"
+    tree.links.new(coords.outputs["Object"], shift.inputs[0])
+    shift.inputs[1].default_value = (seed * 13.37, seed * 7.71, seed * 3.19)
+    return shift.outputs["Vector"]
+
+
+def _noise4(tree, vector, w, scale, detail, roughness):
+    node = tree.nodes.new("ShaderNodeTexNoise")
+    node.noise_dimensions = "4D"
+    tree.links.new(vector, node.inputs["Vector"])
+    tree.links.new(w, node.inputs["W"])
+    _set_noise(node, scale, detail, roughness)
+    return node
+
+
+def _noise3(tree, vector, scale, detail, roughness):
+    node = tree.nodes.new("ShaderNodeTexNoise")
+    node.noise_dimensions = "3D"
+    tree.links.new(vector, node.inputs["Vector"])
+    _set_noise(node, scale, detail, roughness)
+    return node
+
+
+def _set_noise(node, scale, detail, roughness):
+    node.inputs["Scale"].default_value = scale
+    node.inputs["Detail"].default_value = detail
+    node.inputs["Roughness"].default_value = roughness
+
+
+def _voronoi4(tree, vector, w, scale, feature="F1"):
+    node = tree.nodes.new("ShaderNodeTexVoronoi")
+    node.voronoi_dimensions = "4D"
+    node.feature = feature
+    tree.links.new(vector, node.inputs["Vector"])
+    tree.links.new(w, node.inputs["W"])
+    node.inputs["Scale"].default_value = scale
+    return node
+
+
+def _voronoi3(tree, vector, scale, feature="F1"):
+    node = tree.nodes.new("ShaderNodeTexVoronoi")
+    node.voronoi_dimensions = "3D"
+    node.feature = feature
+    tree.links.new(vector, node.inputs["Vector"])
+    node.inputs["Scale"].default_value = scale
+    return node
+
+
+def _ramp(tree, fac, stops):
+    node = tree.nodes.new("ShaderNodeValToRGB")
+    elements = node.color_ramp.elements
+    while len(elements) > len(stops):
+        elements.remove(elements[-1])
+    while len(elements) < len(stops):
+        elements.new(1.0)
+    for element, (at, color) in zip(elements, stops):
+        element.position = at
+        element.color = (*color, 1.0)
+    tree.links.new(fac, node.inputs["Fac"])
+    return node.outputs["Color"]
+
+
+def _mix(tree, a, b, fac):
+    """`a` toward `b` by `fac`: each a socket, or `b` a color."""
+    node = tree.nodes.new("ShaderNodeMix")
+    node.data_type = "RGBA"
+    inputs = [s for s in node.inputs if s.type == "RGBA"]
+    factor = next(s for s in node.inputs if s.name == "Factor" and s.type == "VALUE")
+    tree.links.new(fac, factor)
+    tree.links.new(a, inputs[0])
+    if isinstance(b, tuple):
+        inputs[1].default_value = (*b, 1.0)
+    else:
+        tree.links.new(b, inputs[1])
+    return next(s for s in node.outputs if s.type == "RGBA")
+
+
+def _step(tree, value, edge):
+    """1 where `value` is below `edge`, else 0."""
+    node = tree.nodes.new("ShaderNodeMath")
+    node.operation = "LESS_THAN"
+    tree.links.new(value, node.inputs[0])
+    node.inputs[1].default_value = edge
+    return node.outputs["Value"]
+
+
+def _add(tree, a, b, weight):
+    """`a` plus `b` times `weight`."""
+    node = tree.nodes.new("ShaderNodeMath")
+    node.operation = "MULTIPLY_ADD"
+    tree.links.new(b, node.inputs[0])
+    node.inputs[1].default_value = weight
+    tree.links.new(a, node.inputs[2])
+    return node.outputs["Value"]
+
+
+def _upward(tree, low, high):
+    """From 0 where a face's normal's z is under `low` to 1 over `high`."""
+    geometry = tree.nodes.new("ShaderNodeNewGeometry")
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(geometry.outputs["Normal"], split.inputs["Vector"])
+    node = tree.nodes.new("ShaderNodeMapRange")
+    node.interpolation_type = "SMOOTHSTEP"
+    tree.links.new(split.outputs["Z"], node.inputs["Value"])
+    node.inputs["From Min"].default_value = low
+    node.inputs["From Max"].default_value = high
+    return node.outputs["Result"]
+
+
+def _bump(tree, surface, height, strength, distance):
+    node = tree.nodes.new("ShaderNodeBump")
+    node.inputs["Strength"].default_value = strength
+    node.inputs["Distance"].default_value = distance
+    tree.links.new(height, node.inputs["Height"])
+    tree.links.new(node.outputs["Normal"], surface.inputs["Normal"])

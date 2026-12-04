@@ -60,6 +60,17 @@ def export_glb(objects, path, tangents=None):
     return path
 
 
+def export_set(objects, folder, stem):
+    """Writes each of `objects` to `folder/<stem>_NN.glb`, `NN` its index from 00: a set's pieces.
+
+    Returns the paths, in order.
+    """
+    return [
+        export_glb(ob, os.path.join(folder, f"{stem}_{index:02}.glb"))
+        for index, ob in enumerate(objects)
+    ]
+
+
 def _has_normal_map(ob):
     for slot in ob.material_slots:
         material = slot.material
