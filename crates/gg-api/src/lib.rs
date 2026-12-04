@@ -91,6 +91,7 @@
 //! | `images` | - | [`ImageList`] | `view` |
 //! | `spectrogram` | [`Spectrogram`] | [`Heard`] | `read` |
 //! | `fit_sound` | [`FitSound`] | [`Fitted`] | `read`, `files` |
+//! | `refine_sound` | [`RefineSound`] | [`Refined`] | `read`, `files` |
 //! | `entities` | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | [`Entity`] | see notes | `read` |
 //! | `get` | [`Field`] | a value | `read` |
@@ -188,6 +189,13 @@
 //!     [`MOST_FIT_LAYERS`] together;
 //!   - `engine.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
 //!     a sound file's longest;
+//!   - `api.sound_file`: a sound file it can't write.
+//! - `refine_sound`: searches a sound file's numbers for those that bring it nearest a recording,
+//!   rendering it up to `tries` times, and writes it, off the main thread. It answers how near it
+//!   comes before and after ([`Refined`]). Fails with:
+//!   - `api.bad_params`: a `sound` or `path` that doesn't end `.sound`, or `tries` of 0 or past
+//!     [`MOST_REFINE_TRIES`];
+//!   - `engine.bad_sound`: a sound file or recording that `spectrogram` couldn't read;
 //!   - `api.sound_file`: a sound file it can't write.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
@@ -518,7 +526,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// The methods a game serves, as the [table](crate#methods) lists them.
 ///
 /// `api.unknown_method` lists them. gg's commands and MCP tools check theirs against it.
-pub const METHODS: [&str; 43] = [
+pub const METHODS: [&str; 44] = [
     "hello",
     "prove",
     "ping",
@@ -543,6 +551,7 @@ pub const METHODS: [&str; 43] = [
     "images",
     "spectrogram",
     "fit_sound",
+    "refine_sound",
     "entities",
     "entity",
     "get",
@@ -1311,6 +1320,47 @@ pub struct Fitted {
     pub bands: u32,
     /// The fit compared with the recording, `against`, as `spectrogram` compares them over the
     /// whole of both at its size.
+    pub compared: Compared,
+}
+
+/// The most renders a `refine_sound` takes.
+pub const MOST_REFINE_TRIES: u32 = 100_000;
+
+/// What `refine_sound` takes: the sound file, the recording to bring it nearer, and how many times
+/// it may render the file.
+///
+/// The search moves the file's frequencies, levels and times, a step up and down at a time, and
+/// keeps what brings it nearer, as gg-engine's `audio/refine.rs` says. It rewrites only the
+/// numbers it moved, so comments and layout stay. A try takes some 20 ms on 18 cores in a
+/// development build.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefineSound {
+    /// The sound file (`.sound`), named as [`Spectrogram::sound`] is.
+    pub sound: PathBuf,
+    /// The recording, named the same way.
+    pub against: PathBuf,
+    /// Where the refined file goes, named as [`FitSound::path`] is: `sound` itself unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// The most renders: 1,000 unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries: Option<u32>,
+}
+
+/// What `refine_sound` answers: where it wrote the file, what it moved, and how near it came.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Refined {
+    pub path: PathBuf,
+    /// How far the file was from the recording before, in dB, as `compared` measures it after.
+    pub before_db: f32,
+    /// How many numbers the search could move, and how many it moved.
+    pub numbers: u32,
+    pub changed: u32,
+    /// How many times it rendered the file.
+    pub tries: u32,
+    /// The refined file compared with the recording, `against`, as `spectrogram` compares them
+    /// over the whole of both at its size.
     pub compared: Compared,
 }
 

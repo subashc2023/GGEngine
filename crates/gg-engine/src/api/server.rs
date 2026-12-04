@@ -67,7 +67,7 @@ use crate::snapshot::Run;
 use crate::{Context, patch};
 use connection::{Reply, accept};
 use edits::{Offer, answer_done, assets_named, operations, save_prefab, words};
-use files::{Fitting, Hearing, Taken, Writing, write_pngs, write_snapshots};
+use files::{Fitting, Hearing, Refining, Taken, Writing, write_pngs, write_snapshots};
 use parse::{Call, Hold, WorldToScreenTarget, bad_params};
 use view::{Capturing, Filming, Picking, input_event};
 use world::{Listing, Subject, Which, assets, entity, field, list};
@@ -718,6 +718,7 @@ impl Api {
                 | Call::Ui
                 | Call::Spectrogram { .. }
                 | Call::FitSound { .. }
+                | Call::RefineSound { .. }
                 | Call::Cells
                 | Call::Edits(..) => self.answer_read(cx, stack, stepper, call, paused, reply),
                 Call::Snapshot { .. } => {
@@ -1141,6 +1142,23 @@ impl Api {
                 };
                 // The thread runs until the API drops.
                 let _ = self.pngs.send(Writing::Fit(fitting));
+            }
+            Call::RefineSound {
+                sound,
+                against,
+                path,
+                tries,
+            } => {
+                let refining = Refining {
+                    sound: cx.resolve_path(sound),
+                    against: cx.resolve_path(against),
+                    path: cx.resolve_path(path),
+                    tries,
+                    files: cx.files.clone(),
+                    reply,
+                };
+                // The thread runs until the API drops.
+                let _ = self.pngs.send(Writing::Refine(refining));
             }
             Call::Cells => reply.result(&cx.cells_read(stepper.stopped(), stepper.ticks)),
             Call::Edits(author, last) => {

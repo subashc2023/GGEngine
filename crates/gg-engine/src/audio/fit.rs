@@ -98,7 +98,7 @@ const WORTH_DB: f32 = 0.05;
 const LOUDNESS_DB: f32 = 3.0;
 
 /// The size of the spectrograms a fit is compared with its recording at, as `spectrogram` draws.
-const COMPARED: [u32; 2] = [512, 256];
+pub(super) const COMPARED: [u32; 2] = [512, 256];
 
 /// How many times the fit renders and its levels are corrected.
 const CORRECTIONS: usize = 3;
@@ -802,7 +802,7 @@ pub(super) fn number(value: f32, decimals: usize) -> String {
 }
 
 /// `value` with 4 significant digits.
-fn significant(value: f32) -> String {
+pub(super) fn significant(value: f32) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }

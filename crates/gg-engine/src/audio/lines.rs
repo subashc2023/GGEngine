@@ -76,8 +76,7 @@ pub struct NoiseBand {
 impl SoundLines {
     /// The lines and bands of the sound file in `text`; none for what doesn't read as a sound.
     pub fn read(text: &str) -> Self {
-        let mut reader = Reader { text, at: 0 };
-        let Node::Named { fields, .. } = reader.node(0) else {
+        let Node::Named { fields, .. } = parsed(text) else {
             return Self::default();
         };
         let (Some(Node::Number(length)), Some(Node::List(layers))) =
@@ -169,8 +168,13 @@ fn curve(items: &[Node]) -> Option<Vec<PitchPoint>> {
     points.iter().map(point).collect()
 }
 
+/// The value read from the start of `text`.
+pub(super) fn parsed(text: &str) -> Node {
+    Reader { text, at: 0 }.node(0)
+}
+
 /// The value of the field `name` of `fields`.
-fn field<'a>(fields: &'a [(String, Node)], name: &str) -> Option<&'a Node> {
+pub(super) fn field<'a>(fields: &'a [(String, Node)], name: &str) -> Option<&'a Node> {
     fields
         .iter()
         .find(|(field, _)| field == name)
@@ -179,7 +183,7 @@ fn field<'a>(fields: &'a [(String, Node)], name: &str) -> Option<&'a Node> {
 
 /// A RON value as far as the lines need it.
 #[derive(Debug)]
-enum Node {
+pub(super) enum Node {
     Number(SoundNumber),
     /// A struct, a tuple or an enum's variant: `Name(field: value, ...)`, `Name(value, ...)` or
     /// `Name`, its name empty for a bare tuple.

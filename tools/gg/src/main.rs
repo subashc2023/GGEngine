@@ -991,7 +991,26 @@ as `sounds/zap.sound`, or absolute; a file there is replaced, and a sounds folde
 - What it prints: the `path`, the `tones` and `bands` it holds, and `compared`, as `spectrogram
   PATH --against RECORDING` prints it: `distance_db`, smaller nearer, and the regions that differ
   most. Draw one with `spectrogram` to see it, edit the file, and compare again.
-- The fit is mono, and the window it hears through blurs time by some 20 ms either way.
+- The fit is mono, and the window it hears through blurs time by some 20 ms either way. `gg
+  refine-sound PATH RECORDING` brings it nearer, sharpening what the window blurred.
+",
+            },
+            Help {
+                name: "refine-sound",
+                usage: "refine-sound <SOUND> <RECORDING> [--path <PATH>] [--tries <N>]",
+                summary: "Move a sound file's numbers to bring it nearer a recording, and print how near it comes",
+                details: "\
+To bring a sound file, written by hand or by `fit-sound`, nearer a recording. SOUND and RECORDING
+are named as `spectrogram`'s SOUND is. The file is rewritten in place, or written at `--path`,
+only where a number moved, so its comments and layout stay.
+- The search moves frequencies, levels and times: a step up and down at a time, and a curve's or
+  envelope's levels or frequencies together. It keeps what brings the file nearer and halves a
+  step that doesn't. It ends when each step is at its finest, or after `--tries` (1,000) renders.
+- Ranges, pans, the sound's length and names stay, so write the layers the sound needs first.
+- What it prints: the `path`, `before_db`, the `numbers` it could move, how many it `changed`,
+  the `tries` it took, and `compared`, as `fit-sound` prints it.
+- A try takes some 20 ms on 18 cores in a development build, so it waits for the game's answer
+  for 120 s unless given `--timeout`.
 ",
             },
             Help {
@@ -1441,7 +1460,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 41] = [
+const VALUED: [&str; 43] = [
     "--parent",
     "--name",
     "--children",
@@ -1483,6 +1502,8 @@ const VALUED: [&str; 41] = [
     "--hz",
     "--tones",
     "--bands",
+    "--path",
+    "--tries",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -1712,7 +1733,7 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
         "sessions" | "logs" | "entities" | "assets" | "entity" | "get" | "spectrogram"
-        | "fit-sound" => read_args(name, &mut parsed)?,
+        | "fit-sound" | "refine-sound" => read_args(name, &mut parsed)?,
         "apply" | "save-prefab" | "set" | "undo" | "redo" | "edits" => {
             edit_args(name, &mut parsed)?
         }
@@ -1811,6 +1832,10 @@ pub(crate) const MOST_EDITS: usize = 20;
 
 /// The last events `gg logs` prints without `--last`.
 pub(crate) const MOST_LOG_LINES: usize = 200;
+
+/// The seconds `gg refine-sound` waits for the game's answer without `--timeout`: its 1,000 tries
+/// on 8 cores of a development build, and more.
+const REFINE_TIMEOUT_S: u64 = 120;
 
 /// The note on the answer of `set` or `apply` without `--play`, where the world as edited took the
 /// edit.
@@ -2411,6 +2436,27 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 }
             }
             call(parsed, "fit_sound", params)?
+        }
+        "refine-sound" => {
+            let usage = "refine-sound <SOUND> <RECORDING> [--path <PATH>] [--tries <N>]";
+            let given = parsed.positional(2, 2, usage)?;
+            let mut params = json!({"sound": given[0], "against": given[1]});
+            if let Some(path) = parsed.value("--path") {
+                params["path"] = json!(path);
+            }
+            if let Some(given) = parsed.value("--tries") {
+                let most = gg_api::MOST_REFINE_TRIES;
+                let tries = given.parse::<u32>().ok().filter(|n| (1..=most).contains(n));
+                params["tries"] = json!(tries.ok_or_else(|| {
+                    bad(format!("`--tries` takes a whole number from 1 to {most}"))
+                })?);
+            }
+            let timeout = parsed.seconds("--timeout", REFINE_TIMEOUT_S)?;
+            let mut command = call(parsed, "refine_sound", params)?;
+            if let Command::Call { pick, .. } = &mut command {
+                pick.timeout = timeout;
+            }
+            command
         }
         "entity" => {
             let id = parsed
@@ -3188,6 +3234,18 @@ mod tests {
             ),
             (
                 &[
+                    "refine-sound",
+                    "sounds/hit.sound",
+                    "sounds/hit.wav",
+                    "--tries=200",
+                    "--path",
+                    "sounds/near.sound",
+                ],
+                json!({"sound": "sounds/hit.sound", "against": "sounds/hit.wav", "tries": 200,
+                       "path": "sounds/near.sound"}),
+            ),
+            (
+                &[
                     "input",
                     r#"[{"key":{"key":"KeyW","pressed":true}},"cursor_left"]"#,
                 ],
@@ -3444,6 +3502,9 @@ mod tests {
             &["fit-sound", "a.wav"],
             &["fit-sound", "a.wav", "a.sound", "--tones", "many"],
             &["fit-sound", "a.wav", "a.sound", "--bands", "33"],
+            &["refine-sound", "a.sound"],
+            &["refine-sound", "a.sound", "a.wav", "--tries", "0"],
+            &["refine-sound", "a.sound", "a.wav", "--tries", "100001"],
             // JSON with a typo isn't sent as a string.
             &["set", "Player", "Transform", "translation", "[0, 2 0]"],
             &["set", "Player", "Health", "1e"],

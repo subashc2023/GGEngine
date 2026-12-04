@@ -230,8 +230,9 @@ Its milestones:
 4. **Fitting a recording**, done (2026-12-03): `gg fit-sound` tracks a recording's partials and
    noise into a short `.sound` file of tones and bands, keeping a layer only if it brings the fit
    nearer; the editor draws a sound file's pitch lines and noise bands over its spectrogram to drag.
-5. **Fitting automatically**: a search over a sound file's numbers that brings its distance to the
-   target down.
+5. **Fitting automatically**, done (2026-12-03): `gg refine-sound` moves a sound file's
+   frequencies, levels and times a step at a time, keeping what brings it nearer a recording, its
+   tries spread over the cores and alike everywhere.
 6. Maybe: painting the spectrogram's pixels, made sound by Griffin-Lim; recording in the editor.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
@@ -375,6 +376,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Comparing sounds: aligning onsets or stretching time first; a distance weighted as ears hear (A-weighting, masking) | Fitting a recording trips on a late onset, or matches by numbers but not by ear |
 | Sound files: synthesis live on the audio thread, driven by a game's numbers; recordings stretched in time at their pitch; LFOs, pulse widths and more filters; the editor showing each take | A game drives a sound by its numbers, or a sound file needs one |
 | Fitting recordings: noise under 94 Hz, stereo, sounds shorter than the 43 ms window fitting nearer, transients as layers of their own | A fit misses a game's sound by ear or by distance |
+| Refining sound files: moves that add or remove a layer or a curve's point, ranges and pans; fewer tries, as a coarse spectrogram first or a layer's render kept between tries | A refine misses what a layer more would catch, or takes too long in a development build |
 | The spectrogram's lines: levels and pans dragged, points added and removed, other filters' frequencies, Cmd+Z for a drag | Someone shapes a sound file by hand in the editor |
 | A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 

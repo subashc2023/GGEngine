@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use gg_api::{Captured, Failure, Fitted, FrameShot, Framed, Heard, Snapshotted};
+use gg_api::{Captured, Failure, Fitted, FrameShot, Framed, Heard, Refined, Snapshotted};
 use gg_core::{Error, Result};
 
 use super::connection::Reply;
@@ -105,13 +105,26 @@ pub(super) struct Fitting {
     pub(super) reply: Reply,
 }
 
-/// A capture, a `frames`' frames into its directory, a sound's spectrogram, or a recording's fit.
+/// A `refine_sound` for the PNG thread, which reads the sound file and recording, and refines it.
+pub(super) struct Refining {
+    /// The sound file's, the recording's and the refined file's, resolved from the asset root.
+    pub(super) sound: PathBuf,
+    pub(super) against: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) tries: u32,
+    pub(super) files: Files,
+    pub(super) reply: Reply,
+}
+
+/// A capture, a `frames`' frames into its directory, a sound's spectrogram, or a recording's fit or
+/// a sound file's refining.
 ///
 /// The frames are numbered from 1 and answered once all are written.
 pub(super) enum Writing {
     Capture(Png),
     Spectrogram(Hearing),
     Fit(Fitting),
+    Refine(Refining),
     Frames {
         dir: PathBuf,
         shots: Vec<FilmShot>,
@@ -136,6 +149,13 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
                 match fitted(&fitting) {
                     Ok(fitted) => fitting.reply.result(&fitted),
                     Err(error) => fitting.reply.send(Err(failure(&error))),
+                }
+                continue;
+            }
+            Writing::Refine(refining) => {
+                match refined(&refining) {
+                    Ok(refined) => refining.reply.result(&refined),
+                    Err(error) => refining.reply.send(Err(failure(&error))),
                 }
                 continue;
             }
@@ -262,6 +282,43 @@ fn fitted(fitting: &Fitting) -> Result<Fitted> {
         path: fitting.path.clone(),
         tones: fit.tones as u32,
         bands: fit.bands as u32,
+        compared: comparison.compared,
+    })
+}
+
+/// Reads `refining`'s sound file and recording, refines the file, writes it, and compares it with
+/// the recording.
+///
+/// Fails with `engine.bad_sound` for a file that can't be read, decoded or rendered, and
+/// `api.sound_file` for a sound file that can't be written.
+fn refined(refining: &Refining) -> Result<Refined> {
+    let recording = decoded(&refining.files, &refining.against)?;
+    let most = crate::audio::MAX_MUSIC;
+    let unread = |problem: &str| {
+        let message = format!("the sound file {} {problem}", refining.sound.display());
+        Error::new("engine.bad_sound", message)
+    };
+    // One byte past the most, so a longer file is refused.
+    let bytes = (refining.files.read(&refining.sound, most + 1))
+        .map_err(|error| unread("can't be read").with_source(error))?;
+    if bytes.len() as u64 > most {
+        return Err(unread(&format!("is past {most} bytes")));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| unread("isn't UTF-8 text"))?;
+    let refined = crate::refine_sound(&refining.sound, &text, &recording, refining.tries)?;
+    fs::write(&refining.path, &refined.text).map_err(|error| {
+        let message = format!("can't write the sound file {}", refining.path.display());
+        Error::new("api.sound_file", message).with_source(error)
+    })?;
+    let sound = crate::DecodedSound::decode(&refining.path, refined.text.into_bytes())?;
+    // As `spectrogram` compares at its size.
+    let comparison = sound.compare(&recording, [512, 256], sound.shared(&recording));
+    Ok(Refined {
+        path: refining.path.clone(),
+        before_db: refined.before_db,
+        numbers: refined.numbers as u32,
+        changed: refined.changed as u32,
+        tries: refined.tries,
         compared: comparison.compared,
     })
 }

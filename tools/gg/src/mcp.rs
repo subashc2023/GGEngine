@@ -34,6 +34,10 @@ const TIMEOUT_S: u64 = 50;
 /// The seconds `hold` waits for the run to hold without `timeout_s`, as `gg hold` does.
 const HOLD_TIMEOUT_S: u64 = 30;
 
+/// The seconds `refine_sound` waits for the game's answer at least, under the 60 s many clients
+/// give a call: its 1,000 tries take some 20 s on 18 cores of a development build.
+const REFINE_TIMEOUT_S: u64 = 55;
+
 /// The most pixels the longer side of an inlined capture's PNG has, unless `most_side` says.
 ///
 /// Models scale larger images down to about this, and some clients refuse much larger ones.
@@ -1087,6 +1091,37 @@ const TOOLS: &[Tool] = &[
         required: &["sound", "path"],
     },
     Tool {
+        name: "refine_sound",
+        description: "Brings a sound file nearer a recording by moving its numbers, and writes \
+                      it: its frequencies, levels and times, a step up and down at a time, and a \
+                      curve's or envelope's levels or frequencies together, keeping what brings \
+                      it nearer and halving a step that doesn't, until each step is at its \
+                      finest or `tries` renders are spent. Ranges, pans, the sound's length and \
+                      names stay. Only the numbers it moved are rewritten, so comments and layout \
+                      stay. Use it on a file from `fit_sound`, whose window blurs attacks, or on \
+                      one written by hand with the layers the sound needs. Answers the `path`, \
+                      `before_db`, the `numbers` it could move, how many it `changed`, the \
+                      `tries` it took, and `compared`, as `fit_sound` answers it. A try takes \
+                      some 20 ms on 18 cores in a development build; the call waits 55 s.",
+        properties: || {
+            json!({
+                "sound": {"type": "string",
+                          "description": "The sound file (`.sound`), from the asset root as \
+                                          `sounds/hit.sound`, or absolute"},
+                "against": {"type": "string",
+                            "description": "The recording to bring it nearer, named the same \
+                                            way: WAV, Ogg Vorbis, FLAC or MP3, or a sound file"},
+                "path": {"type": "string",
+                         "description": "Where the refined file goes, ending `.sound`: `sound` \
+                                         itself unless given"},
+                "tries": {"type": "integer", "minimum": 1,
+                          "maximum": gg_api::MOST_REFINE_TRIES, "default": 1000,
+                          "description": "The most renders"},
+            })
+        },
+        required: &["sound", "against"],
+    },
+    Tool {
         name: "assets",
         description: "A page of the game's assets by path from its asset root, as `scene` names \
                       files: each one's ID (16 hex digits, null while it has none), kind, whether \
@@ -1663,8 +1698,15 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
-        | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types" => {
-            call(name, Value::Object(arguments))
+        | "apply" | "save_prefab" | "undo" | "redo" | "assets" | "debug" | "overlays" | "types"
+        | "fit_sound" => call(name, Value::Object(arguments)),
+        "refine_sound" => {
+            let pick = Pick {
+                timeout: pick.timeout.max(Duration::from_secs(REFINE_TIMEOUT_S)),
+                ..pick.clone()
+            };
+            let answer = game::call(&pick, name, Value::Object(arguments))?;
+            Ok(Ran::Json(answer.get().to_owned()))
         }
         "entities" | "entity" => {
             let most = match arguments.remove("children") {
@@ -1926,6 +1968,30 @@ mod tests {
         }
     }
 
+    /// Each tool reaches the game, or answers itself. A game of no process stands for one, so no
+    /// running game is called.
+    #[test]
+    fn every_tool_is_run() {
+        let pick = Pick {
+            pid: Some(u32::MAX),
+            ..pick()
+        };
+        for tool in TOOLS {
+            // They wait for a game to start.
+            if ["wait", "rebuild", "hold", "release"].contains(&tool.name) {
+                continue;
+            }
+            if let Err(failure) = run(&pick, tool.name, Map::new()) {
+                assert!(
+                    !failure.message.starts_with("there's no tool"),
+                    "{}: {}",
+                    tool.name,
+                    failure.message
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_capture_inlines_its_png_only_if_asked() {
         let path = std::env::temp_dir().join(format!("gg-mcp-capture-{}.png", std::process::id()));
@@ -2118,6 +2184,13 @@ mod tests {
                 "fit_sound",
                 "fit_sound",
                 fields!(gg_api::FitSound),
+                &[],
+                &[],
+            ),
+            (
+                "refine_sound",
+                "refine_sound",
+                fields!(gg_api::RefineSound),
                 &[],
                 &[],
             ),

@@ -106,6 +106,13 @@ pub(super) enum Call {
         tones: u32,
         bands: u32,
     },
+    /// A sound file to refine toward a recording and where it goes, as given, and the most tries.
+    RefineSound {
+        sound: PathBuf,
+        against: PathBuf,
+        path: PathBuf,
+        tries: u32,
+    },
     Entities {
         with: Option<String>,
         skip: usize,
@@ -571,6 +578,36 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 path,
                 tones,
                 bands,
+            }
+        }
+        "refine_sound" => {
+            let gg_api::RefineSound {
+                sound,
+                against,
+                path,
+                tries,
+            } = take(method, params)?;
+            let path = path.unwrap_or_else(|| sound.clone());
+            let sound_file = |path: &PathBuf| {
+                (path.extension()).is_some_and(|named| named.eq_ignore_ascii_case("sound"))
+            };
+            if !sound_file(&sound) || !sound_file(&path) {
+                return Err(bad_params(
+                    method,
+                    "takes a `sound` and `path` ending `.sound`",
+                ));
+            }
+            let tries = tries.unwrap_or(1_000);
+            let most = gg_api::MOST_REFINE_TRIES;
+            if !(1..=most).contains(&tries) {
+                let what = format!("takes `tries` from 1 to {most}, not {tries}");
+                return Err(bad_params(method, what));
+            }
+            Call::RefineSound {
+                sound,
+                against,
+                path,
+                tries,
             }
         }
         "frames" => {

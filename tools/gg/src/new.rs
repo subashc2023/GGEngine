@@ -350,7 +350,7 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
 - A sound may be a sound file, `sounds/<name>.sound`: tones, noise and recordings as text, which
   the engine renders as it loads (gg-engine's `audio/synth.rs` describes them). Check one with
   `gg spectrogram`, and against a recording with `--against`. `gg fit-sound` writes one near a
-  recording, to start from.
+  recording, to start from, and `gg refine-sound` moves a sound file's numbers nearer one.
 - The layer adds each prefab in `prefabs/` (`Context::add_prefabs`). Scripts spawn
   `prefabs/<name>.prefab` by that path, which `gg.spawn`'s `prefab` option names.
 - `gg actions` lists the game's actions with what each does, in the words of `actions.ron`'s

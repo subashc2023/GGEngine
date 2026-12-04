@@ -323,7 +323,7 @@ pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{
     Comparison, DecodedSound, NoiseBand, PitchLine, PitchPoint, SoundFit, SoundImage, SoundLines,
-    SoundNumber, SoundSpan, spectrogram,
+    SoundNumber, SoundRefined, SoundSpan, refine_sound, spectrogram,
 };
 pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use billboard::Billboard;

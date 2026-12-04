@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime};
 use gg_api::asset::AssetKind;
 use gg_api::{
     Applied, AssetList, Captured, Client, EntityList, Fitted, Framed, Heard, ListedOrphan,
-    LogEvents, Picked, Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
+    LogEvents, Picked, Pulse, Refined, Request, SavedPrefab, Session, Side, Snapshotted,
 };
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{Streaming, Viewpoint};
@@ -2914,6 +2914,60 @@ fn a_client_fits_a_recording() {
     assert_eq!(fitted.compared.against.seconds, 0.25);
     assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
     assert!(!dir.0.join("gone.sound").exists());
+}
+
+/// A sound file under the root refined toward a recording is written where asked, nearer it, with
+/// its comments kept. The file refined stays, and tries of 0 are refused.
+#[test]
+fn a_client_refines_a_sound_file() {
+    let (mut api, session) = started("Api Refine");
+    let dir = Scratch::new("api-refine");
+    fs::create_dir_all(dir.0.join("sounds")).expect("a directory");
+    let target = "Sound(seconds: 0.25, layers: [Tone(hz: 440, level: Envelope(decay: 0.2))])";
+    fs::write(dir.0.join("sounds/target.sound"), target).expect("written");
+    let guess = "// A guess.\nSound(seconds: 0.25, layers: [\n    Tone(hz: 415, level: Envelope(decay: 0.1)),\n])";
+    fs::write(dir.0.join("sounds/guess.sound"), guess).expect("written");
+    let mut cx = Context::seeded(2).root(dir.0.clone());
+    let ask = |mut client: Client| {
+        let asked = json!({"sound": "sounds/guess.sound", "against": "sounds/target.sound",
+                           "path": "sounds/near.sound", "tries": 100});
+        let refined = client.call_as::<Refined>("refine_sound", asked);
+        let none = json!({"sound": "sounds/guess.sound", "against": "sounds/target.sound",
+                         "tries": 0});
+        let none = client.call_as::<Refined>("refine_sound", none);
+        (refined.expect("refined"), none.expect_err("no tries"))
+    };
+    let (refined, none) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut Stepper::default(),
+        session,
+        ask,
+        |_, _, _| {},
+    );
+    let path = dir.0.join("sounds/near.sound");
+    assert_eq!((&refined.path, refined.numbers), (&path, 2));
+    assert_eq!(refined.changed, 2, "{refined:?}");
+    assert!(
+        refined.compared.distance_db < refined.before_db - 3.0,
+        "{refined:?}"
+    );
+    assert!(refined.tries <= 100, "{refined:?}");
+    let text = fs::read_to_string(&path).expect("the sound file");
+    assert!(
+        text.starts_with("// A guess.\nSound(seconds: 0.25, layers: [\n"),
+        "{text}"
+    );
+    // 415 Hz and a decay of 0.1 s brought within some cents and milliseconds of the target's.
+    assert!(
+        text.contains("hz: 439.") || text.contains("hz: 440"),
+        "{text}"
+    );
+    assert!(text.contains("decay: 0.2"), "{text}");
+    let kept = fs::read_to_string(dir.0.join("sounds/guess.sound")).expect("the guess");
+    assert_eq!(kept, guess);
+    assert_eq!(none.code, "api.bad_params", "{none:?}");
 }
 
 /// An `assets` waiting for a look at the root is answered as frames pause, from the database as is.

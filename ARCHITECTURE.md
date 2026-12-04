@@ -2162,6 +2162,14 @@ thread: what plays follows from the world, and never feeds it.
     bands split evenly in octaves. Both are curves over time, simplified to a few points.
   - Rendered and measured again, each tone's and band's levels are corrected toward the
     recording's. A layer stays only if the fit is nearer with it, so a fit holds what matters.
+- **A sound file is refined by moving its numbers**, so a fit, or a file an agent wrote, comes
+  nearer its target as the same text ([refine.rs](crates/gg-engine/src/audio/refine.rs) says
+  how).
+  - Each number steps up and down in its own units: cents, dB or milliseconds. What brings the
+    file nearer is kept, and a step that doesn't is halved.
+  - It never adds or removes a layer or a point, so what the sound is made of stays its author's.
+  - Its budget is a count of renders, not seconds. A round's tries run on every core but one, and
+    what's kept depends only on their distances, so a refine comes out alike everywhere.
 - **A spectrogram's lines edit its sound file, not its pixels.**
   - The editor draws a sound file's tones' frequencies and its noise's bands over its spectrogram.
     A drag rewrites only the number it moves, so the file stays readable text.
