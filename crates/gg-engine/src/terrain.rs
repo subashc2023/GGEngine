@@ -310,6 +310,11 @@ const MOST_SOLVED: usize = 1024;
 const MOST_LEVELS: usize = 8;
 
 impl TerrainGen {
+    /// The highest level it makes: how many of its terraces count.
+    pub(crate) fn highest(&self) -> u8 {
+        self.terraces.len().min(MOST_LEVELS - 1) as u8
+    }
+
     /// A hash of every field but `made`: the generator's tiles change as it does.
     pub fn digest(&self) -> u64 {
         let mut state = 0x510e_527f_ade6_82d1;

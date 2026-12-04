@@ -899,13 +899,24 @@ lines.
   - A tile beside a higher one is a cliff's foot: walkers can't stand there, and it collides. A few
     feet below a straight cliff of one step are ramps up it. The slope is part of the tile's byte,
     so the path grid, physics and drawing read it without asking the generator.
-  - Cliffs draw as a dual-grid layer per step: a corner's piece is picked by which of its tiles
-    reach the step. Ramps draw half a tile toward the side they climb, so the stairs cut through
-    the cliff's face. Each level below the highest draws `level_shade` darker.
+  - Levels draw raised, as `oblique` sees a metre of height: a tile on level `L` draws `L` tiles
+    up, with its ground, ramp and objects. So a cliff piece's top meets the terrace's ground, and
+    a ramp's top meets the level it climbs to.
+  - A corner draws up its levels: the lowest level's ground under all four tiles, then for each
+    step a cliff's piece standing on the level below, and that level's ground over the tiles that
+    reach it. A cliff's piece is picked by which of the corner's tiles reach its step. Each level
+    below the highest draws `level_shade` darker.
+  - What stands draws nearest last, three slots a row. A row's ramps and objects draw after the
+    corners above it that rise no higher in front than behind. They draw before those whose front
+    rises over the row, so a terrace hides the feet of what stands behind it. A sprite that
+    `Stands` on the world draws after its row's objects, raised to its ground and rising up ramps.
+  - A point's tile as drawn is the first, from the highest level `L` down, of the tiles `L` rows
+    nearer that reaches level `L` (`TileWorld::tile_seen`).
 - **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
-  draws under the deck, a walker's higher one over it.
+  draws under the deck, a walker's higher one over it. A walker that `Stands` on the ground draws
+  in the ground's order, so under a deck.
 
 ## ECS
 

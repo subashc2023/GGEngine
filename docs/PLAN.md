@@ -239,10 +239,9 @@ its own folder. What the engine still needs for them:
       normal and surface maps; tile maps' and worlds' cells lie inside their gutters, stand on
       their tiles and draw lit; packages cook the description; a tile world draws what stands row
       by row across its chunks.
-    - Levels raised: a tile on level L draws L tiles up, as `oblique` sees a metre of height, with
-      its ground, cliffs, ramps and objects, so cliffs' tops and ramps' tops meet the terrace
-      above. Ramps stand on their own tile. Walkers on a level draw raised too, and picks read
-      levels.
+    - Levels raised, done (2026-12-04): a tile on level L draws L tiles up with its ground,
+      cliffs, ramp and objects; terraces in front hide what stands behind; `Stands` sprites draw
+      among them; `TileWorld::tile_seen` picks by levels.
     - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
       ramps, trees, rocks and the bridge, packed in the legend's layout. Grounds turn `Dual`, as
       lit pieces can't be turned. The terrain scene draws them.

@@ -155,6 +155,14 @@ impl<'g> Generator<'g> {
         side.or_else(|| world.get::<TerrainGen>(entity).map(Self::Terrain))
     }
 
+    /// The highest level it makes: 0 in a side view.
+    pub(crate) fn levels(self) -> u8 {
+        match self {
+            Self::Side(_) => 0,
+            Self::Terrain(generator) => generator.highest(),
+        }
+    }
+
     /// A hash of what it makes: its own generator's digest.
     pub fn digest(self) -> u64 {
         match self {

@@ -23,12 +23,12 @@ use crate::placed::Placed;
 use crate::sand::SandTextures;
 use crate::tile_light::{self, TileLights};
 use crate::tile_map::Window;
-use crate::tile_world::WorldsDrawn;
+use crate::tile_world::{Standing, WorldsDrawn};
 use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
     BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax,
-    Parent, Sand, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
+    Parent, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -168,7 +168,8 @@ struct Group {
 ///   see, is its z. A tile map lies flat, so it goes by its farthest corner, and a floor draws
 ///   before what stands on it. -0.0 and 0.0 are one depth. At one depth: tile maps, tile worlds
 ///   ([`WorldsDrawn::draw`]), sand, sprites,
-///   circles, text, meshes, then particles. Each depth goes in entity ID order, so overlapping
+///   circles, text, meshes, then particles. A sprite that [`Stands`] on a tile world draws with
+///   the world's tiles instead. Each depth goes in entity ID order, so overlapping
 ///   entities keep their stacking as others come and go.
 /// - A [`Billboard`]'s sprite, circle or text turns to face the view `facing` turns.
 /// - A sprite with a [cutoff](Sprite::cutoff) draws opaque, writing depth and casting shadows,
@@ -297,6 +298,7 @@ impl Scratch {
             mesh,
             emitter,
             parent,
+            stands,
             ..
         } = columns;
         let Self {
@@ -348,7 +350,10 @@ impl Scratch {
                 (Kind::Tiles, tile_map.is_some_and(|id| rows.has(id))),
                 (Kind::TileWorld, tile_world.is_some_and(|id| rows.has(id))),
                 (Kind::Sand, sand.is_some_and(|id| rows.has(id))),
-                (Kind::Sprite, sprite.is_some_and(|id| rows.has(id))),
+                (
+                    Kind::Sprite,
+                    sprite.is_some_and(|id| rows.has(id)) && !stands.is_some_and(|id| rows.has(id)),
+                ),
                 (Kind::Items, belt.is_some_and(|id| rows.has(id))),
                 (Kind::Circle, circle.is_some_and(|id| rows.has(id))),
                 (Kind::Text, text.is_some_and(|id| rows.has(id))),
@@ -758,7 +763,9 @@ impl Scratch {
                         let entity = table.entities()[row];
                         let tint = tinted(tints, drawn, row);
                         let at = (origin, view);
-                        tile_worlds.draw(world, entity, tint, at, (seconds, lights), draws);
+                        let standing = standing_on(world, placed, fogs, entity);
+                        let lit = (seconds, lights);
+                        tile_worlds.draw(world, entity, tint, at, lit, standing, draws);
                     }
                 }
                 Kind::Sand => {
@@ -1001,6 +1008,30 @@ impl Scratch {
     }
 }
 
+/// The sprites of `entity`'s children that stand on its tile world ([`Stands`]), as `placed` has
+/// them draw this frame, but those `fogs` hide.
+fn standing_on<'w>(
+    world: &'w World,
+    placed: &'w Placed,
+    fogs: &'w Fogs,
+    entity: Entity,
+) -> impl Iterator<Item = Standing> + 'w {
+    let children = (world.component::<Stands>().is_some())
+        .then(|| world.children(entity).ok())
+        .flatten();
+    children.into_iter().flatten().filter_map(move |child| {
+        world.get::<Stands>(child)?;
+        let mut sprite = *world.get::<Sprite>(child)?;
+        if fogs.any_hidden() && fogs.hides(child) {
+            return None;
+        }
+        let place = placed.drawn(world, child)?.matrix;
+        sprite.color *= placed.shade(world, child).tint;
+        let id = world.id(child)?.get();
+        Some(Standing { place, sprite, id })
+    })
+}
+
 /// The components drawing reads, where the world has them.
 #[derive(Clone, Copy)]
 struct Columns {
@@ -1020,6 +1051,8 @@ struct Columns {
     billboard: Option<ComponentId>,
     parallax: Option<ComponentId>,
     motor_juice: Option<ComponentId>,
+    /// Sprites that tile worlds draw ([`Stands`]), not the sprite pass.
+    stands: Option<ComponentId>,
 }
 
 impl Columns {
@@ -1041,6 +1074,7 @@ impl Columns {
             billboard: world.component::<Billboard>(),
             parallax: world.component::<Parallax>(),
             motor_juice: world.component::<MotorJuice>(),
+            stands: world.component::<Stands>(),
         }
     }
 }
@@ -2381,6 +2415,63 @@ mod tests {
         assert_eq!(draw(DVec3::ZERO, one).len(), 1024, "1 chunk");
         let far = DVec3::new(3.0e9, -7.0e9, 0.0);
         assert!(draw(far, four) == near, "far out");
+    }
+
+    /// A sprite standing on a tile world ([`Stands`]) draws once, with the world's tiles, in
+    /// place of the sprite pass. Without a tile world to stand on, it doesn't draw.
+    #[test]
+    fn a_sprite_standing_on_a_tile_world_draws_once_with_it() {
+        let draw = |stands: bool, on_world: bool| {
+            let mut world = World::seeded(1);
+            let tiles = crate::TileWorld {
+                legend: ['#', ' ', 'g', 'd', 'o', '~']
+                    .map(|it| crate::Tile::new(it, 0))
+                    .to_vec(),
+                ..crate::TileWorld::default()
+            };
+            world.register::<Sprite>().expect("registered");
+            world.register::<Stands>().expect("registered");
+            let ground = world.spawn((Transform::default(), tiles, crate::TileGen::default()));
+            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
+            let walker = world.spawn((at, Sprite::default()));
+            if stands {
+                world.insert(walker, Stands).expect("alive");
+            }
+            if on_world {
+                world.set_parent(walker, Some(ground)).expect("parented");
+            }
+            let mut scratch = Scratch {
+                view: Some([Vec2::new(1.0, -31.0), Vec2::new(31.0, -1.0)]),
+                ..Scratch::default()
+            };
+            let mut draws = Draws::default();
+            // Chunks made in a frame draw from the next.
+            for _ in 0..2 {
+                draws.clear();
+                draw_world(
+                    &world,
+                    &Past::default(),
+                    &Placed::of(&world, &Past::default(), 1.0),
+                    (1.0, DVec3::ZERO),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut Shaders::default(),
+                    &mut Fonts::new(&mut Textures::default()),
+                    &mut scratch,
+                );
+            }
+            draws.len()
+        };
+        let plain = draw(false, true);
+        assert_eq!(plain, 1024 + 1, "a chunk's tiles and the sprite");
+        assert_eq!(draw(true, true), plain, "drawn once, by the world");
+        assert_eq!(
+            draw(true, false),
+            plain - 1,
+            "standing on nothing, it doesn't draw"
+        );
     }
 
     /// Text draws among the rest back to front by z. At one z it draws over circles and under

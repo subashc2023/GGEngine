@@ -38,22 +38,43 @@ pub(crate) struct WorldsDrawn {
     /// Each ground piece's sprite: where, its sprite, its world's ID, where it stands, for light,
     /// and its corners' shade by their levels.
     sprites: Vec<Drawn>,
-    /// Each sprite that stands, cliffs' and objects', alike: drawn after every chunk's ground,
-    /// which reaches half a tile into the chunks beside it. Each chunk's are by [`Stands`].
+    /// Each sprite ordered among what stands: ground above the lowest level, cliffs, ramps and
+    /// objects, drawn after every chunk's lowest ground, which reaches half a tile into the chunks
+    /// beside it. Each chunk's are by [`Rows`].
     over: Vec<Drawn>,
-    /// Where each chunk's sprites that stand begin in `over`, by the row they stand on.
-    stands: Vec<Stands>,
-    /// `over` in the order drawn: row by row across all the chunks of a row of chunks.
+    /// A row of corners' pieces that draw after the row of tiles above them, until it's drawn.
+    late: Vec<Drawn>,
+    /// Where each chunk's sprites begin in `over`, by the slot they draw in.
+    rows: Vec<Rows>,
+    /// What stands on the world for others ([`Stands`](super::Stands)), with the chunk and slot
+    /// it draws in: the chunk's row, the slot, the chunk's place in the keys, and how far down
+    /// its tile it stands.
+    walkers: Vec<((i32, u32, u32, f64), Drawn)>,
+    /// `over` and `walkers` in the order drawn: slot by slot across all the chunks of a row of
+    /// chunks.
     ordered: Vec<Drawn>,
 }
 
-/// Where a chunk's sprites that stand begin in [`WorldsDrawn`]'s `over`, by the row they stand
-/// on, and where they end: rows `2 y` for cliffs on the corners above tile row `y`, and `2 y + 1`
-/// for what stands on tile row `y`.
-type Stands = [u32; STAND_ROWS + 1];
+/// Where a chunk's sprites begin in [`WorldsDrawn`]'s `over`, by the slot they draw in, and where
+/// they end. Tile row `y` has three slots, nearest last:
+///
+/// - `3 y`: the pieces of the corners below the row that draw before it, as each rises no higher
+///   in front than behind;
+/// - `3 y + 1`: the row's ramps and objects, then what stands on them for others;
+/// - `3 y + 2`: the pieces of those corners whose front rises over the row: their ground or cliff
+///   in front hides the row's feet.
+type Rows = [u32; SLOTS + 1];
 
-/// Rows a chunk's sprites stand on: a row of corners above each row of tiles, then the row.
-const STAND_ROWS: usize = 2 * SIDE as usize;
+/// Slots a chunk's sprites draw in: three a row of tiles.
+const SLOTS: usize = 3 * SIDE as usize;
+
+/// An entity's sprite that stands on a tile world, as drawing finds it: where it's placed this
+/// frame, in the world, its sprite, tinted, and its ID.
+pub(crate) struct Standing {
+    pub(crate) place: DAffine3,
+    pub(crate) sprite: Sprite,
+    pub(crate) id: u64,
+}
 
 /// A tile's sprite as [`WorldsDrawn`] keeps it.
 type Drawn = (Mat4, Sprite, u64, Spot, [f32; 4]);
@@ -77,12 +98,17 @@ impl WorldsDrawn {
     }
 
     /// Draws `entity`'s tile world, tinted by `tint`, `seconds` into the run, into `draws`, lit by
-    /// `lights` where they light it.
+    /// `lights` where they light it, with `standing` on it.
     ///
     /// It draws the chunks `view` overlaps, a rectangle from `origin`, seen straight down, at most
     /// 8 chunks each way from the chunk at its middle. Without a view, it draws those within 96
     /// tiles of `origin`. Matrices are from `origin`, each chunk's placed in `f64`, so a world
     /// billions of tiles across draws as precisely far out as at its own origin.
+    ///
+    /// The chunks seen reach as many rows further down as the highest level drawn and the tallest
+    /// cell rise, and half a row further up: those rows' raised tiles, their cells and the corners
+    /// above draw in the view.
+    #[expect(clippy::too_many_arguments, reason = "what a world draws by")]
     pub(crate) fn draw(
         &mut self,
         world: &World,
@@ -90,6 +116,7 @@ impl WorldsDrawn {
         tint: Vec4,
         (origin, view): (DVec3, Option<[Vec2; 2]>),
         (seconds, lights): (f64, &TileLights),
+        standing: impl Iterator<Item = Standing>,
         draws: &mut Draws,
     ) {
         let (Some(tiles), Some(id), Ok(placed)) = (
@@ -101,6 +128,20 @@ impl WorldsDrawn {
         };
         let generator = Generator::of(world, entity);
         let inverse = placed.matrix.inverse();
+        let described = tiles.sheet.and_then(|sheet| world.assets().sheet(sheet));
+        let looks = Looks::new(tiles, described, tint, seconds);
+        // Rows further down whose tiles may draw in the view: raised, and rising as tall as the
+        // tallest cell. A tile's cell reaches half a tile above its middle.
+        let crown = looks
+            .cells
+            .standing
+            .transform_point3(Vec3::new(0.0, 0.5, 0.0));
+        let rising = crown.y - 0.5;
+        let highest = match looks.levels {
+            true => generator.map_or(0, Generator::levels),
+            false => 0,
+        };
+        let below = f64::from(highest) + f64::from(rising.max(0.0)).ceil();
         self.keys.clear();
         match view {
             Some([least, most]) => {
@@ -111,7 +152,7 @@ impl WorldsDrawn {
                     DVec2::new(f64::from(most.x), f64::from(most.y)),
                 ];
                 let corners = corners.map(|at| local_tile(&inverse, origin.truncate() + at));
-                seen(corners, &mut self.keys);
+                seen(corners, [0.5, below], &mut self.keys);
             }
             None => around(
                 local_tile(&inverse, origin.truncate()),
@@ -120,35 +161,67 @@ impl WorldsDrawn {
             ),
         }
         let keys = std::mem::take(&mut self.keys);
-        let made = made_for(&mut self.worlds, self.frame, (id, generator), &keys);
+        let made = &*made_for(&mut self.worlds, self.frame, (id, generator), &keys);
         self.sprites.clear();
         self.over.clear();
-        self.stands.clear();
-        let described = tiles.sheet.and_then(|sheet| world.assets().sheet(sheet));
-        let looks = Looks::new(tiles, described, tint, seconds);
+        self.rows.clear();
         for &key in &keys {
             let Some(layers) = made.get(key) else {
-                self.stands.push([self.over.len() as u32; STAND_ROWS + 1]);
+                self.rows.push([self.over.len() as u32; SLOTS + 1]);
                 continue;
             };
             let [column, row] = chunk_corner(key);
             let corner = DVec3::new(column as f64, -(row as f64), 0.0);
             let at = from_origin(placed.matrix * DAffine3::from_translation(corner), origin);
             let edits = tiles.edits.chunk(key);
-            let stands = looks.chunk(
-                made,
-                layers,
-                edits,
+            let rows = looks.chunk(
+                (made, layers, edits),
                 [column, row],
                 at,
                 id,
-                [&mut self.sprites, &mut self.over],
+                [&mut self.sprites, &mut self.over, &mut self.late],
             );
-            self.stands.push(stands);
+            self.rows.push(rows);
         }
-        order(&keys, &self.stands, &self.over, &mut self.ordered);
+        // What stands on the world for others, raised to the ground under it.
+        self.walkers.clear();
+        let up = placed.matrix.matrix3.y_axis.as_vec3();
+        let top = (made.maker().filter(|_| looks.levels)).map_or(0, Maker::levels);
+        for Standing { place, sprite, id } in standing {
+            let local = inverse.transform_point3(place.translation).truncate();
+            let Some(tile) = TileWorld::tile_at(local) else {
+                continue;
+            };
+            let Some((key, _)) = chunk_of(tile) else {
+                continue;
+            };
+            let Ok(index) = keys.binary_search_by_key(&[key[1], key[0]], |&[x, y]| [y, x]) else {
+                continue;
+            };
+            let (height, level) = looks.height(made, tile, local);
+            let mut at = from_origin(place, origin);
+            at.w_axis += (up * height as f32).extend(0.0);
+            let slot = 3 * tile[1].rem_euclid(i64::from(SIDE)) as u32 + 1;
+            let down = -local.y - tile[1] as f64;
+            let shade = [looks.shade_of(top, level); 4];
+            let drawn = (at, sprite, id, Spot::Tile(tile), shade);
+            self.walkers
+                .push(((key[1], slot, index as u32, down), drawn));
+        }
+        (self.walkers).sort_unstable_by(|(a, _), (b, _)| {
+            (a.0, a.1, a.2)
+                .cmp(&(b.0, b.1, b.2))
+                .then(a.3.total_cmp(&b.3))
+        });
+        order(
+            &keys,
+            (&self.rows, &self.over),
+            &self.walkers,
+            &mut self.ordered,
+        );
         self.keys = keys;
         self.over.clear();
+        self.walkers.clear();
         let sprites = self.sprites.drain(..).chain(self.ordered.drain(..));
         let shaded =
             |light: [Vec3; 4], shade: [f32; 4]| std::array::from_fn(|at| light[at] * shade[at]);
@@ -200,21 +273,37 @@ fn made_for<'w>(
     made
 }
 
-/// Puts `over`'s sprites onto `ordered` nearest last: row by row of what they stand on, each row
-/// across the chunks of its row of chunks, whose sprites `stands` says begin where, a chunk each of
-/// `keys`, rows of chunks first.
-fn order(keys: &[ChunkKey], stands: &[Stands], over: &[Drawn], ordered: &mut Vec<Drawn>) {
+/// What stands on a world for others, by where it draws: its chunk's row, its slot, its chunk's
+/// place in the keys, how far down its tile it stands; then its sprite.
+type Walker = ((i32, u32, u32, f64), Drawn);
+
+/// Puts `over`'s sprites onto `ordered` nearest last: slot by slot ([`Rows`]), each slot across
+/// the chunks of its row of chunks, whose sprites `rows` says begin where, a chunk each of `keys`,
+/// rows of chunks first. Each of `walkers`, in the order they draw, follows its chunk's slot.
+fn order(
+    keys: &[ChunkKey],
+    (rows, over): (&[Rows], &[Drawn]),
+    walkers: &[Walker],
+    ordered: &mut Vec<Drawn>,
+) {
     ordered.clear();
+    let mut walkers = walkers.iter().peekable();
     let mut first = 0;
     while first < keys.len() {
         let row = keys[first][1];
         let last = (first..keys.len())
             .find(|&at| keys[at][1] != row)
             .unwrap_or(keys.len());
-        for stand in 0..STAND_ROWS {
-            for chunk in &stands[first..last] {
-                let [from, to] = [chunk[stand], chunk[stand + 1]].map(|at| at as usize);
+        for slot in 0..SLOTS {
+            for (index, chunk) in (first..last).zip(&rows[first..last]) {
+                let [from, to] = [chunk[slot], chunk[slot + 1]].map(|at| at as usize);
                 ordered.extend_from_slice(&over[from..to]);
+                let here = (row, slot as u32, index as u32);
+                while let Some((_, drawn)) =
+                    walkers.next_if(|((row, slot, index, _), _)| (*row, *slot, *index) == here)
+                {
+                    ordered.push(*drawn);
+                }
             }
         }
         first = last;
@@ -222,14 +311,17 @@ fn order(keys: &[ChunkKey], stands: &[Stands], over: &[Drawn], ordered: &mut Vec
 }
 
 /// Pushes onto `keys` the chunks overlapping the quadrilateral of `corners`, columns and rows of
-/// tiles, at most [`MOST_REACH`] each way from the chunk at its middle, rows first.
-fn seen(corners: [DVec2; 4], keys: &mut Vec<ChunkKey>) {
+/// tiles, reaching `above` rows further up and `below` further down, at most [`MOST_REACH`] each
+/// way from the chunk at its middle, rows first.
+fn seen(corners: [DVec2; 4], [above, below]: [f64; 2], keys: &mut Vec<ChunkKey>) {
     let least = corners
         .iter()
-        .fold(DVec2::INFINITY, |least, &at| least.min(at));
+        .fold(DVec2::INFINITY, |least, &at| least.min(at))
+        - DVec2::new(0.0, above);
     let most = corners
         .iter()
-        .fold(DVec2::NEG_INFINITY, |most, &at| most.max(at));
+        .fold(DVec2::NEG_INFINITY, |most, &at| most.max(at))
+        + DVec2::new(0.0, below);
     if !(least.is_finite() && most.is_finite()) {
         return;
     }
@@ -320,24 +412,66 @@ impl<'w> Looks<'w> {
         (symbol, byte.unwrap_or(0))
     }
 
-    /// Pushes onto `out`'s first the ground pieces of each corner up and left of a tile of the
-    /// chunk whose top left tile is at `corner`, a column and row, drawn at `at`, and onto its
-    /// second what stands: cliffs' pieces, ramps and objects, an object's `under` object before
-    /// it, row by row. Its tiles are its made `layers` but where `edits` changes them. Returns
-    /// where in `out`'s second each row of what stands begins ([`Stands`]).
-    #[expect(clippy::too_many_arguments, reason = "what a chunk draws by")]
+    /// How high what stands at `local`, on tile `tile`, stands in tiles, and its tile's level:
+    /// its tile's level, or on a ramp, rising across it toward the side it climbs. 0 where levels
+    /// don't draw.
+    fn height(&self, made: &Made, tile: [i64; 2], local: DVec2) -> (f64, u8) {
+        let Some(maker) = made.maker().filter(|_| self.levels) else {
+            return (0.0, 0);
+        };
+        let level = |at: [i64; 2]| maker.level_of(self.symbol(made, at).1);
+        let byte = self.symbol(made, tile).1;
+        let here = maker.level_of(byte);
+        let [column, row] = tile;
+        let sides = [
+            [column, row - 1],
+            [column + 1, row],
+            [column, row + 1],
+            [column - 1, row],
+        ];
+        let up = (maker.slope_of(byte) == Slope::Ramp)
+            .then(|| (0..4).find(|&side| level(sides[side]) > here))
+            .flatten();
+        let Some(up) = up else {
+            return (f64::from(here), here);
+        };
+        // How far across the tile, from its left, and up it, from its front.
+        let across = local.x - column as f64;
+        let back = local.y + row as f64 + 1.0;
+        let climbed = [back, across, 1.0 - back, 1.0 - across][up].clamp(0.0, 1.0);
+        (f64::from(here) + climbed, here)
+    }
+
+    /// How a tile `level` draws shaded, the highest level `highest`: `level_shade` darker for
+    /// each level below it.
+    fn shade_of(&self, highest: u8, level: u8) -> f32 {
+        let below = f32::from(highest.saturating_sub(level));
+        (1.0 - self.tiles.level_shade * below).max(0.0)
+    }
+
+    /// Pushes what the chunk whose top left tile is at `corner`, a column and row, draws at `at`:
+    /// onto `out`'s first the lowest level's ground pieces, and onto its second, by slot
+    /// ([`Rows`]), what's ordered among what stands. Its tiles are its made `layers` but where
+    /// `edits` changes them. `out`'s third holds a row's late pieces until the row is drawn.
+    /// Returns where each slot begins in `out`'s second.
+    ///
+    /// - **Corners.** It draws the corners below and left of its tiles, so the row below its last
+    ///   too. A corner's pieces go up its levels: the ground of the lowest level under all four
+    ///   tiles, then for each step up, a cliff's piece standing on the level below, and that
+    ///   level's ground over the tiles that reach it. Each draws raised by its level, its corners
+    ///   those of the tiles that reach it.
+    /// - **Tiles.** A tile's ramp and objects draw raised by its level, an object's `under` object
+    ///   before it.
     fn chunk(
         &self,
-        made: &Made,
-        layers: &[u8; AREA],
-        edits: &[(u16, char)],
+        (made, layers, edits): (&Made, &[u8; AREA], &[(u16, char)]),
         corner: [i64; 2],
         at: Mat4,
         id: EntityId,
-        [under, out]: [&mut Vec<Drawn>; 2],
-    ) -> Stands {
+        [under, out, late]: [&mut Vec<Drawn>; 3],
+    ) -> Rows {
         let tiles = self.tiles;
-        let mut stands = [0; STAND_ROWS + 1];
+        let mut rows = [0; SLOTS + 1];
         // The chunk's characters and made bytes and, where tiles join, those of a tile round it.
         let mut ring = [' '; RING * RING];
         let mut bytes = [0; RING * RING];
@@ -373,13 +507,10 @@ impl<'w> Looks<'w> {
         let lookup = &self.lookup;
         let maker = made.maker().filter(|_| self.levels);
         let level = |at: usize| maker.map_or(0, |maker| maker.level_of(bytes[at]));
-        // Each level below the highest draws `level_shade` darker.
         let highest = maker.map_or(0, Maker::levels);
-        let shade = |at: usize| {
-            let below = f32::from(highest.saturating_sub(level(at)));
-            (1.0 - tiles.level_shade * below).max(0.0)
-        };
-        // A corner piece's shades, its corners at the middles of the tiles round it, turned as it is.
+        let shade = |at: usize| self.shade_of(highest, level(at));
+        // A corner piece's shades, its corners at the middles of the tiles round it, turned as it
+        // is: the corner whose tile up and left is the ring's `x` of row `y`.
         let corner_shade = |x: usize, y: usize, quarters: u8| -> [f32; 4] {
             let world = [
                 (y + 1) * RING + x,
@@ -392,63 +523,79 @@ impl<'w> Looks<'w> {
             std::array::from_fn(|at| world[(at + 4 - quarters) % 4])
         };
         for y in 0..RING_SIDE {
-            stands[2 * y] = out.len() as u32;
+            rows[3 * y] = out.len() as u32;
+            late.clear();
+            // The corners below row `y`: the ring's row `y + 1` holds the tiles above them.
             for x in 0..RING_SIDE {
-                let [column, row] = [corner[0] + x as i64, corner[1] + y as i64];
-                // Variants by the tile's place, wrapped to 32 bits: alike in each chunk's corner.
+                let [column, row] = [corner[0] + x as i64, corner[1] + y as i64 + 1];
+                // Variants by the corner's place, wrapped to 32 bits: alike in each chunk's corner.
                 let place = [column as u32, row as u32];
-                if self.ground {
-                    let grounds = [[0, 0], [1, 0], [0, 1], [1, 1]]
-                        .map(|[dx, dy]| lookup.ground(ring[(y + dy) * RING + x + dx]));
-                    for (ground, covered) in CornerPieces::new(grounds) {
-                        let tile = lookup.at(ground);
-                        let Some((piece, quarters)) = tile.joins.piece(covered) else {
-                            continue;
-                        };
-                        let cell = tile.cell_of(place[0], place[1], self.seconds, piece);
-                        let between = Vec3::new(x as f32, -(y as f32), 0.0);
+                let quads =
+                    [[0, 0], [1, 0], [0, 1], [1, 1]].map(|[dx, dy]| (y + 1 + dy) * RING + x + dx);
+                let levels = quads.map(level);
+                let [low, high] =
+                    [levels.iter().min(), levels.iter().max()].map(|at| *at.expect("four levels"));
+                // Whether a piece of the tiles that reach `surface` rises in front over what's
+                // behind, so it hides the feet of what stands on row `y`. Once one does, the
+                // pieces above it draw after the row too, so each stands on the last.
+                let rises = |surface: u8| {
+                    (0..2).any(|side| levels[2 + side] >= surface && levels[side] < surface)
+                };
+                let mut after = false;
+                for surface in low..=high {
+                    after |= rises(surface);
+                    let raised = Vec3::new(x as f32, -(y as f32) - 1.0 + f32::from(surface), 0.0);
+                    let mut push = |cell: u32, quarters: u8, rise: f32| {
+                        let between = raised - Vec3::new(0.0, rise, 0.0);
                         let turned = Mat4::from_translation(between) * quarter_turns(quarters);
-                        let at = at * turned * standing;
                         let spot = Spot::Corner([column, row], quarters);
-                        let shade = corner_shade(x, y, quarters);
-                        under.push((at, sprite(cell), id.get(), spot, shade));
-                    }
-                }
-                // A cliff piece for each step up between the corner's tiles, lowest first.
-                if let (Some(cliffs), Some(_)) = (&tiles.cliffs, maker) {
-                    let levels = [[0, 0], [1, 0], [0, 1], [1, 1]]
-                        .map(|[dx, dy]| level((y + dy) * RING + x + dx));
-                    let [low, high] =
-                        [levels.iter().min(), levels.iter().max()].map(|at| *at.unwrap_or(&0));
-                    for step in low + 1..=high {
+                        let shade = corner_shade(x, y + 1, quarters);
+                        let drawn = (at * turned * standing, sprite(cell), id.get(), spot, shade);
+                        match (surface, after) {
+                            (0, _) => under.push(drawn),
+                            (_, false) => out.push(drawn),
+                            (_, true) => late.push(drawn),
+                        }
+                    };
+                    // A cliff's piece for the step up to `surface`, standing on the level below.
+                    if let (Some(cliffs), true) = (&tiles.cliffs, surface > low) {
                         let covered = (0..4).fold(0, |covered, bit| {
-                            covered | u8::from(levels[bit] >= step) << bit
+                            covered | u8::from(levels[bit] >= surface) << bit
                         });
-                        let Some((piece, quarters)) = cliffs.joins.piece(covered) else {
-                            continue;
-                        };
-                        let cell = cliffs.cell_of(place[0], place[1], self.seconds, piece);
-                        let between = Vec3::new(x as f32, -(y as f32), 0.0);
-                        let turned = Mat4::from_translation(between) * quarter_turns(quarters);
-                        let at = at * turned * standing;
-                        let spot = Spot::Corner([column, row], quarters);
-                        let shade = corner_shade(x, y, quarters);
-                        out.push((at, sprite(cell), id.get(), spot, shade));
+                        if let Some((piece, quarters)) = cliffs.joins.piece(covered) {
+                            let cell = cliffs.cell_of(place[0], place[1], self.seconds, piece);
+                            push(cell, quarters, 1.0);
+                        }
+                    }
+                    if self.ground {
+                        let grounds = std::array::from_fn(|at| {
+                            (levels[at] >= surface)
+                                .then(|| lookup.ground(ring[quads[at]]))
+                                .flatten()
+                        });
+                        for (ground, covered) in CornerPieces::new(grounds) {
+                            let tile = lookup.at(ground);
+                            let Some((piece, quarters)) = tile.joins.piece(covered) else {
+                                continue;
+                            };
+                            let cell = tile.cell_of(place[0], place[1], self.seconds, piece);
+                            push(cell, quarters, 0.0);
+                        }
                     }
                 }
             }
-            stands[2 * y + 1] = out.len() as u32;
+            rows[3 * y + 1] = out.len() as u32;
             for x in 0..RING_SIDE {
                 let [column, row] = [corner[0] + x as i64, corner[1] + y as i64];
                 let place = [column as u32, row as u32];
-                let middle = Vec3::new(x as f32 + 0.5, -(y as f32) - 0.5, 0.0);
+                let here = (y + 1) * RING + x + 1;
+                let raised = f32::from(level(here));
+                let middle = Vec3::new(x as f32 + 0.5, -(y as f32) - 0.5 + raised, 0.0);
                 let at = at * Mat4::from_translation(middle);
                 let stand = at * standing;
                 let spot = Spot::Tile([column, row]);
-                let here = (y + 1) * RING + x + 1;
                 let shades = [shade(here); 4];
-                // A ramp, by the side it climbs to, half a tile toward it: its stairs straddle
-                // the cliff's edge, so they cut through the cliff's face and lip.
+                // A ramp, by the side it climbs to, standing on its tile.
                 if let (Some(ramps), Some(maker)) = (&tiles.ramps, maker)
                     && maker.slope_of(bytes[here]) == Slope::Ramp
                 {
@@ -456,10 +603,8 @@ impl<'w> Looks<'w> {
                     let up = (0..4)
                         .find(|&side| level(sides[side]) > level(here))
                         .unwrap_or(0);
-                    let toward = [[0.0, 0.5], [0.5, 0.0], [0.0, -0.5], [-0.5, 0.0]][up];
-                    let at = at * Mat4::from_translation(Vec3::new(toward[0], toward[1], 0.0));
                     let cell = ramps.cell_in(place, self.seconds, 4, up as u32);
-                    out.push((at * standing, sprite(cell), id.get(), spot, shades));
+                    out.push((stand, sprite(cell), id.get(), spot, shades));
                 }
                 let symbol = ring[here];
                 let Some(tile) = lookup.tile(symbol).filter(|tile| !tile.joins.ground()) else {
@@ -476,9 +621,11 @@ impl<'w> Looks<'w> {
                 let cell = tile.look(place, self.seconds, near);
                 out.push((stand, sprite(cell), id.get(), spot, shades));
             }
+            rows[3 * y + 2] = out.len() as u32;
+            out.append(late);
         }
-        stands[STAND_ROWS] = out.len() as u32;
-        stands
+        rows[SLOTS] = out.len() as u32;
+        rows
     }
 }
 
@@ -490,8 +637,8 @@ mod tests {
     use gg_renderer::{Mipmaps, Texture, Textures};
 
     use super::*;
-    use crate::Tile;
     use crate::sheet::SheetCells;
+    use crate::{TerrainGen, Tile};
 
     /// Two textures: a sheet's colors, then its normal map.
     fn textures() -> [Texture; 2] {
@@ -532,30 +679,28 @@ mod tests {
     }
 
     /// What a chunk of `tiles` whose top left tile is `corner` draws, its tiles `g` but where
-    /// `trees` stand: its ground, then what stands, and where each row of that begins.
+    /// `trees` stand: its ground, then what stands, and where each slot of that begins.
     fn chunk(
         tiles: &TileWorld,
         described: &Described,
         corner: [i64; 2],
         trees: &[u16],
-    ) -> (Vec<Drawn>, Vec<Drawn>, Stands) {
+    ) -> (Vec<Drawn>, Vec<Drawn>, Rows) {
         let edits: Vec<(u16, char)> = (0..AREA as u16)
             .map(|place| (place, if trees.contains(&place) { 'T' } else { 'g' }))
             .collect();
         let looks = Looks::new(tiles, Some(described), Vec4::ONE, 0.0);
         let at = Mat4::from_translation(Vec3::new(corner[0] as f32, -(corner[1] as f32), 0.0));
-        let (mut under, mut over) = (Vec::new(), Vec::new());
+        let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
-        let stands = looks.chunk(
-            &Made::default(),
-            &[0; AREA],
-            &edits,
+        let rows = looks.chunk(
+            (&Made::default(), &[0; AREA], &edits),
             corner,
             at,
             id,
-            [&mut under, &mut over],
+            [&mut under, &mut over, &mut late],
         );
-        (under, over, stands)
+        (under, over, rows)
     }
 
     /// A baked sheet's cell stands on its tile, inside its gutters, lit by its maps: its ground
@@ -578,7 +723,8 @@ mod tests {
     }
 
     /// What stands draws row by row across a row of chunks, nearest last: a tree on row 2 of the
-    /// chunk on the right draws before one on row 10 of the chunk on the left.
+    /// chunk on the right draws before one on row 10 of the chunk on the left, and what stands on
+    /// the world for others follows its row's objects.
     #[test]
     fn what_stands_draws_nearest_last_across_chunks() {
         let (tiles, described) = (trees(), described());
@@ -588,11 +734,214 @@ mod tests {
         let mut shifted = right.2;
         shifted.iter_mut().for_each(|at| *at += over.len() as u32);
         over.extend(right.1.iter().copied());
+        let walker = |x: f32| {
+            let at = Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+            (at, Sprite::default(), 2, Spot::Tile([0, 0]), [1.0; 4])
+        };
+        // On row 2 of the left chunk, and row 10 of the right.
+        let walkers = [
+            ((0, 7, 0, 0.5), walker(0.5)),
+            ((0, 31, 1, 0.5), walker(40.5)),
+        ];
         let mut ordered = Vec::new();
-        order(&[[0, 0], [1, 0]], &[left.2, shifted], &over, &mut ordered);
+        order(
+            &[[0, 0], [1, 0]],
+            (&[left.2, shifted], &over),
+            &walkers,
+            &mut ordered,
+        );
         let rows: Vec<f32> = (ordered.iter())
             .map(|(at, ..)| at.transform_point3(Vec3::ZERO).x)
             .collect();
-        assert_eq!(rows, [32.5, 31.5]);
+        assert_eq!(rows, [0.5, 32.5, 31.5, 40.5]);
+    }
+
+    /// Terrain of seed 4, its grounds, cliffs and ramps drawn from a plain sheet.
+    fn terrain() -> (TerrainGen, TileWorld) {
+        let grounds = "~w.dgT^Mick";
+        let legend = (grounds.chars().zip(0..))
+            .map(|(symbol, cell)| Tile::new(symbol, cell).joined(Joins::Dual, "", ""))
+            .collect();
+        let tiles = TileWorld {
+            legend,
+            cliffs: Some(Tile::new(' ', 48).joined(Joins::Dual, "", "")),
+            ramps: Some(Tile::new(' ', 64)),
+            ..TileWorld::default()
+        };
+        let generator = TerrainGen {
+            seed: 4,
+            ..TerrainGen::default()
+        };
+        (generator, tiles)
+    }
+
+    /// The first tile of the chunks from (0, 0) to (3, 3), away from their edges, that `wanted`
+    /// takes, with the maker of `generator`.
+    fn find(generator: &TerrainGen, wanted: impl Fn(&Maker, [i64; 2]) -> bool) -> [i64; 2] {
+        let maker = Generator::from(generator).world_maker();
+        (0..128 * 128)
+            .map(|at| [at % 128, at / 128])
+            .filter(|&[x, y]| (2..30).contains(&(x % 32)) && (2..30).contains(&(y % 32)))
+            .find(|&at| wanted(&maker, at))
+            .expect("found")
+    }
+
+    /// The level of the tile at `at`.
+    fn level(maker: &Maker, [x, y]: [i64; 2]) -> u8 {
+        maker.level_of(maker.byte_at(x, y))
+    }
+
+    /// What the chunk of `tiles` holding `tile` draws: its lowest ground, what's ordered, and
+    /// where each slot begins.
+    fn drawn(
+        generator: &TerrainGen,
+        tiles: &TileWorld,
+        tile: [i64; 2],
+    ) -> (Made, Vec<Drawn>, Vec<Drawn>, Rows) {
+        let (key, _) = chunk_of(tile).expect("a chunk");
+        let mut made = Made::default();
+        made.renew(Some(Generator::from(generator)));
+        made.want(&[key], 1, 4);
+        let layers = *made.get(key).expect("made");
+        let looks = Looks::new(tiles, None, Vec4::ONE, 0.0);
+        let corner = chunk_corner(key);
+        let at = Mat4::from_translation(Vec3::new(corner[0] as f32, -(corner[1] as f32), 0.0));
+        let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
+        let id = EntityId::new(1).expect("an ID");
+        let rows = looks.chunk(
+            (&made, &layers, &[]),
+            corner,
+            at,
+            id,
+            [&mut under, &mut over, &mut late],
+        );
+        (made, under, over, rows)
+    }
+
+    /// The middle of a sprite drawn at `at`.
+    fn middle(at: Mat4) -> Vec2 {
+        at.transform_point3(Vec3::ZERO).truncate()
+    }
+
+    /// A tile on a level draws as many tiles up: its ground pieces, the cliff's piece below it
+    /// standing a level lower, and a ramp up to it on its own tile, at its foot's level. The
+    /// lowest level's ground draws first, under all.
+    #[test]
+    fn levels_raise_ground_cliffs_and_ramps() {
+        let (generator, tiles) = terrain();
+        // A ramp on level `L`, climbing to the tile behind it, on `L + 1`.
+        let ramp = find(&generator, |maker, [x, y]| {
+            let byte = maker.byte_at(x, y);
+            let here = maker.level_of(byte);
+            maker.slope_of(byte) == Slope::Ramp && level(maker, [x, y - 1]) == here + 1
+        });
+        let maker = Generator::from(&generator).world_maker();
+        let low = f32::from(level(&maker, ramp));
+        let (_, under, over, _) = drawn(&generator, &tiles, ramp);
+        let [x, y] = ramp.map(|at| at as f32);
+        // The ramp is the first on its tile: the terrain's grounds hold no objects.
+        let ramped = (over.iter()).find(|drawn| drawn.3 == Spot::Tile(ramp));
+        let ramped = ramped.map(|drawn| middle(drawn.0));
+        assert_eq!(ramped, Some(Vec2::new(x + 0.5, -y - 0.5 + low)));
+        // The corner up and left of the ramp: its cliff's piece of the step up stands on the
+        // ramp's level, and the ground above it a level higher.
+        let corner = (over.iter())
+            .filter(|drawn| matches!(drawn.3, Spot::Corner(at, _) if at == ramp))
+            .map(|drawn| middle(drawn.0).y + y);
+        let raised: Vec<f32> = corner.collect();
+        assert!(
+            raised.contains(&low),
+            "a cliff's piece on {low}: {raised:?}"
+        );
+        assert!(
+            raised.contains(&(low + 1.0)),
+            "ground on {}: {raised:?}",
+            low + 1.0
+        );
+        let unraised = |drawn: &Drawn| match drawn.3 {
+            Spot::Corner([_, row], _) => middle(drawn.0).y == -(row as f32),
+            Spot::Tile(_) => false,
+        };
+        assert!(under.iter().all(unraised), "level 0's ground, unraised");
+    }
+
+    /// A corner whose tile in front rises over the tile behind draws after what stands on the
+    /// row behind, so the terrace hides its feet; one that doesn't draws before it.
+    #[test]
+    fn a_terrace_in_front_draws_after_the_row_behind() {
+        let (generator, tiles) = terrain();
+        let foot = find(&generator, |maker, [x, y]| {
+            level(maker, [x, y]) == 0 && level(maker, [x, y + 1]) == 1
+        });
+        let (_, _, over, rows) = drawn(&generator, &tiles, foot);
+        let y = foot[1].rem_euclid(i64::from(SIDE)) as usize;
+        let slot = |slot: usize| &over[rows[slot] as usize..rows[slot + 1] as usize];
+        // The corners below the foot, left and right of it.
+        let below = |drawn: &&Drawn| {
+            matches!(drawn.3, Spot::Corner([column, row], _)
+                if row == foot[1] + 1 && (column == foot[0] || column == foot[0] + 1))
+        };
+        let late = slot(3 * y + 2).iter().any(|drawn| below(&drawn));
+        assert!(late, "the terrace's pieces after row {}", foot[1]);
+        let early = slot(3 * y).iter().filter(below).count();
+        assert_eq!(early, 0, "none of the terrace's before it");
+    }
+
+    /// What stands for others stands as high as its ground: on a ramp, rising across it.
+    #[test]
+    fn what_stands_rises_up_a_ramp() {
+        let (generator, tiles) = terrain();
+        let ramp = find(&generator, |maker, [x, y]| {
+            let byte = maker.byte_at(x, y);
+            let here = maker.level_of(byte);
+            maker.slope_of(byte) == Slope::Ramp && level(maker, [x, y - 1]) == here + 1
+        });
+        let (made, ..) = drawn(&generator, &tiles, ramp);
+        let looks = Looks::new(&tiles, None, Vec4::ONE, 0.0);
+        let low = f64::from(level(made.maker().expect("a maker"), ramp));
+        let [x, y] = ramp.map(|at| at as f64);
+        let at = |up: f64| {
+            looks
+                .height(&made, ramp, DVec2::new(x + 0.5, -y - 1.0 + up))
+                .0
+        };
+        assert_eq!([at(0.0), at(0.25), at(1.0)], [low, low + 0.25, low + 1.0]);
+        let flat = TileWorld {
+            cliffs: None,
+            ramps: None,
+            ..tiles.clone()
+        };
+        let flat = Looks::new(&flat, None, Vec4::ONE, 0.0);
+        assert_eq!(
+            flat.height(&made, ramp, DVec2::new(x, -y)).0,
+            0.0,
+            "no levels drawn"
+        );
+    }
+
+    /// A point picks the tile drawn there: a raised tile where it's drawn, not the tile beneath.
+    #[test]
+    fn picks_read_levels() {
+        let (generator, tiles) = terrain();
+        let maker = Generator::from(&generator).world_maker();
+        let highest = maker.levels();
+        // A tile on level 1 or more with nothing in front drawn over it.
+        let raised = find(&generator, |maker, [x, y]| {
+            let here = level(maker, [x, y]);
+            here >= 1
+                && (here + 1..=highest)
+                    .all(|up| level(maker, [x, y - i64::from(here) + i64::from(up)]) < up)
+        });
+        let up = f64::from(level(&maker, raised));
+        let point = TileWorld::middle(raised) + DVec2::new(0.0, up);
+        assert_eq!(tiles.tile_seen(Some(&generator), point), Some(raised));
+        let flat = TileWorld {
+            cliffs: None,
+            ramps: None,
+            ..tiles.clone()
+        };
+        let beneath = TileWorld::tile_at(point);
+        assert_eq!(flat.tile_seen(Some(&generator), point), beneath);
+        assert_ne!(beneath, Some(raised));
     }
 }

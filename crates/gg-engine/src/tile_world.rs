@@ -12,7 +12,7 @@ mod tests;
 use gg_core::math::{DVec2, Vec4};
 use gg_renderer::{Sampler, Texture};
 
-pub(crate) use drawn::WorldsDrawn;
+pub(crate) use drawn::{Standing, WorldsDrawn};
 pub use edits::{ChunkEdits, TileEdits};
 pub use made::TileChunks;
 pub(crate) use made::{Made, added, around, local_tile, stream};
@@ -59,9 +59,13 @@ const MOST_CARVED: f64 = 256.0;
 ///   each chunk near a body that moves, a character or a bullet collide as one collider of boxes,
 ///   as a [`TileMap`](crate::TileMap)'s chunk does. Colliders of chunks no longer near go.
 /// - **Drawing.** Tiles draw as a tile map's do, a baked sheet's too, only the chunks the view
-///   sees, seen straight down: ground, then what stands, nearest last: row by row across the
-///   chunks, `cliffs` between the generator's levels on the corners above a row, then the row's
-///   `ramps` and objects.
+///   sees, seen straight down: ground, then what stands, nearest last, row by row across the
+///   chunks.
+/// - **Levels.** Where `cliffs` or `ramps` draw, a tile on the generator's level `L` draws `L`
+///   tiles up, with its ground, ramp and objects, as the `oblique` look sees a metre of height.
+///   `cliffs` step up between levels, each standing on the level below. A terrace in front hides
+///   the feet of what stands behind it. A [`Stands`] sprite draws among what stands, raised to its
+///   ground. [`tile_seen`](Self::tile_seen) finds the tile drawn at a point.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileWorld {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
@@ -96,8 +100,9 @@ pub struct TileWorld {
     /// for each step up between the tiles round it, its corners those of the higher tiles. Its
     /// `symbol` is unused. `None` draws none.
     pub cliffs: Option<Tile>,
-    /// How ramps draw: over their tiles, under objects, 4 cells a look, by the side they climb to:
-    /// up, right, down and left. Its `symbol` and `joins` are unused. `None` draws none.
+    /// How ramps draw: standing on their tiles, under objects, 4 cells a look, by the side they
+    /// climb to: up, right, down and left. Its `symbol` and `joins` are unused. `None` draws
+    /// none.
     pub ramps: Option<Tile>,
     /// How much darker each level below the generator's highest draws, from 0 for alike to 1:
     /// at 0.1, ground two levels down draws at 0.8. Its shade blends between the middles of
@@ -137,6 +142,22 @@ impl Component for TileWorld {
 
 impl Writable for TileWorld {}
 
+/// Draws its entity's [`Sprite`](crate::Sprite) standing on its parent's [`TileWorld`]: raised to
+/// the level under it, and ordered among the world's cliffs and objects, nearest last.
+///
+/// - **Raised.** It draws as many tiles up as the level of the tile under its origin, or on a ramp,
+///   rising across the ramp toward the side it climbs. Only where the world's `cliffs` or `ramps`
+///   draw.
+/// - **Ordered.** It draws after the ramp and objects of its tile's row, and before what's nearer,
+///   so a terrace in front hides its feet. Of several on a row, the nearest draws last.
+/// - **Drawing only.** Transforms, physics, hashes and snapshots are as without it. Picks find it
+///   where it draws.
+/// - **Plain sprites.** It draws as its sprite and tint say: a [`Billboard`](crate::Billboard),
+///   [`Parallax`](crate::Parallax) or motor's juice doesn't move it. An entity with it whose parent
+///   isn't a tile world doesn't draw.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Stands;
+
 /// The chunk of the tile at `column` of `row`, and the tile's place in it: its row in the chunk
 /// times 32, plus its column in the chunk. `None` past `i32`'s chunks.
 pub fn chunk_of([column, row]: [i64; 2]) -> Option<(ChunkKey, u16)> {
@@ -175,6 +196,30 @@ impl TileWorld {
         let [column, row] = [point.x.floor(), (-point.y).floor()];
         let fits = |at: f64| (-FAR..FAR).contains(&at);
         (fits(column) && fits(row)).then_some([column as i64, row as i64])
+    }
+
+    /// The column and row of the tile drawn at `point`, in the entity's space, as levels raise
+    /// them: the nearest whose ground or cliff covers it. As [`tile_at`](Self::tile_at) where
+    /// `cliffs` and `ramps` are `None`, because levels don't draw.
+    ///
+    /// A tile on level `L` draws `L` tiles up, its cliff's face below it, so the tile drawn is
+    /// the first of the tiles `L` rows down from `point`'s, from the highest level down, that
+    /// reaches level `L`. A ramp counts as its tile's level. `None` where `tile_at` is.
+    pub fn tile_seen<'g>(
+        &self,
+        generator: Option<impl Into<Generator<'g>>>,
+        point: DVec2,
+    ) -> Option<[i64; 2]> {
+        let [column, row] = Self::tile_at(point)?;
+        let levels = self.cliffs.is_some() || self.ramps.is_some();
+        let Some(maker) = maker(generator.map(Into::into)).filter(|_| levels) else {
+            return Some([column, row]);
+        };
+        let reaches = |up: u8| {
+            let row = row + i64::from(up);
+            (maker.level_of(maker.byte_at(column, row)) >= up).then_some([column, row])
+        };
+        (0..=maker.levels()).rev().find_map(reaches)
     }
 
     /// The middle of the tile at `column` of `row`, in the entity's space.

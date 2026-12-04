@@ -471,6 +471,7 @@ fn indexable(rows: &Table, columns: Columns, transform: ComponentId) -> bool {
         parent,
         parallax,
         motor_juice,
+        stands,
         ..
     } = columns;
     rows.has(transform)
@@ -486,6 +487,7 @@ fn indexable(rows: &Table, columns: Columns, transform: ComponentId) -> bool {
             parent,
             parallax,
             motor_juice,
+            stands,
         ]
         .into_iter()
         .any(has)
