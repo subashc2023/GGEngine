@@ -1,0 +1,28 @@
+---
+name: gg-debug
+description: Finding why a GGEngine game misbehaves, and measuring it. Read before digging into its logs, frame times or memory, debug overlays, how a frame was drawn (captures, view modes, `pixel`), a desync, or a replay.
+---
+
+# Debugging and measuring a game
+
+- **Logs.** Each run writes a JSON log and logs its path as it starts. Filter on `level`, `code` or
+  `vuid`. While it runs: `gg logs --follow` and `gg status`. The apps' `--help` covers `RUST_LOG`.
+- **A run's performance.** A run that doesn't end in an error logs `engine.perf`: frame times,
+  where they went, and memory. To compare builds, run release builds headless for the same number
+  of frames.
+- **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
+  `gg overlays --on colliders,velocities` turns them on. A capture shows world overlays, which
+  draw lines. It doesn't show stats and panels, which are UI.
+- **Live frame times.** A game's FPS and Frame overlays, or the Performance panel; in the editor,
+  the game's first.
+- **Frame caps.** `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by
+  frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
+  game's (the viewport's `max_fps`), and sets the game's render scale (the viewport's
+  `render_scale`).
+- **How a frame is made.** `gg capture --view-mode` shows one part of the shading or one image the
+  frame makes; `gg help capture` says how each reads. `gg pixel` reads the numbers shading took
+  and made at one pixel, and `gg pick` names the entity there. Tracy and RenderDoc: the engine's
+  `crates/gg-renderer/AGENTS.md`.
+- **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
+- **Luau scripts.** `gg debug` sets a script's breakpoints by path and line, and reads the stack's
+  locals. While a script has stopped, the game waits inside its tick.

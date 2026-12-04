@@ -91,11 +91,6 @@ cargo install --locked --path tools/gg           # `gg`, for games of their own
 gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a checkout or URL#REV
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
-gg art run make.py --args '{"out":"rock.glb"}'  # Python in a headless Blender, with `bpy` and `gg`
-gg art bake rock.glb --sheet rock --look oblique # a model's sheets drawn in a look, and rock.sheet
-gg art build                                     # rebuilds a game's stale recipes, art/*.art
-gg art craft photocraft run steps.json           # steps in a headless PhotoCraft, in the project
-gg art pixel --sheet rock --colors 16            # a baked sheet made pixel art, kept exact
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The
@@ -103,66 +98,19 @@ build warns when `slangc` isn't the release [CI's action](.github/actions/slangc
 whose SPIR-V can differ. Development builds compile games' shaders with it as they run; builds
 without `dev` use the package's.
 
-### Working on a running game
+### Running games, debugging, sound and art
 
-Run the game under `cargo gg run`, in the background. It serves the tool API and applies each edit
-as it's saved:
+Four skills hold how to work on a game, in [.claude/skills](.claude/skills). Claude Code loads one
+as its task needs it; another agent reads its `SKILL.md` before that task.
 
-| Edit | What happens |
+| Skill | Read it before |
 |---|---|
-| Inside function bodies; functions added, removed or re-signed; `use`s; constants only bodies use | Patched in |
-| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`); in the editor too |
-| Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
-| Code reached only through the game's own trait objects or function pointers | Shows after `gg rebuild` |
-| Code only a layer's `attach` or `try_attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+| [gg-live](.claude/skills/gg-live/SKILL.md) | Running a game under `cargo gg run`, editing it as it runs, or calling `gg` or the gg MCP tools on it |
+| [gg-debug](.claude/skills/gg-debug/SKILL.md) | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
+| [gg-sound](.claude/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
+| [gg-art](.claude/skills/gg-art/SKILL.md) | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
 
-For an edit across several files, run `gg hold` before the first save and `gg release` after the
-last. `gg run` then builds once for them all, and a half-done edit never restarts the game.
-
-The game plays a copy of the world as edited.
-
-- `gg set`, `gg apply`, the game's own Inspector and scene files' saves change both the copy and
-  the world as edited.
-- `gg scene save` writes those edits, not what play did.
-- `gg stop` then `gg play` starts play over from the world as edited.
-- `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
-  health of 0 to see an end screen.
-
-While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`.
-This file writes it `gg`. `cargo gg` would wait on the build's lock while `gg run` rebuilds the
-game or checks its tests, so keep `cargo gg` for what starts things.
-
-`gg help run` has the details. `gg mcp` serves the tool API's commands over MCP, but not those
-that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell. The root's
-[.mcp.json](.mcp.json) registers it with agents that read that file, as Claude Code does.
-
-### Debugging and measuring
-
-- **Logs.** Each run writes a JSON log and logs its path as it starts. Filter on `level`, `code` or
-  `vuid`. While it runs: `gg logs --follow` and `gg status`. `--help` covers `RUST_LOG`.
-- **A run's performance.** A run that doesn't end in an error logs `engine.perf`: frame times,
-  where they went, and memory. To compare builds, run release builds headless for the same number
-  of frames.
-- **Debug overlays** (`App::debug_overlays`). The key below Esc opens their bar, and
-  `gg overlays --on colliders,velocities` turns them on. A capture shows world overlays,
-  which draw lines. It doesn't show stats and panels, which are UI.
-- **Live frame times.** A game's FPS and Frame overlays, or the Performance panel; in the editor,
-  the game's first.
-- **Frame caps.** `--max-fps N` or `--vsync` caps frames; at 2 to 10 fps you can watch frame by
-  frame. A drawn title bar's gear limits the frame rate. The editor's gear limits its own and the
-  game's (the viewport's `max_fps`), and sets the game's render scale (the viewport's
-  `render_scale`).
-- **How a frame is made.** `gg capture --view-mode` and `gg pixel`. Tracy and RenderDoc:
-  [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
-- **The simulation.** `--record`, `--replay`, `--dump` and `--sync-test`. For a slow link, `--link`.
-- **Sound.** An agent can't hear it. `gg spectrogram <SOUND>` shows a sound's file as a PNG and
-  prints its levels, clipping, silences and spectrum. `--against <TARGET>` shows where the two
-  differ and names the regions that differ most. `gg fit-sound <RECORDING> <PATH>` writes a sound
-  file near a recording, to edit from, and `gg refine-sound <SOUND> <RECORDING>` moves a sound
-  file's numbers nearer it. The editor's spectrogram window paints sounds, and its Assets panel
-  records them. Each sound or music started logs `Sound started` or `Music started` at the debug
-  level, with `silent` in a headless run. None starts while paused, as in the ticks `gg step`
-  runs.
+`gg new` copies them into each game it makes.
 
 ## Gates
 
@@ -274,7 +222,8 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
   milestone's details go in its commit message, and a source that justifies code in a comment
   beside it.
 - This file loads into every agent session; `CLAUDE.md` only imports it. A rule for one crate goes
-  in that crate's `AGENTS.md`, beside a `CLAUDE.md` that imports it.
+  in that crate's `AGENTS.md`, beside a `CLAUDE.md` that imports it. A workflow only some tasks
+  need goes in a skill, `.claude/skills/<name>/SKILL.md`, which this file's table lists.
 - No session logs, ADR files or agent notes in the repo. A lesson that holds only on one machine
   goes in the agent's own memory.
 

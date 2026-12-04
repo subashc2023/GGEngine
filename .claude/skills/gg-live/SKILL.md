@@ -1,0 +1,49 @@
+---
+name: gg-live
+description: How edits reach a GGEngine game as it runs under `gg run`, and how to drive it. Read before running a game, editing a running game's code, scenes, scripts or UIs, or using the gg MCP tools or `gg` commands on it.
+---
+
+# Working on a running game
+
+Run the game under `gg run`, in the background (`cargo gg run` in the engine's workspace). It
+serves the tool API and applies each edit as it's saved:
+
+| Edit | What happens |
+|---|---|
+| Inside function bodies; functions added, removed or re-signed; `use`s; constants only bodies use | Patched in |
+| Anything else in the game's crate: types, fields, components, modules, code only `load` or `restored` reach | Restarted in place from a snapshot, in about a patch's time, if the app names its function (`App::hot`); in the editor too |
+| Code only `main` reaches, or anything outside the game's crate | Rebuilt and restarted from a snapshot, as after a crash or a hang |
+| Code reached only through the game's own trait objects or function pointers | Shows after `gg rebuild` |
+| Code only a layer's `attach` or `try_attach` reaches | Shows after `gg rebuild --fresh`, which starts the game afresh: `attach` builds the world, and restarts skip it |
+
+For an edit across several files, run `gg hold` before the first save and `gg release` after the
+last. `gg run` then builds once for them all, and a half-done edit never restarts the game.
+
+After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings`: a failed
+build or a script's error is there.
+
+## The world as edited, and the copy that plays
+
+The game plays a copy of the world as edited.
+
+- `gg set`, `gg apply`, the game's own Inspector and scene files' saves change both the copy and
+  the world as edited.
+- `gg scene save` writes those edits, not what play did.
+- `gg stop` then `gg play` starts play over from the world as edited.
+- `--play` on `gg set` or `gg apply` changes only the copy. Use it for a test's setup, such as a
+  health of 0 to see an end screen.
+
+## Calling `gg`
+
+- While the game runs, call `target/debug/gg`, which `cargo gg run` built, or the installed `gg`.
+  `cargo gg` would wait on the build's lock while `gg run` rebuilds the game or checks its tests,
+  so keep `cargo gg` for what starts things.
+- `gg help <command>` says what a command answers, field by field, and its failures' codes. The gg
+  MCP tools' `help` tool answers the same.
+- `gg mcp` serves the tool API's commands over MCP, except those that start things: `run`,
+  `check`, `ship`, `new` and `fetch` need a shell. `.mcp.json` registers it with agents that read
+  that file, as Claude Code does.
+- Captures are images, which fill an agent's context: to look at many, hand them to a subagent
+  that reports what it saw.
+
+Debugging and measuring a game: the gg-debug skill. Its sounds: gg-sound. Its art: gg-art.

@@ -303,7 +303,7 @@ const LUAURC: &str = include_str!("../../../games/showcase/.luaurc");
 const VSCODE: &str = include_str!("../../../games/showcase/.vscode/settings.json");
 
 /// The AGENTS.md of a game outside the engine's workspace; `{engine}`, `{docs}` and `{install}`
-/// come from [`Source`], and `{edits}` is the engine's [`edit_table`].
+/// come from [`Source`].
 const AGENTS: &str = r#"# {name}
 
 A game made with GGEngine. It is a workspace of its own, and it builds against
@@ -407,23 +407,15 @@ by `Model::spawn`.
 ## Working on the running game
 
 Run the game under `gg run`, in the background. It serves the tool API and applies each edit as
-it's saved:
+it's saved. Four skills in `.claude/skills`, copies of the engine's, say how to work on it. Claude
+Code loads one as its task needs it; another agent reads its `SKILL.md` before that task.
 
-{edits}
-
-- After each save, `gg wait` waits for the edit to apply. Read its `reloads` and `warnings`: a
-  failed build or a script's error is there.
-- `gg set`, `gg apply` and scene files' saves change both the copy of the world that plays and the
-  world as edited. `gg scene save` writes the world as edited, not what play did.
-- `--play` on `gg set` or `gg apply` changes only the copy, for a test's setup, such as a health of
-  0 to see an end screen.
-- An agent can't hear: `gg spectrogram sounds/<FILE>` shows a sound as a PNG and prints its
-  levels, clipping, silences and spectrum. `--against sounds/<TARGET>` shows where two sounds
-  differ, how far apart they are, and the regions that differ most.
-- While the game runs, call `gg`, not `cargo`: cargo would wait on the build's lock while `gg run`
-  rebuilds the game.
-- `gg mcp` serves the tool API over MCP. `.mcp.json` registers it with agents that read that file,
-  as Claude Code does.
+| Skill | Read it before |
+|---|---|
+| `gg-live` | Running the game, editing it as it runs, or calling `gg` or the gg MCP tools on it |
+| `gg-debug` | Reading logs, measuring frames and memory, overlays, captures and view modes, replays |
+| `gg-sound` | Making or checking sounds and music, which an agent can't hear |
+| `gg-art` | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
 
 ## `gg`
 
@@ -483,8 +475,25 @@ const ENGINE_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 const ENGINE_IGNORE: &str = include_str!("../../../.gitignore");
 const ENGINE_CLAUDE: &str = include_str!("../../../CLAUDE.md");
 const ENGINE_LOCK: &str = include_str!("../../../Cargo.lock");
-/// The engine's AGENTS.md, the home of the table of what each edit to a running game does.
-const ENGINE_AGENTS: &str = include_str!("../../../AGENTS.md");
+/// The engine's skills, which a game outside its workspace gets copies of.
+const ENGINE_SKILLS: [(&str, &str); 4] = [
+    (
+        ".claude/skills/gg-live/SKILL.md",
+        include_str!("../../../.claude/skills/gg-live/SKILL.md"),
+    ),
+    (
+        ".claude/skills/gg-debug/SKILL.md",
+        include_str!("../../../.claude/skills/gg-debug/SKILL.md"),
+    ),
+    (
+        ".claude/skills/gg-sound/SKILL.md",
+        include_str!("../../../.claude/skills/gg-sound/SKILL.md"),
+    ),
+    (
+        ".claude/skills/gg-art/SKILL.md",
+        include_str!("../../../.claude/skills/gg-art/SKILL.md"),
+    ),
+];
 
 /// The `.mcp.json` of a game outside the engine's workspace: the installed `gg mcp`.
 const MCP: &str = r#"{
@@ -803,7 +812,8 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 /// - settings, with the config lacking the `cargo gg` alias, which works only in the engine's
 ///   workspace;
 /// - `Cargo.lock`, so the crates resolve as the engine's tests ran them;
-/// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md.
+/// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md;
+/// - the skills in `.claude/skills`.
 ///
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
 /// It also has `.mcp.json`, which registers the installed `gg mcp`.
@@ -818,7 +828,6 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
     let agents = (AGENTS.replace("{name}", name))
         .replace("{engine}", &source.engine)
         .replace("{docs}", &source.docs)
-        .replace("{edits}", &edit_table(ENGINE_AGENTS))
         .replace("{install}", &source.install);
     files.extend([
         (".cargo/config.toml", config().to_owned()),
@@ -832,6 +841,7 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
         ("CLAUDE.md", ENGINE_CLAUDE.to_owned()),
         (".mcp.json", MCP.to_owned()),
     ]);
+    files.extend(ENGINE_SKILLS.map(|(file, text)| (file, text.to_owned())));
     files
 }
 
@@ -840,33 +850,6 @@ fn manifest(name: &str, license: &str) -> String {
     MANIFEST
         .replace("{name}", name)
         .replace("{license}", license)
-}
-
-/// What each edit to a running game does, from `agents`, the engine's AGENTS.md: the first table
-/// under its "Working on a running game", and the paragraph after it, on `gg hold`.
-///
-/// # Panics
-///
-/// - `agents` has no such table, or no paragraph on `gg hold` after it, which gg's tests check of
-///   the engine's.
-fn edit_table(agents: &str) -> String {
-    let section = agents
-        .split_once("### Working on a running game\n")
-        .map(|(_, section)| section)
-        .expect("the engine's AGENTS.md has its running-game section, as gg's tests check");
-    let mut lines = section.lines().skip_while(|line| !line.starts_with('|'));
-    let table: Vec<&str> = lines
-        .by_ref()
-        .take_while(|line| line.starts_with('|'))
-        .collect();
-    assert!(table.len() > 2, "the running-game section has a table");
-    let held: Vec<&str> = lines.take_while(|line| !line.is_empty()).collect();
-    let held = held.join("\n");
-    assert!(
-        held.contains("`gg hold`"),
-        "the table's paragraph on holding edits"
-    );
-    format!("{}\n\n{held}", table.join("\n"))
 }
 
 /// The engine's config without its first paragraph, the `cargo gg` alias.
@@ -1081,10 +1064,11 @@ mod tests {
             claude,
             mcp,
         ] = files.map(read);
+        let skills = ENGINE_SKILLS.map(|(file, _)| read(file));
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 19);
+        assert_eq!(written.expect("an engine").expect("written").len(), 23);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         // The game's license is its own to name.
@@ -1139,15 +1123,14 @@ mod tests {
             json!({"command": "gg", "args": ["mcp"]})
         );
         assert!(agents.starts_with("# probe\n"), "{agents}");
-        // The running-game workflow, with the engine's own table of what edits do.
-        let table = edit_table(&engine("AGENTS.md"));
-        assert!(table.contains("`gg rebuild --fresh`"), "{table}");
-        // An edit across several files builds once.
-        assert!(table.contains("run `gg hold` before"), "{table}");
-        assert!(agents.contains(&format!("\n{table}\n")), "{agents}");
-        for said in ["\ngg setup\n", "`gg wait`", "`--play`", "not `cargo`"] {
-            assert!(agents.contains(said), "{said}");
+        // The engine's skills, which the game's AGENTS.md names.
+        for ((file, text), copy) in ENGINE_SKILLS.into_iter().zip(skills) {
+            assert_eq!(copy, engine(file), "{file}");
+            assert_eq!(text, engine(file), "{file}");
+            let name = file.split('/').nth(2).expect("a skill's folder");
+            assert!(agents.contains(&format!("| `{name}` |")), "{name}");
         }
+        assert!(agents.contains("\ngg setup\n"), "{agents}");
         assert!(
             agents.contains("Read these in the engine's checkout, `../engine`:"),
             "{agents}"

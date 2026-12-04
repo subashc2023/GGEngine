@@ -353,7 +353,8 @@ In the engine's workspace, the game is a member in `games/NAME`, which `new` add
 it's a workspace of its own in `NAME`, built against the engine `--engine` names: a checkout's
 directory, or `<GIT URL>#<REVISION>`. It gets copies of the engine's `.cargo/config.toml` (less
 its `cargo gg` alias), `clippy.toml`, `rust-toolchain.toml`, `about.toml`, `.gitattributes`,
-`.gitignore` and `Cargo.lock`, and an AGENTS.md and CLAUDE.md pointing agents at the engine's docs.
+`.gitignore`, `Cargo.lock` and the skills in `.claude/skills`, and an AGENTS.md and CLAUDE.md
+pointing agents at the engine's docs.
 NAME can't be a package in the engine's lock, as `--package NAME` would name both.
 ",
         }],
