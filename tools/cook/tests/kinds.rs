@@ -35,7 +35,9 @@ gg.export_glb(tree, os.path.join(out, "tree.glb"))
 gg.export_glb(gg.grass("tuft", seed=5), os.path.join(out, "tuft.glb"))
 gg.export_set(gg.walls("wall", gg.materials.stone("wall_stone", seed=3)), out, "wall")
 trim = gg.materials.wood("deck_trim", color=(0.06, 0.03, 0.012), seed=5)
-gg.export_set(gg.deck("deck", gg.materials.wood("deck_wood", seed=4), trim), out, "deck")
+decks, fronts = gg.deck("deck", gg.materials.wood("deck_wood", seed=4), trim)
+gg.export_set(decks, out, "deck")
+gg.export_set(fronts, out, "deck_front")
 turned = gg.turned(ramp, 1, "ramp_right")
 gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
 "#;
@@ -72,7 +74,7 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
             .collect()
     };
     let (grounds, cliffs) = (set("grass"), set("cliff"));
-    let (walls, decks) = (set("wall"), set("deck"));
+    let (walls, decks, fronts) = (set("wall"), set("deck"), set("deck_front"));
     let props = ["ramp", "rock", "tree", "tuft"].map(|name| out.join(format!("{name}.glb")));
     // Budgets of triangles, by kind.
     for (paths, most) in [
@@ -84,6 +86,7 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
         (&props[3..], 100),
         (&walls[..], 60),
         (&decks[..], 160),
+        (&fronts[..], 160),
     ] {
         for path in paths {
             let lint = gg_art::lint::lint(path).expect("lints");
@@ -187,6 +190,14 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
                 "an end meets the run"
             );
         }
+    }
+
+    // A deck's front holds its rails in front of the middle row: the near rail of a run across
+    // the view, a side rail's near half along it, and nothing where every side joins.
+    let front = bake(&refs(&fronts), &tiles).expect("the fronts bake");
+    for (k, drawn) in [(10, true), (5, true), (15, false)] {
+        let covered = coverage(&front, k, 0);
+        assert_eq!(covered > 0.0, drawn, "deck front {k} covers {covered}");
     }
 
     let standing = bake(&refs(&props[1..]), &oblique()).expect("the props bake");

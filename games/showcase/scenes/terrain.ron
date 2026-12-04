@@ -464,5 +464,60 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
+        "7e5a1c0d00000007": (
+            Name: ("Bridge rails"),
+            Parent: ("7e5a1c0d00000003"),
+            TileWorld: (
+                sheet: Some("8fdf3fdb0b27839b"),
+                columns: 16,
+                rows: 8,
+                legend: [
+                    (
+                        symbol: "-",
+                        cell: 224,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Sides,
+                        joins_with: "",
+                        under: "",
+                    ),
+                ],
+                color: (1.0, 1.0, 1.0, 1.0),
+                sampler: NearestClamp,
+                membership: 4294967295,
+                filter: 4294967295,
+                most: 4096,
+                cliffs: None,
+                ramps: None,
+                level_shade: 0.0,
+                edits: [
+                    (
+                        x: -2,
+                        y: -1,
+                        runs: [
+                            763,
+                            5,
+                        ],
+                        tiles: "-----",
+                    ),
+                    (
+                        x: -1,
+                        y: -1,
+                        runs: [
+                            736,
+                            2,
+                        ],
+                        tiles: "--",
+                    ),
+                ],
+            ),
+            Transform: (
+                translation: (0.0, 0.0, 0.4),
+                rotation: (0.0, 0.0, 0.0, 1.0),
+                scale: (1.0, 1.0, 1.0),
+            ),
+        ),
     },
 )

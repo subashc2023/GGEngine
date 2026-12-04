@@ -114,7 +114,8 @@ def walls(name, stone, height=0.8, thick=0.35, size=64, samples=16):
 def deck(name, wood, trim=None, height=0.5, thick=0.08, rail=0.4, size=64, samples=16):
     """A bridge deck's 16 pieces, `name_00` to `name_15`: planks a tile square that slope up from
     the bridge's ends to a run `height` metres over the ground, with a rail along each side that
-    faces open water.
+    faces open water. Their 16 fronts, `name_front_00` to `name_front_15`, hold what of the rails
+    stands in front of the tile's middle row, -Y.
 
     - A piece joined on one side only is an end. It slopes from `thick` at its open side to
       `height` at the side it joins, so a bridge climbs from the land and comes down to it.
@@ -124,12 +125,17 @@ def deck(name, wood, trim=None, height=0.5, thick=0.08, rail=0.4, size=64, sampl
     - A side gets a rail when neither it nor the side across from it joins, so ends stay open.
       A pier holds up the middle of each railed side where the planks are off the ground.
 
+    A front draws over what crosses the deck, which stands on the tile's middle row: a rail in
+    front of a walker hides its lower half, and one behind it doesn't. A front with no rail is
+    clear. Each piece is baked whole, then split, so the rails keep the planks' occlusion.
+
     Rails and piers are of `trim`, else of `wood`: a darker trim keeps the rail in front from
-    melting into the planks behind it. Each is baked at `size` with occlusion. Returns the 16 objects.
+    melting into the planks behind it. Each is baked at `size` with occlusion. Returns the 16
+    pieces and the 16 fronts, as two lists.
     """
     post, pier = 0.05, 0.06
     materials, slot = ([wood, trim], 1) if trim else ([wood], 0)
-    pieces = []
+    pieces, fronts = [], []
     for sides in range(16):
         joins = [(x, y) for bit, (x, y) in SIDES if sides & bit]
         # An end climbs `height - thick` toward the side it joins; the rest lie flat.
@@ -152,14 +158,47 @@ def deck(name, wood, trim=None, height=0.5, thick=0.08, rail=0.4, size=64, sampl
             for along in (-edge, edge):
                 at = (x * edge + y * along, y * edge - x * along)
                 boxes.append((*_post(at, post, low, low + rail), slot))
-            bar = _arm(x, y, edge, 0.5, (-0.5, 0.5), (low + rail - post, low + rail))
-            boxes.append((*bar, slot))
+            # A bar along Y splits at the middle row, so its front half can draw in front.
+            for across in [(-0.5, 0.0), (0.0, 0.5)] if x else [(-0.5, 0.5)]:
+                bar = _arm(x, y, edge, 0.5, across, (low + rail - post, low + rail))
+                boxes.append((*bar, slot))
             at = (x * (0.5 - pier), y * (0.5 - pier))
             under = low - thick + lift(*at)
             if under > 0.1:
                 piers.append((*_post(at, pier, 0.0, under), slot))
-        pieces.append(_baked(f"{name}_{sides:02}", boxes, materials, size, samples, shear, piers))
-    return pieces
+        piece = _baked(f"{name}_{sides:02}", boxes, materials, size, samples, shear, piers)
+
+        def in_front(at):
+            """Whether a face centred `at` is a rail's, in front of the middle row."""
+            return at.y < -1e-4 and at.z > low + lift(at.x, at.y) + 1e-4
+
+        front = _split(piece, in_front, f"{name}_front_{sides:02}")
+        pieces.append(piece)
+        fronts.append(front or blank(f"{name}_front_{sides:02}"))
+    return pieces, fronts
+
+
+def _split(ob, taken, name):
+    """Moves the faces of `ob` whose centres `taken` holds to a copy named `name`, sharing its
+    materials and UVs, and returns the copy; None when `taken` holds for no face.
+    """
+    taking = [taken(polygon.center) for polygon in ob.data.polygons]
+    if not any(taking):
+        return None
+    copy = ob.copy()
+    copy.data = ob.data.copy()
+    copy.name = name
+    for target, keeps in ((ob, False), (copy, True)):
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(target.data)
+            bm.faces.ensure_lookup_table()
+            gone = [face for face, took in zip(bm.faces, taking) if took != keeps]
+            bmesh.ops.delete(bm, geom=gone, context="FACES")
+            bm.to_mesh(target.data)
+        finally:
+            bm.free()
+    return copy
 
 
 def _arm(x, y, near, far, across, up):
