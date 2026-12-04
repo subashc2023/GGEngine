@@ -41,6 +41,7 @@ use crate::dirs::{self, Kind};
 #[cfg(feature = "dev")]
 use crate::ecs::mix64;
 use crate::model::{Made, Nodes};
+use crate::sheet::Described;
 use crate::{Font, Model, Music, Prefab, Sound};
 
 /// The textures, models, fonts and prefabs a context added, by index, each with its file's path.
@@ -114,6 +115,8 @@ struct Named {
     path: Arc<str>,
     /// See [`Assets::remove_texture`].
     removed: bool,
+    /// Its baked sheet's description, if a `.sheet` was beside its file.
+    sheet: Option<Arc<Described>>,
 }
 
 /// A model as [`Assets`] holds it, named like a texture, with what its root spawns.
@@ -480,9 +483,24 @@ impl Assets {
             name: name.clone(),
             path: path.clone(),
             removed: false,
+            sheet: None,
         }));
         self.alias(texture, name);
         self.alias(texture, path);
+    }
+
+    /// The description of the baked sheet `texture` holds the colors of, if it has one.
+    pub(crate) fn sheet(&self, texture: Texture) -> Option<&Described> {
+        let named = self.textures.get(texture.index() as usize)?.as_ref()?;
+        named.sheet.as_deref()
+    }
+
+    /// Sets the description of the baked sheet `texture` holds the colors of, `None` for none.
+    pub(crate) fn set_sheet(&mut self, texture: Texture, sheet: Option<Described>) {
+        let named = self.textures.get_mut(texture.index() as usize);
+        if let Some(named) = named.and_then(Option::as_mut) {
+            named.sheet = sheet.map(Arc::new);
+        }
     }
 
     /// Adds `texture`, the next added, which no text names, such as a font's field.

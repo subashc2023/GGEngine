@@ -262,6 +262,7 @@ mod scene_files;
 mod schedule;
 mod script;
 mod shape;
+mod sheet;
 mod skins;
 mod sky;
 mod sleep;

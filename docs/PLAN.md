@@ -234,13 +234,18 @@ its own folder. What the engine still needs for them:
       headless by `gg art craft` and a recipe's Craft stage; `gg art pixel`'s passes (hard alpha,
       an OKLab palette, outlines, posterized normals); textures kept exact as RGBA8 by `exact`.
 12. **Terrain baked from 3D at 64 px**: every piece is a model drawn in the `oblique` look at 64
-    pixels a tile.
-    - The engine: tile sheets with normal and surface sheets, lit by 2D lights, placed by their
-      `.sheet`, which packages cook; gutters round cells, so mipmaps under a linear sampler don't
-      bleed; tiles taller than a cell, standing on their tile and drawn nearest last.
+    pixels a tile, and terraces stand at their height.
+    - Sheets by their description, done (2026-12-04): a texture with a `.sheet` beside it loads its
+      normal and surface maps; tile maps' and worlds' cells lie inside their gutters, stand on
+      their tiles and draw lit; packages cook the description; a tile world draws what stands row
+      by row across its chunks.
+    - Levels raised: a tile on level L draws L tiles up, as `oblique` sees a metre of height, with
+      its ground, cliffs, ramps and objects, so cliffs' tops and ramps' tops meet the terrace
+      above. Ramps stand on their own tile. Walkers on a level draw raised too, and picks read
+      levels.
     - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
       ramps, trees, rocks and the bridge, packed in the legend's layout. Grounds turn `Dual`, as
-      lit pieces can't be turned.
+      lit pieces can't be turned. The terrain scene draws them.
 13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
     viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
     tile.
@@ -445,6 +450,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Workers kept warm under `gg run`, so a rebuild skips Blender's start | Rebuilds on save feel slow |
 | Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |
 | Dithered palettes, and pixel art's clean-up of stray pixels, jaggies and banding | A game's pixel art needs them |
+| A tile map's or world's cells from several baked sheets, so flat ground needn't take the tallest piece's cell | A sheet's empty cells cost memory a game feels |
 
 ### ECS, scenes and simulation
 

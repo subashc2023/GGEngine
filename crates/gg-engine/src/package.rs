@@ -12,7 +12,7 @@
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   40 bytes: "GGPK", the version (6), the number of entries, the string table's length,
+//! header   40 bytes: "GGPK", the version (7), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
 //!          and the project's relay, as its manifest gives them, each its start and length in the
 //!          string table, the start's and the relay's 0 long for none
@@ -41,8 +41,8 @@ const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
 /// It changes whenever the format changes, or what an entry of some kind holds (a baked font's
-/// layout, a cooked model's). It is 6 since the header names the project's relay.
-const VERSION: u32 = 6;
+/// layout, a cooked model's). It is 7 since packages hold baked sheets' cooked descriptions.
+const VERSION: u32 = 7;
 const HEADER: usize = 40;
 const ENTRY: usize = 32;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's
@@ -70,6 +70,8 @@ pub enum Kind {
     /// It holds optimized meshes, levels of detail and compressed images (see gg-engine's `cooked`
     /// module).
     Model,
+    /// A baked sheet's `.sheet`, as the [`SheetCells`](crate::cook::SheetCells) a run draws by.
+    Sheet,
 }
 
 impl Kind {
@@ -80,6 +82,7 @@ impl Kind {
             Self::Shader => 2,
             Self::Texture => 3,
             Self::Model => 4,
+            Self::Sheet => 5,
         }
     }
 
@@ -90,6 +93,7 @@ impl Kind {
             2 => Self::Shader,
             3 => Self::Texture,
             4 => Self::Model,
+            5 => Self::Sheet,
             _ => return None,
         })
     }
@@ -102,6 +106,7 @@ impl Kind {
             Self::Shader => "a compiled shader",
             Self::Texture => "a compressed texture",
             Self::Model => "a cooked model",
+            Self::Sheet => "a sheet's cooked description",
         }
     }
 }

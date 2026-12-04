@@ -51,6 +51,8 @@ enum Take {
     Shader,
     /// As it is, once it reads as a UI.
     Ui,
+    /// A baked sheet's description, as the cells a run draws by.
+    Sheet,
 }
 
 impl Take {
@@ -67,6 +69,7 @@ impl Take {
             "ttf" | "otf" => Self::Font,
             "slang" => Self::Shader,
             "ui" => Self::Ui,
+            "sheet" => Self::Sheet,
             _ => return None,
         })
     }
@@ -90,8 +93,8 @@ impl Take {
 ///
 /// Textures go to one level of BC7, or of BC6H for a Radiance HDR, like a layer's texture. Models
 /// are optimized and their images compressed, as `model` says. Fonts are baked into their fields.
-/// Shaders are compiled, except a file that doesn't compile alone and that another includes. The
-/// rest go as they are. Each texture, model, font, prefab and UI keeps the ID its ID file holds.
+/// Shaders are compiled, except a file that doesn't compile alone and that another includes. A baked
+/// sheet's description, `.sheet`, goes as the cells a run draws by. The rest go as they are. Each texture, model, font, prefab and UI keeps the ID its ID file holds.
 ///
 /// Fails, writing nothing, when reading the manifest fails or adding a texture, model, font, UI or
 /// shader fails. Also fails with:
@@ -102,6 +105,7 @@ impl Take {
 /// - `asset.no_font` or `asset.no_texture` for a font or texture a UI names that a run from the
 ///   package wouldn't find there;
 /// - `cook.uncompressed` for a texture that doesn't compress;
+/// - `asset.bad_sheet` for a sheet's description that doesn't read;
 /// - `cook.no_start` if the start scene isn't among what it holds, as in a folder the scan skips;
 /// - `package.unwritten` if the package can't be written.
 pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
@@ -345,7 +349,28 @@ fn make(found: &Found, take: Take, exact: bool) -> Made {
         Take::Font => Made::Entry(Kind::Font, cook::bake_font(path, file)),
         Take::Shader => Made::Shader(cook::compile_shader(path, file)),
         Take::Ui => Made::Ui(cook::read_ui(path, file)),
+        Take::Sheet => Made::Entry(Kind::Sheet, sheet(path, file)),
     }
+}
+
+/// Sheet `path`'s description at `file`, cooked as the cells a run draws by.
+///
+/// Fails with `asset.bad_sheet` for a file that doesn't read as a sheet's description.
+fn sheet(path: &str, file: &Path) -> Result<Vec<u8>> {
+    let sheet = gg_api::Sheet::read(file).map_err(|failure| {
+        Error::new(
+            "asset.bad_sheet",
+            format!("sheet `{path}`: {}", failure.message),
+        )
+    })?;
+    let cells = cook::SheetCells::from_parts(
+        [sheet.size, sheet.cell],
+        (sheet.gutter, sheet.columns),
+        (sheet.tile, sheet.span),
+        sheet.pivot,
+        &sheet.maps,
+    );
+    Ok(cells.cooked())
 }
 
 /// Finds the font or texture, as `kind` says, that UI `ui` names `name`.
@@ -784,6 +809,57 @@ Targets fragment_main(Varyings input) {
                 assert_eq!(image.pixels, texel.repeat(15));
             }
         }
+    }
+
+    /// A baked sheet's description cooks as the cells a run draws by; one that doesn't read fails.
+    #[test]
+    fn a_sheets_description_cooks_as_its_cells() {
+        let sheet = gg_api::Sheet {
+            look: Some("oblique".into()),
+            models: vec!["cliff_00".into(), "cliff_01".into()],
+            maps: ["color", "normal", "surface"].map(String::from).to_vec(),
+            size: [136, 132],
+            cell: [64, 128],
+            gutter: 2,
+            columns: 2,
+            directions: 1,
+            tile: Some(1.0),
+            pixels_per_metre: 64.0,
+            y_scale: std::f32::consts::SQRT_2,
+            span: 1.0,
+            pivot: [0.0, -0.25],
+            camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
+            glow: 0.0,
+        };
+        let files = [
+            ("project.ron", PROJECT),
+            ("art/cliffs.sheet", &*sheet.text()),
+            ("art/bad.sheet", "("),
+        ];
+        let fixture = Fixture::new("sheet", &files);
+        let found = |path: &str| Found {
+            file: fixture.0.join(path),
+            path: path.to_owned(),
+        };
+        let Made::Entry(Kind::Sheet, Ok(cooked)) =
+            make(&found("art/cliffs.sheet"), Take::Sheet, false)
+        else {
+            panic!("the sheet cooks");
+        };
+        let expected = cook::SheetCells::from_parts(
+            [[136, 132], [64, 128]],
+            (2, 2),
+            (Some(1.0), 1.0),
+            [0.0, -0.25],
+            &sheet.maps,
+        );
+        assert_eq!(cooked, expected.cooked());
+        let Made::Entry(Kind::Sheet, Err(error)) =
+            make(&found("art/bad.sheet"), Take::Sheet, false)
+        else {
+            panic!("the bad sheet fails");
+        };
+        assert_eq!(error.code(), "asset.bad_sheet");
     }
 
     /// A scene naming a built-in shape cooks as it is.

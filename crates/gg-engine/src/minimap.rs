@@ -178,7 +178,9 @@ fn draw_one(seen: &Seen<'_, '_>, minimap: &Minimap, canvas: &mut Canvas<'_>) {
             };
             for (row, map) in maps.iter().enumerate() {
                 let matrix = flat(seen.drawn_transforms.matrix(table, row));
-                for (at, sprite, _) in map.sprites(matrix, Vec4::ONE, 0.0, Window::ALL) {
+                let described = map.sheet.and_then(|sheet| world.assets().sheet(sheet));
+                let tiles = map.sprites(matrix, (Vec4::ONE, described), 0.0, Window::ALL);
+                for (at, sprite, _) in tiles {
                     canvas.draw_sprite(at, sprite);
                 }
             }

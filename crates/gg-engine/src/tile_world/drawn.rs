@@ -5,9 +5,10 @@ use gg_renderer::{Draws, Sprite};
 
 use super::made::{Made, around, local_tile};
 use super::{AREA, ChunkKey, SIDE, TileWorld, chunk_corner, chunk_of};
+use crate::sheet::Described;
 use crate::tile_gen::{Generator, Maker};
 use crate::tile_light::TileLights;
-use crate::tile_map::{CornerPieces, Lookup, Spot, quarter_turns};
+use crate::tile_map::{Cells, CornerPieces, Lookup, Spot, quarter_turns};
 use crate::transform::from_origin;
 use crate::{Entity, EntityId, Joins, Slope, World};
 
@@ -37,10 +38,22 @@ pub(crate) struct WorldsDrawn {
     /// Each ground piece's sprite: where, its sprite, its world's ID, where it stands, for light,
     /// and its corners' shade by their levels.
     sprites: Vec<Drawn>,
-    /// Each object's sprite, alike: drawn after every chunk's ground, which reaches half a tile
-    /// into the chunks beside it.
+    /// Each sprite that stands, cliffs' and objects', alike: drawn after every chunk's ground,
+    /// which reaches half a tile into the chunks beside it. Each chunk's are by [`Stands`].
     over: Vec<Drawn>,
+    /// Where each chunk's sprites that stand begin in `over`, by the row they stand on.
+    stands: Vec<Stands>,
+    /// `over` in the order drawn: row by row across all the chunks of a row of chunks.
+    ordered: Vec<Drawn>,
 }
+
+/// Where a chunk's sprites that stand begin in [`WorldsDrawn`]'s `over`, by the row they stand
+/// on, and where they end: rows `2 y` for cliffs on the corners above tile row `y`, and `2 y + 1`
+/// for what stands on tile row `y`.
+type Stands = [u32; STAND_ROWS + 1];
+
+/// Rows a chunk's sprites stand on: a row of corners above each row of tiles, then the row.
+const STAND_ROWS: usize = 2 * SIDE as usize;
 
 /// A tile's sprite as [`WorldsDrawn`] keeps it.
 type Drawn = (Mat4, Sprite, u64, Spot, [f32; 4]);
@@ -110,16 +123,19 @@ impl WorldsDrawn {
         let made = made_for(&mut self.worlds, self.frame, (id, generator), &keys);
         self.sprites.clear();
         self.over.clear();
-        let looks = Looks::new(tiles, tint, seconds);
+        self.stands.clear();
+        let described = tiles.sheet.and_then(|sheet| world.assets().sheet(sheet));
+        let looks = Looks::new(tiles, described, tint, seconds);
         for &key in &keys {
             let Some(layers) = made.get(key) else {
+                self.stands.push([self.over.len() as u32; STAND_ROWS + 1]);
                 continue;
             };
             let [column, row] = chunk_corner(key);
             let corner = DVec3::new(column as f64, -(row as f64), 0.0);
             let at = from_origin(placed.matrix * DAffine3::from_translation(corner), origin);
             let edits = tiles.edits.chunk(key);
-            looks.chunk(
+            let stands = looks.chunk(
                 made,
                 layers,
                 edits,
@@ -128,9 +144,12 @@ impl WorldsDrawn {
                 id,
                 [&mut self.sprites, &mut self.over],
             );
+            self.stands.push(stands);
         }
+        order(&keys, &self.stands, &self.over, &mut self.ordered);
         self.keys = keys;
-        let sprites = self.sprites.drain(..).chain(self.over.drain(..));
+        self.over.clear();
+        let sprites = self.sprites.drain(..).chain(self.ordered.drain(..));
         let shaded =
             |light: [Vec3; 4], shade: [f32; 4]| std::array::from_fn(|at| light[at] * shade[at]);
         match (lights.map(id.get()), looks.shades()) {
@@ -181,6 +200,27 @@ fn made_for<'w>(
     made
 }
 
+/// Puts `over`'s sprites onto `ordered` nearest last: row by row of what they stand on, each row
+/// across the chunks of its row of chunks, whose sprites `stands` says begin where, a chunk each of
+/// `keys`, rows of chunks first.
+fn order(keys: &[ChunkKey], stands: &[Stands], over: &[Drawn], ordered: &mut Vec<Drawn>) {
+    ordered.clear();
+    let mut first = 0;
+    while first < keys.len() {
+        let row = keys[first][1];
+        let last = (first..keys.len())
+            .find(|&at| keys[at][1] != row)
+            .unwrap_or(keys.len());
+        for stand in 0..STAND_ROWS {
+            for chunk in &stands[first..last] {
+                let [from, to] = [chunk[stand], chunk[stand + 1]].map(|at| at as usize);
+                ordered.extend_from_slice(&over[from..to]);
+            }
+        }
+        first = last;
+    }
+}
+
 /// Pushes onto `keys` the chunks overlapping the quadrilateral of `corners`, columns and rows of
 /// tiles, at most [`MOST_REACH`] each way from the chunk at its middle, rows first.
 fn seen(corners: [DVec2; 4], keys: &mut Vec<ChunkKey>) {
@@ -217,6 +257,7 @@ const RING: usize = SIDE as usize + 2;
 struct Looks<'w> {
     lookup: Lookup<'w>,
     tiles: &'w TileWorld,
+    cells: Cells<'w>,
     color: Vec4,
     seconds: f64,
     /// Whether any tile joins its neighbors or is ground, or levels draw, so the tiles round a
@@ -233,7 +274,12 @@ impl<'w> Looks<'w> {
         self.levels && self.tiles.level_shade > 0.0
     }
 
-    fn new(tiles: &'w TileWorld, tint: Vec4, seconds: f64) -> Self {
+    fn new(
+        tiles: &'w TileWorld,
+        described: Option<&'w Described>,
+        tint: Vec4,
+        seconds: f64,
+    ) -> Self {
         let lookup = Lookup::new(&tiles.legend);
         let ground = lookup.has_ground();
         let levels = tiles.cliffs.is_some() || tiles.ramps.is_some();
@@ -241,6 +287,7 @@ impl<'w> Looks<'w> {
         Self {
             lookup,
             tiles,
+            cells: Cells::new(tiles.sheet, [tiles.columns, tiles.rows], described),
             color: tiles.color * tint,
             seconds,
             neighbors: ground || levels || sides,
@@ -275,8 +322,9 @@ impl<'w> Looks<'w> {
 
     /// Pushes onto `out`'s first the ground pieces of each corner up and left of a tile of the
     /// chunk whose top left tile is at `corner`, a column and row, drawn at `at`, and onto its
-    /// second each object, an object's `under` object before it. Its tiles are its made `layers`
-    /// but where `edits` changes them.
+    /// second what stands: cliffs' pieces, ramps and objects, an object's `under` object before
+    /// it, row by row. Its tiles are its made `layers` but where `edits` changes them. Returns
+    /// where in `out`'s second each row of what stands begins ([`Stands`]).
     #[expect(clippy::too_many_arguments, reason = "what a chunk draws by")]
     fn chunk(
         &self,
@@ -287,11 +335,9 @@ impl<'w> Looks<'w> {
         at: Mat4,
         id: EntityId,
         [under, out]: [&mut Vec<Drawn>; 2],
-    ) {
+    ) -> Stands {
         let tiles = self.tiles;
-        let (columns, rows) = (tiles.columns.max(1), tiles.rows.max(1));
-        let last = columns.saturating_mul(rows) - 1;
-        let size = Vec2::new(columns as f32, rows as f32);
+        let mut stands = [0; STAND_ROWS + 1];
         // The chunk's characters and made bytes and, where tiles join, those of a tile round it.
         let mut ring = [' '; RING * RING];
         let mut bytes = [0; RING * RING];
@@ -322,17 +368,8 @@ impl<'w> Looks<'w> {
                 }
             }
         }
-        let sprite = |cell: u32| {
-            let cell = cell.min(last);
-            let cell_at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
-            Sprite {
-                color: self.color,
-                texture: tiles.sheet,
-                rect: [cell_at / size, (cell_at + Vec2::ONE) / size],
-                sampler: tiles.sampler,
-                ..Sprite::default()
-            }
-        };
+        let sprite = |cell: u32| self.cells.sprite(cell, self.color, tiles.sampler);
+        let standing = self.cells.standing;
         let lookup = &self.lookup;
         let maker = made.maker().filter(|_| self.levels);
         let level = |at: usize| maker.map_or(0, |maker| maker.level_of(bytes[at]));
@@ -355,6 +392,7 @@ impl<'w> Looks<'w> {
             std::array::from_fn(|at| world[(at + 4 - quarters) % 4])
         };
         for y in 0..RING_SIDE {
+            stands[2 * y] = out.len() as u32;
             for x in 0..RING_SIDE {
                 let [column, row] = [corner[0] + x as i64, corner[1] + y as i64];
                 // Variants by the tile's place, wrapped to 32 bits: alike in each chunk's corner.
@@ -369,7 +407,8 @@ impl<'w> Looks<'w> {
                         };
                         let cell = tile.cell_of(place[0], place[1], self.seconds, piece);
                         let between = Vec3::new(x as f32, -(y as f32), 0.0);
-                        let at = at * Mat4::from_translation(between) * quarter_turns(quarters);
+                        let turned = Mat4::from_translation(between) * quarter_turns(quarters);
+                        let at = at * turned * standing;
                         let spot = Spot::Corner([column, row], quarters);
                         let shade = corner_shade(x, y, quarters);
                         under.push((at, sprite(cell), id.get(), spot, shade));
@@ -390,14 +429,21 @@ impl<'w> Looks<'w> {
                         };
                         let cell = cliffs.cell_of(place[0], place[1], self.seconds, piece);
                         let between = Vec3::new(x as f32, -(y as f32), 0.0);
-                        let at = at * Mat4::from_translation(between) * quarter_turns(quarters);
+                        let turned = Mat4::from_translation(between) * quarter_turns(quarters);
+                        let at = at * turned * standing;
                         let spot = Spot::Corner([column, row], quarters);
                         let shade = corner_shade(x, y, quarters);
-                        under.push((at, sprite(cell), id.get(), spot, shade));
+                        out.push((at, sprite(cell), id.get(), spot, shade));
                     }
                 }
+            }
+            stands[2 * y + 1] = out.len() as u32;
+            for x in 0..RING_SIDE {
+                let [column, row] = [corner[0] + x as i64, corner[1] + y as i64];
+                let place = [column as u32, row as u32];
                 let middle = Vec3::new(x as f32 + 0.5, -(y as f32) - 0.5, 0.0);
                 let at = at * Mat4::from_translation(middle);
+                let stand = at * standing;
                 let spot = Spot::Tile([column, row]);
                 let here = (y + 1) * RING + x + 1;
                 let shades = [shade(here); 4];
@@ -413,7 +459,7 @@ impl<'w> Looks<'w> {
                     let toward = [[0.0, 0.5], [0.5, 0.0], [0.0, -0.5], [-0.5, 0.0]][up];
                     let at = at * Mat4::from_translation(Vec3::new(toward[0], toward[1], 0.0));
                     let cell = ramps.cell_in(place, self.seconds, 4, up as u32);
-                    out.push((at, sprite(cell), id.get(), spot, shades));
+                    out.push((at * standing, sprite(cell), id.get(), spot, shades));
                 }
                 let symbol = ring[here];
                 let Some(tile) = lookup.tile(symbol).filter(|tile| !tile.joins.ground()) else {
@@ -421,18 +467,132 @@ impl<'w> Looks<'w> {
                 };
                 if let Some(under) = lookup.under(tile) {
                     let cell = under.look_under(place, self.seconds);
-                    out.push((at, sprite(cell), id.get(), spot, shades));
+                    out.push((stand, sprite(cell), id.get(), spot, shades));
                 }
                 let near = |dx: i32, dy: i32| {
                     let [x, y] = [x as i32 + 1 + dx, y as i32 + 1 + dy];
                     Some(ring[y as usize * RING + x as usize])
                 };
                 let cell = tile.look(place, self.seconds, near);
-                out.push((at, sprite(cell), id.get(), spot, shades));
+                out.push((stand, sprite(cell), id.get(), spot, shades));
             }
         }
+        stands[STAND_ROWS] = out.len() as u32;
+        stands
     }
 }
 
 /// Tiles across a chunk.
 const RING_SIDE: usize = SIDE as usize;
+
+#[cfg(test)]
+mod tests {
+    use gg_renderer::{Mipmaps, Texture, Textures};
+
+    use super::*;
+    use crate::Tile;
+    use crate::sheet::SheetCells;
+
+    /// Two textures: a sheet's colors, then its normal map.
+    fn textures() -> [Texture; 2] {
+        let mut textures = Textures::default();
+        ["colors", "normals"].map(|name| {
+            let added = textures.add(name, [1, 1], &[0; 4], Mipmaps::None);
+            added.expect("a texture")
+        })
+    }
+
+    /// A baked sheet of 64 by 128 cells, a tile across and two down, with a normal map.
+    fn described() -> Described {
+        let maps = ["color", "normal"].map(String::from);
+        Described {
+            cells: SheetCells::from_parts(
+                [[68 * 4, 132 * 8], [64, 128]],
+                (2, 4),
+                (Some(1.0), 1.0),
+                [0.0, -0.25],
+                &maps,
+            ),
+            normal: Some(textures()[1]),
+            surface: None,
+        }
+    }
+
+    /// A world of ground `g` and trees `T` on it, the trees' cell 16.
+    fn trees() -> TileWorld {
+        let tree = Tile {
+            under: "g".into(),
+            ..Tile::new('T', 16)
+        };
+        TileWorld {
+            sheet: Some(textures()[0]),
+            legend: vec![Tile::new('g', 0).joined(Joins::Dual, "", ""), tree],
+            ..TileWorld::default()
+        }
+    }
+
+    /// What a chunk of `tiles` whose top left tile is `corner` draws, its tiles `g` but where
+    /// `trees` stand: its ground, then what stands, and where each row of that begins.
+    fn chunk(
+        tiles: &TileWorld,
+        described: &Described,
+        corner: [i64; 2],
+        trees: &[u16],
+    ) -> (Vec<Drawn>, Vec<Drawn>, Stands) {
+        let edits: Vec<(u16, char)> = (0..AREA as u16)
+            .map(|place| (place, if trees.contains(&place) { 'T' } else { 'g' }))
+            .collect();
+        let looks = Looks::new(tiles, Some(described), Vec4::ONE, 0.0);
+        let at = Mat4::from_translation(Vec3::new(corner[0] as f32, -(corner[1] as f32), 0.0));
+        let (mut under, mut over) = (Vec::new(), Vec::new());
+        let id = EntityId::new(1).expect("an ID");
+        let stands = looks.chunk(
+            &Made::default(),
+            &[0; AREA],
+            &edits,
+            corner,
+            at,
+            id,
+            [&mut under, &mut over],
+        );
+        (under, over, stands)
+    }
+
+    /// A baked sheet's cell stands on its tile, inside its gutters, lit by its maps: its ground
+    /// square on the tile and what rises a tile above it.
+    #[test]
+    fn a_tall_cell_stands_on_its_tile_lit() {
+        let (tiles, described) = (trees(), described());
+        let tree = 5 * SIDE as u16 + 3;
+        let (under, over, _) = chunk(&tiles, &described, [0, 0], &[tree]);
+        assert_eq!(under.len(), AREA, "a ground piece a corner");
+        let (at, sprite, ..) = *over.last().expect("the tree");
+        // Row 5 covers y from -6 to -5.
+        let bottom = at.transform_point3(Vec3::new(0.0, -0.5, 0.0));
+        let top = at.transform_point3(Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!([bottom.x, bottom.y, top.y], [3.5, -6.0, -4.0]);
+        assert_eq!(sprite.rect, described.cells.rect(16));
+        assert!(sprite.lit);
+        assert_eq!(sprite.normal_map, described.normal);
+        assert_eq!(sprite.surface_map, None);
+    }
+
+    /// What stands draws row by row across a row of chunks, nearest last: a tree on row 2 of the
+    /// chunk on the right draws before one on row 10 of the chunk on the left.
+    #[test]
+    fn what_stands_draws_nearest_last_across_chunks() {
+        let (tiles, described) = (trees(), described());
+        let left = chunk(&tiles, &described, [0, 0], &[10 * SIDE as u16 + 31]);
+        let right = chunk(&tiles, &described, [SIDE as i64, 0], &[2 * SIDE as u16]);
+        let mut over = left.1.clone();
+        let mut shifted = right.2;
+        shifted.iter_mut().for_each(|at| *at += over.len() as u32);
+        over.extend(right.1.iter().copied());
+        let mut ordered = Vec::new();
+        order(&[[0, 0], [1, 0]], &[left.2, shifted], &over, &mut ordered);
+        let rows: Vec<f32> = (ordered.iter())
+            .map(|(at, ..)| at.transform_point3(Vec3::ZERO).x)
+            .collect();
+        assert_eq!(rows, [32.5, 31.5]);
+    }
+}

@@ -605,6 +605,16 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - **Description.** `<name>.sheet` (RON) beside `<name>.png` and `<name>.<map>.png` says the
     look, the models, the maps, the cell and gutter, the tile, the scale, the pivot and the glow's
     peak.
+- **The engine draws a baked sheet by its description.** A texture loaded with a `.sheet` beside
+  it loads the normal and surface maps it names. A tile map's or tile world's sheet then needs no
+  `columns` or `rows`.
+  - Its cells lie inside their gutters, counted row by row of the sheet's grid.
+  - Each stands where its pivot says: a tile's piece has its ground square on its tile or corner,
+    and what rises above stands over the rows behind. So tiles draw nearest last, row by row,
+    across a tile world's chunks.
+  - Its sprites are lit, by the frame's lights, through its normal and surface maps.
+  - Packages cook the description into what the engine draws by, since shipping builds read no
+    gg-api format.
 - **The terrain's kinds are library functions.** `tools/blender`'s `gg` makes each from a seed,
   and tools/cook's `kinds` test bakes them all in the engine and checks them.
   - **Ground sets** are `Joins::Dual`'s 16 pieces, never `Turned`'s 5. Pieces are lit by their

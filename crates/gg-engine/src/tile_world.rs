@@ -58,17 +58,20 @@ const MOST_CARVED: f64 = 256.0;
 /// - **Collision.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), the solid tiles of
 ///   each chunk near a body that moves, a character or a bullet collide as one collider of boxes,
 ///   as a [`TileMap`](crate::TileMap)'s chunk does. Colliders of chunks no longer near go.
-/// - **Drawing.** Tiles draw as a tile map's do, only the chunks the view sees, seen straight down:
-///   ground, then `cliffs` between the generator's levels, then `ramps`, then objects.
+/// - **Drawing.** Tiles draw as a tile map's do, a baked sheet's too, only the chunks the view
+///   sees, seen straight down: ground, then what stands, nearest last: row by row across the
+///   chunks, `cliffs` between the generator's levels on the corners above a row, then the row's
+///   `ramps` and objects.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileWorld {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
     /// square of its tint.
     pub sheet: Option<Texture>,
-    /// Cells across the sheet, edge to edge.
+    /// Cells across the sheet, edge to edge. A baked sheet's description lays its cells out
+    /// instead.
     #[reflect(min = 1, default = 1)]
     pub columns: u32,
-    /// Cells down the sheet.
+    /// Cells down the sheet, unless it's a baked sheet.
     #[reflect(min = 1, default = 1)]
     pub rows: u32,
     /// What each character draws, and which are solid, as a tile map's legend says.

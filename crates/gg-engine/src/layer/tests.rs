@@ -1400,6 +1400,7 @@ fn layers_draw_ui_unless_theirs_is_the_default() {
 /// - Cooked models, with levels of detail and compressed images.
 /// - Scene text and scripts.
 /// - Prefabs by ID.
+/// - A baked sheet's cooked description, and the maps it names.
 #[test]
 fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     use crate::image::tests::ktx2;
@@ -1472,12 +1473,34 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
             lamp.to_vec(),
         )
         .unwrap();
+    // A baked sheet: its colors, a normal map, and its description cooked.
+    for map in ["art/rock.png", "art/rock.normal.png"] {
+        writer.add(map, None, Kind::Texture, block([1, 1])).unwrap();
+    }
+    let maps = ["color", "normal"].map(String::from);
+    let cells = crate::sheet::SheetCells::from_parts(
+        [[68, 132], [64, 128]],
+        (2, 1),
+        (Some(1.0), 1.0),
+        [0.0, -0.25],
+        &maps,
+    );
+    writer
+        .add("art/rock.sheet", None, Kind::Sheet, cells.cooked())
+        .unwrap();
     let path = dir.0.join("game.ggpk");
     writer.write(&path).unwrap();
     let mut cx = Context::seeded(1);
     cx.root = Some(root.clone());
     cx.files = Files::package(Arc::new(Package::open(&path).unwrap()), root.clone());
     assert!(cx.reads_package());
+    let rock = (cx.add_texture("rock", root.join("art/rock.png")))
+        .unwrap_or_else(|error| panic!("{error:#}"));
+    let described = cx.assets.sheet(rock).expect("a baked sheet");
+    assert_eq!(described.cells, cells);
+    let normal = described.normal.expect("its normal map");
+    assert_eq!(cx.assets.path(normal), Some("art/rock.normal.png"));
+    assert_eq!(described.surface, None, "it has no surface map");
 
     let stone = (cx.add_texture("stone", root.join("textures/stone.png")))
         .unwrap_or_else(|error| panic!("{error:#}"));
@@ -3872,4 +3895,51 @@ fn a_frame_scrolls_parallax_layers_by_its_view() {
         drawn_at(&handed_off(&mut cx), id, -2.0, 0.0),
         "the set viewpoint's"
     );
+}
+
+/// A development build reads a baked sheet's `.sheet` beside its colors and loads the maps it
+/// names. A description that doesn't read leaves a plain texture, and a missing map a sheet
+/// without it.
+#[cfg(feature = "dev")]
+#[test]
+fn a_baked_sheets_description_loads_with_its_colors() {
+    let dir = crate::dirs::tests::Scratch::new("sheet-loads");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let pixel =
+        crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
+    let sheet = gg_api::Sheet {
+        look: Some("oblique".into()),
+        models: vec!["cliff".into()],
+        maps: ["color", "normal", "surface"].map(String::from).to_vec(),
+        size: [68, 132],
+        cell: [64, 128],
+        gutter: 2,
+        columns: 1,
+        directions: 1,
+        tile: Some(1.0),
+        pixels_per_metre: 64.0,
+        y_scale: std::f32::consts::SQRT_2,
+        span: 1.0,
+        pivot: [0.0, -0.25],
+        camera: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
+        glow: 0.0,
+    };
+    for file in ["cliff.png", "cliff.normal.png", "bad.png", "plain.png"] {
+        std::fs::write(dir.0.join(file), &pixel).unwrap();
+    }
+    std::fs::write(dir.0.join("cliff.sheet"), sheet.text()).unwrap();
+    std::fs::write(dir.0.join("bad.sheet"), "(").unwrap();
+    let mut cx = Context::seeded(1);
+    cx.root = Some(dir.0.clone());
+
+    let cliff = cx.add_texture("cliff", "cliff.png").expect("loads");
+    let described = cx.assets.sheet(cliff).expect("described");
+    assert_eq!(described.cells.tiles, [1.0, 2.0]);
+    let normal = described.normal.expect("its normal map");
+    assert_eq!(cx.assets.path(normal), Some("cliff.normal.png"));
+    assert_eq!(described.surface, None, "its surface map is missing");
+    for plain in ["bad.png", "plain.png"] {
+        let texture = cx.add_texture(plain, plain).expect("loads");
+        assert_eq!(cx.assets.sheet(texture), None, "{plain}");
+    }
 }

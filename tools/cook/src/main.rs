@@ -84,6 +84,7 @@ fn main() -> ExitCode {
             Kind::Shader => "shader",
             Kind::Texture => "texture",
             Kind::Model => "model",
+            Kind::Sheet => "sheet",
         };
         let id = cooked.id.map(|id| format!("{id:016x}"));
         let line = json!({"cooked": cooked.path, "kind": kind, "id": id, "bytes": cooked.bytes});

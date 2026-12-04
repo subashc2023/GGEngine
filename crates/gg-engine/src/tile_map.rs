@@ -3,6 +3,7 @@
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
+use crate::sheet::Described;
 use crate::{Component, Entity, EntityId, Joins, Reflect, World};
 
 /// A grid of tiles, each a cell of a sheet, drawn as sprites a unit square each.
@@ -16,6 +17,9 @@ use crate::{Component, Entity, EntityId, Joins, Reflect, World};
 ///   down. [`TileMap::tile_at`] and [`TileMap::middle`] convert.
 /// - **Drawing.** Tiles draw before the entity's z's sprites, in row order, then column order. The
 ///   entity's [`Tint`](crate::Tint) and `color` multiply each tile's sheet colors.
+/// - **Baked sheets.** A sheet with a `.sheet` beside its file, as `gg art bake` writes, draws by
+///   that description: its cells lie inside their gutters, stand on their tiles at their size, so
+///   a cliff or a tree rises over the rows behind it, and are lit by its normal and surface maps.
 /// - **Collision.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), the solid tiles
 ///   collide as one collider of boxes, each a run of solid tiles merged into a rectangle. It's in
 ///   the groups `membership` says and meets those `filter` says, like a
@@ -32,10 +36,11 @@ pub struct TileMap {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
     /// square of its tint.
     pub sheet: Option<Texture>,
-    /// Cells across the sheet, edge to edge, like a [`Flipbook`](crate::Flipbook)'s.
+    /// Cells across the sheet, edge to edge, like a [`Flipbook`](crate::Flipbook)'s. A baked
+    /// sheet's description lays its cells out instead.
     #[reflect(min = 1, default = 1)]
     pub columns: u32,
-    /// Cells down the sheet.
+    /// Cells down the sheet, unless it's a baked sheet.
     #[reflect(min = 1, default = 1)]
     pub rows: u32,
     /// The map: a string per row, top row first, a character per tile.
@@ -217,6 +222,63 @@ impl Tile {
         (self.cell)
             .saturating_add(set.saturating_mul(looks))
             .saturating_add(which)
+    }
+}
+
+/// A tile map's or tile world's sheet as its tiles draw it: a grid of cells edge to edge, or a
+/// baked sheet's cells inside their gutters, standing on their tiles and lit by its maps.
+#[derive(Clone, Copy)]
+pub(crate) struct Cells<'s> {
+    sheet: Option<Texture>,
+    /// Cells across and down, for a sheet without a description.
+    grid: [u32; 2],
+    described: Option<&'s Described>,
+    /// What takes a sprite's unit square to its cell's place round its tile, or its corner.
+    pub(crate) standing: Mat4,
+}
+
+impl<'s> Cells<'s> {
+    /// `sheet`'s cells, `grid` across and down unless it's `described`.
+    pub(crate) fn new(
+        sheet: Option<Texture>,
+        grid: [u32; 2],
+        described: Option<&'s Described>,
+    ) -> Self {
+        Self {
+            sheet,
+            grid: grid.map(|side| side.max(1)),
+            described,
+            standing: described.map_or(Mat4::IDENTITY, |described| described.cells.standing()),
+        }
+    }
+
+    /// The sprite of cell `cell`, of `color`, sampled by `sampler`. Past the last cell, the last.
+    pub(crate) fn sprite(&self, cell: u32, color: Vec4, sampler: Sampler) -> Sprite {
+        match self.described {
+            Some(described) => Sprite {
+                color,
+                texture: self.sheet,
+                rect: described.cells.rect(cell),
+                sampler,
+                lit: true,
+                normal_map: described.normal,
+                surface_map: described.surface,
+                ..Sprite::default()
+            },
+            None => {
+                let [columns, rows] = self.grid;
+                let cell = cell.min(columns.saturating_mul(rows) - 1);
+                let size = Vec2::new(columns as f32, rows as f32);
+                let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
+                Sprite {
+                    color,
+                    texture: self.sheet,
+                    rect: [at / size, (at + Vec2::ONE) / size],
+                    sampler,
+                    ..Sprite::default()
+                }
+            }
+        }
     }
 }
 
@@ -547,18 +609,19 @@ impl TileMap {
     /// ground, so its edges are straight. Objects draw after, row by row from the top, each row
     /// left to right, an object's `under` object before it.
     ///
+    /// A `described` sheet's cells stand on their tiles, lit, as [`Cells`] says.
+    ///
     /// It allocates nothing. It looks each tile up twice: once to count them, because the renderer
     /// makes room for them all at once.
-    pub(crate) fn sprites(
-        &self,
+    pub(crate) fn sprites<'m>(
+        &'m self,
         matrix: Mat4,
-        tint: Vec4,
+        (tint, described): (Vec4, Option<&'m Described>),
         seconds: f64,
         window: Window,
-    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, Spot)> + '_ {
-        let (columns, rows) = (self.columns.max(1), self.rows.max(1));
-        let last = columns.saturating_mul(rows) - 1;
-        let size = Vec2::new(columns as f32, rows as f32);
+    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, Spot)> + 'm {
+        let cells = Cells::new(self.sheet, [self.columns, self.rows], described);
+        let standing = cells.standing;
         let color = self.color * tint;
         let lookup = Lookup::new(&self.legend);
         let ground = lookup.has_ground();
@@ -592,24 +655,15 @@ impl TileMap {
             .filter(|tile| !tile.joins.ground())
             .map(|tile| 1 + usize::from(lookup.under(tile).is_some()));
         let left = objects.sum::<usize>() + corners().map(|at| pieces(at).count()).sum::<usize>();
-        let sprite = move |cell: u32| {
-            let cell = cell.min(last);
-            let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
-            Sprite {
-                color,
-                texture: self.sheet,
-                rect: [at / size, (at + Vec2::ONE) / size],
-                sampler: self.sampler,
-                ..Sprite::default()
-            }
-        };
+        let sprite = move |cell: u32| cells.sprite(cell, color, self.sampler);
         let grounds = corners().flat_map(move |[column, row]| {
             pieces([column, row]).filter_map(move |(ground, covered)| {
                 let tile = lookup.at(ground);
                 let (piece, quarters) = tile.joins.piece(covered)?;
                 let cell = tile.cell_of(column, row, seconds, piece);
                 let corner = Vec3::new(column as f32, -(row as f32), 0.0);
-                let at = matrix * Mat4::from_translation(corner) * quarter_turns(quarters);
+                let turned = Mat4::from_translation(corner) * quarter_turns(quarters);
+                let at = matrix * turned * standing;
                 let spot = Spot::Corner([column, row].map(i64::from), quarters);
                 Some((at, sprite(cell), spot))
             })
@@ -619,7 +673,7 @@ impl TileMap {
                 .zip(row_chars(text, from, to))
                 .flat_map(move |(column, symbol)| {
                     let middle = Self::middle(column, row).extend(0.0);
-                    let at = matrix * Mat4::from_translation(middle);
+                    let at = matrix * Mat4::from_translation(middle) * standing;
                     let spot = Spot::Tile([column, row].map(i64::from));
                     let tile = lookup.tile(symbol).filter(|tile| !tile.joins.ground());
                     let below = (tile.and_then(|tile| lookup.under(tile)))
@@ -977,7 +1031,8 @@ mod tests {
     fn tiles_draw_their_cells_where_they_are() {
         let mut map = walled();
         map.tiles = vec!["#.".into(), " ?".into()];
-        let drawn: Vec<_> = (map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, Window::ALL)).collect();
+        let drawn: Vec<_> =
+            (map.sprites(Mat4::IDENTITY, (Vec4::ONE, None), 0.0, Window::ALL)).collect();
         assert_eq!(drawn.len(), 2);
         let (at, wall, _) = drawn[0];
         assert_eq!(at.w_axis.truncate(), Vec3::new(0.5, -0.5, 0.0));
@@ -1007,7 +1062,8 @@ mod tests {
             let at = sprite.rect[0] * Vec2::new(16.0, 4.0);
             (at.y as u32) * 16 + at.x as u32
         };
-        let drawn: Vec<_> = (map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, Window::ALL)).collect();
+        let drawn: Vec<_> =
+            (map.sprites(Mat4::IDENTITY, (Vec4::ONE, None), 0.0, Window::ALL)).collect();
         let cells: Vec<_> = drawn
             .iter()
             .map(|(_, sprite, spot)| (cell(sprite), *spot))
@@ -1028,7 +1084,7 @@ mod tests {
             columns: [1, 2],
             rows: [0, 1],
         };
-        let seen = map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, window);
+        let seen = map.sprites(Mat4::IDENTITY, (Vec4::ONE, None), 0.0, window);
         assert_eq!(
             seen.len(),
             2,

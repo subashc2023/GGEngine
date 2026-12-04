@@ -164,7 +164,9 @@ impl Context {
     /// Puts `image`, read again from `path`, in place of `texture`'s pixels, at any size.
     ///
     /// It logs `Texture reloaded` (`texture.reloaded`). A later add of its file, by any path, gives
-    /// the texture, as for a stand-in whose file came.
+    /// the texture, as for a stand-in whose file came. A baked sheet's description beside it is
+    /// read again too, which a bake writes with it; a description changed alone waits for its
+    /// colors.
     ///
     /// - A sprite sheet's texture keeps drawing as it did rather than take another size, because
     ///   another size would move its sprites' cells: `asset.sheet_resized`.
@@ -229,6 +231,8 @@ impl Context {
         if let Some(file) = assets::file_of(path) {
             self.loaded.textures.entry(file).or_insert((texture, size));
         }
+        // A bake writes a sheet's colors and its description together.
+        self.describe_sheet(texture, path);
         info!(
             code = gg_api::events::TEXTURE_RELOADED,
             texture = &*named,

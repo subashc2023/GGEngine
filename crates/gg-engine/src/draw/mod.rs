@@ -735,7 +735,9 @@ impl Scratch {
                         let at = matrix(transforms, drawn, item);
                         let tint = tinted(tints, drawn, row);
                         let window = tile_light::shown(view, at).unwrap_or(Window::ALL);
-                        let tiles = maps[row].sprites(at, tint, seconds, window);
+                        let map = &maps[row];
+                        let described = map.sheet.and_then(|sheet| world.assets().sheet(sheet));
+                        let tiles = map.sprites(at, (tint, described), seconds, window);
                         let id = item.id.get();
                         match lights.map(id) {
                             Some(lit) => {
@@ -2730,7 +2732,7 @@ mod tests {
         want.draw_scene();
         let id = |entity: Entity| world.id(entity).expect("alive").get();
         let at = floor_at.matrix_from(DVec3::ZERO);
-        let tiles = floor.sprites(at, Vec4::ONE, 0.0, Window::ALL);
+        let tiles = floor.sprites(at, (Vec4::ONE, None), 0.0, Window::ALL);
         want.extend_sprites(tiles.map(|(at, sprite, _)| (at, sprite, id(floor_entity))));
         for (entity, at, sprite) in standing {
             let turned = feet.turn(at.matrix_from(DVec3::ZERO), facing);

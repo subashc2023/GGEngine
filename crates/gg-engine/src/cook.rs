@@ -20,6 +20,7 @@ pub use crate::image::{Compressed, Format, Image, decode_ktx2};
 pub use crate::jobs::in_order;
 use crate::package::Files;
 pub use crate::package::{Kind, Writer};
+pub use crate::sheet::SheetCells;
 
 /// Font `name`'s file at `path`, baked as [`Context::add_font`](crate::Context::add_font) bakes
 /// it, on the threads [`jobs::start`](crate::jobs::start) starts.

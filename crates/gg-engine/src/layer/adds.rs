@@ -15,7 +15,7 @@ use gg_renderer::Meshes;
 use gg_renderer::{
     Blend, Mesh, Mipmaps, ModelParams, ModelVertex, Shader, SpriteSheet, Texels, Texture, Textures,
 };
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use super::{Context, Loading};
 use crate::assets::{self, Asset, Assets};
@@ -31,9 +31,13 @@ use crate::loader::Loader;
 use crate::model;
 use crate::package;
 use crate::perf;
+use crate::sheet::{self, Described, SheetCells};
 #[cfg(doc)]
 use crate::{AnimationPlayer, MeshDraw, ModelRoot, PrefabRoot, World};
 use crate::{Model, Prefab, Shape, prefab};
+
+/// The most bytes of a sheet's description read: thousands of times what one holds.
+const MOST_SHEET: u64 = 1 << 20;
 
 impl Context {
     /// The file `path` names, as the layers' adds and loads take it.
@@ -182,11 +186,100 @@ impl Context {
                     self.loaded.textures.insert(file, (texture, size));
                 }
                 texture_loaded(&named, size, started);
-                texture
+                self.added("texture", &named);
+                self.describe_sheet(texture, path);
+                return Ok(texture);
             }
         };
         self.added("texture", &named);
         Ok(texture)
+    }
+
+    /// Reads the description of the baked sheet whose colors `texture` loaded from `path`, if a
+    /// `.sheet` is beside them, and loads the normal and surface maps it names, which draw its
+    /// cells lit.
+    ///
+    /// A run from a package reads the description the cooker cooked; a development build reads
+    /// the file, and a build of neither reads none. A description that doesn't read leaves the
+    /// texture a plain one, and a map that doesn't load leaves the sheet without it, each warning
+    /// `asset.bad_sheet`.
+    pub(super) fn describe_sheet(&mut self, texture: Texture, path: &Path) {
+        let named = assets::name_of(self.root.as_deref(), &sheet::beside(path));
+        let cells = match self.sheet_cells(&named, path) {
+            Ok(Some(cells)) => cells,
+            Ok(None) => return self.add_assets(|assets| assets.set_sheet(texture, None)),
+            Err(error) => {
+                let consequence = "its colors draw as a plain texture";
+                warn!(
+                    code = error.code(),
+                    sheet = &*named,
+                    "{error:#}; {consequence}"
+                );
+                return self.add_assets(|assets| assets.set_sheet(texture, None));
+            }
+        };
+        let mut map = |wanted: bool, map: &str| {
+            if !wanted {
+                return None;
+            }
+            let file = sheet::map_of(path, map);
+            match self.add_texture(&format!("{named}'s {map} map"), &file) {
+                Ok(texture) => Some(texture),
+                Err(error) => {
+                    let consequence = format!("it draws without its {map} map");
+                    warn!(
+                        code = "asset.bad_sheet",
+                        sheet = &*named,
+                        "{error:#}; {consequence}"
+                    );
+                    None
+                }
+            }
+        };
+        let normal = map(cells.normal, "normal");
+        let surface = map(cells.surface, "surface");
+        let described = Described {
+            cells,
+            normal,
+            surface,
+        };
+        self.add_assets(|assets| assets.set_sheet(texture, Some(described)));
+    }
+
+    /// The cells of the sheet described as `named`, beside the colors at `path`: `None` without a
+    /// description.
+    ///
+    /// Fails with `asset.bad_sheet` for a description that doesn't read.
+    fn sheet_cells(&self, named: &str, path: &Path) -> Result<Option<SheetCells>> {
+        let file = sheet::beside(path);
+        if self.reads_package() {
+            return match self.files.read_as(&file, package::Kind::Sheet, MOST_SHEET) {
+                Ok(bytes) => SheetCells::from_cooked(named, &bytes).map(Some),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(Error::new(
+                    "asset.bad_sheet",
+                    format!("can't read sheet {named}"),
+                )
+                .with_source(error)),
+            };
+        }
+        #[cfg(feature = "dev")]
+        {
+            if !file.is_file() {
+                return Ok(None);
+            }
+            let read = gg_api::Sheet::read(&file);
+            let sheet = read.map_err(|failure| Error::new("asset.bad_sheet", failure.message))?;
+            Ok(Some(SheetCells::from_parts(
+                [sheet.size, sheet.cell],
+                (sheet.gutter, sheet.columns),
+                (sheet.tile, sheet.span),
+                sheet.pivot,
+                &sheet.maps,
+            )))
+        }
+        #[cfg(not(feature = "dev"))]
+        Ok(None)
     }
 
     /// Loads the PNG or JPEG file at `path` as a sprite sheet, for [`SpriteSheet::sprite`] to draw.
