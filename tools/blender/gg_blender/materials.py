@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Procedural materials for terrain: grounds that repeat every tile, stone, bark and leaves.
+"""Procedural materials for terrain: grounds that repeat every tile, stone, bark, wood and leaves.
 
 Each is one Principled BSDF fed by noise, which `gg.bake` turns into images. Colors are linear
 RGB. A `seed` moves the noise, so two seeds of one kind differ while keeping their look.
@@ -16,6 +16,10 @@ GROUNDS = {
     "sand": ((0.42, 0.33, 0.19), (0.6, 0.5, 0.3), (0.35, 0.28, 0.18), 0.9, 0.25),
     "stone": ((0.12, 0.12, 0.11), (0.3, 0.29, 0.27), (0.05, 0.05, 0.05), 0.8, 0.7),
     "snow": ((0.62, 0.66, 0.72), (0.86, 0.88, 0.92), (0.7, 0.75, 0.82), 0.6, 0.2),
+    "slate": ((0.04, 0.04, 0.045), (0.12, 0.12, 0.13), (0.025, 0.025, 0.03), 0.75, 0.7),
+    "paving": ((0.26, 0.2, 0.14), (0.45, 0.37, 0.27), (0.15, 0.12, 0.09), 0.85, 0.5),
+    "shallow": ((0.02, 0.12, 0.2), (0.05, 0.22, 0.3), (0.12, 0.32, 0.38), 0.2, 0.15),
+    "deep": ((0.005, 0.025, 0.08), (0.01, 0.06, 0.16), (0.03, 0.1, 0.22), 0.15, 0.15),
 }
 
 
@@ -85,6 +89,34 @@ def bark(name, color=(0.07, 0.045, 0.025), seed=0):
     tree.links.new(base, surface.inputs["Base Color"])
     surface.inputs["Roughness"].default_value = 0.9
     _bump(tree, surface, furrows.outputs["Fac"], 0.8, 0.02)
+    return material
+
+
+def wood(name, color=(0.16, 0.08, 0.03), seed=0):
+    """Planks' wood: grain along x, from noise stretched across it, and darker seams every 0.25 m
+    along y."""
+    material, tree, surface = _new(name)
+    vector = _object(tree, seed)
+    stretch = tree.nodes.new("ShaderNodeVectorMath")
+    stretch.operation = "MULTIPLY"
+    tree.links.new(vector, stretch.inputs[0])
+    stretch.inputs[1].default_value = (0.1, 1.0, 1.0)
+    grain = _noise3(tree, stretch.outputs["Vector"], 25.0, detail=4.0, roughness=0.5)
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(vector, split.inputs["Vector"])
+    across = tree.nodes.new("ShaderNodeMath")
+    across.operation = "PINGPONG"
+    tree.links.new(split.outputs["Y"], across.inputs[0])
+    across.inputs[1].default_value = 0.125
+    seam = _step(tree, across.outputs["Value"], 0.012)
+    dark = tuple(c * 0.55 for c in color)
+    light = tuple(min(1.0, c * 1.4) for c in color)
+    base = _ramp(tree, grain.outputs["Fac"], [(0.3, dark), (0.7, light)])
+    base = _mix(tree, base, tuple(c * 0.25 for c in color), seam)
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = 0.8
+    height = _add(tree, grain.outputs["Fac"], seam, -0.5)
+    _bump(tree, surface, height, 0.6, 0.02)
     return material
 
 

@@ -233,8 +233,8 @@ its own folder. What the engine still needs for them:
     - 2D, done (2026-12-04): the Craft apps' tools pinned and installed by `gg setup`, run
       headless by `gg art craft` and a recipe's Craft stage; `gg art pixel`'s passes (hard alpha,
       an OKLab palette, outlines, posterized normals); textures kept exact as RGBA8 by `exact`.
-12. **Terrain baked from 3D at 64 px**: every piece is a model drawn in the `oblique` look at 64
-    pixels a tile, and terraces stand at their height.
+12. **Terrain baked from 3D at 64 px**, done (2026-12-04): every piece is a model drawn in the
+    `oblique` look at 64 pixels a tile, and terraces stand at their height.
     - Sheets by their description, done (2026-12-04): a texture with a `.sheet` beside it loads its
       normal and surface maps; tile maps' and worlds' cells lie inside their gutters, stand on
       their tiles and draw lit; packages cook the description; a tile world draws what stands row
@@ -242,9 +242,9 @@ its own folder. What the engine still needs for them:
     - Levels raised, done (2026-12-04): a tile on level L draws L tiles up with its ground,
       cliffs, ramp and objects; terraces in front hide what stands behind; `Stands` sprites draw
       among them; `TileWorld::tile_seen` picks by levels.
-    - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
-      ramps, trees, rocks and the bridge, packed in the legend's layout. Grounds turn `Dual`, as
-      lit pieces can't be turned. The terrain scene draws them.
+    - The art, done (2026-12-04): the showcase's `terrain` recipe bakes grounds, cliffs, ramps,
+      trees, ores, walls and the bridge's deck into one sheet in the legend's layout; grounds are
+      `Dual` and draw their ground square alone; `gg`'s walls, decks and turned copies.
 13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
     viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
     tile.
@@ -343,6 +343,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Several views (split screen, the editor's beside the game's), a camera's own aspect, glTF's `zfar` | A game or the editor draws several |
 | Picks: the world point under the cursor, more than 64 a frame, answers a frame sooner | Placing at the cursor, many touches, or hover latency |
 | Depth modes: draws that ignore it, skyboxes that test it, decals | Each with its first user |
+| The terrain scene's boat and walker baked from models, as its tiles are; waterfalls where a river crosses a level | The flagship draws its colonists and rivers |
 | Hiding an entity's draws while it stays: games set a sprite's or circle's alpha to 0 | A game hides a model, or many draws at once |
 | Hitboxes: an owner or team a projectile's boxes pass, throw and push boxes, inputs buffered through hit-stop, hits Rust code reads outside events, a sprite flipped from a script | A game throws projectiles, grapples or turns fighters round |
 | Parallax: shifts scaled by a 2D camera's zoom; overlays and the editor's handles where layers draw; particles in flight following their layer; wrapped layers drawn more than once, in place of copies a scene places | A game zooms its 2D camera, or someone edits layers far from their anchor |

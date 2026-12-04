@@ -17,7 +17,9 @@ What's here, by module:
   `export_set` for a set's pieces).
 - `field` and `materials`: noise that repeats every tile, and terrain's procedural materials.
 - `ground`: a ground's tile (`tile`) and its 16 dual-grid pieces (`dual`).
-- `kit`: a cliff's 16 dual-grid pieces (`cliffs`), a ramp (`ramp`), a clear piece (`blank`).
+- `kit`: a cliff's 16 dual-grid pieces (`cliffs`), a ramp (`ramp`) and copies turned
+  (`turned`), walls' and decks' 16 pieces that join by sides (`walls`, `deck`), a clear piece
+  (`blank`).
 - `props`: rocks, trees and grass tufts (`rock`, `tree`, `grass`).
 
 The terrain's kinds are checked against the engine's baker by tools/cook's tests/kinds.rs.
@@ -28,7 +30,7 @@ from .scene import cycles, edit, empty, gn, unwrap
 from .bake import bake, finish
 from .export import export_glb, export_set
 from .ground import dual, plane, tile
-from .kit import blank, cliffs, ramp
+from .kit import blank, cliffs, deck, ramp, turned, walls
 from .props import grass, rock, tree
 
 __all__ = [
@@ -36,6 +38,7 @@ __all__ = [
     "blank",
     "cliffs",
     "cycles",
+    "deck",
     "dual",
     "edit",
     "empty",
@@ -51,5 +54,7 @@ __all__ = [
     "rock",
     "tile",
     "tree",
+    "turned",
     "unwrap",
+    "walls",
 ]

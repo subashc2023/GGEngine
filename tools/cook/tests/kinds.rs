@@ -1,6 +1,6 @@
 //! The terrain's kinds of art, made in a real Blender by `tools/blender`'s library and drawn by the
 //! engine's baker in the oblique look: a ground's and a cliff's 16 dual-grid pieces meet without
-//! seams, a ramp turns, and props keep their budgets.
+//! seams, a ramp turns, walls and decks reach the sides they join, and props keep their budgets.
 //!
 //! It skips without Blender, as in CI's jobs, and with `GG_SKIP_GPU_TESTS`.
 
@@ -32,6 +32,10 @@ tree = gg.tree("tree", seed=4)
 gg.finish(tree, "tree", size=128)
 gg.export_glb(tree, os.path.join(out, "tree.glb"))
 gg.export_glb(gg.grass("tuft", seed=5), os.path.join(out, "tuft.glb"))
+gg.export_set(gg.walls("wall", gg.materials.stone("wall_stone", seed=3)), out, "wall")
+gg.export_set(gg.deck("deck", gg.materials.wood("deck_wood", seed=4)), out, "deck")
+turned = gg.turned(ramp, 1, "ramp_right")
+gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
 "#;
 
 /// Each kind made, linted, baked and checked.
@@ -66,6 +70,7 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
             .collect()
     };
     let (grounds, cliffs) = (set("grass"), set("cliff"));
+    let (walls, decks) = (set("wall"), set("deck"));
     let props = ["ramp", "rock", "tree", "tuft"].map(|name| out.join(format!("{name}.glb")));
     // Budgets of triangles, by kind.
     for (paths, most) in [
@@ -75,6 +80,8 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
         (&props[1..2], 400),
         (&props[2..3], 1_000),
         (&props[3..], 100),
+        (&walls[..], 60),
+        (&decks[..], 160),
     ] {
         for path in paths {
             let lint = gg_art::lint::lint(path).expect("lints");
@@ -125,6 +132,36 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
     );
     let side = coverage(&ramp, 0, 1);
     assert!((0.4..0.9).contains(&side), "seen from a side, {side}");
+
+    // Turned a quarter in Blender, the ramp seen from its foot is the bake's turned a quarter.
+    let right = bake(&[&out.join("ramp_right.glb")], &tiles).expect("the turned ramp bakes");
+    let side = coverage(&right, 0, 0);
+    assert!((0.4..0.9).contains(&side), "climbing right, {side}");
+
+    // A wall or deck reaches its cell's side where it joins, and stops short where it doesn't.
+    for (paths, name) in [(&walls, "wall"), (&decks, "deck")] {
+        let sides = bake(&refs(paths), &tiles).expect("the set bakes");
+        let edge = |k: usize, x: u32| -> usize {
+            let [left, top] = sides.at(k, 0);
+            (0..sides.cell[1])
+                .filter(|&y| pixel(&sides, &sides.colors, left + x, top + y)[3] > 128)
+                .count()
+        };
+        let last = sides.cell[0] - 1;
+        // Bits 2 and 8 join right and left. A deck joined on neither has rails along both.
+        assert!(
+            edge(2, last) > 0 && edge(8, 0) > 0,
+            "{name}s reach their joins"
+        );
+        assert!(
+            edge(8, last) == 0 || name == "deck",
+            "a wall stops where it doesn't join"
+        );
+        assert!(
+            edge(10, last) > 0 && edge(10, 0) > 0,
+            "{name}: a run reaches both ends"
+        );
+    }
 
     let standing = bake(&refs(&props[1..]), &oblique()).expect("the props bake");
     let shadows = standing

@@ -48,18 +48,19 @@ def rock(name, seed=0, size=0.4, roughness=0.4, squash=0.6, detail=3, color=None
     return ob
 
 
-def tree(name, seed=0, height=2.0, crown=1.4, trunk=0.1, clumps=5, lean=0.06):
+def tree(name, seed=0, height=2.0, crown=1.4, trunk=0.1, clumps=5, lean=0.06, leaf=None):
     """A tree `height` metres tall: a tapering trunk under a crown of `clumps` leafy masses.
 
     The crown is `crown` metres across. The trunk reaches 0.1 m below the ground, so it meets
     ground that isn't flat, and leans by `lean` of its height. Materials: `gg.materials.bark` and
-    `gg.materials.leaves`.
+    `gg.materials.leaves`, in `leaf`'s color if given.
     """
     rng = random.Random(seed)
     mesh = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, mesh)
     mesh.materials.append(materials.bark(f"{name}_bark", seed=seed))
-    mesh.materials.append(materials.leaves(f"{name}_leaves", seed=seed))
+    leaves = {"color": leaf} if leaf else {}
+    mesh.materials.append(materials.leaves(f"{name}_leaves", seed=seed, **leaves))
     heading = rng.uniform(0.0, 2.0 * math.pi)
     tilt = Vector((math.cos(heading), math.sin(heading), 0.0)) * lean * height
     top = height - crown * 0.5

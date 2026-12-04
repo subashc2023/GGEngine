@@ -95,6 +95,28 @@ impl SheetCells {
         [least / size, most / size]
     }
 
+    /// The part of cell `cell` that is its ground square, a tile round its origin, in texture
+    /// coordinates: what a ground's piece draws, since nothing rises above it.
+    ///
+    /// A ground piece drawn whole ends its square inside its sprite, at a texel's edge. A pixel
+    /// whose centre falls on that edge then samples the clear texel above the square, while the
+    /// piece behind leaves it out as its sprite's own edge: a line of the clear color between
+    /// rows, as a view zoomed out shows. Cropped, pieces meet at their sprites' edges, which
+    /// rasterization shares out exactly.
+    pub(crate) fn floor(&self, cell: u32) -> [Vec2; 2] {
+        let [least, most] = self.rect(cell);
+        let [across, down] = self.tiles.map(|tiles| tiles.max(f32::EPSILON));
+        let [width, height] = self.cell.map(|side| side as f32);
+        // The square's middle and half its side, as shares of the cell from its top left.
+        let middle = Vec2::new(0.5 + self.pivot[0], 0.5 - self.pivot[1]);
+        let half = Vec2::new(0.5 / across, 0.5 / down);
+        let [low, high] = [middle - half, middle + half].map(|at| at.clamp(Vec2::ZERO, Vec2::ONE));
+        // Whole texels, as the square is: a cell's pivot puts it on a texel's edge.
+        let texels = Vec2::new(width, height);
+        let [low, high] = [low, high].map(|at| (at * texels).round() / texels);
+        [least + (most - least) * low, least + (most - least) * high]
+    }
+
     /// The matrix that takes a sprite's unit square to its cell's place round its origin, in
     /// tiles: so the models' origin lands on the origin.
     pub(crate) fn standing(&self) -> Mat4 {
@@ -185,6 +207,16 @@ mod tests {
         let bottom = standing.transform_point3(Vec3::new(0.0, -0.5, 0.0));
         let top = standing.transform_point3(Vec3::new(0.0, 0.5, 0.0));
         assert_eq!([bottom.y, top.y], [-0.5, 1.5]);
+    }
+
+    /// A cliff cell's floor is its bottom 64 rows: its ground square.
+    #[test]
+    fn a_floor_is_the_ground_square() {
+        let cells = cliffs();
+        let size = Vec2::new(136.0, 264.0);
+        let [least, most] = cells.floor(3);
+        assert_eq!(least * size, Vec2::new(70.0, 198.0));
+        assert_eq!(most * size, Vec2::new(134.0, 262.0));
     }
 
     #[test]

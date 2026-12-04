@@ -503,6 +503,7 @@ impl<'w> Looks<'w> {
             }
         }
         let sprite = |cell: u32| self.cells.sprite(cell, self.color, tiles.sampler);
+        let floor = |cell: u32| self.cells.floor(cell, self.color, tiles.sampler);
         let standing = self.cells.standing;
         let lookup = &self.lookup;
         let maker = made.maker().filter(|_| self.levels);
@@ -545,12 +546,18 @@ impl<'w> Looks<'w> {
                 for surface in low..=high {
                     after |= rises(surface);
                     let raised = Vec3::new(x as f32, -(y as f32) - 1.0 + f32::from(surface), 0.0);
-                    let mut push = |cell: u32, quarters: u8, rise: f32| {
+                    // A cliff's piece rises a level from the one below; a ground's is its
+                    // square alone.
+                    let mut push = |cell: u32, quarters: u8, cliff: bool| {
+                        let (rise, (square, sprite)) = match cliff {
+                            true => (1.0, (standing, sprite(cell))),
+                            false => (0.0, floor(cell)),
+                        };
                         let between = raised - Vec3::new(0.0, rise, 0.0);
                         let turned = Mat4::from_translation(between) * quarter_turns(quarters);
                         let spot = Spot::Corner([column, row], quarters);
                         let shade = corner_shade(x, y + 1, quarters);
-                        let drawn = (at * turned * standing, sprite(cell), id.get(), spot, shade);
+                        let drawn = (at * turned * square, sprite, id.get(), spot, shade);
                         match (surface, after) {
                             (0, _) => under.push(drawn),
                             (_, false) => out.push(drawn),
@@ -564,7 +571,7 @@ impl<'w> Looks<'w> {
                         });
                         if let Some((piece, quarters)) = cliffs.joins.piece(covered) {
                             let cell = cliffs.cell_of(place[0], place[1], self.seconds, piece);
-                            push(cell, quarters, 1.0);
+                            push(cell, quarters, true);
                         }
                     }
                     if self.ground {
@@ -579,7 +586,7 @@ impl<'w> Looks<'w> {
                                 continue;
                             };
                             let cell = tile.cell_of(place[0], place[1], self.seconds, piece);
-                            push(cell, quarters, 0.0);
+                            push(cell, quarters, false);
                         }
                     }
                 }
@@ -611,8 +618,8 @@ impl<'w> Looks<'w> {
                     continue;
                 };
                 if let Some(under) = lookup.under(tile) {
-                    let cell = under.look_under(place, self.seconds);
-                    out.push((stand, sprite(cell), id.get(), spot, shades));
+                    let (square, sprite) = floor(under.look_under(place, self.seconds));
+                    out.push((at * square, sprite, id.get(), spot, shades));
                 }
                 let near = |dx: i32, dy: i32| {
                     let [x, y] = [x as i32 + 1 + dx, y as i32 + 1 + dy];
@@ -711,6 +718,13 @@ mod tests {
         let tree = 5 * SIDE as u16 + 3;
         let (under, over, _) = chunk(&tiles, &described, [0, 0], &[tree]);
         assert_eq!(under.len(), AREA, "a ground piece a corner");
+        // A ground's piece draws its square alone: a tile, from one row's middle to the next. The
+        // corner below row 2, all of whose tiles are `g`, draws its whole piece.
+        let (at, sprite, ..) = under[2 * SIDE as usize + 5];
+        let bottom = at.transform_point3(Vec3::new(0.0, -0.5, 0.0));
+        let top = at.transform_point3(Vec3::new(0.0, 0.5, 0.0));
+        assert_eq!([bottom.x, bottom.y, top.y], [5.0, -3.5, -2.5]);
+        assert_eq!(sprite.rect, described.cells.floor(15));
         let (at, sprite, ..) = *over.last().expect("the tree");
         // Row 5 covers y from -6 to -5.
         let bottom = at.transform_point3(Vec3::new(0.0, -0.5, 0.0));

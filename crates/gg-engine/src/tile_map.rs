@@ -252,6 +252,22 @@ impl<'s> Cells<'s> {
         }
     }
 
+    /// The sprite of ground cell `cell`, its square alone ([`SheetCells::floor`]), and what takes
+    /// a unit square to that square's place: a ground's piece, which nothing rises above. Of a
+    /// plain sheet, its whole cell.
+    ///
+    /// [`SheetCells::floor`]: crate::sheet::SheetCells::floor
+    pub(crate) fn floor(&self, cell: u32, color: Vec4, sampler: Sampler) -> (Mat4, Sprite) {
+        let sprite = self.sprite(cell, color, sampler);
+        match self.described {
+            Some(described) => {
+                let rect = described.cells.floor(cell);
+                (Mat4::IDENTITY, Sprite { rect, ..sprite })
+            }
+            None => (self.standing, sprite),
+        }
+    }
+
     /// The sprite of cell `cell`, of `color`, sampled by `sampler`. Past the last cell, the last.
     pub(crate) fn sprite(&self, cell: u32, color: Vec4, sampler: Sampler) -> Sprite {
         match self.described {
@@ -656,6 +672,7 @@ impl TileMap {
             .map(|tile| 1 + usize::from(lookup.under(tile).is_some()));
         let left = objects.sum::<usize>() + corners().map(|at| pieces(at).count()).sum::<usize>();
         let sprite = move |cell: u32| cells.sprite(cell, color, self.sampler);
+        let floor = move |cell: u32| cells.floor(cell, color, self.sampler);
         let grounds = corners().flat_map(move |[column, row]| {
             pieces([column, row]).filter_map(move |(ground, covered)| {
                 let tile = lookup.at(ground);
@@ -663,9 +680,9 @@ impl TileMap {
                 let cell = tile.cell_of(column, row, seconds, piece);
                 let corner = Vec3::new(column as f32, -(row as f32), 0.0);
                 let turned = Mat4::from_translation(corner) * quarter_turns(quarters);
-                let at = matrix * turned * standing;
+                let (square, sprite) = floor(cell);
                 let spot = Spot::Corner([column, row].map(i64::from), quarters);
-                Some((at, sprite(cell), spot))
+                Some((matrix * turned * square, sprite, spot))
             })
         });
         let objects = self.rows_of(window).flat_map(move |(row, text)| {
@@ -673,11 +690,14 @@ impl TileMap {
                 .zip(row_chars(text, from, to))
                 .flat_map(move |(column, symbol)| {
                     let middle = Self::middle(column, row).extend(0.0);
-                    let at = matrix * Mat4::from_translation(middle) * standing;
+                    let on = matrix * Mat4::from_translation(middle);
+                    let at = on * standing;
                     let spot = Spot::Tile([column, row].map(i64::from));
                     let tile = lookup.tile(symbol).filter(|tile| !tile.joins.ground());
-                    let below = (tile.and_then(|tile| lookup.under(tile)))
-                        .map(|below| (at, sprite(below.look_under([column, row], seconds)), spot));
+                    let below = (tile.and_then(|tile| lookup.under(tile))).map(|below| {
+                        let (square, sprite) = floor(below.look_under([column, row], seconds));
+                        (on * square, sprite, spot)
+                    });
                     let near = |dx: i32, dy: i32| self.near([column, row], [dx, dy], width);
                     let shown = tile.map(|tile| {
                         let cell = tile.look([column, row], seconds, near);

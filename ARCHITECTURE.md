@@ -612,6 +612,9 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - Each stands where its pivot says: a tile's piece has its ground square on its tile or corner,
     and what rises above stands over the rows behind. So tiles draw nearest last, row by row,
     across a tile world's chunks.
+  - A ground's piece, and an object's `under` tile, draw their ground square alone. Nothing
+    rises above them, and pieces whose squares ended inside their sprites would leave a line of
+    pixels between rows wherever a pixel's centre fell on a square's edge.
   - Its sprites are lit, by the frame's lights, through its normal and surface maps.
   - Packages cook the description into what the engine draws by, since shipping builds read no
     gg-api format.
@@ -625,8 +628,15 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - **Cliffs** are a dual-grid set too: each piece raises its quadrants a level, a metre by
     default, which is a tile's height on screen in `oblique`. It keeps only the raised top and
     its walls, which stand on the ground set's pieces.
-  - **Ramps** are one wedge baked in four directions. **Props** (rocks, trees, grass tufts) stand
-    on their pivot within budgets of 400, 1,000 and 100 triangles.
+  - **Ramps** are one wedge, turned in Blender for each side it climbs, since a tile's piece
+    can't be turned once lit. **Walls and decks** are `Joins::Sides` sets of boxes: a deck's rail
+    runs along a side only when neither it nor the side across joins, so its ends stay open.
+    **Props** (rocks, trees, grass tufts) stand on their pivot within budgets of 400, 1,000 and
+    100 triangles.
+  - **One sheet a tile world.** Every cell of a sheet is as tall as its tallest piece, so a
+    terrain's grounds are drawn in cells as tall as its trees. A recipe's intermediate models go
+    in a hidden folder (the showcase's `art/.terrain`), which the asset scan skips: no ID files,
+    and no models in packages.
 - **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
   Blender stages are Python. Everything outside Blender is Rust.
 - **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.
