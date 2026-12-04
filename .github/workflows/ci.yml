@@ -1,8 +1,9 @@
 name: CI
 
 # Not for a change to the docs alone, except the Markdown that tests read: docs/LUAU.md, which a
-# test checks against the code; CLAUDE.md and the skills, which `gg new` copies; and the AGENTS.md
-# files, whose links a test follows, with ARCHITECTURE.md and README.md, the headings they link to.
+# test checks against the code; CLAUDE.md, the skills and the subagents, which `gg new` copies; and
+# the AGENTS.md files, whose links a test follows, with ARCHITECTURE.md and README.md, the headings
+# they link to.
 on:
   push:
     paths:
@@ -14,6 +15,7 @@ on:
       - "ARCHITECTURE.md"
       - "CLAUDE.md"
       - ".claude/skills/**"
+      - ".claude/agents/**"
       - "README.md"
   pull_request:
     paths:
@@ -25,6 +27,7 @@ on:
       - "ARCHITECTURE.md"
       - "CLAUDE.md"
       - ".claude/skills/**"
+      - ".claude/agents/**"
       - "README.md"
 
 permissions:

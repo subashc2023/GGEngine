@@ -110,7 +110,10 @@ as its task needs it; another agent reads its `SKILL.md` before that task.
 | [gg-sound](.claude/skills/gg-sound/SKILL.md) | Making or checking sounds and music, which an agent can't hear |
 | [gg-art](.claude/skills/gg-art/SKILL.md) | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
 
-`gg new` copies them into each game it makes.
+Two subagents in [.claude/agents](.claude/agents) look so that images never fill the main
+context, and answer in words: [gg-looker](.claude/agents/gg-looker.md) captures a running game and
+reads its pixels without editing it, and [gg-artist](.claude/agents/gg-artist.md) makes and checks
+art with `gg art`. `gg new` copies the skills and subagents into each game it makes.
 
 ## Gates
 

@@ -417,6 +417,10 @@ Code loads one as its task needs it; another agent reads its `SKILL.md` before t
 | `gg-sound` | Making or checking sounds and music, which an agent can't hear |
 | `gg-art` | Making models, sprites and sheets with `gg art`: headless Blenders and Craft apps |
 
+Two subagents in `.claude/agents` look so that images never fill the main context, and answer in
+words: `gg-looker` captures the running game and reads its pixels without editing it, and
+`gg-artist` makes and checks art with `gg art`.
+
 ## `gg`
 
 `gg`, the engine's command-line tool, runs here as in the engine's workspace:
@@ -475,8 +479,8 @@ const ENGINE_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 const ENGINE_IGNORE: &str = include_str!("../../../.gitignore");
 const ENGINE_CLAUDE: &str = include_str!("../../../CLAUDE.md");
 const ENGINE_LOCK: &str = include_str!("../../../Cargo.lock");
-/// The engine's skills, which a game outside its workspace gets copies of.
-const ENGINE_SKILLS: [(&str, &str); 4] = [
+/// The engine's skills and subagents, which a game outside its workspace gets copies of.
+const ENGINE_SKILLS: [(&str, &str); 6] = [
     (
         ".claude/skills/gg-live/SKILL.md",
         include_str!("../../../.claude/skills/gg-live/SKILL.md"),
@@ -492,6 +496,14 @@ const ENGINE_SKILLS: [(&str, &str); 4] = [
     (
         ".claude/skills/gg-art/SKILL.md",
         include_str!("../../../.claude/skills/gg-art/SKILL.md"),
+    ),
+    (
+        ".claude/agents/gg-looker.md",
+        include_str!("../../../.claude/agents/gg-looker.md"),
+    ),
+    (
+        ".claude/agents/gg-artist.md",
+        include_str!("../../../.claude/agents/gg-artist.md"),
     ),
 ];
 
@@ -813,7 +825,7 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 ///   workspace;
 /// - `Cargo.lock`, so the crates resolve as the engine's tests ran them;
 /// - `.gitignore` and CLAUDE.md, which imports the game's AGENTS.md;
-/// - the skills in `.claude/skills`.
+/// - the skills in `.claude/skills` and the subagents in `.claude/agents`.
 ///
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
 /// It also has `.mcp.json`, which registers the installed `gg mcp`.
@@ -1068,7 +1080,7 @@ mod tests {
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 23);
+        assert_eq!(written.expect("an engine").expect("written").len(), 25);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         // The game's license is its own to name.
@@ -1123,12 +1135,14 @@ mod tests {
             json!({"command": "gg", "args": ["mcp"]})
         );
         assert!(agents.starts_with("# probe\n"), "{agents}");
-        // The engine's skills, which the game's AGENTS.md names.
+        // The engine's skills and subagents, which the game's AGENTS.md names.
         for ((file, text), copy) in ENGINE_SKILLS.into_iter().zip(skills) {
             assert_eq!(copy, engine(file), "{file}");
             assert_eq!(text, engine(file), "{file}");
-            let name = file.split('/').nth(2).expect("a skill's folder");
-            assert!(agents.contains(&format!("| `{name}` |")), "{name}");
+            let name = (file.split('/').nth(2))
+                .map(|name| name.trim_end_matches(".md"))
+                .expect("a skill's folder or a subagent's file");
+            assert!(agents.contains(&format!("`{name}`")), "{name}");
         }
         assert!(agents.contains("\ngg setup\n"), "{agents}");
         assert!(
