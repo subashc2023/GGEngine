@@ -8,11 +8,11 @@
 //!   semitone apart.
 //! - Letting go writes the file with only the moved numbers rewritten, and the window decodes and
 //!   draws it again.
-//! - The file is read again when something else writes it, such as `gg fit-sound`.
+//! - The file is read again when something else writes it, such as `gg fit-sound`: the window
+//!   looks every half second whether its text changed.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use gg_engine::SoundLines;
 use gg_engine::egui::{Color32, CursorIcon, Painter, Pos2, Rect, Stroke, pos2};
@@ -45,8 +45,6 @@ pub(super) struct Lines {
     path: PathBuf,
     text: String,
     read: SoundLines,
-    /// When the file was last read or written, to read it again when something else writes it.
-    modified: Option<SystemTime>,
     pub(super) shown: bool,
     held: Option<Handle>,
     /// Whether a drag moved anything since the file was written.
@@ -75,7 +73,6 @@ impl Lines {
             path: path.to_owned(),
             read: SoundLines::read(&text),
             text,
-            modified: modified(path),
             shown: true,
             held: None,
             moved: false,
@@ -95,15 +92,19 @@ impl Lines {
 
     /// Reads the file again if something else wrote it since, unless a drag holds it. Says
     /// whether it did.
+    ///
+    /// It compares the text, not the file's time, because Windows advances a file's time only
+    /// every 15 ms or so: two writes that close look like one.
     pub(super) fn reread(&mut self) -> bool {
-        let modified = modified(&self.path);
-        if self.held.is_some() || modified == self.modified {
+        if self.held.is_some() {
             return false;
         }
-        self.modified = modified;
         let Ok(text) = fs::read_to_string(&self.path) else {
             return false;
         };
+        if text == self.text {
+            return false;
+        }
         self.read = SoundLines::read(&text);
         self.text = text;
         true
@@ -210,7 +211,6 @@ impl Lines {
         }
         fs::write(&self.path, &self.text)
             .map_err(|error| format!("Can't write {}: {error}", self.path.display()))?;
-        self.modified = modified(&self.path);
         Ok(true)
     }
 
@@ -271,11 +271,4 @@ impl Lines {
             _ => CursorIcon::ResizeVertical,
         }
     }
-}
-
-/// When the file at `path` was last written, if it says.
-fn modified(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
 }
