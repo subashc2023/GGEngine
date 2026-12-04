@@ -2847,9 +2847,7 @@ fn a_texture_let_go_on_the_view_sets_the_texture_of_the_sprite_there() {
         fs::write(textures.join(file), "").expect("written");
     }
     let id = "5f3c9a1e07b2d846";
-    let meta = Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = Meta::new(id.parse().expect("an ID"));
     fs::write(Meta::path(&textures.join("stone.png")), meta.text()).expect("written");
     let (mut game, ends) = serving();
     game.folders = Some(folders(&scratch.0));
@@ -3022,10 +3020,7 @@ fn a_prefab_let_go_on_the_view_is_an_instance_where_it_lands() {
     let id = "5f3c9a1e07b2d846";
     fs::write(
         Meta::path(&file),
-        Meta {
-            id: id.parse().expect("an ID"),
-        }
-        .text(),
+        Meta::new(id.parse().expect("an ID")).text(),
     )
     .expect("written");
     let lamp = Dragged {

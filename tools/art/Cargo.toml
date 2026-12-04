@@ -10,6 +10,10 @@ publish.workspace = true
 gg-api.workspace = true
 # Stamps: the hashes of what a recipe read and wrote.
 gg-sha256.workspace = true
+# Pixel-art passes read and write pictures as PNGs.
+png.workspace = true
+# OKLab's cube roots, the same on every platform, as clippy.toml asks.
+libm.workspace = true
 # Recipes are RON, as the engine's data is.
 ron.workspace = true
 serde.workspace = true

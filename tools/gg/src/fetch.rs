@@ -119,7 +119,7 @@ fn fetch_with(
         line["file"] = json!(place);
         line["files"] = json!(files);
         if let Some(id) = id.filter(|_| at.starts_with(root) && AssetKind::of(&at).is_some()) {
-            fs::write(&meta, Meta { id }.text())
+            fs::write(&meta, Meta::new(id).text())
                 .map_err(|error| failed(format!("can't write {}: {error}", meta.display())))?;
             line["id"] = json!(id.to_string());
         }
@@ -280,9 +280,7 @@ mod tests {
         let unmeta = Meta::path(&at("m.bin")).exists();
         // Files stay as they are, except one whose bytes changed and an ID file with another ID.
         fs::write(at("m.bin"), b"changed").expect("written");
-        let other = Meta {
-            id: "0a1b2c3d4e5f6071".parse().expect("an ID"),
-        };
+        let other = Meta::new("0a1b2c3d4e5f6071".parse().expect("an ID"));
         fs::write(Meta::path(&at("m.gltf")), other.text()).expect("written");
         let again = fetch_with(&list, &dir, &dir, &mut checked, serve, |_| {});
         let kept_ids = [id_of("m.gltf"), id_of("m.png")];

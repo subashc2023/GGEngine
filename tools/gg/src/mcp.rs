@@ -305,10 +305,21 @@ const TOOLS: &[Tool] = &[
                       (art/NAME.art), or every one: fresh, unbuilt, stale, missing or edited. \
                       `build` builds them, or every one not fresh: script, lint, bake, stamp; \
                       `force` rebuilds fresh ones and overwrites edited outputs. `bake` and \
-                      `build` wait for cargo and Blender, past 50 s the first time.",
+                      `build` wait for cargo and Blender, past 50 s the first time. `craft` works \
+                      in a headless session of Craft `app` (`photocraft`, `vectorcraft`, \
+                      `anicraft`), reading the project's art/ and asset root and writing only \
+                      under the asset root: `steps`, an array of {tool, args} run in order in one \
+                      session, where `{assets}` and `{art}` in strings are those folders' absolute \
+                      paths; or `list`: `tools`, or `commands` (the app's engine commands with \
+                      their parameters, those holding `filter`). Images a step gives are saved as \
+                      files and named. `pixel` makes `pictures` and the sheets at `sheet` pixel \
+                      art: alpha hard at `alpha` (128; null leaves it), one palette of `colors` \
+                      fitted in OKLab, an `outline` (#rrggbb) inside the silhouette, a sheet's \
+                      normals cut to `normals` directions; their ID files say `exact` unless \
+                      `exact` is false, so packages keep them uncompressed.",
         properties: || {
             json!({
-                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build"]},
+                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "pixel"]},
                 "file": {"type": "string", "description": "A Python file to run"},
                 "code": {"type": "string", "description": "Python to run"},
                 "args": {"type": "object", "description": "The script's `args`"},
@@ -329,6 +340,16 @@ const TOOLS: &[Tool] = &[
                 "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
                 "recipes": {"type": "array", "items": {"type": "string"}, "description": "Recipes' names"},
                 "force": {"type": "boolean"},
+                "app": {"type": "string", "enum": ["photocraft", "vectorcraft", "anicraft"]},
+                "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
+                "list": {"type": "string", "enum": ["tools", "commands"]},
+                "filter": {"type": "string", "description": "Commands whose entries hold this"},
+                "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors"},
+                "alpha": {"type": ["integer", "null"], "minimum": 1, "maximum": 255},
+                "colors": {"type": "integer", "minimum": 1, "maximum": 256},
+                "outline": {"type": "string", "description": "#rrggbb"},
+                "normals": {"type": "integer", "minimum": 1, "maximum": 256},
+                "exact": {"type": "boolean", "description": "Mark them exact in their ID files (true)"},
             })
         },
         required: &["action"],

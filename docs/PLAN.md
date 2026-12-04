@@ -219,7 +219,7 @@ its own folder. What the engine still needs for them:
     from noise read as shares, rivers, ore patches and sites solved by wave function collapse, a
     chunk at a time. Ground draws on the dual grid from 5 pieces a ground; levels step the land
     with cliffs and ramps; decks carry bridges that boats pass under.
-11. **Art made first party**: `gg art` drives Blender and the Craft apps, from a shell or through
+11. **Art made first party**, done (2026-12-04): `gg art` drives Blender and the Craft apps, from a shell or through
     `gg mcp`, and recipes in a game's repository rebuild on save ([Art](../ARCHITECTURE.md#art)).
     It is written afresh from what ~/dev/3D and ~/dev/2D learned; they retire after it.
     - Workers and looks, done (2026-12-04): `gg art up`, `ls`, `down`, `run` and `look`, also
@@ -230,9 +230,9 @@ its own folder. What the engine still needs for them:
       `gg art bake`, `lint`, `status` and `build`; recipes rebuilt under `gg run`.
     - The terrain's kinds, done (2026-12-04): `gg`'s grounds as dual-grid sets periodic on a
       torus, cliffs and ramps, rocks, trees and grass tufts, each baked and checked by the engine.
-    - 2D: the Craft apps installed by `gg setup` and driven by `gg art craft`, with Craft steps as
-      a recipe's stage. Pixel-art passes: hard alpha, one palette fitted in OKLab, outlines inside
-      the silhouette, posterized normals. Textures kept exact past BC7 by import settings.
+    - 2D, done (2026-12-04): the Craft apps' tools pinned and installed by `gg setup`, run
+      headless by `gg art craft` and a recipe's Craft stage; `gg art pixel`'s passes (hard alpha,
+      an OKLab palette, outlines, posterized normals); textures kept exact as RGBA8 by `exact`.
 12. **Terrain baked from 3D at 64 px**: every piece is a model drawn in the `oblique` look at 64
     pixels a tile.
     - The engine: tile sheets with normal and surface sheets, lit by 2D lights, placed by their
@@ -443,6 +443,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Bakes of skinned or animated models, a frame per cell | A game's sprites walk or turn as they move |
 | A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |
 | Workers kept warm under `gg run`, so a rebuild skips Blender's start | Rebuilds on save feel slow |
+| Palettes fitted per material or per model, or picked by hand, beside one fitted to a whole sheet | A sheet's small model loses its colors to a large one's, as a rock's greys did to a tree's greens |
+| Dithered palettes, and pixel art's clean-up of stray pixels, jaggies and banding | A game's pixel art needs them |
 
 ### ECS, scenes and simulation
 

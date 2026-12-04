@@ -1582,9 +1582,7 @@ fn an_edit_loads_the_textures_it_names() {
         crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
     fs::write(dir.0.join("assets/stone.png"), png).expect("a PNG");
     let id = "5f3c9a1e07b2d846";
-    let meta = gg_api::asset::Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
     fs::write(dir.0.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
     let mut cx = Context::seeded(3).root(dir.0.clone());
     let hero = cx
@@ -2655,9 +2653,7 @@ fn a_client_lists_the_assets_under_the_root_with_their_ids() {
         fs::create_dir_all(path.parent().expect("a folder")).expect("a directory");
         fs::write(path, bytes).expect("written");
     };
-    let meta = |id: &str| Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = |id: &str| Meta::new(id.parse().expect("an ID"));
     let png =
         crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
     write("assets/a.png", &png);

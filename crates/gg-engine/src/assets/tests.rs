@@ -56,7 +56,7 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     fs::create_dir_all(root).expect("a directory");
     let id = |text: &str| -> AssetId { text.parse().expect("an ID") };
     let write = |name: &str, text: &str| fs::write(root.join(name), text).expect("written");
-    let meta = |text: &str| Meta { id: id(text) }.text();
+    let meta = |text: &str| Meta::new(id(text)).text();
     let read = |name: &str| fs::read_to_string(root.join(name)).expect("an ID file");
     let names = || -> Vec<String> {
         let listed = fs::read_dir(root).expect("listed").map(|entry| {
@@ -95,7 +95,7 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     rescan(&mut catalog, true);
     let (a, problem) = state(&catalog, "a.png");
     let a = a.expect("an ID written");
-    assert_eq!((read("a.png.meta"), problem), (Meta { id: a }.text(), None));
+    assert_eq!((read("a.png.meta"), problem), (Meta::new(a).text(), None));
     assert_eq!(codes(), ["asset.no_id", "asset.id_written"]);
 
     // The ID it had, regardless of what its ID file holds now.
@@ -160,7 +160,7 @@ fn a_scan_writes_missing_id_files_where_the_run_may_and_each_problem_warns_once(
     let (d, problem) = state(&catalog, "d.png");
     let d = d.expect("a fresh ID");
     assert_ne!(d, id(shared));
-    assert_eq!((read("d.png.meta"), problem), (Meta { id: d }.text(), None));
+    assert_eq!((read("d.png.meta"), problem), (Meta::new(d).text(), None));
     assert_eq!(codes(), ["asset.id_written"]);
 
     // An asset renamed with its ID file takes its ID along. Then a new file at the old name gets
@@ -216,7 +216,7 @@ fn an_id_file_read_part_written_is_read_again_before_it_warns() {
     let root = scratch.0.as_path();
     fs::create_dir_all(root).expect("a directory");
     let id: AssetId = "0a1b2c3d4e5f6071".parse().expect("an ID");
-    let whole = Meta { id }.text();
+    let whole = Meta::new(id).text();
     let part = &whole[..14];
     let file = root.join("a.png.meta");
     let write = |text: &str| fs::write(&file, text).expect("written");
@@ -243,7 +243,7 @@ fn an_id_file_read_part_written_is_read_again_before_it_warns() {
         waits += 1;
         write(&whole);
     });
-    assert_eq!((read, waits), (Some(Ok(Meta { id })), 1));
+    assert_eq!((read, waits), (Some(Ok(Meta::new(id))), 1));
     // Never finished: the reads stop.
     write(part);
     let mut waits = 0;
@@ -416,7 +416,7 @@ fn a_duplicate_is_told_which_asset_keeps_the_id_from_the_next_run() {
     fs::create_dir_all(root).expect("a directory");
     let x: AssetId = "5f3c9a1e07b2d846".parse().expect("an ID");
     fs::write(root.join("m.png"), "").expect("an asset");
-    fs::write(root.join("m.png.meta"), Meta { id: x }.text()).expect("its ID file");
+    fs::write(root.join("m.png.meta"), Meta::new(x).text()).expect("its ID file");
     let rescan = |catalog: &Catalog| scan(catalog, root, &mut Prints::default(), true);
     let catalog = rescan(&Catalog::default()).expect("found");
     for name in ["m.png", "m.png.meta"] {

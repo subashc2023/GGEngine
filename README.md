@@ -59,11 +59,13 @@ which sets the variables the build and runs find them by.
   first launches: about 3 s a restart for a game's 200 MB debug executable, and 2.4 s more for a
   new game's first patch.
 - † For `cargo gg ship`: cargo-about 0.9.2.
+- † For `gg art craft`, on macOS: the command-line tools of PhotoCraft, VectorCraft and AniCraft,
+  about 300 MB. Elsewhere, build them and name them by `GG_PHOTOCRAFT` and the like.
 
 ## Quick start
 
 ```sh
-cargo gg setup                      # slangc, dx, cargo-about, and the Vulkan SDK on macOS
+cargo gg setup                      # slangc, dx, cargo-about; on macOS, Vulkan and Craft
 cargo run -p editor                 # the editor's hub: open a project, such as games/shards
 cargo run -p sandbox                # 10,000 sprites and a scene file; --release, 100,000
 cargo run -p sandbox -- --help      # the flags every app shares

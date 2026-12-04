@@ -77,12 +77,16 @@ def _menu_item(group, socket, name):
     raise KeyError(f"{group.name!r}'s menu {socket.name!r} has no item {name!r}")
 
 
-def unwrap(ob, margin=0.01, angle=66.0):
+def unwrap(ob, margin=0.01, angle=66.0, size=None):
     """Gives `ob` one UV map by Smart UV Project, its islands apart by `margin` of the map.
 
-    `angle` is the largest angle in degrees between faces of one island. Returns the share of the
-    map the islands cover.
+    For a map baked at `size` pixels, islands are at least 2 texels apart: bilinear sampling
+    reaches one texel past an island's edge, which the bake's margin must have filled from that
+    island and not a neighbour. `angle` is the largest angle in degrees between faces of one
+    island. Returns the share of the map the islands cover.
     """
+    if size:
+        margin = max(margin, 2.0 / size)
     mesh = ob.data
     while mesh.uv_layers:
         mesh.uv_layers.remove(mesh.uv_layers[0])

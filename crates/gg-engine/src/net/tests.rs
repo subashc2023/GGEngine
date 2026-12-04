@@ -3597,9 +3597,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     }
     let (stone, late, named) = ("5f3c9a1e07b2d846", "0a1b2c3d4e5f6071", "7e6d5c4b3a291807");
     for (name, id) in [("stone", stone), ("late", late), ("named", named)] {
-        let meta = gg_api::asset::Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         let file = ours.join("assets").join(format!("{name}.png.meta"));
         fs::write(file, meta.text()).expect("its ID file");
     }
@@ -3707,9 +3705,7 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
         }
     }
     for (name, id) in [("late", late), ("gone", gone), ("set", set)] {
-        let meta = gg_api::asset::Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         let file = ours.join("assets").join(format!("{name}.png.meta"));
         fs::write(file, meta.text()).expect("its ID file");
     }
@@ -4187,9 +4183,7 @@ fn a_joiner_loads_a_texture_renamed_before_it_joined_from_where_its_file_is() {
         }
     }
     let named = "7e6d5c4b3a291807";
-    let meta = gg_api::asset::Meta {
-        id: named.parse().expect("an ID"),
-    };
+    let meta = gg_api::asset::Meta::new(named.parse().expect("an ID"));
     let file = ours.join("assets/named.png.meta");
     fs::write(file, meta.text()).expect("its ID file");
     let peer = |net: &Net, mut cx: Context| {

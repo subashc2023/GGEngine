@@ -2,12 +2,19 @@
 //! (ARCHITECTURE.md's Art).
 //!
 //! A recipe is `art/<name>.art` beside the project's `project.ron`, as RON. Its stages run in
-//! order: a Python script in a headless Blender that writes models, then a bake of models into
-//! sprite sheets in a look. Its stamp, `art/<name>.stamp`, holds the SHA-256 of each file it read
-//! and wrote, so [`status`] tells what's stale without Blender.
+//! order:
 //!
-//! Paths of scripts are from the recipe's folder. Paths of models and sheets are from the asset
-//! root, with `/` between folders.
+//! 1. `blender`: a Python script in a headless Blender that writes models.
+//! 2. `bake`: models drawn into sprite sheets in a look.
+//! 3. `craft`: steps in a Craft app, headless, that write pictures: flat art, or paint over the
+//!    bake's sheets.
+//! 4. `pixel`: pixel-art passes over the bake's sheets and the pictures stages wrote.
+//!
+//! Its stamp, `art/<name>.stamp`, holds the SHA-256 of each file it read and wrote, so [`status`]
+//! tells what's stale without Blender or the Craft apps.
+//!
+//! Paths of scripts and steps are from the recipe's folder. Paths of models, sheets and pictures
+//! are from the asset root, with `/` between folders.
 
 use std::{
     collections::BTreeMap,
@@ -19,6 +26,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use gg_api::{Failure, Look, Project};
+
+use crate::craft::App;
+use crate::pixel::Passes;
 
 /// The folder of a project's recipes, beside its manifest.
 pub const FOLDER: &str = "art";
@@ -33,8 +43,14 @@ pub const STAMP: &str = "stamp";
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
+    #[serde(default)]
     pub blender: Option<Blender>,
+    #[serde(default)]
     pub bake: Option<Bake>,
+    #[serde(default)]
+    pub craft: Option<Craft>,
+    #[serde(default)]
+    pub pixel: Option<Pixel>,
 }
 
 /// A recipe's Blender stage: a script run in a worker.
@@ -90,6 +106,69 @@ fn yes() -> bool {
     true
 }
 
+/// A recipe's Craft stage: steps run in one headless session of a Craft app.
+///
+/// The session reads the recipe's folder and the asset root, and writes only under the asset
+/// root.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Craft {
+    /// `photocraft`, `vectorcraft` or `anicraft`.
+    pub app: String,
+    /// The steps, from the recipe's folder: a JSON array of `{"tool": NAME, "args": {...}}`. In
+    /// their strings, `{assets}` is the asset root and `{art}` the recipe's folder, as absolute
+    /// paths, which the apps need.
+    pub steps: String,
+    /// The files they write, from the asset root. Each must exist after they run.
+    pub writes: Vec<String>,
+    /// Other files they read, such as pictures to import, from the recipe's folder.
+    #[serde(default)]
+    pub uses: Vec<String>,
+}
+
+/// A recipe's pixel stage: passes over the bake's sheets and pictures other stages wrote
+/// ([`crate::pixel::apply`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pixel {
+    /// Pictures, from the asset root, taken as colors. Each is one the Blender or Craft stage
+    /// writes, because the passes change it in place.
+    #[serde(default)]
+    pub pictures: Vec<String>,
+    /// As [`Passes::alpha`].
+    #[serde(default = "half")]
+    pub alpha: Option<u8>,
+    /// As [`Passes::colors`].
+    #[serde(default)]
+    pub colors: Option<u32>,
+    /// As [`Passes::outline`].
+    #[serde(default)]
+    pub outline: Option<String>,
+    /// As [`Passes::normals`].
+    #[serde(default)]
+    pub normals: Option<u32>,
+    /// As [`Passes::exact`].
+    #[serde(default = "yes")]
+    pub exact: bool,
+}
+
+fn half() -> Option<u8> {
+    Some(128)
+}
+
+impl Pixel {
+    /// Its passes.
+    pub fn passes(&self) -> Passes {
+        Passes {
+            alpha: self.alpha,
+            colors: self.colors,
+            outline: self.outline.clone(),
+            normals: self.normals,
+            exact: self.exact,
+        }
+    }
+}
+
 /// What a bake's cells are framed round.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Frame {
@@ -127,12 +206,20 @@ impl Recipe {
     ///
     /// # Errors
     ///
-    /// - `recipe.bad`: no stage; args that aren't a map; a Blender stage that writes nothing; a
-    ///   bake of no models; a path that's absolute, empty or climbs out with `..`.
+    /// - `recipe.bad`: no stage; args that aren't a map; a Blender or Craft stage that writes
+    ///   nothing; a bake of no models; a Craft app that isn't one; a pixel stage with nothing to
+    ///   pass over, a picture no stage writes, or passes that don't check; a path that's absolute,
+    ///   empty or climbs out with `..`.
     pub fn check(&self) -> Result<(), Failure> {
         let bad = |message: String| Err(Failure::new("recipe.bad", message));
-        if self.blender.is_none() && self.bake.is_none() {
-            return bad("it has no stage: give it `blender`, `bake` or both".to_owned());
+        if self.blender.is_none()
+            && self.bake.is_none()
+            && self.craft.is_none()
+            && self.pixel.is_none()
+        {
+            return bad(
+                "it has no stage: give it `blender`, `bake`, `craft` or `pixel`".to_owned(),
+            );
         }
         let mut paths = Vec::new();
         if let Some(blender) = &self.blender {
@@ -159,6 +246,33 @@ impl Recipe {
             paths.push(&bake.sheet);
             paths.push(&bake.look);
         }
+        if let Some(craft) = &self.craft {
+            App::named(&craft.app)
+                .map_err(|failure| Failure::new("recipe.bad", failure.message))?;
+            if craft.writes.is_empty() {
+                return bad("its Craft stage writes nothing: list what it writes".to_owned());
+            }
+            paths.push(&craft.steps);
+            paths.extend(&craft.uses);
+            paths.extend(&craft.writes);
+        }
+        if let Some(pixel) = &self.pixel {
+            if self.bake.is_none() && pixel.pictures.is_empty() {
+                return bad("its pixel stage has no bake and no pictures to pass over".to_owned());
+            }
+            let written = self.writes();
+            if let Some(picture) =
+                (pixel.pictures.iter()).find(|picture| !written.contains(picture))
+            {
+                return bad(format!(
+                    "its pixel stage's {picture} isn't a file its Blender or Craft stage writes: \
+                     the passes change it in place"
+                ));
+            }
+            (pixel.passes().check())
+                .map_err(|failure| Failure::new("recipe.bad", failure.message))?;
+            paths.extend(&pixel.pictures);
+        }
         for path in paths {
             let inside = !path.is_empty()
                 && Path::new(path)
@@ -171,6 +285,14 @@ impl Recipe {
             }
         }
         Ok(())
+    }
+
+    /// The files its Blender and Craft stages write, from the asset root.
+    pub fn writes(&self) -> Vec<&String> {
+        let blender = self.blender.iter().flat_map(|blender| &blender.writes);
+        blender
+            .chain(self.craft.iter().flat_map(|craft| &craft.writes))
+            .collect()
     }
 }
 
@@ -244,9 +366,9 @@ impl Place {
         Ok(names)
     }
 
-    /// The files recipe `name`, read as `recipe`, reads: itself, its script and what that uses,
-    /// the models it bakes that its script doesn't write, and its look's file if the project has
-    /// one. Each is a path from the project's folder, with `/`.
+    /// The files recipe `name`, read as `recipe`, reads: itself, its script and steps and what
+    /// they use, the models it bakes that its script doesn't write, and its look's file if the
+    /// project has one. Each is a path from the project's folder, with `/`.
     pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
         let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
         let written: &[String] = recipe
@@ -256,6 +378,10 @@ impl Place {
         if let Some(blender) = &recipe.blender {
             inputs.push(format!("{FOLDER}/{}", blender.script));
             inputs.extend(blender.uses.iter().map(|path| format!("{FOLDER}/{path}")));
+        }
+        if let Some(craft) = &recipe.craft {
+            inputs.push(format!("{FOLDER}/{}", craft.steps));
+            inputs.extend(craft.uses.iter().map(|path| format!("{FOLDER}/{path}")));
         }
         if let Some(bake) = &recipe.bake {
             let models = bake.models.iter().filter(|model| !written.contains(model));
@@ -447,6 +573,48 @@ mod tests {
         assert_eq!(blender.args, serde_json::json!({"seed": 3}));
     }
 
+    const POTION: &str = r##"(
+        craft: Some((
+            app: "photocraft",
+            steps: "potion.json",
+            writes: ["icons/potion.png"],
+            uses: ["refs/glass.png"],
+        )),
+        pixel: Some((
+            pictures: ["icons/potion.png"],
+            colors: Some(16),
+            outline: Some("#16111a"),
+        )),
+    )"##;
+
+    #[test]
+    fn a_craft_and_pixel_recipe_reads() {
+        let recipe: Recipe = ron::from_str(POTION).expect("reads");
+        recipe.check().expect("checks");
+        let pixel = recipe.pixel.as_ref().expect("passes");
+        assert_eq!(pixel.passes().alpha, Some(128));
+        assert!(pixel.exact);
+        let place = place("potion");
+        assert_eq!(
+            place.inputs("potion", &recipe),
+            ["art/potion.art", "art/potion.json", "art/refs/glass.png"]
+        );
+        let _ = fs::remove_dir_all(&place.project);
+        // A picture no stage writes, an app that isn't one, and passes that don't check.
+        for wrong in [
+            POTION.replace(
+                "pictures: [\"icons/potion.png\"]",
+                "pictures: [\"icons/other.png\"]",
+            ),
+            POTION.replace("\"photocraft\"", "\"krita\""),
+            POTION.replace("Some(16)", "Some(0)"),
+            POTION.replace("#16111a", "dark"),
+        ] {
+            let recipe: Recipe = ron::from_str(&wrong).expect("reads");
+            assert_eq!(recipe.check().expect_err(&wrong).code, "recipe.bad");
+        }
+    }
+
     #[test]
     fn recipes_stay_inside_their_folders() {
         for wrong in ["../rock.py", "/rock.py", ""] {
@@ -461,6 +629,8 @@ mod tests {
         let none = Recipe {
             blender: None,
             bake: None,
+            craft: None,
+            pixel: None,
         };
         assert_eq!(none.check().expect_err("refused").code, "recipe.bad");
     }

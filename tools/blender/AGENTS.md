@@ -41,6 +41,11 @@ Each of these failed silently once.
   corner attribute named `custom_normal` is exact.
 - **Selected-to-active bakes sample once a texel:** supersample them.
 - **`bmesh.ops.dissolve_limit` below about 0.01 radians merges nothing**, even faces exactly flat.
+- **A set of BMesh elements iterates by memory address**, which differs from run to run. bmesh
+  ops whose result depends on their inputs' order get them in the mesh's order, by
+  `dict.fromkeys`.
+- **Smart UV Project's `island_margin` is a share of the map.** Islands under 2 texels apart bleed
+  into each other through bilinear sampling, so `gg.unwrap` takes the size the map is baked at.
 - **Data maps** render through the Raw view with dither off. The Vector Transform node's camera
   space has +Z into the picture.
 

@@ -1650,12 +1650,7 @@ fn a_texture_is_named_by_its_id_so_its_file_renamed_with_it_hashes_alike() {
     let write = |name: &str, bytes: &[u8]| {
         std::fs::write(root.join("assets").join(name), bytes).expect("written");
     };
-    let meta = |id: &str| {
-        Meta {
-            id: id.parse().expect("an ID"),
-        }
-        .text()
-    };
+    let meta = |id: &str| Meta::new(id.parse().expect("an ID")).text();
     let (stone, model) = ("5f3c9a1e07b2d846", "1d2c3b4a59687f0e");
     write("stone.png", &png);
     write("stone.png.meta", meta(stone).as_bytes());
@@ -1737,9 +1732,7 @@ fn a_texture_renamed_while_loaded_loads_once_by_its_new_path() {
     std::fs::create_dir_all(&assets).expect("a directory");
     let png = image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 2, &[9; 8], None);
     std::fs::write(assets.join("stone.png"), png).expect("written");
-    let meta = Meta {
-        id: "5f3c9a1e07b2d846".parse().expect("an ID"),
-    };
+    let meta = Meta::new("5f3c9a1e07b2d846".parse().expect("an ID"));
     std::fs::write(assets.join("stone.png.meta"), meta.text()).expect("written");
     let mut cx = Context::seeded(0).root(root.clone());
     let stone = cx.add_texture("stone", assets.join("stone.png"));
@@ -1870,9 +1863,7 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
         )
     };
     written_long_ago(&assets.join("stone.png"), &png(1));
-    let meta = Meta {
-        id: "5f3c9a1e07b2d846".parse().expect("an ID"),
-    };
+    let meta = Meta::new("5f3c9a1e07b2d846".parse().expect("an ID"));
     written_long_ago(&assets.join("stone.png.meta"), meta.text().as_bytes());
     written_long_ago(&assets.join("sheet.png"), &png(2));
     let logged = crate::testing::logged();
@@ -1916,9 +1907,7 @@ fn a_texture_edited_renamed_or_come_reloads_under_its_handle() {
     assert_eq!(added.expect("a texture"), later, "loaded once");
     // Given an ID file, which the database reads. Then renamed with the ID file and edited at
     // once.
-    let meta = Meta {
-        id: "7a1b2c3d4f5a6b7c".parse().expect("an ID"),
-    };
+    let meta = Meta::new("7a1b2c3d4f5a6b7c".parse().expect("an ID"));
     std::fs::write(assets.join("later.png.meta"), meta.text()).expect("written");
     cx.scan_assets(false);
     for name in ["later.png", "later.png.meta"] {
@@ -2040,9 +2029,7 @@ fn a_scene_loads_the_textures_it_names_and_refuses_those_it_cant() {
         std::fs::create_dir_all(root.join(dir)).expect("a directory");
     }
     let png = image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
-    let meta = |id: &str| Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = |id: &str| Meta::new(id.parse().expect("an ID"));
     let (stone, model) = ("5f3c9a1e07b2d846", "1d2c3b4a59687f0e");
     let write = |name: &str, bytes: &[u8]| std::fs::write(root.join(name), bytes);
     write("assets/stone.png", &png).expect("written");
@@ -2179,9 +2166,7 @@ fn a_scene_names_a_model_by_its_id_whose_nodes_reload_as_it_changes() {
     };
     let assets = root.join("assets");
     written_long_ago(&assets.join("tri.gltf"), gltf([0.0; 3], 1.0).as_bytes());
-    let meta = Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = Meta::new(id.parse().expect("an ID"));
     written_long_ago(&assets.join("tri.gltf.meta"), meta.text().as_bytes());
     let scene = root.join("scenes/s.ron");
     let text = format!(
@@ -2279,9 +2264,7 @@ fn a_scene_names_a_prefab_by_its_id_whose_instances_reload_as_it_changes() {
     };
     let assets = root.join("assets");
     written_long_ago(&assets.join("lamp.prefab"), text_of(2.0, "lamp").as_bytes());
-    let meta = Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = Meta::new(id.parse().expect("an ID"));
     written_long_ago(&assets.join("lamp.prefab.meta"), meta.text().as_bytes());
     let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
     let png = crate::image::tests::png(color, depth, 1, &[255; 4], None);
@@ -2400,9 +2383,7 @@ fn a_ui_added_by_its_id_reloads_as_its_file_changes() {
         menu(logo, &["options", "play"]).as_bytes(),
     );
     let id = "6b7c8d9e0fa1b2c3";
-    let meta = Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = Meta::new(id.parse().expect("an ID"));
     written_long_ago(&root.join("ui/menu.ui.meta"), meta.text().as_bytes());
     let (color, depth) = (png::ColorType::Rgba, png::BitDepth::Eight);
     let png = crate::image::tests::png(color, depth, 2, &[255; 8], None);
@@ -2644,9 +2625,7 @@ fn a_scene_names_a_texts_font_by_its_id_which_bakes_again_as_it_changes() {
     let path = root.join("fonts/title.ttf");
     written_long_ago(&path, font::INTER);
     let id = "4d5e6f708192a3b4";
-    let meta = Meta {
-        id: id.parse().expect("an ID"),
-    };
+    let meta = Meta::new(id.parse().expect("an ID"));
     std::fs::write(root.join("fonts/title.ttf.meta"), meta.text()).expect("its ID file");
     let scene = root.join("scenes/s.ron");
     let text = format!(
@@ -2713,9 +2692,7 @@ fn text_naming_by_id_what_a_layer_added_notes_nothing_however_the_run_names_it()
     ];
     for (path, bytes, id) in files {
         std::fs::write(root.join(path), bytes).expect("an asset");
-        let meta = Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = Meta::new(id.parse().expect("an ID"));
         std::fs::write(root.join(format!("{path}.meta")), meta.text()).expect("its ID file");
     }
     let [

@@ -85,7 +85,7 @@ def finish(ob, name, size=256, ao=True, samples=16):
     """
     with edit(ob) as bm:
         bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 4])
-    unwrap(ob)
+    unwrap(ob, size=size)
     return bake(ob, name, size=size, ao=ao, samples=samples)
 
 

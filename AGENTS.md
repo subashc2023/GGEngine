@@ -75,7 +75,7 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
 ## Commands
 
 ```sh
-cargo gg setup                                   # slangc, dx, cargo-about; on macOS, the Vulkan SDK
+cargo gg setup                                   # slangc, dx, cargo-about; on macOS, Vulkan and Craft
 cargo run -p editor                              # the hub opens a project; in games/shards, Shards
 cargo run -p sandbox -- --help                   # the flags every app shares
 cargo run -p sandbox -- --headless --frames 60   # does the engine run? 0 means cleanly
@@ -94,6 +94,8 @@ cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, no
 gg art run make.py --args '{"out":"rock.glb"}'  # Python in a headless Blender, with `bpy` and `gg`
 gg art bake rock.glb --sheet rock --look oblique # a model's sheets drawn in a look, and rock.sheet
 gg art build                                     # rebuilds a game's stale recipes, art/*.art
+gg art craft photocraft run steps.json           # steps in a headless PhotoCraft, in the project
+gg art pixel --sheet rock --colors 16            # a baked sheet made pixel art, kept exact
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The

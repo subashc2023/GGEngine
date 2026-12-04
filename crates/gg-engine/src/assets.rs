@@ -898,7 +898,7 @@ pub(crate) fn scanned<'f>(
     };
     // Each asset's ID file as found, as renamed for it or as moved beside it.
     let moved: HashMap<&str, Result<Meta, Failure>> = (renamed.iter())
-        .map(|(&path, &(_, id))| (path, Ok(Meta { id })))
+        .map(|(&path, &(_, id))| (path, Ok(Meta::new(id))))
         .chain(respelled)
         .collect();
     // Each ID file another run was writing as the scan read it, as read again.
@@ -954,7 +954,7 @@ pub(crate) fn scanned<'f>(
         let code = "asset.orphaned";
         if once(&mut next.warned, code, &path) {
             match &orphan.meta {
-                Ok(Meta { id }) => warn!(
+                Ok(Meta { id, .. }) => warn!(
                     code,
                     path = &*path,
                     id = %id,
@@ -1051,7 +1051,7 @@ fn identify(
                 }
             });
             let file = Meta::path(&scanned.file);
-            written = match crate::dirs::create(&file, Meta { id }.text().as_bytes()) {
+            written = match crate::dirs::create(&file, Meta::new(id).text().as_bytes()) {
                 Ok(()) => {
                     info!(
                         code = "asset.id_written",
@@ -1059,7 +1059,7 @@ fn identify(
                         id = %id,
                         "Gave {path} the ID {id}, in its ID file {path}.meta, to commit with it"
                     );
-                    Ok(Meta { id })
+                    Ok(Meta::new(id))
                 }
                 // Another run wrote it first, or is writing it.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -1232,10 +1232,7 @@ fn rewritten(file: &Path, mut wait: impl FnMut()) -> Option<Result<Meta, Failure
 fn part_written(text: &str) -> bool {
     // Every ID's text has one length and shape. Its digits match any hex digit.
     const ID: &str = "5f3c9a1e07b2d846";
-    let whole = Meta {
-        id: ID.parse().expect("an ID"),
-    }
-    .text();
+    let whole = Meta::new(ID.parse().expect("an ID")).text();
     let digits = whole.find(ID).expect("the text holds its ID");
     let digits = digits..digits + ID.len();
     let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');

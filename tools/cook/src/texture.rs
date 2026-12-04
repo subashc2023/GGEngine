@@ -1,7 +1,7 @@
 //! Textures compressed in KTX2, as a game's package holds them.
 //!
 //! Colors and values go to BC7, and normal maps' X and Y go to BC5. Colors of high dynamic range,
-//! such as a sky's, go to BC6H.
+//! such as a sky's, go to BC6H. A texture whose ID file says `exact` goes as RGBA8.
 //!
 //! A layer's texture and a sky have one level. A model's images have full mip chains, which the
 //! engine makes for the cooker as a run makes them. A model's BC7 DDS images keep their blocks and
@@ -137,6 +137,51 @@ pub(crate) fn compress(
         Ok(PipelineOutput::Encoded(bytes)) => Ok(bytes),
         Ok(PipelineOutput::Raw(_)) => Err(uncompressed("ctt gave no KTX2".to_owned())),
         Err(error) => Err(uncompressed(error.to_string())),
+    }
+}
+
+/// Texture `name`'s `pixels`, rows of `size` sRGB-encoded RGBA8 texels, kept exact in KTX2: one
+/// level of RGBA8, supercompressed by zstd.
+///
+/// Fails with `cook.uncompressed` if ctt can't write them.
+pub(crate) fn exact(name: &str, size: [u32; 2], pixels: &[u8]) -> Result<Vec<u8>> {
+    let [width, height] = size;
+    assert_eq!(
+        pixels.len(),
+        width as usize * height as usize * 4,
+        "the pixels fill texture {name:?}"
+    );
+    let image = ImageRef {
+        surfaces: vec![vec![SurfaceRef {
+            data: pixels,
+            width,
+            height,
+            depth: 1,
+            stride: width * 4,
+            slice_stride: 0,
+        }]],
+        kind: TextureKind::Texture2D,
+        desc: FormatDesc {
+            format: Format::R8G8B8A8_SRGB,
+            color_space: ColorSpace::Srgb,
+            // As in `compress`: texels reach the container as they are.
+            alpha: AlphaMode::Opaque,
+        },
+    };
+    let settings = ConvertSettings {
+        format: Some(TargetFormat::Uncompressed(Format::R8G8B8A8_SRGB)),
+        container: Container::ktx2_zstd(ZSTD_LEVEL),
+        mipmap: false,
+        ..ConvertSettings::default()
+    };
+    let unwritten = |problem: String| {
+        let message = format!("texture {name:?} doesn't go into KTX2 as RGBA8: {problem}");
+        Error::new("cook.uncompressed", message)
+    };
+    match ctt::convert(image, settings) {
+        Ok(PipelineOutput::Encoded(bytes)) => Ok(bytes),
+        Ok(PipelineOutput::Raw(_)) => Err(unwritten("ctt gave no KTX2".to_owned())),
+        Err(error) => Err(unwritten(error.to_string())),
     }
 }
 
@@ -290,6 +335,26 @@ mod tests {
 
     /// Colors of high dynamic range compress to BC6H a run reads back.
     /// Each block decodes to its color within compression's loss, far past 1 and below it.
+    /// A block of 4 by 4 texels of four colors, which BC7 moves, comes back exact.
+    #[test]
+    fn a_texture_kept_exact_reads_back_as_it_was() {
+        let colors = [
+            [12, 200, 90, 255],
+            [250, 10, 30, 255],
+            [0, 0, 0, 0],
+            [99, 98, 97, 128],
+        ];
+        let pixels: Vec<u8> = (0..6 * 5).flat_map(|at| colors[at * 7 % 4]).collect();
+        let ktx2 = exact("t.png", [6, 5], &pixels).expect("written");
+        let image = decode_ktx2(&ktx2).expect("reads");
+        assert_eq!(image.size, [6, 5]);
+        assert_eq!(image.format, ImageFormat::Rgba8);
+        assert_eq!(image.pixels, pixels);
+        let compressed = compress("t.png", [6, 5], &pixels, false, Compressed::Bc7Srgb);
+        let moved = decode_ktx2(&compressed.expect("compressed")).expect("reads");
+        assert_ne!(moved.pixels, pixels, "BC7 moves four colors in a block");
+    }
+
     #[test]
     fn colors_of_high_dynamic_range_compress_to_bc6h() {
         // 8x4 texels, a block of each color.

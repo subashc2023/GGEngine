@@ -123,7 +123,7 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
         );
         return Err(Error::new("cook.unread", message));
     }
-    let ids = ids(&root)?;
+    let (ids, exact) = ids(&root)?;
     let mods: Vec<&str> = (found.iter())
         .filter_map(|found| found.path.strip_suffix("/mod.ron"))
         .collect();
@@ -161,7 +161,9 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
     // Files are made on the job system's threads, then added as a cook of one file at a time would
     // add them. Shaders go last, and each kind goes in the scan's order, so the cook fails where
     // that cook would fail first.
-    let made = cook::in_order(taken, &|(found, take)| (found, make(found, take)));
+    let made = cook::in_order(taken, &|(found, take)| {
+        (found, make(found, take, exact.contains(&found.path)))
+    });
     let mut shaders = Vec::new();
     let mut uis = Vec::new();
     for (Found { path, file }, made) in made {
@@ -315,19 +317,27 @@ enum Made {
     Shader(Result<(Vec<u8>, Vec<PathBuf>)>),
 }
 
-/// What [`cook()`] makes of `found`, taken as `take`.
-fn make(found: &Found, take: Take) -> Made {
+/// What [`cook()`] makes of `found`, taken as `take`, a texture kept `exact` if its ID file says so.
+fn make(found: &Found, take: Take, exact: bool) -> Made {
     let Found { path, file } = found;
     match take {
         Take::File => Made::Entry(Kind::File, read(file)),
         Take::Texture => {
             let ktx2 = cook::read_image(path, file).and_then(|image| {
-                // A Radiance HDR's as BC6H; others' as BC7.
-                let colors = match image.format {
-                    cook::Format::Rgba16f => Compressed::Bc6h,
-                    _ => Compressed::Bc7Srgb,
-                };
-                texture::compress(path, image.size, &image.pixels, false, colors)
+                // A Radiance HDR's as BC6H; others' as BC7, or as they are where kept exact.
+                match image.format {
+                    cook::Format::Rgba16f => {
+                        texture::compress(path, image.size, &image.pixels, false, Compressed::Bc6h)
+                    }
+                    _ if exact => texture::exact(path, image.size, &image.pixels),
+                    _ => texture::compress(
+                        path,
+                        image.size,
+                        &image.pixels,
+                        false,
+                        Compressed::Bc7Srgb,
+                    ),
+                }
             });
             Made::Entry(Kind::Texture, ktx2)
         }
@@ -483,12 +493,14 @@ impl Package {
     }
 }
 
-/// Each asset's ID under `root`, by its path from the root, as its ID file holds it.
+/// Each asset's ID under `root`, by its path from the root, as its ID file holds it, and the
+/// assets whose ID files say `exact`.
 ///
 /// Fails with `asset.bad_meta` or `asset.meta_case` for an ID file that doesn't read, and
 /// `asset.duplicate_id` for an ID two ID files hold.
-fn ids(root: &Path) -> Result<HashMap<String, u64>> {
+fn ids(root: &Path) -> Result<(HashMap<String, u64>, BTreeSet<String>)> {
     let mut ids = HashMap::new();
+    let mut exact = BTreeSet::new();
     let mut holders: HashMap<u64, String> = HashMap::new();
     for scanned in asset::scan(root).assets {
         match scanned.meta {
@@ -503,6 +515,9 @@ fn ids(root: &Path) -> Result<HashMap<String, u64>> {
                     );
                     return Err(Error::new("asset.duplicate_id", message));
                 }
+                if meta.exact {
+                    exact.insert(scanned.path.clone());
+                }
                 ids.insert(scanned.path, id);
             }
             Some(Err(failure)) => {
@@ -515,7 +530,7 @@ fn ids(root: &Path) -> Result<HashMap<String, u64>> {
             }
         }
     }
-    Ok(ids)
+    Ok((ids, exact))
 }
 
 /// Fails with `cook.unread` if `file` can't be read.
@@ -644,10 +659,7 @@ Targets fragment_main(Varyings input) {
     }
 
     fn id_file(id: &str) -> String {
-        Meta {
-            id: id.parse::<AssetId>().unwrap(),
-        }
-        .text()
+        Meta::new(id.parse::<AssetId>().unwrap()).text()
     }
 
     /// A package holds what runs load, with their IDs, and cooking again gives the same bytes.
@@ -728,6 +740,50 @@ Targets fragment_main(Varyings input) {
         );
         cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(fs::read(&out).unwrap(), first, "the same bytes");
+    }
+
+    /// A texture whose ID file says `exact` cooks to RGBA8, read back as it was; others to BC7.
+    #[test]
+    fn a_texture_kept_exact_cooks_as_rgba8() {
+        let exact = id_file("5f3c9a1e07b2d846").replace(",\n)", ",\n    exact: true,\n)");
+        let files = [
+            ("project.ron", PROJECT),
+            ("textures/pixels.png.meta", &*exact),
+            ("textures/stone.png.meta", &*id_file("6a4d0b2f18c9e357")),
+        ];
+        let fixture = Fixture::new("exact", &files);
+        let texel = [90, 80, 70, 255];
+        for name in ["pixels", "stone"] {
+            fixture.write(&format!("textures/{name}.png"), &png([5, 3], texel));
+        }
+        let (_, kept) = ids(&fixture.0).expect("the IDs");
+        assert_eq!(kept, BTreeSet::from(["textures/pixels.png".to_owned()]));
+        for (name, format) in [
+            ("pixels", gg_engine::cook::Format::Rgba8),
+            (
+                "stone",
+                gg_engine::cook::Format::Bc {
+                    compressed: Compressed::Bc7Srgb,
+                    mipmapped: false,
+                },
+            ),
+        ] {
+            let path = format!("textures/{name}.png");
+            let found = Found {
+                file: fixture.0.join(&path),
+                path: path.clone(),
+            };
+            let Made::Entry(Kind::Texture, Ok(ktx2)) =
+                make(&found, Take::Texture, kept.contains(&path))
+            else {
+                panic!("{path} cooks as a texture");
+            };
+            let image = gg_engine::cook::decode_ktx2(&ktx2).expect("reads");
+            assert_eq!(image.format, format, "{path}");
+            if name == "pixels" {
+                assert_eq!(image.pixels, texel.repeat(15));
+            }
+        }
     }
 
     /// A scene naming a built-in shape cooks as it is.

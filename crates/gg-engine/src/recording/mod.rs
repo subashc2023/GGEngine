@@ -1341,9 +1341,7 @@ mod tests {
         let (id, edited) = ("5f3c9a1e07b2d846", "0a1b2c3d4e5f6071");
         for (name, id) in [("stone", id), ("edited", edited)] {
             fs::write(root.join(format!("assets/{name}.png")), &png).expect("a PNG");
-            let meta = gg_api::asset::Meta {
-                id: id.parse().expect("an ID"),
-            };
+            let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
             let file = root.join(format!("assets/{name}.png.meta"));
             fs::write(file, meta.text()).expect("its ID file");
         }

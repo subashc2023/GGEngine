@@ -642,9 +642,9 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
 - **The user's open Blender is theirs.** `gg art` never drives it. Blender Lab's MCP add-on stays
   the user's own tool for it.
 - **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
-  `project.ron`) names its stages and the files it writes under the asset root. Stages are a
-  Blender script, Craft steps, a bake in the look, and passes over the pictures. Today a recipe
-  has the Blender script and the bake.
+  `project.ron`) names its stages and the files it writes under the asset root. Its stages run in
+  this order, each optional: a Blender script, a bake in the look, Craft steps, then pixel-art
+  passes. Craft steps come after the bake, so they can paint over its sheets.
   - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
     wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without Blender.
@@ -657,8 +657,29 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
     apps.
 - **The Craft apps are installed tools.** PhotoCraft, VectorCraft and AniCraft are storytold's,
-  MIT OR Apache-2.0. `gg setup` installs their pinned command-line tools, as it does slangc.
-  `gg art craft` drives them headless over their MCP servers, confined to the project's folders.
+  MIT OR Apache-2.0. `gg setup` installs their command-line tools on macOS, each a release
+  gg-art pins with its digest, as slangc's is. storytold ships them for macOS only, so elsewhere
+  `GG_PHOTOCRAFT` and the like name one built from source.
+  - `gg art craft` and a recipe's Craft steps run an app's MCP server headless: a session with no
+    window, whose documents last as long as it does. A server starts in milliseconds.
+  - A session reads the recipes' folder and the asset root and writes only under the asset root.
+    The apps resolve relative paths differently, so steps name files by `{assets}` and `{art}`,
+    filled in as absolute paths.
+  - The variables named for an app are removed from its server's environment, because they could
+    bridge it to the user's open window. The user's open apps are theirs, as their Blender is.
+  - Images a tool answers with are saved as files and named, so an agent opens them.
+  - The apps take what is flat to begin with: icons, pickups, UI, effects, and paint-overs of
+    baked sheets. What has volume is a Blender model.
+- **Pixel art is passes over pictures.** `gg art pixel` and a recipe's pixel stage change pictures
+  in place, keeping their size, so cells, pivots and the other maps stay put.
+  - Alpha goes hard at a level, 128 by default.
+  - One palette is fitted to all the colors passed together, by median cut then k-means in OKLab,
+    whose distances follow how different colors look.
+  - An outline goes on the opaque pixels beside clear ones, inside the silhouette. A picture's edge
+    doesn't count, so a piece that fills its cell gets no line where its neighbor goes on.
+  - A sheet's normals are cut to a few directions, so the engine's smooth lights fall in flat
+    facets: cel shading under any light. Its normal and surface maps take its colors' alpha.
+  - Each picture's ID file says `exact`, so a package keeps its pixels.
 - **Checks run against the engine.** A bake must land on the pixels the engine draws. Tests that
   need Blender run where it's found and skip elsewhere, CI's jobs included.
 
@@ -716,6 +737,9 @@ lines.
     ([id.rs](crates/gg-engine/src/ecs/id.rs)).
 - **Asset IDs.** Each texture, model, font, prefab and UI has an ID that outlives its file's name.
   - The ID lives in an ID file beside the asset (`stone.png.meta`), committed and moved with it.
+  - An ID file also holds the asset's import settings, each left out at its default. A texture's
+    `exact: true` has packages keep it as RGBA8, not BC7: BC7 moves a few levels of a 4 by 4 block
+    of several colors, which pixel art can't take, and costs a quarter of RGBA8's bytes.
   - Everything that names an asset, from scenes to the world's hash, names it by ID. Where an asset
     has no ID, it's named by path.
   - A development run serving the tool API maintains ID files, except a lockstep joiner

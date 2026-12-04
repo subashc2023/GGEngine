@@ -6,11 +6,16 @@
 //!   `tools/blender/serve.py`, which runs code sent over the loopback.
 //! - [`lint`] finds what in a glTF model the engine or its baker would read wrongly.
 //! - [`recipe`] reads recipes, `art/<name>.art`, and tells from their stamps which are stale.
+//! - [`pixel`] makes pictures pixel art: hard alpha, one palette, outlines, normals cut to a few.
+//! - [`craft`] drives the Craft apps headless over their MCP servers.
 //!
-//! Python runs only inside Blender. Everything here is Rust, and nothing links Blender.
+//! Python runs only inside Blender. Everything here is Rust, and nothing links Blender or the Craft
+//! apps: both run as programs.
 
 pub mod blender;
+pub mod craft;
 pub mod lint;
+pub mod pixel;
 pub mod recipe;
 pub mod worker;
 
@@ -52,14 +57,30 @@ pub fn scripts() -> Result<PathBuf, Failure> {
 ///
 /// - `art.no_home`: the variables it's made from, HOME or LOCALAPPDATA on Windows, are unset.
 pub fn state_dir() -> Result<PathBuf, Failure> {
-    state_in(std::env::consts::OS, &|name| std::env::var_os(name)).ok_or_else(|| {
-        let message = "can't tell the user's folders: HOME, or LOCALAPPDATA on Windows, is unset";
-        Failure::new("art.no_home", message)
-    })
+    user_dir("art")
 }
 
-/// `gg setup`'s folders' base, as its `tools_in` makes it, with `art` in place of `tools`.
-fn state_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+/// `gg setup`'s tools folder, where it installs the Craft apps' command-line tools.
+///
+/// # Errors
+///
+/// - `art.no_home`: as [`state_dir`].
+pub fn tools_dir() -> Result<PathBuf, Failure> {
+    user_dir("tools")
+}
+
+fn user_dir(name: &str) -> Result<PathBuf, Failure> {
+    base_in(std::env::consts::OS, &|name| std::env::var_os(name))
+        .map(|base| base.join(name))
+        .ok_or_else(|| {
+            let message =
+                "can't tell the user's folders: HOME, or LOCALAPPDATA on Windows, is unset";
+            Failure::new("art.no_home", message)
+        })
+}
+
+/// The base of the engine's folders for this user, as `gg setup`'s `tools_in` makes it.
+fn base_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let path = |name: &str| {
         let value = PathBuf::from(var(name)?);
         value.is_absolute().then_some(value)
@@ -71,7 +92,7 @@ fn state_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf>
             .or_else(|| Some(path("HOME")?.join(".local/share")))?
             .join("ggengine"),
     };
-    Some(base.join("art"))
+    Some(base)
 }
 
 #[cfg(test)]
@@ -82,16 +103,16 @@ mod tests {
     fn state_is_beside_setups_tools() {
         let home = |name: &str| (name == "HOME").then(|| OsString::from("/home/a"));
         assert_eq!(
-            state_in("linux", &home),
-            Some(PathBuf::from("/home/a/.local/share/ggengine/art"))
+            base_in("linux", &home),
+            Some(PathBuf::from("/home/a/.local/share/ggengine"))
         );
         assert_eq!(
-            state_in("macos", &home),
+            base_in("macos", &home),
             Some(PathBuf::from(
-                "/home/a/Library/Application Support/GGEngine/art"
+                "/home/a/Library/Application Support/GGEngine"
             ))
         );
-        assert_eq!(state_in("linux", &|_| None), None);
+        assert_eq!(base_in("linux", &|_| None), None);
     }
 
     #[test]

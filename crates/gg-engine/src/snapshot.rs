@@ -2203,9 +2203,7 @@ mod tests {
             crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
         fs::write(root.join("assets/stone.png"), png).expect("a PNG");
         let named = |id: &str| {
-            let meta = gg_api::asset::Meta {
-                id: id.parse().expect("an ID"),
-            };
+            let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
             fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
             let mut cx = Context::seeded(3).root(root.clone());
             let stone = cx.add_texture("stone", root.join("assets/stone.png"));
@@ -2252,9 +2250,7 @@ mod tests {
             crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
         fs::write(root.join("assets/stone.png"), png).expect("a PNG");
         let id = "5f3c9a1e07b2d846";
-        let meta = gg_api::asset::Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
         let mut saved = Context::seeded(3).root(root.clone());
         saved.load_named([Asset::Texture(id)], false);
@@ -2306,9 +2302,7 @@ mod tests {
         fs::create_dir_all(root.join("fonts")).expect("a directory");
         fs::write(root.join("fonts/title.ttf"), crate::font::INTER).expect("a font");
         let id = "6f708192a3b4c5d6";
-        let meta = gg_api::asset::Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         fs::write(root.join("fonts/title.ttf.meta"), meta.text()).expect("its ID file");
         let mut saved = Context::seeded(3).root(root.clone());
         saved.load_named([Asset::Font(id)], false);
@@ -2351,9 +2345,7 @@ mod tests {
             crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
         fs::write(root.join("assets/stone.png"), png).expect("a PNG");
         let id = "5f3c9a1e07b2d846";
-        let meta = gg_api::asset::Meta {
-            id: id.parse().expect("an ID"),
-        };
+        let meta = gg_api::asset::Meta::new(id.parse().expect("an ID"));
         fs::write(root.join("assets/stone.png.meta"), meta.text()).expect("its ID file");
         let mut saved = Context::seeded(3).root(root.clone());
         saved.load_named([Asset::Texture(id)], false);

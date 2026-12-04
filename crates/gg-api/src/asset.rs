@@ -126,17 +126,27 @@ impl AssetKind {
 /// `    id: "5f3c9a1e07b2d846",`, `)`.
 ///
 /// - `id` is required.
-/// - A part added later, like import settings will be, takes its default where a file leaves it
-///   out.
+/// - Import settings follow it. Each takes its default where a file leaves it out, and the text
+///   names only those that aren't their default.
 /// - An unknown part is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meta {
     pub id: AssetId,
+    /// A texture's: whether a package keeps its texels exactly, as RGBA8, instead of compressing
+    /// them to BC7. BC7 moves a few levels of a block of 4 by 4 texels with several colors, which
+    /// pixel art and data drawn as colors can't take. It costs 4 times BC7's bytes before
+    /// supercompression. Default `false`.
+    pub exact: bool,
 }
 
 impl Meta {
     /// The extension an ID file adds to its asset's name.
     pub const EXTENSION: &str = "meta";
+
+    /// An ID file holding `id`, its import settings their defaults.
+    pub fn new(id: AssetId) -> Self {
+        Self { id, exact: false }
+    }
 
     /// The ID file of the asset at `asset`: its path with `.meta` after, such as `stone.png.meta`.
     pub fn path(asset: &Path) -> PathBuf {
@@ -158,6 +168,8 @@ impl Meta {
         #[serde(rename = "Meta", deny_unknown_fields)]
         struct Read {
             id: String,
+            #[serde(default)]
+            exact: bool,
         }
         // ron's whitespace isn't Unicode's, so a byte-order mark would stop it at 1:1.
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
@@ -169,7 +181,10 @@ impl Meta {
         let id = read.id.parse().map_err(|failure: Failure| {
             Failure::new("asset.bad_meta", format!("`id`: {}", failure.message))
         })?;
-        Ok(Self { id })
+        Ok(Self {
+            id,
+            exact: read.exact,
+        })
     }
 
     /// Reads the ID file at `path`, like [`parse`](Self::parse).
@@ -188,7 +203,8 @@ impl Meta {
     /// The text has a part to a line, four spaces to a level, a comma after each part, lines
     /// ending in `\n`, and no byte-order mark.
     pub fn text(&self) -> String {
-        format!("(\n    id: \"{}\",\n)\n", self.id)
+        let exact = if self.exact { "    exact: true,\n" } else { "" };
+        format!("(\n    id: \"{}\",\n{exact})\n", self.id)
     }
 }
 
@@ -638,10 +654,15 @@ mod tests {
     /// of that text: one line, Windows' line breaks, or a byte-order mark before it.
     #[test]
     fn an_id_file_reads_and_writes_back_to_its_bytes() {
-        let meta = Meta {
-            id: id("5f3c9a1e07b2d846"),
-        };
+        let meta = Meta::new(id("5f3c9a1e07b2d846"));
         assert_eq!(meta.text(), STONE);
+        let exact = Meta {
+            exact: true,
+            ..meta.clone()
+        };
+        let text = STONE.replace(",\n)", ",\n    exact: true,\n)");
+        assert_eq!(exact.text(), text);
+        assert_eq!(Meta::parse(&text), Ok(exact));
         assert_eq!(Meta::parse(STONE), Ok(meta.clone()));
         for text in [
             "(id:\"5f3c9a1e07b2d846\")".to_owned(),
@@ -736,11 +757,11 @@ mod tests {
         write("assets/bad.png", "");
         write("assets/bad.png.meta", "(id: \"5f3c");
         write("assets/Case.png", "");
-        write("assets/case.png.meta", &Meta { id: case }.text());
-        write("assets/gone.png.meta", &Meta { id: gone }.text());
+        write("assets/case.png.meta", &Meta::new(case).text());
+        write("assets/gone.png.meta", &Meta::new(gone).text());
         // An ID file beside a folder of its asset's name. The folder isn't its asset.
         fs::create_dir_all(root.join("assets/dir.png")).unwrap();
-        write("assets/dir.png.meta", &Meta { id: dir }.text());
+        write("assets/dir.png.meta", &Meta::new(dir).text());
         write("models/truck.glb", "");
         write("models/tree.gltf", "");
         fs::create_dir_all(root.join("models/tree.gltf.meta")).unwrap();
@@ -837,8 +858,8 @@ mod tests {
         let orphans: Vec<_> = (found.orphans.iter())
             .map(|orphan| (&*orphan.path, orphan.kind, orphan.meta.clone()))
             .collect();
-        let beside_folder = ("assets/dir.png.meta", Texture, Ok(Meta { id: dir }));
-        let orphan = ("assets/gone.png.meta", Texture, Ok(Meta { id: gone }));
+        let beside_folder = ("assets/dir.png.meta", Texture, Ok(Meta::new(dir)));
+        let orphan = ("assets/gone.png.meta", Texture, Ok(Meta::new(gone)));
         assert_eq!(orphans, [beside_folder, orphan]);
         assert!(found.unread.is_empty(), "{:?}", found.unread);
 

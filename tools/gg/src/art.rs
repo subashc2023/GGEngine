@@ -1,6 +1,6 @@
-//! `gg art`: workers, headless Blenders that run code sent to them, and looks (ARCHITECTURE.md's
-//! Art). The work is gg-art's; this module parses and shows it, for the command and `gg mcp`'s
-//! `art` tool alike.
+//! `gg art`: workers, headless Blenders that run code sent to them, the Craft apps, pixel-art
+//! passes, and looks (ARCHITECTURE.md's Art). The work is gg-art's; this module parses and shows
+//! it, for the command and `gg mcp`'s `art` tool alike.
 
 use std::{
     ffi::OsString,
@@ -12,7 +12,9 @@ use std::{
 };
 
 use gg_api::{Failure, Look, Project};
+use gg_art::craft::{self, App, Roots, Session, Step};
 use gg_art::lint;
+use gg_art::pixel::{self, Passes};
 use gg_art::recipe::{self, Frame, Place, Recipe, Stamp};
 use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
@@ -21,6 +23,9 @@ use crate::{Parsed, bad, build, ship};
 
 /// How long `gg art run` waits for a script, unless given `--timeout`.
 const RUN_TIMEOUT_S: u64 = 3600;
+
+/// How long a Craft app's session waits for each answer, unless given `--timeout`.
+const CRAFT_TIMEOUT_S: u64 = 300;
 
 /// What `gg art` does.
 #[derive(Debug)]
@@ -63,6 +68,34 @@ pub enum Art {
         manifest: Option<PathBuf>,
         timeout: Duration,
     },
+    /// Works in a headless session of a Craft app, confined to the project's folders, or to the
+    /// current folder outside a project.
+    Craft {
+        app: App,
+        crafting: Crafting,
+        manifest: Option<PathBuf>,
+        /// Where images it gives are saved, if not the state folder's `craft`.
+        images: Option<PathBuf>,
+        timeout: Duration,
+    },
+    /// Runs pixel-art passes over the sheets at `sheet`, a path without extension, and
+    /// `pictures`.
+    Pixel {
+        passes: Passes,
+        sheet: Option<PathBuf>,
+        pictures: Vec<PathBuf>,
+    },
+}
+
+/// What `gg art craft` does in its session.
+#[derive(Debug, PartialEq)]
+pub enum Crafting {
+    /// Lists the app's tools.
+    Tools,
+    /// Lists its engine's commands, those whose names hold the filter if given.
+    Commands(Option<String>),
+    /// Runs steps, in one session. `{assets}` and `{art}` in them are filled in as it starts.
+    Steps(Vec<Step>),
 }
 
 /// A bake: models drawn into sheets in a look.
@@ -88,7 +121,10 @@ const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art
                      [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep] | art look \
                      [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions \
                      N] [--gutter PX] [--columns N] [--no-shadow] | art lint MODEL... | art \
-                     status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]";
+                     status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S] | art craft \
+                     APP tools|commands [FILTER]|call TOOL [JSON]|run STEPS.json [--images DIR] \
+                     [--timeout S] | art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] \
+                     [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
 
 /// Parses `gg art`'s arguments.
 ///
@@ -218,6 +254,81 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
             timeout: parsed.seconds("--timeout", RUN_TIMEOUT_S)?,
             manifest: Some(project(parsed.scope()?)?),
         },
+        "craft" => {
+            let (name, rest) = rest
+                .split_first()
+                .ok_or_else(|| bad(format!("`gg art craft` takes an app: it's `gg {USAGE}`")))?;
+            let app = App::named(name).map_err(|failure| bad(failure.message))?;
+            let crafting = match rest {
+                [what] if what == "tools" => Crafting::Tools,
+                [what] if what == "commands" => Crafting::Commands(None),
+                [what, filter] if what == "commands" => Crafting::Commands(Some(filter.clone())),
+                [what, tool] if what == "call" => Crafting::Steps(vec![Step {
+                    tool: tool.clone(),
+                    args: json!({}),
+                }]),
+                [what, tool, args] if what == "call" => Crafting::Steps(vec![Step {
+                    tool: tool.clone(),
+                    args: object(serde_json::from_str(args).map_err(|error| {
+                        bad(format!("a call's arguments are a JSON object: {error}"))
+                    })?)?,
+                }]),
+                [what, file] if what == "run" => {
+                    let text = std::fs::read_to_string(file)
+                        .map_err(|error| bad(format!("can't read {file}: {error}")))?;
+                    Crafting::Steps(craft::steps(&text, &[])?)
+                }
+                _ => {
+                    return Err(bad(format!(
+                        "`gg art craft {name}` takes `tools`, `commands [FILTER]`, `call TOOL \
+                         [JSON]` or `run STEPS.json`"
+                    )));
+                }
+            };
+            Art::Craft {
+                app,
+                crafting,
+                manifest: parsed.scope()?.map(|scope| scope.manifest),
+                images: parsed.value("--images").map(PathBuf::from),
+                timeout: parsed.seconds("--timeout", CRAFT_TIMEOUT_S)?,
+            }
+        }
+        "pixel" => {
+            let whole = |flag: &str, parsed: &mut Parsed| -> Result<Option<u32>, Failure> {
+                (parsed.value(flag))
+                    .map(|value| {
+                        (value.parse())
+                            .map_err(|_| bad(format!("`{flag}` is a whole number, not `{value}`")))
+                    })
+                    .transpose()
+            };
+            let alpha =
+                match parsed.value("--alpha").as_deref() {
+                    None => Some(128),
+                    Some("none") => None,
+                    Some(value) => Some(value.parse().map_err(|_| {
+                        bad(format!("`--alpha` is 1 to 255 or `none`, not `{value}`"))
+                    })?),
+                };
+            let passes = Passes {
+                alpha,
+                colors: whole("--colors", parsed)?,
+                outline: parsed.value("--outline"),
+                normals: whole("--normals", parsed)?,
+                exact: !parsed.switch("--inexact"),
+            };
+            let sheet = parsed.value("--sheet").map(PathBuf::from);
+            if sheet.is_none() && rest.is_empty() {
+                return Err(bad(
+                    "`gg art pixel` takes pictures, `--sheet`, or both".to_owned()
+                ));
+            }
+            Art::Pixel {
+                passes,
+                sheet,
+                pictures: rest.iter().map(PathBuf::from).collect(),
+            }
+        }
         other => {
             return Err(bad(format!(
                 "there's no `gg art {other}`: it's `gg {USAGE}`"
@@ -355,9 +466,81 @@ pub fn from_arguments(
             },
             manifest: Some(project_of(manifest)?),
         },
+        Some("craft") => {
+            let name = take("app").and_then(|name| name.as_str().map(str::to_owned));
+            let name = name.ok_or_else(|| bad("`craft` takes `app`, a string".to_owned()))?;
+            let app = App::named(&name).map_err(|failure| bad(failure.message))?;
+            let crafting = match (take("steps"), take("list")) {
+                (Some(steps), None) => Crafting::Steps(craft::steps(&steps.to_string(), &[])?),
+                (None, Some(list)) if list == json!("tools") => Crafting::Tools,
+                (None, Some(list)) if list == json!("commands") => Crafting::Commands(
+                    take("filter").and_then(|filter| filter.as_str().map(str::to_owned)),
+                ),
+                _ => {
+                    let message = "`craft` takes `steps`, or `list`: `tools` or `commands`, one";
+                    return Err(bad(message.to_owned()));
+                }
+            };
+            let timeout = match take("timeout_s") {
+                Some(seconds) => Duration::from_secs(
+                    (seconds.as_u64().filter(|seconds| *seconds > 0)).ok_or_else(|| {
+                        bad(format!(
+                            "`timeout_s` is a number of seconds above 0, not {seconds}"
+                        ))
+                    })?,
+                ),
+                None => Duration::from_secs(CRAFT_TIMEOUT_S),
+            };
+            Art::Craft {
+                app,
+                crafting,
+                manifest: manifest.map(Path::to_path_buf),
+                images: None,
+                timeout,
+            }
+        }
+        Some("pixel") => {
+            let whole = |value: Option<Value>, name: &str| -> Result<Option<u32>, Failure> {
+                (value)
+                    .map(|value| {
+                        (value.as_u64().and_then(|n| u32::try_from(n).ok()))
+                            .ok_or_else(|| bad(format!("`{name}` is a whole number, not {value}")))
+                    })
+                    .transpose()
+            };
+            let alpha = match arguments.remove("alpha") {
+                None => Some(128),
+                Some(Value::Null) => None,
+                Some(value) => Some(
+                    (value.as_u64().and_then(|alpha| u8::try_from(alpha).ok()))
+                        .ok_or_else(|| bad(format!("`alpha` is 1 to 255 or null, not {value}")))?,
+                ),
+            };
+            let mut take = |name: &str| arguments.remove(name).filter(|value| !value.is_null());
+            let passes = Passes {
+                alpha,
+                colors: whole(take("colors"), "colors")?,
+                outline: take("outline").and_then(|outline| outline.as_str().map(str::to_owned)),
+                normals: whole(take("normals"), "normals")?,
+                exact: take("exact") != Some(json!(false)),
+            };
+            let sheet = take("sheet").and_then(|sheet| sheet.as_str().map(PathBuf::from));
+            let pictures = match take("pictures") {
+                Some(pictures) => paths(Some(pictures), "pictures")?,
+                None => Vec::new(),
+            };
+            if sheet.is_none() && pictures.is_empty() {
+                return Err(bad("`pixel` takes `pictures`, `sheet`, or both".to_owned()));
+            }
+            Art::Pixel {
+                passes,
+                sheet,
+                pictures,
+            }
+        }
         _ => {
             let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
-                           `status` and `build`";
+                           `status`, `build`, `craft` and `pixel`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -501,6 +684,85 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
             manifest,
             timeout,
         } => build_all(&place_of(manifest.as_deref())?, names, *force, *timeout),
+        Art::Craft {
+            app,
+            crafting,
+            manifest,
+            images,
+            timeout,
+        } => {
+            let (roots, places) = craft_roots(manifest.as_deref())?;
+            let images = match images {
+                Some(images) => images.clone(),
+                None => gg_art::state_dir()?.join("craft"),
+            };
+            let mut session = Session::start(*app, &roots, &images, *timeout)?;
+            match crafting {
+                Crafting::Tools => {
+                    let tools = session.tools()?.into_iter().map(|tool| {
+                        let description = tool["description"].as_str().unwrap_or("");
+                        let first = description.lines().next().unwrap_or("");
+                        json!({"name": tool["name"], "description": first})
+                    });
+                    Ok(Value::Array(tools.collect()))
+                }
+                Crafting::Commands(filter) => session.commands(filter.as_deref()),
+                Crafting::Steps(steps) => {
+                    let places: Vec<(&str, &Path)> = places
+                        .iter()
+                        .map(|(name, path)| (*name, path.as_path()))
+                        .collect();
+                    let steps =
+                        craft::steps(&serde_json::to_string(steps).expect("JSON"), &places)?;
+                    craft::run(&mut session, &steps).map(Value::Array)
+                }
+            }
+        }
+        Art::Pixel {
+            passes,
+            sheet,
+            pictures,
+        } => {
+            let applied = pixel::apply(passes, sheet.as_deref(), pictures)?;
+            Ok(serde_json::to_value(applied).expect("serializes"))
+        }
+    }
+}
+
+/// Craft steps' placeholders, such as `assets`, and the absolute paths they stand for.
+type Places = Vec<(&'static str, PathBuf)>;
+
+/// The folders a Craft app's session may read and write, and what `{assets}` and `{art}` in its
+/// steps stand for: in the project whose manifest is `manifest`, it reads the recipes' folder and
+/// the asset root and writes the asset root; outside one, the current folder.
+///
+/// # Errors
+///
+/// - As the manifest's read fails.
+/// - `gg.args`: the current folder can't be told.
+fn craft_roots(manifest: Option<&Path>) -> Result<(Roots, Places), Failure> {
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| bad(format!("can't tell where {} is: {error}", path.display())))
+    };
+    match manifest {
+        Some(manifest) => {
+            let place = Place::of(manifest.parent().unwrap_or(Path::new(".")))?;
+            let (art, assets) = (absolute(&place.folder())?, absolute(&place.assets)?);
+            let roots = Roots {
+                read: vec![art.clone(), assets.clone()],
+                write: assets.clone(),
+            };
+            Ok((roots, vec![("assets", assets), ("art", art)]))
+        }
+        None => {
+            let here = absolute(Path::new("."))?;
+            let roots = Roots {
+                read: vec![here.clone()],
+                write: here.clone(),
+            };
+            Ok((roots, vec![("assets", here.clone()), ("art", here)]))
+        }
     }
 }
 
@@ -708,9 +970,9 @@ fn build_all(
 /// # Errors
 ///
 /// - `art.edited`: its outputs changed since it built them, and it isn't forced.
-/// - `art.unwritten`: its script didn't write a file it lists.
+/// - `art.unwritten`: its script or steps didn't write a file they list.
 /// - `art.lint`: a model its script wrote has errors the lint finds.
-/// - As reading it, its script's run, the bake and its stamp's write fail.
+/// - As reading it, its script's run, the bake, the steps, the passes and its stamp's write fail.
 fn build_one(
     place: &Place,
     name: &str,
@@ -812,18 +1074,83 @@ fn build_one(
             }
         }
     }
+    if let Some(stage) = &recipe.craft {
+        let writes: Vec<PathBuf> = stage.writes.iter().map(|path| place.asset(path)).collect();
+        for path in &writes {
+            if let Some(folder) = path.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| {
+                    let message = format!("can't make {}: {error}", folder.display());
+                    Failure::new("recipe.write", message)
+                })?;
+            }
+            // The apps refuse or ask before replacing a file.
+            let _ = std::fs::remove_file(path);
+        }
+        let app = App::named(&stage.app)?;
+        let (roots, places) = craft_roots(Some(&place.project.join(Project::FILE)))?;
+        let places: Vec<(&str, &Path)> = places
+            .iter()
+            .map(|(name, path)| (*name, path.as_path()))
+            .collect();
+        let file = place.folder().join(&stage.steps);
+        let text = std::fs::read_to_string(&file).map_err(|error| {
+            let message = format!("can't read {}: {error}", file.display());
+            Failure::new("recipe.read", message)
+        })?;
+        let steps = craft::steps(&text, &places).map_err(|failure| {
+            Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
+        })?;
+        let images = gg_art::state_dir()?.join("craft").join(name);
+        let mut session =
+            Session::start(app, &roots, &images, Duration::from_secs(CRAFT_TIMEOUT_S))?;
+        craft::run(&mut session, &steps).map_err(|failure| {
+            Failure::new(failure.code, format!("{name}'s steps: {}", failure.message))
+        })?;
+        drop(session);
+        for path in &writes {
+            if !path.is_file() {
+                let message = format!(
+                    "{name}'s steps didn't write {}, which they list",
+                    path.display()
+                );
+                return Err(Failure::new("art.unwritten", message));
+            }
+            outputs.push(place.shown(path));
+        }
+    }
+    let mut palette = None;
+    if let Some(stage) = &recipe.pixel {
+        let sheet = recipe.bake.as_ref().map(|bake| place.asset(&bake.sheet));
+        let pictures: Vec<PathBuf> = stage
+            .pictures
+            .iter()
+            .map(|path| place.asset(path))
+            .collect();
+        let applied = pixel::apply(&stage.passes(), sheet.as_deref(), &pictures)?;
+        for path in &applied.written {
+            let shown = place.shown(path);
+            if !outputs.contains(&shown) {
+                outputs.push(shown);
+            }
+        }
+        palette = Some(applied.palette);
+    }
     let stamp = Stamp {
         inputs,
         outputs: Stamp::hashes(place, &outputs)?,
     };
     stamp.write(place, name)?;
-    Ok(json!({
+    let mut built = json!({
         "recipe": name,
         "state": "built",
         "outputs": outputs,
         "lint": warnings,
         "ms": crate::run::millis(start.elapsed()),
-    }))
+    });
+    if let Some(palette) = palette.filter(|palette| !palette.is_empty()) {
+        built["palette"] = json!(palette);
+    }
+    Ok(built)
 }
 
 /// Watches the recipes of the project in `dir` on a thread of its own, for `gg run`: when a
@@ -1066,6 +1393,151 @@ mod tests {
             Duration::ZERO,
         );
         assert_eq!(stray.expect_err("refused").code, "gg.args");
+    }
+
+    #[test]
+    fn crafts_and_passes_take_their_arguments() {
+        let craft = parsed(&["craft", "photocraft", "call", "doc_new", "{\"width\": 8}"]);
+        let Ok(Art::Craft { app, crafting, .. }) = craft else {
+            panic!("a craft: {craft:?}");
+        };
+        assert_eq!(app.name, "photocraft");
+        let step = Step {
+            tool: "doc_new".to_owned(),
+            args: json!({"width": 8}),
+        };
+        assert_eq!(crafting, Crafting::Steps(vec![step]));
+        let commands = parsed(&["craft", "anicraft", "commands", "draw"]);
+        assert!(matches!(
+            commands,
+            Ok(Art::Craft { crafting: Crafting::Commands(Some(filter)), .. }) if filter == "draw"
+        ));
+        assert_eq!(
+            parsed(&["craft", "krita", "tools"])
+                .expect_err("no app")
+                .code,
+            "gg.args"
+        );
+        let pixel = parsed(&["pixel", "a.png", "--colors", "16", "--alpha", "none"]);
+        let Ok(Art::Pixel {
+            passes,
+            sheet,
+            pictures,
+        }) = pixel
+        else {
+            panic!("passes: {pixel:?}");
+        };
+        assert_eq!(
+            (passes.alpha, passes.colors, passes.exact),
+            (None, Some(16), true)
+        );
+        assert_eq!((sheet, pictures), (None, vec![PathBuf::from("a.png")]));
+        assert_eq!(parsed(&["pixel"]).expect_err("nothing").code, "gg.args");
+
+        let arguments = |value: Value| value.as_object().expect("an object").clone();
+        let listed = from_arguments(
+            arguments(json!({"action": "craft", "app": "vectorcraft", "list": "tools"})),
+            None,
+            Duration::ZERO,
+        );
+        assert!(matches!(
+            listed,
+            Ok(Art::Craft {
+                crafting: Crafting::Tools,
+                ..
+            })
+        ));
+        let steps = json!([{"tool": "export", "args": {"path": "{assets}/a.png"}}]);
+        let stepped = from_arguments(
+            arguments(json!({"action": "craft", "app": "vectorcraft", "steps": steps})),
+            None,
+            Duration::ZERO,
+        );
+        assert!(
+            matches!(stepped, Ok(Art::Craft { crafting: Crafting::Steps(steps), .. }) if steps.len() == 1)
+        );
+        let passes = from_arguments(
+            arguments(json!({"action": "pixel", "sheet": "s/rock", "alpha": null, "normals": 6})),
+            None,
+            Duration::ZERO,
+        );
+        assert!(matches!(
+            passes,
+            Ok(Art::Pixel {
+                passes: Passes {
+                    alpha: None,
+                    normals: Some(6),
+                    ..
+                },
+                ..
+            })
+        ));
+    }
+
+    /// A recipe's Craft steps draw a soft disc in PhotoCraft, and its pixel stage leaves it hard,
+    /// in 4 colors and an outline, kept exact; then it's fresh. Skipped without PhotoCraft.
+    #[test]
+    fn a_recipe_crafts_a_picture_and_makes_it_pixel_art() {
+        if let Err(failure) = App::named("photocraft").and_then(|app| app.find()) {
+            println!("skipped: {}", failure.message);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("gg-art-craft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("art")).expect("a project");
+        let project = "(\n    game: \"fixture\",\n    assets: \".\",\n    scenes: [\n        \
+                       \"scenes\",\n    ],\n    start: \"scenes/main.ron\",\n)\n";
+        std::fs::write(dir.join("project.ron"), project).expect("a manifest");
+        let steps = json!([
+            {"tool": "doc_new", "args": {"width": 24, "height": 24, "background": "transparent"}},
+            {"tool": "command_run", "args": {"id": "shape.create", "params": {
+                "kind": "ellipse", "rect": [3, 3, 18, 18], "fill": "#f2c14e"}}},
+            {"tool": "command_run", "args": {"id": "shape.create", "params": {
+                "kind": "ellipse", "rect": [8, 6, 8, 8], "fill": "#e85d4a"}}},
+            {"tool": "doc_export", "args": {"path": "{assets}/icons/disc.png"}},
+        ]);
+        std::fs::write(dir.join("art/disc.json"), steps.to_string()).expect("steps");
+        let recipe = r##"(
+            craft: Some((app: "photocraft", steps: "disc.json", writes: ["icons/disc.png"])),
+            pixel: Some((pictures: ["icons/disc.png"], colors: Some(4), outline: Some("#16111a"))),
+        )"##;
+        std::fs::write(dir.join("art/disc.art"), recipe).expect("a recipe");
+        let place = Place::of(&dir).expect("a place");
+        let built = build_all(&place, &[], false, Duration::from_secs(60))
+            .unwrap_or_else(|failure| panic!("{}: {}", failure.code, failure.message));
+        assert_eq!(built[0]["state"], "built", "{built}");
+        assert_eq!(
+            built[0]["outputs"],
+            json!(["icons/disc.png", "icons/disc.png.meta"])
+        );
+        assert_eq!(built[0]["palette"].as_array().map(Vec::len), Some(4));
+        let picture = pixel::Picture::read(&dir.join("icons/disc.png")).expect("reads");
+        let mut colors: Vec<&[u8]> = picture
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|texel| texel[3] > 0)
+            .map(|texel| &texel[..3])
+            .collect();
+        assert!(
+            picture
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|texel| matches!(texel[3], 0 | 255))
+        );
+        colors.sort_unstable();
+        colors.dedup();
+        assert!(colors.len() <= 5, "4 colors and the outline: {colors:?}");
+        assert!(colors.contains(&&[0x16, 0x11, 0x1a][..]), "the outline");
+        let meta = gg_api::asset::Meta::read(&dir.join("icons/disc.png.meta")).expect("an ID file");
+        assert!(meta.exact);
+        assert_eq!(recipe::status(&place, "disc"), Ok(recipe::State::Fresh));
+        let again = build_all(&place, &[], false, Duration::from_secs(60)).expect("built");
+        assert_eq!(again[0]["state"], "fresh");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

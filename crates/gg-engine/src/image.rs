@@ -7,7 +7,8 @@
 //! - Radiance `.hdr` files (high dynamic range, such as skies) decode to RGBA of 16-bit floats.
 //! - Models' BC7 DDS images, named by `MSFT_texture_dds`, have their blocks taken out.
 //! - A game's package holds BC7, BC5 and BC6H in KTX2, as the cooker compressed them. The blocks
-//!   come out of any supercompression.
+//!   come out of any supercompression. A texture whose ID file says `exact` is RGBA8 in KTX2, and
+//!   decodes to RGBA8.
 
 use std::io::Cursor;
 use std::panic::{self, AssertUnwindSafe};
@@ -75,6 +76,9 @@ pub enum Format {
         mipmapped: bool,
         zstd: bool,
     },
+    /// A KTX2 file of one level of sRGB-encoded RGBA8, as the cooker writes a texture kept exact,
+    /// with its header and level length read. Its level is zstd if `zstd`. It decodes to RGBA8.
+    Ktx2Rgba8 { zstd: bool },
     /// A model's `MSFT_texture_dds` DDS file, with its headers read.
     ///
     /// It holds BC7 blocks, sRGB or values as `compressed` says. It holds the first level or, if
@@ -156,7 +160,7 @@ impl Image {
     ///   or values alike, because the blocks are the same.
     pub(crate) fn texels(&self, texels: Texels) -> Texels {
         let (compressed, mipmapped) = match self.format {
-            Format::Rgba8 | Format::Png | Format::Jpeg => return texels,
+            Format::Rgba8 | Format::Png | Format::Jpeg | Format::Ktx2Rgba8 { .. } => return texels,
             Format::Rgba16f | Format::Hdr => return Texels::Hdr,
             Format::Bc {
                 compressed,
@@ -197,7 +201,12 @@ impl Image {
 
     pub(crate) fn compressed(&self) -> Option<Compressed> {
         match self.format {
-            Format::Rgba8 | Format::Rgba16f | Format::Png | Format::Jpeg | Format::Hdr => None,
+            Format::Rgba8
+            | Format::Rgba16f
+            | Format::Png
+            | Format::Jpeg
+            | Format::Hdr
+            | Format::Ktx2Rgba8 { .. } => None,
             Format::Bc { compressed, .. }
             | Format::Ktx2 { compressed, .. }
             | Format::Dds { compressed, .. } => Some(compressed),
@@ -211,7 +220,9 @@ impl Image {
     pub(crate) fn decoded_len(&self) -> usize {
         let [width, height] = self.size.map(|side| side as usize);
         match self.format {
-            Format::Rgba8 | Format::Png | Format::Jpeg => width * height * 4,
+            Format::Rgba8 | Format::Png | Format::Jpeg | Format::Ktx2Rgba8 { .. } => {
+                width * height * 4
+            }
             Format::Rgba16f | Format::Hdr => width * height * 8,
             Format::Bc { mipmapped, .. }
             | Format::Ktx2 { mipmapped, .. }
@@ -238,6 +249,7 @@ impl Image {
             Format::Jpeg => decode_jpeg,
             Format::Hdr => decode_hdr,
             Format::Ktx2 { .. } => decode_ktx2_levels,
+            Format::Ktx2Rgba8 { .. } => decode_ktx2_rgba8,
             Format::Dds { .. } => decode_dds,
         };
         // Catches a decoder's panic, like the header's read in `read` and `read_ktx2`.
@@ -283,6 +295,7 @@ pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image
     if files.packaged().is_some() {
         let read = read_ktx2(bytes).and_then(|image| match image.compressed() {
             Some(Compressed::Bc7Srgb | Compressed::Bc6h) => Ok(image),
+            None if matches!(image.format, Format::Ktx2Rgba8 { .. }) => Ok(image),
             other => Err(format!("it holds {other:?}, where a texture holds colors")),
         });
         return read.map_err(|problem| bad(format!("doesn't read as a cooked texture: {problem}")));
@@ -299,7 +312,9 @@ pub(crate) fn load_image(name: &str, path: &Path, files: &Files) -> Result<Image
 /// Fails with `engine.bad_texture`, naming texture and file, if it doesn't decode.
 pub(crate) fn decode_texture(name: &str, path: &Path, image: Image) -> Result<Image> {
     let what = match image.format {
-        Format::Ktx2 { .. } | Format::Bc { .. } => "doesn't read as a cooked texture",
+        Format::Ktx2 { .. } | Format::Ktx2Rgba8 { .. } | Format::Bc { .. } => {
+            "doesn't read as a cooked texture"
+        }
         Format::Dds { .. } => "doesn't read as a DDS of BC7",
         Format::Png | Format::Jpeg | Format::Rgba8 => "doesn't decode as a PNG or a JPEG",
         Format::Hdr | Format::Rgba16f => "doesn't decode as a Radiance HDR",
@@ -325,9 +340,9 @@ pub fn decode_rgba8(bytes: Vec<u8>) -> Result<([u32; 2], Vec<u8>), String> {
 
 /// Reads and decodes a texture as the cooker writes it, into a game's package or a model it cooked.
 ///
-/// The texture is KTX2 of what [`Compressed`] says. It is a 2D image of one level or of the full
-/// chain [`mip_sizes`] gives. Each level is plain or zstd-supercompressed. The error says what's
-/// wrong with it.
+/// The texture is KTX2 of what [`Compressed`] says, or of sRGB-encoded RGBA8 for one kept exact.
+/// It is a 2D image of one level or, compressed, of the full chain [`mip_sizes`] gives. Each level
+/// is plain or zstd-supercompressed. The error says what's wrong with it.
 pub fn decode_ktx2(bytes: &[u8]) -> Result<Image, String> {
     read_ktx2(bytes.to_vec())?.decoded()
 }
@@ -347,12 +362,13 @@ pub(crate) fn read_ktx2(bytes: Vec<u8>) -> Result<Image, String> {
     let header = reader.header();
     let compressed =
         (Compressed::ALL.into_iter()).find(|compressed| header.format == Some(compressed.ktx2()));
-    let Some(compressed) = compressed else {
+    let exact = header.format == Some(ktx2::Format::R8G8B8A8_SRGB);
+    if compressed.is_none() && !exact {
         return Err(format!(
-            "it holds {:?}, not BC7 of sRGB or of values, BC5 or BC6H",
+            "it holds {:?}, not BC7 of sRGB or of values, BC5, BC6H or sRGB RGBA8",
             header.format
         ));
-    };
+    }
     if header.pixel_depth != 0 || header.layer_count != 0 || header.face_count != 1 {
         return Err("it isn't one 2D image".to_owned());
     }
@@ -361,6 +377,7 @@ pub(crate) fn read_ktx2(bytes: Vec<u8>) -> Result<Image, String> {
     let chain = mip_sizes(size[0], size[1]).count() as u32;
     let mipmapped = match header.level_count {
         1 => false,
+        count if exact => return Err(format!("it has {count} levels of RGBA8, not 1")),
         count if count == chain => true,
         count => {
             return Err(format!(
@@ -375,28 +392,64 @@ pub(crate) fn read_ktx2(bytes: Vec<u8>) -> Result<Image, String> {
     };
     let sizes = mip_sizes(size[0], size[1]).take(reader.levels().len());
     for (i, (level, size)) in reader.levels().zip(sizes).enumerate() {
-        let len = blocks(size);
+        let len = if exact { texels(size) } else { blocks(size) };
         if level.uncompressed_byte_length != len as u64 {
             return Err(format!(
-                "its level {i} holds {} bytes, not the {len} of its blocks",
+                "its level {i} holds {} bytes, not the {len} of its texels",
                 level.uncompressed_byte_length
             ));
         }
         if !zstd && level.data.len() != len {
             return Err(format!(
-                "its level {i} has {} bytes, not the {len} of its blocks",
+                "its level {i} has {} bytes, not the {len} of its texels",
                 level.data.len()
             ));
         }
     }
-    Ok(Image {
-        size,
-        pixels: bytes,
-        format: Format::Ktx2 {
+    let format = match compressed {
+        Some(compressed) => Format::Ktx2 {
             compressed,
             mipmapped,
             zstd,
         },
+        None => Format::Ktx2Rgba8 { zstd },
+    };
+    Ok(Image {
+        size,
+        pixels: bytes,
+        format,
+    })
+}
+
+/// Bytes of a level of RGBA8 texels.
+fn texels([width, height]: [u32; 2]) -> usize {
+    width as usize * height as usize * 4
+}
+
+fn decode_ktx2_rgba8(bytes: &[u8]) -> Result<Image, String> {
+    let reader = ktx2::Reader::new(bytes).map_err(|error| format!("it isn't KTX2: {error}"))?;
+    let header = reader.header();
+    let size = [header.pixel_width, header.pixel_height];
+    let level = (reader.levels().next()).ok_or_else(|| "it has no level".to_owned())?;
+    let len = texels(size);
+    // zstd is the only supercompression the read accepts.
+    let pixels = if header.supercompression_scheme.is_some() {
+        let pixels = zstd::bulk::decompress(level.data, len)
+            .map_err(|error| format!("its level doesn't decompress: {error}"))?;
+        if pixels.len() != len {
+            return Err(format!(
+                "its level decompresses to {} bytes, not {len}",
+                pixels.len()
+            ));
+        }
+        pixels
+    } else {
+        level.data.to_vec()
+    };
+    Ok(Image {
+        size,
+        pixels,
+        format: Format::Rgba8,
     })
 }
 
@@ -1112,7 +1165,10 @@ pub(crate) mod tests {
         side[level + ktx2::LevelIndex::LENGTH + 16] = 0xff;
         let cases = [
             ("not KTX2", b"\x89PNG\r\n\x1a\n".to_vec()),
-            ("RGBA8", ktx2(R8G8B8A8_SRGB, [1, 1], &[vec![0; 4]], false)),
+            (
+                "RGBA8 with mipmaps, which the cooker doesn't write",
+                ktx2(R8G8B8A8_SRGB, [2, 2], &[vec![0; 16], vec![0; 4]], false),
+            ),
             (
                 "BC4, which the cooker doesn't write",
                 ktx2(BC4_UNORM_BLOCK, [4, 4], &[blocks(1)], false),

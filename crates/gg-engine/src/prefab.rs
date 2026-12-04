@@ -288,7 +288,7 @@ impl crate::Context {
             }
         };
         let meta = Meta::path(&file);
-        let written = match crate::dirs::create(&meta, Meta { id: drawn }.text().as_bytes()) {
+        let written = match crate::dirs::create(&meta, Meta::new(drawn).text().as_bytes()) {
             Ok(()) => {
                 tracing::info!(
                     code = "asset.id_written",

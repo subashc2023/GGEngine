@@ -1192,8 +1192,13 @@ ignores keys.
                 art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions N]
                     [--gutter PX] [--columns N] [--no-shadow]
                 art lint MODEL...
-                art status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]",
-            summary: "Make art: run code in headless Blenders, bake sprites, build recipes",
+                art status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]
+                art craft APP tools | commands [FILTER] | call TOOL [JSON] | run STEPS.json
+                    [--images DIR] [--timeout S]
+                art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] [--colors N]
+                    [--outline #RRGGBB] [--normals N] [--inexact]",
+            summary: "Make art: run code in headless Blenders and Craft apps, bake sprites, make \
+                      pixel art, build recipes",
             details: "  up [N]      Start N workers (1): Blenders without windows, reading none of the user's
               settings, that run code sent to them. They run on until `art down`
   ls          The workers: port, pid, Blender's version, log, and `idle` or `busy`
@@ -1221,12 +1226,29 @@ ignores keys.
               it built them). Reads only the files and their stamps, `art/NAME.stamp`
   build       Build those recipes, or every one that isn't fresh: run its script in a worker
               (an idle one, else one started for the build), lint the models it writes, bake its
-              sheets, then stamp it. --force builds fresh ones, and overwrites edited outputs.
-              Under `gg run`, a recipe builds as it or a file it reads is saved
+              sheets, run its Craft steps, make its pixel art, then stamp it. --force builds
+              fresh ones, and overwrites edited outputs. Under `gg run`, a recipe builds as it or
+              a file it reads is saved
+  craft       Work in a headless session of Craft APP: photocraft, vectorcraft or anicraft. It
+              reads the project's art/ and asset root and writes only under the asset root;
+              outside a project, the current folder. `tools` lists its tools; `commands` its
+              engine's commands with their parameters, those holding FILTER; `call` runs one
+              tool; `run` runs STEPS.json, an array of {\"tool\", \"args\"}, in one session,
+              where `{assets}` and `{art}` in strings are those folders' absolute paths. Images
+              a tool gives are saved in --images DIR (the state folder's `craft`) and named.
+              --timeout: seconds each answer may take (300)
+  pixel       Make PICTUREs, and the sheets at --sheet PATH, pixel art, in place: alpha 0 or
+              255 at --alpha (128; `none` leaves it), one palette of --colors fitted in OKLab,
+              an --outline inside the silhouette, a sheet's normals cut to --normals directions.
+              A sheet's normal and surface maps take its colors' alpha. Their ID files say
+              `exact`, so packages keep them as RGBA8 rather than BC7, unless --inexact
 Blender is GG_BLENDER, else the OS's usual install, else `blender` on the PATH; version 5.3 or
-later. Workers' records and logs are in the user's GGEngine folder, under `art`. A recipe is RON:
-`blender: Some((script, args, writes, uses))` and `bake: Some((models, sheet, look, frame,
-directions, gutter, columns, shadow))`; ARCHITECTURE.md's Art says more.
+later. A Craft app's command-line tool is GG_PHOTOCRAFT, GG_VECTORCRAFT or GG_ANICRAFT, else the
+one `gg setup` installed. Workers' records and logs are in the user's GGEngine folder, under
+`art`. A recipe is RON: `blender: Some((script, args, writes, uses))`, `bake: Some((models,
+sheet, look, frame, directions, gutter, columns, shadow))`, `craft: Some((app, steps, writes,
+uses))` and `pixel: Some((pictures, alpha, colors, outline, normals, exact))`, run in that
+order; ARCHITECTURE.md's Art says more.
 ",
         }],
     ),
@@ -1514,7 +1536,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 52] = [
+const VALUED: [&str; 57] = [
     "--parent",
     "--name",
     "--children",
@@ -1567,6 +1589,11 @@ const VALUED: [&str; 52] = [
     "--directions",
     "--gutter",
     "--columns",
+    "--images",
+    "--alpha",
+    "--colors",
+    "--outline",
+    "--normals",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.

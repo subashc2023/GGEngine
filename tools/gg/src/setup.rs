@@ -6,6 +6,7 @@
 //! | The Vulkan SDK, on macOS: the loader, KosmicKrisp and the validation layer | ship.yml's `SDK`, checked against its `DIGEST` | The tools folder, without the SDK's system-wide install |
 //! | dx, for patches | The workspace's subsecond | `cargo install` |
 //! | cargo-about, for `gg ship`'s notices | [`ship::CARGO_ABOUT`] | `cargo install` |
+//! | The Craft apps' command-line tools, for `gg art craft`, on macOS | gg-art's [`craft::APPS`], checked against their digests | The tools folder's `craft` |
 //! | Blender, for `gg art`'s workers | 5.3 or later | Found, not installed: the user installs it |
 //!
 //! - The tools folder ([`tools_dir`]) holds each release in a folder named by it. One already there
@@ -13,7 +14,10 @@
 //! - `env.sh` in the tools folder sets the variables that builds and runs find them by. A shell's
 //!   profile sources it. `env.ps1` does the same for PowerShell. Both are written once slangc and
 //!   the SDK are in, before dx and cargo-about, which builds and runs don't need.
-//! - dx and cargo-about are optional: one that fails is said and skipped, and setup goes on.
+//! - dx, cargo-about and the Craft apps' tools are optional: one that fails is said and skipped,
+//!   and setup goes on.
+//! - storytold ships the Craft apps' tools for macOS only. Elsewhere setup says how to name one
+//!   built there (`GG_PHOTOCRAFT` and the like).
 //! - On Linux and Windows the Vulkan loader and driver come with the GPU's driver. The validation
 //!   layer comes from the distribution on Linux and from LunarG's SDK on Windows. Setup says so,
 //!   because installing them takes admin rights.
@@ -28,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use gg_api::Failure;
+use gg_art::craft::{self, App};
 use serde_json::json;
 
 use crate::fetch::{curl, sha256};
@@ -52,15 +57,15 @@ struct Pinned {
 /// Installs each tool, printing a JSON line for each, then one naming the env files and what to
 /// do next.
 ///
-/// A tool's line has `installed` or `kept`, or for dx and cargo-about `failed` with the failure's
-/// `code` and `why`. On Linux and Windows a `vulkan` line says what to install by hand. A
+/// A tool's line has `installed` or `kept`, or for an optional tool `failed` with the failure's
+/// `code` and `why`. Off macOS, each Craft app's line is `unavailable`, with `why`. On Linux and Windows a `vulkan` line says what to install by hand. A
 /// `blender` line says where `gg art` finds Blender, if anywhere.
 ///
 /// Fails with:
 /// - `gg.setup`: slangc or the SDK can't be fetched, checked, unpacked or installed, the user's
 ///   folders can't be found, or the env files can't be written. Setup stops there.
 /// - `gg.fetch` and `gg.no_curl`, as `gg fetch` does, for slangc or the SDK.
-/// - `gg.setup`, after the last line, if dx or cargo-about failed. The env files are written.
+/// - `gg.setup`, after the last line, if an optional tool failed. The env files are written.
 pub(crate) fn setup() -> Result<(), Failure> {
     let tools = tools_dir()?;
     fs::create_dir_all(&tools).map_err(|error| {
@@ -95,6 +100,17 @@ pub(crate) fn setup() -> Result<(), Failure> {
             skipped.push(tool);
         }
         crate::print(&tool_line(tool, release, installed).to_string());
+    }
+    for app in &craft::APPS {
+        if !cfg!(target_os = "macos") {
+            crate::print(&craft_note(app).to_string());
+            continue;
+        }
+        let installed = install_craft(&tools, app);
+        if installed.is_err() {
+            skipped.push(app.name);
+        }
+        crate::print(&tool_line(app.name, app.version, installed).to_string());
     }
     crate::print(&blender_line().to_string());
     let next = if cfg!(windows) {
@@ -405,6 +421,93 @@ fn vulkan_sdk(tools: &Path) -> Result<Vec<(&'static str, PathBuf)>, Failure> {
     installed?;
     crate::print(&line("installed").to_string());
     Ok(env)
+}
+
+/// Whether the Craft app's tool at `exe` is `app`'s release: it prints `photocraft-cli 0.23.1`,
+/// perhaps followed by its commit and date.
+fn craft_is(exe: &Path, app: &App) -> bool {
+    let Ok(output) = (Command::new(exe).arg("--version"))
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let release = format!("{}-cli {}", app.name, app.version);
+    (printed.trim().strip_prefix(&release))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+/// Installs `app`'s command-line tool into `tools`, in the folder where gg-art's sessions find it.
+///
+/// The archive holds the tool at its top or in one folder, which becomes the app's folder.
+fn install_craft(tools: &Path, app: &App) -> Result<&'static str, Failure> {
+    let dir = tools.join(app.folder());
+    let exe = dir.join(app.exe());
+    if craft_is(&exe, app) {
+        return Ok("kept");
+    }
+    let pin = Pinned {
+        release: app.version.to_owned(),
+        url: app.macos_url(),
+        sha256: app.macos_sha256.to_owned(),
+    };
+    let unzipped = dir.with_added_extension("part");
+    emptied(&unzipped)?;
+    let zip = dir.with_added_extension("zip");
+    let installed = fetch(&pin, &zip)
+        .and_then(|()| {
+            let what = format!("unzip, unpacking {}'s command-line tool,", app.name);
+            run(
+                Command::new("unzip")
+                    .arg("-q")
+                    .arg(&zip)
+                    .arg("-d")
+                    .arg(&unzipped),
+                &what,
+            )
+        })
+        .and_then(|()| {
+            let top = if unzipped.join(app.exe()).is_file() {
+                unzipped.clone()
+            } else {
+                (fs::read_dir(&unzipped).into_iter().flatten().flatten())
+                    .map(|entry| entry.path())
+                    .find(|folder| folder.join(app.exe()).is_file())
+                    .ok_or_else(|| failed(format!("{} holds no {}", pin.url, app.exe())))?
+            };
+            if dir.exists() {
+                fs::remove_dir_all(&dir)
+                    .map_err(|error| failed(format!("can't remove {}: {error}", dir.display())))?;
+            }
+            fs::rename(&top, &dir)
+                .map_err(|error| failed(format!("can't move {}: {error}", dir.display())))
+        });
+    let _ = fs::remove_file(&zip);
+    let _ = fs::remove_dir_all(&unzipped);
+    installed?;
+    if !craft_is(&exe, app) {
+        return Err(failed(format!(
+            "{} doesn't run as {} {} once unpacked",
+            exe.display(),
+            app.name,
+            app.version
+        )));
+    }
+    Ok("installed")
+}
+
+/// Why a Craft app isn't installed off macOS, and how `gg art` finds one built there.
+fn craft_note(app: &App) -> serde_json::Value {
+    json!({
+        app.name: app.version,
+        "state": "unavailable",
+        "why": format!(
+            "storytold ships {}'s command-line tool for macOS only: build it and set {} to its path",
+            app.name,
+            app.variable()
+        ),
+    })
 }
 
 /// What to install by hand for Vulkan on Linux and Windows, which takes admin rights.

@@ -36,7 +36,7 @@ def cliffs(name, top, side, height=1.0, edge=0.25, grid=64, seed=0, size=128, sa
     for corners in range(1, 16):
         raised = coverage(corners, x, y) - 0.5 + jitter > 0.0
         ob = _field(f"{name}_{corners:02}", steps, np.where(raised, height, 0.0), top, side)
-        unwrap(ob)
+        unwrap(ob, size=size)
         bake(ob, f"{name}_{corners:02}", size=size, ao=False, samples=samples)
         pieces.append(ob)
     return pieces
@@ -68,7 +68,7 @@ def ramp(name, top, side, height=1.0, size=128, samples=16):
         bm.to_mesh(mesh)
     finally:
         bm.free()
-    unwrap(ob)
+    unwrap(ob, size=size)
     bake(ob, name, size=size, ao=True, samples=samples)
     return ob
 
@@ -108,12 +108,14 @@ def _field(name, steps, heights, top, side):
         loose = [v for v in bm.verts if not v.link_faces]
         bmesh.ops.delete(bm, geom=loose, context="VERTS")
         flat = [f for f in bm.faces if all(v.co.z == f.verts[0].co.z for v in f.verts)]
-        # Below about 0.01 radians, dissolve_limit merges nothing, even faces exactly flat.
+        # Below about 0.01 radians, dissolve_limit merges nothing, even faces exactly flat. What it
+        # merges depends on its inputs' order, so they go in the mesh's order: a set's follows
+        # memory addresses, which differ from run to run.
         bmesh.ops.dissolve_limit(
             bm,
             angle_limit=0.01,
-            verts=list({v for f in flat for v in f.verts}),
-            edges=list({e for f in flat for e in f.edges}),
+            verts=list(dict.fromkeys(v for f in flat for v in f.verts)),
+            edges=list(dict.fromkeys(e for f in flat for e in f.edges)),
         )
         bmesh.ops.triangulate(bm, faces=bm.faces[:], quad_method="FIXED", ngon_method="BEAUTY")
         for face in bm.faces:
