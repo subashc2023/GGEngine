@@ -284,22 +284,31 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "art",
-        description: "Runs Python inside a headless Blender, a worker, and shows looks; needs no \
-                      game. `action`: `run` runs `file` (a .py) or `code` with `bpy`, `gg` (the \
-                      engine's modeling library: `gg.empty`, `gg.edit`, `gg.gn`, `gg.unwrap`, \
-                      `gg.bake`, `gg.export_glb`) and `args` in scope, and answers what it sets \
-                      `result` to, JSON, with what it printed and its traceback if it raised; on \
-                      worker `port`, else an idle one, else one started for it and stopped after \
-                      unless `keep`. Blender's data persists between runs on a worker; Python's \
-                      globals don't. It waits `timeout_s` (50), and a run past it goes on in the \
-                      worker, which `down` stops. `up` starts `count` workers (1), `tag`ged; `ls` \
-                      lists them, idle or busy; `down` stops those on `ports`, or every one. \
-                      `look` answers the look `name`, or every look: the project's \
-                      `looks/NAME.ron`, else built in (`iso`, `oblique`), with its camera's \
-                      rotation and where a metre along each axis lands on screen.",
+        description: "Makes art; needs no game. `run` runs `file` (a .py) or `code` inside a \
+                      headless Blender, a worker, with `bpy`, `gg` (the engine's modeling library: \
+                      `gg.empty`, `gg.edit`, `gg.gn`, `gg.unwrap`, `gg.bake`, `gg.export_glb`) and \
+                      `args` in scope, and answers what it sets `result` to, JSON, with what it \
+                      printed and its traceback if it raised; on worker `port`, else an idle one, \
+                      else one started for it and stopped after unless `keep`. Blender's data \
+                      persists between runs on a worker; Python's globals don't. It waits \
+                      `timeout_s` (50), and a run past it goes on in the worker, which `down` \
+                      stops. `up` starts `count` workers (1), `tag`ged; `ls` lists them; `down` \
+                      stops those on `ports`, or every one. `look` answers the look `name`, or \
+                      every look: the project's `looks/NAME.ron`, else built in (`iso`, \
+                      `oblique`), with where a metre along each axis lands on screen. `bake` \
+                      draws glTF `models` into sprite sheets at `sheet` (a path without extension) \
+                      in `look`: colors, normals, surface, and shadow, glow and tint where they \
+                      apply, with `sheet`.sheet describing them; cells framed round the origin, or \
+                      a `tile` of ground that many metres a side; `gutter` pixels round each; \
+                      `columns` models a row. `lint` finds what in glTF `models` the engine or \
+                      baker would read wrongly. `status` answers each of the project's `recipes` \
+                      (art/NAME.art), or every one: fresh, unbuilt, stale, missing or edited. \
+                      `build` builds them, or every one not fresh: script, lint, bake, stamp; \
+                      `force` rebuilds fresh ones and overwrites edited outputs. `bake` and \
+                      `build` wait for cargo and Blender, past 50 s the first time.",
         properties: || {
             json!({
-                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look"]},
+                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build"]},
                 "file": {"type": "string", "description": "A Python file to run"},
                 "code": {"type": "string", "description": "Python to run"},
                 "args": {"type": "object", "description": "The script's `args`"},
@@ -310,6 +319,16 @@ const TOOLS: &[Tool] = &[
                 "tag": {"type": "string"},
                 "ports": {"type": "array", "items": {"type": "integer"}},
                 "name": {"type": "string", "description": "A look's name"},
+                "models": {"type": "array", "items": {"type": "string"}, "description": "glTF models' paths"},
+                "sheet": {"type": "string", "description": "The sheets' path, without extension"},
+                "look": {"type": "string", "description": "The look to bake in"},
+                "tile": {"type": "number", "description": "Metres a side of the tile cells are framed round"},
+                "directions": {"type": "integer", "minimum": 1},
+                "gutter": {"type": "integer", "minimum": 0},
+                "columns": {"type": "integer", "minimum": 0},
+                "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
+                "recipes": {"type": "array", "items": {"type": "string"}, "description": "Recipes' names"},
+                "force": {"type": "boolean"},
             })
         },
         required: &["action"],

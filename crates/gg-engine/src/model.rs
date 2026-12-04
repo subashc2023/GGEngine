@@ -658,7 +658,7 @@ fn vertices(primitive: &Primitive) -> Vec<ModelVertex> {
         .collect()
 }
 
-fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> Material {
+pub(crate) fn material(read: &gltf::Material, images: &[(Texture, Texels)]) -> Material {
     let sampled = |slot: Slot| {
         read.texture(slot).map(|sampling| Sampled {
             texture: images[sampling.image].0,

@@ -1,0 +1,507 @@
+//! Recipes: a game's art as source, and stamps of what each was last built from
+//! (ARCHITECTURE.md's Art).
+//!
+//! A recipe is `art/<name>.art` beside the project's `project.ron`, as RON. Its stages run in
+//! order: a Python script in a headless Blender that writes models, then a bake of models into
+//! sprite sheets in a look. Its stamp, `art/<name>.stamp`, holds the SHA-256 of each file it read
+//! and wrote, so [`status`] tells what's stale without Blender.
+//!
+//! Paths of scripts are from the recipe's folder. Paths of models and sheets are from the asset
+//! root, with `/` between folders.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use gg_api::{Failure, Look, Project};
+
+/// The folder of a project's recipes, beside its manifest.
+pub const FOLDER: &str = "art";
+
+/// A recipe's extension.
+pub const EXTENSION: &str = "art";
+
+/// A stamp's extension.
+pub const STAMP: &str = "stamp";
+
+/// A recipe, as its file holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub blender: Option<Blender>,
+    pub bake: Option<Bake>,
+}
+
+/// A recipe's Blender stage: a script run in a worker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blender {
+    /// The script, from the recipe's folder. It reaches Blender as `bpy`, the engine's library
+    /// as `gg`, and `args`.
+    pub script: String,
+    /// The script's `args`, a map. `gg art build` adds `writes`, the absolute paths of
+    /// [`writes`](Self::writes), and `assets`, the asset root's.
+    #[serde(default = "empty")]
+    pub args: Value,
+    /// The files it writes, from the asset root. Each must exist after it runs; models among
+    /// them are linted.
+    pub writes: Vec<String>,
+    /// Other files it reads, such as modules it imports, from the recipe's folder.
+    #[serde(default)]
+    pub uses: Vec<String>,
+}
+
+fn empty() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+/// A recipe's bake stage: models drawn into sheets in a look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bake {
+    /// The models, from the asset root, a column of the sheets each.
+    pub models: Vec<String>,
+    /// The sheets, from the asset root, without an extension: `<sheet>.png` and the rest.
+    pub sheet: String,
+    /// The look, by name: the asset root's `looks/<look>.ron`, else a built-in one.
+    pub look: String,
+    #[serde(default)]
+    pub frame: Frame,
+    /// Rows each model faces, if not the look's.
+    #[serde(default)]
+    pub directions: Option<u32>,
+    /// Pixels round each cell that repeat its edge.
+    #[serde(default)]
+    pub gutter: u32,
+    /// Models across the sheets before the next row of them; 0 for all.
+    #[serde(default)]
+    pub columns: u32,
+    /// Whether a shadow sheet is drawn, from the look's light.
+    #[serde(default = "yes")]
+    pub shadow: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What a bake's cells are framed round.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Frame {
+    /// The models' origin, at the same pixel of every cell.
+    #[default]
+    Pivot,
+    /// A square of ground this many metres a side, which tiles.
+    Tile(f32),
+}
+
+impl Recipe {
+    /// Reads and checks the recipe at `path`.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.read`: the file can't be read.
+    /// - `recipe.bad`: its text isn't a recipe's, or [`check`](Self::check) fails. The message
+    ///   starts with the path.
+    pub fn read(path: &Path) -> Result<Self, Failure> {
+        let text = fs::read_to_string(path).map_err(|error| {
+            let message = format!("can't read the recipe {}: {error}", path.display());
+            Failure::new("recipe.read", message)
+        })?;
+        let bad =
+            |message: String| Failure::new("recipe.bad", format!("{}: {message}", path.display()));
+        let recipe: Self = ron::from_str(&text).map_err(|error| {
+            let at = error.span.end;
+            bad(format!("{}:{}: {}", at.line, at.col, error.code))
+        })?;
+        recipe.check().map_err(|failure| bad(failure.message))?;
+        Ok(recipe)
+    }
+
+    /// Checks its stages.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.bad`: no stage; args that aren't a map; a Blender stage that writes nothing; a
+    ///   bake of no models; a path that's absolute, empty or climbs out with `..`.
+    pub fn check(&self) -> Result<(), Failure> {
+        let bad = |message: String| Err(Failure::new("recipe.bad", message));
+        if self.blender.is_none() && self.bake.is_none() {
+            return bad("it has no stage: give it `blender`, `bake` or both".to_owned());
+        }
+        let mut paths = Vec::new();
+        if let Some(blender) = &self.blender {
+            if !blender.args.is_object() {
+                return bad(format!("its script's args are a map, not {}", blender.args));
+            }
+            if blender.writes.is_empty() {
+                return bad("its Blender stage writes nothing: list what it writes".to_owned());
+            }
+            paths.push(&blender.script);
+            paths.extend(&blender.uses);
+            paths.extend(&blender.writes);
+        }
+        if let Some(bake) = &self.bake {
+            if bake.models.is_empty() {
+                return bad("its bake has no models".to_owned());
+            }
+            if let Frame::Tile(side) = bake.frame
+                && !(side.is_finite() && side > 0.0)
+            {
+                return bad(format!("its tile is {side} m, not above 0"));
+            }
+            paths.extend(&bake.models);
+            paths.push(&bake.sheet);
+            paths.push(&bake.look);
+        }
+        for path in paths {
+            let inside = !path.is_empty()
+                && Path::new(path)
+                    .components()
+                    .all(|part| matches!(part, Component::Normal(_)));
+            if !inside {
+                return bad(format!(
+                    "{path:?} isn't a path inside its folder: no `..`, root or drive"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where a project's recipes, assets and stamps are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    /// The project's folder, holding `project.ron` and `art`.
+    pub project: PathBuf,
+    /// Its asset root.
+    pub assets: PathBuf,
+}
+
+impl Place {
+    /// The place of the project in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// - As [`Project::read`] fails.
+    pub fn of(dir: &Path) -> Result<Self, Failure> {
+        let project = Project::read(dir)?;
+        Ok(Self {
+            assets: project.assets_dir(dir),
+            project: dir.to_path_buf(),
+        })
+    }
+
+    /// The folder of its recipes.
+    pub fn folder(&self) -> PathBuf {
+        self.project.join(FOLDER)
+    }
+
+    /// Recipe `name`'s file.
+    pub fn recipe(&self, name: &str) -> PathBuf {
+        self.folder().join(format!("{name}.{EXTENSION}"))
+    }
+
+    /// Recipe `name`'s stamp.
+    pub fn stamp(&self, name: &str) -> PathBuf {
+        self.folder().join(format!("{name}.{STAMP}"))
+    }
+
+    /// An asset at `path` from the asset root.
+    pub fn asset(&self, path: &str) -> PathBuf {
+        self.assets.join(path)
+    }
+
+    /// The names of its recipes, sorted.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.read`: the folder exists and can't be read.
+    pub fn names(&self) -> Result<Vec<String>, Failure> {
+        let folder = self.folder();
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                let message = format!("can't read {}: {error}", folder.display());
+                return Err(Failure::new("recipe.read", message));
+            }
+        };
+        let mut names: Vec<String> = (entries.flatten())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == EXTENSION)
+            })
+            .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    /// The files recipe `name`, read as `recipe`, reads: itself, its script and what that uses,
+    /// the models it bakes that its script doesn't write, and its look's file if the project has
+    /// one. Each is a path from the project's folder, with `/`.
+    pub fn inputs(&self, name: &str, recipe: &Recipe) -> Vec<String> {
+        let mut inputs = vec![format!("{FOLDER}/{name}.{EXTENSION}")];
+        let written: &[String] = recipe
+            .blender
+            .as_ref()
+            .map_or(&[], |blender| &blender.writes);
+        if let Some(blender) = &recipe.blender {
+            inputs.push(format!("{FOLDER}/{}", blender.script));
+            inputs.extend(blender.uses.iter().map(|path| format!("{FOLDER}/{path}")));
+        }
+        if let Some(bake) = &recipe.bake {
+            let models = bake.models.iter().filter(|model| !written.contains(model));
+            inputs.extend(models.map(|model| self.shown(&self.asset(model))));
+            let look = self
+                .assets
+                .join(Look::FOLDER)
+                .join(format!("{}.ron", bake.look));
+            if look.is_file() {
+                inputs.push(self.shown(&look));
+            }
+        }
+        inputs
+    }
+
+    /// `path` from the project's folder, with `/`, or as it is outside it.
+    pub fn shown(&self, path: &Path) -> String {
+        let inside = path.strip_prefix(&self.project).unwrap_or(path);
+        let parts: Vec<_> = inside
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        parts.join("/")
+    }
+
+    fn file(&self, shown: &str) -> PathBuf {
+        self.project.join(shown)
+    }
+}
+
+/// What a recipe was last built from and wrote: each file's SHA-256 by its path from the
+/// project's folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub inputs: BTreeMap<String, String>,
+    pub outputs: BTreeMap<String, String>,
+}
+
+impl Stamp {
+    /// The hashes of `files`, paths from `place`'s project folder.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.missing`: a file can't be read.
+    pub fn hashes(place: &Place, files: &[String]) -> Result<BTreeMap<String, String>, Failure> {
+        let mut hashes = BTreeMap::new();
+        for shown in files {
+            hashes.insert(shown.clone(), hash(&place.file(shown))?);
+        }
+        Ok(hashes)
+    }
+
+    /// Recipe `name`'s stamp in `place`, if it has one that reads.
+    pub fn read(place: &Place, name: &str) -> Option<Self> {
+        serde_json::from_slice(&fs::read(place.stamp(name)).ok()?).ok()
+    }
+
+    /// Writes it as recipe `name`'s stamp in `place`.
+    ///
+    /// # Errors
+    ///
+    /// - `recipe.write`: it can't be written.
+    pub fn write(&self, place: &Place, name: &str) -> Result<(), Failure> {
+        let path = place.stamp(name);
+        let mut text = serde_json::to_string_pretty(self).expect("a stamp serializes");
+        text.push('\n');
+        fs::write(&path, text).map_err(|error| {
+            let message = format!("can't write {}: {error}", path.display());
+            Failure::new("recipe.write", message)
+        })
+    }
+}
+
+/// The SHA-256 of the file at `path`, in hex.
+///
+/// # Errors
+///
+/// - `recipe.missing`: it can't be read.
+pub fn hash(path: &Path) -> Result<String, Failure> {
+    let bytes = fs::read(path).map_err(|error| {
+        let message = format!("can't read {}: {error}", path.display());
+        Failure::new("recipe.missing", message)
+    })?;
+    Ok(gg_sha256::sha256(&bytes))
+}
+
+/// Whether a recipe's outputs are what its inputs make.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum State {
+    /// Built from its inputs as they are, and its outputs as it wrote them.
+    Fresh,
+    /// Never built: it has no stamp.
+    Unbuilt,
+    /// Inputs changed, came or went since it was built.
+    Stale { changed: Vec<String> },
+    /// Outputs it wrote are gone.
+    Missing { outputs: Vec<String> },
+    /// Outputs changed since it wrote them, by hand or by another tool. A build overwrites them
+    /// only when forced.
+    Edited { outputs: Vec<String> },
+}
+
+/// Recipe `name`'s state in `place`.
+///
+/// # Errors
+///
+/// - As [`Recipe::read`] fails.
+pub fn status(place: &Place, name: &str) -> Result<State, Failure> {
+    let recipe = Recipe::read(&place.recipe(name))?;
+    let Some(stamp) = Stamp::read(place, name) else {
+        return Ok(State::Unbuilt);
+    };
+    let (mut missing, mut edited) = (Vec::new(), Vec::new());
+    for (output, was) in &stamp.outputs {
+        match hash(&place.file(output)) {
+            Ok(now) if now == *was => {}
+            Ok(_) => edited.push(output.clone()),
+            Err(_) => missing.push(output.clone()),
+        }
+    }
+    if !edited.is_empty() {
+        return Ok(State::Edited { outputs: edited });
+    }
+    let inputs = place.inputs(name, &recipe);
+    let mut changed: Vec<String> = (inputs.iter())
+        .filter(|input| {
+            let now = hash(&place.file(input)).ok();
+            now.as_ref() != stamp.inputs.get(*input)
+        })
+        .cloned()
+        .collect();
+    changed.extend(
+        stamp
+            .inputs
+            .keys()
+            .filter(|input| !inputs.contains(input))
+            .cloned(),
+    );
+    if !changed.is_empty() {
+        return Ok(State::Stale { changed });
+    }
+    if !missing.is_empty() {
+        return Ok(State::Missing { outputs: missing });
+    }
+    Ok(State::Fresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROCK: &str = r#"(
+        // A rock, modelled and baked.
+        blender: Some((
+            script: "rock.py",
+            args: {"seed": 3},
+            writes: ["models/rock.glb"],
+        )),
+        bake: Some((
+            models: ["models/rock.glb", "models/stump.glb"],
+            sheet: "sprites/rocks",
+            look: "oblique",
+            frame: Tile(1.0),
+            gutter: 2,
+        )),
+    )"#;
+
+    fn place(test: &str) -> Place {
+        let dir = std::env::temp_dir().join(format!("gg-art-recipe-{test}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(FOLDER)).expect("a project");
+        fs::create_dir_all(dir.join("models")).expect("a folder for models");
+        Place {
+            assets: dir.clone(),
+            project: dir,
+        }
+    }
+
+    #[test]
+    fn a_recipe_reads_with_its_defaults() {
+        let recipe: Recipe = ron::from_str(ROCK).expect("reads");
+        recipe.check().expect("checks");
+        let bake = recipe.bake.as_ref().expect("a bake");
+        assert_eq!(bake.frame, Frame::Tile(1.0));
+        assert!(bake.shadow);
+        assert_eq!(bake.directions, None);
+        let blender = recipe.blender.as_ref().expect("a script");
+        assert_eq!(blender.args, serde_json::json!({"seed": 3}));
+    }
+
+    #[test]
+    fn recipes_stay_inside_their_folders() {
+        for wrong in ["../rock.py", "/rock.py", ""] {
+            let mut recipe: Recipe = ron::from_str(ROCK).expect("reads");
+            recipe.blender.as_mut().expect("a script").script = wrong.to_owned();
+            assert_eq!(
+                recipe.check().expect_err("refused").code,
+                "recipe.bad",
+                "{wrong}"
+            );
+        }
+        let none = Recipe {
+            blender: None,
+            bake: None,
+        };
+        assert_eq!(none.check().expect_err("refused").code, "recipe.bad");
+    }
+
+    #[test]
+    fn stamps_tell_fresh_stale_missing_and_edited() {
+        let place = place("states");
+        fs::write(place.recipe("rock"), ROCK).expect("the recipe");
+        fs::write(place.folder().join("rock.py"), "pass").expect("the script");
+        fs::write(place.asset("models/stump.glb"), "stump").expect("a model");
+        assert_eq!(status(&place, "rock"), Ok(State::Unbuilt));
+        assert_eq!(place.names(), Ok(vec!["rock".to_owned()]));
+
+        let recipe = Recipe::read(&place.recipe("rock")).expect("reads");
+        let inputs = place.inputs("rock", &recipe);
+        assert_eq!(inputs, ["art/rock.art", "art/rock.py", "models/stump.glb"]);
+        fs::write(place.asset("models/rock.glb"), "rock").expect("an output");
+        let stamp = Stamp {
+            inputs: Stamp::hashes(&place, &inputs).expect("hashed"),
+            outputs: Stamp::hashes(&place, &["models/rock.glb".to_owned()]).expect("hashed"),
+        };
+        stamp.write(&place, "rock").expect("written");
+        assert_eq!(Stamp::read(&place, "rock").as_ref(), Some(&stamp));
+        assert_eq!(status(&place, "rock"), Ok(State::Fresh));
+
+        fs::write(place.folder().join("rock.py"), "pass # changed").expect("an edit");
+        let stale = State::Stale {
+            changed: vec!["art/rock.py".to_owned()],
+        };
+        assert_eq!(status(&place, "rock"), Ok(stale));
+        fs::write(place.asset("models/rock.glb"), "painted").expect("an edit");
+        let edited = State::Edited {
+            outputs: vec!["models/rock.glb".to_owned()],
+        };
+        assert_eq!(status(&place, "rock"), Ok(edited));
+        fs::remove_file(place.asset("models/rock.glb")).expect("removed");
+        fs::write(place.folder().join("rock.py"), "pass").expect("undone");
+        let missing = State::Missing {
+            outputs: vec!["models/rock.glb".to_owned()],
+        };
+        assert_eq!(status(&place, "rock"), Ok(missing));
+        let _ = fs::remove_dir_all(&place.project);
+    }
+}

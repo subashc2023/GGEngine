@@ -565,9 +565,10 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
 
 | Part | Where | Language |
 |---|---|---|
-| Looks, workers, recipes, sheet packing, pixel-art passes, the Craft apps' client, glTF lint | `tools/art` | Rust |
+| Workers, recipes and stamps, glTF lint, pixel-art passes, the Craft apps' client | `tools/art` | Rust |
 | The worker's server, the modeling library, recipes' Blender stages | `tools/blender` | Python, GPL-3.0-or-later |
-| Sprite sheets | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
+| Looks, and sheets' descriptions (`.sheet`) | gg-api | Rust |
+| Sprite sheets: drawing, framing, maps, packing | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
 
 - **One look per game.** A look (`looks/<name>.ron`) is the camera every sprite is drawn from:
   pitch, yaw, whether height is stretched to square tiles, pixels per metre, directions and the
@@ -580,8 +581,26 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   through the renderer's own shading.
   - So a sheet's colors, normals and surface are what the engine's materials make of the model,
     with no second renderer to keep in step.
-  - Blender's sprite renders aren't kept. The baker gains what they had: the square stretch,
-    cells framed by a tile or a pivot, and shadow, glow and tint maps.
+  - Blender's sprite renders aren't kept. The baker does what they did, listed below.
+- **The baker draws in the look.** `gg art bake` and a recipe's bake call it through the cooker.
+  - **The square stretch.** A look's stretched height is drawn at one scale both ways, then
+    averaged down across. So normals stay true, and only the pixels stretch.
+  - **Framing.** A tile frame cuts every cell to the tile's ground square, seen in the look, plus
+    whatever rises above it; things on a tile line up with no offset. A pivot frame fits the
+    models round their origin at the look's pixels per metre, so sprites of one look share a
+    scale. Without pixels per metre, a pivot frame fits the cell.
+  - **Shadow.** The key light squashes each model onto the ground. The map is black, its alpha
+    the shadow's coverage, so the game draws it under the sprite at any strength. A light below
+    the horizon draws none.
+  - **Glow.** Emission alone, divided by the brightest emission of the bake, sRGB-encoded. The
+    sheet's description says what 255 stands for.
+  - **Tint.** White where a material's glTF name ends `_tint`, any case, else clear. The game
+    multiplies those pixels by a team's or a dye's color.
+  - **Packing.** A model is a column of cells, a cell per direction; models wrap after a number
+    of columns. Gutters round each cell repeat its edge pixels in every map, so mipmaps and a
+    linear sampler don't bleed. Cells are at most 1024 pixels a side, and sheets 8192.
+  - **Description.** `<name>.sheet` (RON) beside `<name>.png` and `<name>.<map>.png` says the
+    look, the models, the maps, the cell and gutter, the scale, the pivot and the glow's peak.
 - **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
   Blender stages are Python. Everything outside Blender is Rust.
 - **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.
@@ -606,14 +625,19 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
     shows on the next run.
 - **The user's open Blender is theirs.** `gg art` never drives it. Blender Lab's MCP add-on stays
   the user's own tool for it.
-- **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON) names its
-  stages and the files it writes under the asset root. Stages are a Blender script, Craft steps,
-  a bake in the look, and passes over the pictures.
-  - `gg art build` remakes the outputs whose inputs changed.
-  - A stamp beside each output holds its inputs' hashes. So `gg art status` finds stale outputs
+- **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON, beside
+  `project.ron`) names its stages and the files it writes under the asset root. Stages are a
+  Blender script, Craft steps, a bake in the look, and passes over the pictures. Today a recipe
+  has the Blender script and the bake.
+  - A stamp beside each recipe (`art/<name>.stamp`) holds the SHA-256 of every file it read and
+    wrote. So `gg art status` tells fresh, unbuilt, stale, missing and edited recipes apart
     without Blender.
-  - Under `gg run`, saving a recipe or its script rebuilds it. The game reloads the textures as
-    it reloads any.
+  - `gg art build` runs a stale recipe's script in an idle worker, else one it starts and stops.
+    It lints the models the script wrote, and a lint error stops the build.
+  - An output edited by hand since its build is the user's: `gg art build` won't overwrite it
+    without `--force`.
+  - Under `gg run`, saving any of a recipe's inputs rebuilds it: the recipe, its script, files it
+    uses, models it bakes and the look. The game reloads the textures as it reloads any.
   - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
     apps.
 - **The Craft apps are installed tools.** PhotoCraft, VectorCraft and AniCraft are storytold's,

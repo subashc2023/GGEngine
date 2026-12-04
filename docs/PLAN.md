@@ -225,10 +225,9 @@ its own folder. What the engine still needs for them:
     - Workers and looks, done (2026-12-04): `gg art up`, `ls`, `down`, `run` and `look`, also
       `gg mcp`'s `art`; the library's core (edits, geometry nodes' inputs, UVs, Cycles' texture
       bakes, glTF export); looks as RON in gg-api; Blender found by `gg setup`.
-    - Sheets in a look: the baker draws from a look, the square stretch included; cells framed by
-      a tile or a pivot; shadow, glow and tint maps; sheets packed with gutters and described
-      beside them. A glTF lint of what Blender exports. Recipes, stamps, `gg art build` and
-      `status`, rebuilt under `gg run`.
+    - Sheets in a look, done (2026-12-04): the baker draws in a look, framed by a tile or a
+      pivot, with shadow, glow and tint maps, packed with gutters and described in `.sheet`;
+      `gg art bake`, `lint`, `status` and `build`; recipes rebuilt under `gg run`.
     - The terrain's kinds: seamless tile sets made periodic on a torus, rocks, kit pieces, trees
       and grass, each checked against the engine's frames.
     - 2D: the Craft apps installed by `gg setup` and driven by `gg art craft`, with Craft steps as
@@ -236,9 +235,9 @@ its own folder. What the engine still needs for them:
       the silhouette, posterized normals. Textures kept exact past BC7 by import settings.
 12. **Terrain baked from 3D at 64 px**: every piece is a model drawn in the `oblique` look at 64
     pixels a tile.
-    - The engine: tile sheets with normal and surface sheets, lit by 2D lights; gutters round
-      cells, so mipmaps under a linear sampler don't bleed; tiles taller than a cell, standing on
-      their tile and drawn nearest last.
+    - The engine: tile sheets with normal and surface sheets, lit by 2D lights, placed by their
+      `.sheet`, which packages cook; gutters round cells, so mipmaps under a linear sampler don't
+      bleed; tiles taller than a cell, standing on their tile and drawn nearest last.
     - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
       ramps, trees, rocks and the bridge, packed in the legend's layout.
 13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
@@ -440,6 +439,9 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Kinds past the terrain's: characters and rigs, machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
 | Console rules: palettes per area, tile and sprite budgets, sprites a scanline, hand ramps per material | A game targets an era's hardware |
 | `gg art` driving the user's open Blender, through Blender Lab's MCP add-on | An agent edits a scene the user is working in |
+| Bakes of skinned or animated models, a frame per cell | A game's sprites walk or turn as they move |
+| A light map baked beside the others, for light a sprite gives the ground | A lit sprite should light its tile |
+| Workers kept warm under `gg run`, so a rebuild skips Blender's start | Rebuilds on save feel slow |
 
 ### ECS, scenes and simulation
 

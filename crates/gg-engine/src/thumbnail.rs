@@ -235,6 +235,7 @@ impl Thumbnails {
             cell: side,
             pitch: PITCH,
             yaw: YAW,
+            ..Bake::default()
         };
         let baked = baker.draw(&name, path, imported, &bake, Framing::Centered);
         // A renderer that failed may have lost its device, so the next model starts another.

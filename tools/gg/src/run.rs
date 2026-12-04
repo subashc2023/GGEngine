@@ -239,6 +239,12 @@ pub(crate) fn run(run: &Run) -> Result<bool, Failure> {
         json!({"event": "built", "exe": exe, "build_ms": build_ms}),
         queued,
     ));
+    // Recipes rebuild as they're saved, beside the game.
+    if let Some(dir) = (manifest.as_deref()).and_then(Path::parent)
+        && dir.join(gg_art::recipe::FOLDER).is_dir()
+    {
+        crate::art::watch(dir.to_path_buf());
+    }
     let dir = exe.parent().unwrap_or(Path::new(".")).to_owned();
     // A directory of its own, which the game's pruning of `snapshots` leaves alone.
     let snapshots = dir.join("snapshots").join("gg");

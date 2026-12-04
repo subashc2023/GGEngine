@@ -3,15 +3,21 @@
 //! `art` tool alike.
 
 use std::{
+    ffi::OsString,
+    io::{BufRead as _, BufReader, Read as _, Write as _},
     path::{Path, PathBuf},
-    time::Duration,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant, SystemTime},
 };
 
 use gg_api::{Failure, Look, Project};
-use gg_art::worker::{self, Script, State};
+use gg_art::lint;
+use gg_art::recipe::{self, Frame, Place, Recipe, Stamp};
+use gg_art::worker::{self, Record, Script, State};
 use serde_json::{Map, Value, json};
 
-use crate::{Parsed, bad};
+use crate::{Parsed, bad, build, ship};
 
 /// How long `gg art run` waits for a script, unless given `--timeout`.
 const RUN_TIMEOUT_S: u64 = 3600;
@@ -39,11 +45,50 @@ pub enum Art {
         name: Option<String>,
         assets: Option<PathBuf>,
     },
+    /// Draws models into sheets with the cooker of the project's engine.
+    Bake(Baking),
+    /// Lints models.
+    Lint(Vec<PathBuf>),
+    /// The states of recipes `names`, or of every one, of the project whose manifest is
+    /// `manifest`.
+    Status {
+        names: Vec<String>,
+        manifest: Option<PathBuf>,
+    },
+    /// Builds recipes `names`, or every one not fresh, of the project whose manifest is
+    /// `manifest`; fresh ones and those whose outputs were edited too if `force`.
+    Build {
+        names: Vec<String>,
+        force: bool,
+        manifest: Option<PathBuf>,
+        timeout: Duration,
+    },
+}
+
+/// A bake: models drawn into sheets in a look.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Baking {
+    pub models: Vec<PathBuf>,
+    /// The sheets' path without its extension.
+    pub sheet: PathBuf,
+    pub look: String,
+    /// The side in metres of the tile cells are framed round, if not the models' origin.
+    pub tile: Option<f32>,
+    /// Rows each model faces, if not the look's.
+    pub directions: Option<u32>,
+    pub gutter: u32,
+    pub columns: u32,
+    /// Whether a shadow sheet is drawn, from the look's light.
+    pub shadow: bool,
+    /// The project's manifest, whose asset root has the look and whose engine has the cooker.
+    pub manifest: Option<PathBuf>,
 }
 
 const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art run [FILE.py] \
                      [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep] | art look \
-                     [NAME]";
+                     [NAME] | art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions \
+                     N] [--gutter PX] [--columns N] [--no-shadow] | art lint MODEL... | art \
+                     status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]";
 
 /// Parses `gg art`'s arguments.
 ///
@@ -121,6 +166,58 @@ pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
                 assets: assets(parsed.scope()?.map(|scope| scope.manifest).as_deref())?,
             }
         }
+        "bake" => {
+            if rest.is_empty() {
+                return Err(bad("`gg art bake` takes one or more models".to_owned()));
+            }
+            let needed = |value: Option<String>, flag: &str| {
+                value.ok_or_else(|| bad(format!("`gg art bake` takes `{flag}`")))
+            };
+            let whole = |flag: &str, parsed: &mut Parsed| -> Result<Option<u32>, Failure> {
+                (parsed.value(flag))
+                    .map(|value| {
+                        (value.parse())
+                            .map_err(|_| bad(format!("`{flag}` is a whole number, not `{value}`")))
+                    })
+                    .transpose()
+            };
+            let tile = (parsed.value("--tile"))
+                .map(|value| {
+                    (value
+                        .parse::<f32>()
+                        .ok()
+                        .filter(|side| side.is_finite() && *side > 0.0))
+                    .ok_or_else(|| bad(format!("`--tile` is metres above 0, not `{value}`")))
+                })
+                .transpose()?;
+            Art::Bake(Baking {
+                models: rest.iter().map(PathBuf::from).collect(),
+                sheet: PathBuf::from(needed(parsed.value("--sheet"), "--sheet")?),
+                look: needed(parsed.value("--look"), "--look")?,
+                tile,
+                directions: whole("--directions", parsed)?,
+                gutter: whole("--gutter", parsed)?.unwrap_or(0),
+                columns: whole("--columns", parsed)?.unwrap_or(0),
+                shadow: !parsed.switch("--no-shadow"),
+                manifest: parsed.scope()?.map(|scope| scope.manifest),
+            })
+        }
+        "lint" => {
+            if rest.is_empty() {
+                return Err(bad("`gg art lint` takes one or more models".to_owned()));
+            }
+            Art::Lint(rest.iter().map(PathBuf::from).collect())
+        }
+        "status" => Art::Status {
+            names: rest.to_vec(),
+            manifest: Some(project(parsed.scope()?)?),
+        },
+        "build" => Art::Build {
+            names: rest.to_vec(),
+            force: parsed.switch("--force"),
+            timeout: parsed.seconds("--timeout", RUN_TIMEOUT_S)?,
+            manifest: Some(project(parsed.scope()?)?),
+        },
         other => {
             return Err(bad(format!(
                 "there's no `gg art {other}`: it's `gg {USAGE}`"
@@ -204,8 +301,63 @@ pub fn from_arguments(
             name: take("name").and_then(|name| name.as_str().map(str::to_owned)),
             assets: assets(manifest)?,
         },
+        Some("bake") => {
+            let whole = |value: Option<Value>, name: &str| -> Result<Option<u32>, Failure> {
+                (value)
+                    .map(|value| {
+                        (value.as_u64().and_then(|n| u32::try_from(n).ok()))
+                            .ok_or_else(|| bad(format!("`{name}` is a whole number, not {value}")))
+                    })
+                    .transpose()
+            };
+            let text = |value: Option<Value>, name: &str| -> Result<String, Failure> {
+                (value.and_then(|value| value.as_str().map(str::to_owned)))
+                    .ok_or_else(|| bad(format!("`bake` takes `{name}`, a string")))
+            };
+            let tile = (take("tile"))
+                .map(|value| {
+                    (value
+                        .as_f64()
+                        .filter(|side| side.is_finite() && *side > 0.0))
+                    .map(|side| side as f32)
+                    .ok_or_else(|| bad(format!("`tile` is metres above 0, not {value}")))
+                })
+                .transpose()?;
+            Art::Bake(Baking {
+                models: paths(take("models"), "models")?,
+                sheet: PathBuf::from(text(take("sheet"), "sheet")?),
+                look: text(take("look"), "look")?,
+                tile,
+                directions: whole(take("directions"), "directions")?,
+                gutter: whole(take("gutter"), "gutter")?.unwrap_or(0),
+                columns: whole(take("columns"), "columns")?.unwrap_or(0),
+                shadow: take("shadow") != Some(json!(false)),
+                manifest: manifest.map(Path::to_path_buf),
+            })
+        }
+        Some("lint") => Art::Lint(paths(take("models"), "models")?),
+        Some("status") => Art::Status {
+            names: names(take("recipes"))?,
+            manifest: Some(project_of(manifest)?),
+        },
+        Some("build") => Art::Build {
+            names: names(take("recipes"))?,
+            force: take("force") == Some(json!(true)),
+            timeout: match take("timeout_s") {
+                Some(seconds) => Duration::from_secs(
+                    (seconds.as_u64().filter(|seconds| *seconds > 0)).ok_or_else(|| {
+                        bad(format!(
+                            "`timeout_s` is a number of seconds above 0, not {seconds}"
+                        ))
+                    })?,
+                ),
+                None => Duration::from_secs(RUN_TIMEOUT_S),
+            },
+            manifest: Some(project_of(manifest)?),
+        },
         _ => {
-            let message = "`action` is one of `up`, `ls`, `down`, `run` and `look`";
+            let message = "`action` is one of `up`, `ls`, `down`, `run`, `look`, `bake`, `lint`, \
+                           `status` and `build`";
             return Err(bad(message.to_owned()));
         }
     };
@@ -313,6 +465,482 @@ pub fn art(art: &Art) -> Result<Value, Failure> {
                 }
             }
         }
+        Art::Bake(baking) => {
+            let dir = baking.manifest.as_deref().and_then(Path::parent);
+            let assets = match dir {
+                Some(dir) => Project::read(dir)?.assets_dir(dir),
+                None => PathBuf::from("."),
+            };
+            bake(baking, &Cooker::of(dir)?, &assets)
+        }
+        Art::Lint(models) => {
+            let linted = models.iter().map(|model| {
+                let lint = lint::lint(model)?;
+                Ok(json!({"model": model, "failed": lint.failed(), "lint": lint}))
+            });
+            Ok(Value::Array(linted.collect::<Result<_, Failure>>()?))
+        }
+        Art::Status { names, manifest } => {
+            let place = place_of(manifest.as_deref())?;
+            let names = if names.is_empty() {
+                place.names()?
+            } else {
+                names.clone()
+            };
+            let states = names.iter().map(|name| {
+                let mut shown = serde_json::to_value(recipe::status(&place, name)?)
+                    .expect("a state serializes");
+                shown["recipe"] = json!(name);
+                Ok(shown)
+            });
+            Ok(Value::Array(states.collect::<Result<_, Failure>>()?))
+        }
+        Art::Build {
+            names,
+            force,
+            manifest,
+            timeout,
+        } => build_all(&place_of(manifest.as_deref())?, names, *force, *timeout),
+    }
+}
+
+/// How to run the cooker: cargo's arguments up to the cooker's own, and the folder to run cargo
+/// in.
+struct Cooker {
+    args: Vec<OsString>,
+    dir: PathBuf,
+}
+
+impl Cooker {
+    /// The cooker of the engine the project in `dir` builds with, else of the engine checkout gg
+    /// was built from.
+    ///
+    /// # Errors
+    ///
+    /// - As the project's manifest and cargo's metadata fail.
+    /// - `art.no_cooker`: outside a project, gg's checkout has no `tools/cook`.
+    fn of(dir: Option<&Path>) -> Result<Self, Failure> {
+        if let Some(dir) = dir {
+            let project = Project::read(dir)?;
+            let package = build::package(&project.game, Some(dir))?;
+            if let Some(engine) = &package.engine {
+                return Ok(Self {
+                    args: ship::cooker(engine, &package.root, &package.target),
+                    dir: dir.to_path_buf(),
+                });
+            }
+        }
+        let engine = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let engine = engine.canonicalize().unwrap_or(engine);
+        if !engine.join("tools/cook/Cargo.toml").is_file() {
+            let message = format!(
+                "no project's engine to bake with, and no tools/cook in {}, the engine gg was \
+                 built from: run gg in a project",
+                engine.display()
+            );
+            return Err(Failure::new("art.no_cooker", message));
+        }
+        Ok(Self {
+            args: ship::cooker(&engine, &engine, &engine.join("target")),
+            dir: engine,
+        })
+    }
+}
+
+/// Bakes as `baking` says with `cooker`, looks from asset root `assets`. Returns the cooker's
+/// line: the sheets written and their description.
+///
+/// # Errors
+///
+/// - `art.cook`: cargo can't run, or the cooker fails without saying why.
+/// - As the cooker fails: `bake.*`, `look.*`, `cook.*`.
+fn bake(baking: &Baking, cooker: &Cooker, assets: &Path) -> Result<Value, Failure> {
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| bad(format!("can't tell where {} is: {error}", path.display())))
+    };
+    let sheet = absolute(&baking.sheet)?;
+    if let Some(folder) = sheet.parent() {
+        std::fs::create_dir_all(folder).map_err(|error| {
+            let message = format!("can't make {}: {error}", folder.display());
+            Failure::new("art.cook", message)
+        })?;
+    }
+    let mut command = build::cargo(Some(&cooker.dir));
+    command.args(&cooker.args).arg("bake");
+    for model in &baking.models {
+        command.arg(absolute(model)?);
+    }
+    command.arg(sheet);
+    command
+        .arg("--look")
+        .arg(&baking.look)
+        .arg("--assets")
+        .arg(absolute(assets)?);
+    let numbers = [
+        ("--tile", baking.tile.map(|side| side.to_string())),
+        ("--directions", baking.directions.map(|n| n.to_string())),
+        ("--gutter", Some(baking.gutter.to_string())),
+        ("--columns", Some(baking.columns.to_string())),
+        ("--light", (!baking.shadow).then(|| "none".to_owned())),
+    ];
+    for (flag, value) in numbers {
+        if let Some(value) = value {
+            command.arg(flag).arg(value);
+        }
+    }
+    cooked(command)
+}
+
+/// Runs the cooker's `command`, echoing what cargo prints on stderr, and returns its line.
+fn cooked(mut command: std::process::Command) -> Result<Value, Failure> {
+    let failed = |message: String| Failure::new("art.cook", message);
+    let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::piped()))
+        .spawn()
+        .map_err(|error| failed(format!("can't run cargo: {error}")))?;
+    let stderr = child.stderr.take().expect("piped");
+    // Cargo's lines go on to gg's stderr as they come; the cooker's error is kept.
+    let echo = thread::spawn(move || {
+        let mut error = None;
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            match serde_json::from_str::<Value>(&line) {
+                Ok(value) if value.get("error").is_some() => error = Some(value["error"].clone()),
+                _ => {
+                    let _ = writeln!(std::io::stderr().lock(), "{line}");
+                }
+            }
+        }
+        error
+    });
+    let mut out = String::new();
+    let read = child.stdout.take().expect("piped").read_to_string(&mut out);
+    let status = child
+        .wait()
+        .map_err(|error| failed(format!("can't wait for cargo: {error}")))?;
+    let error = echo.join().ok().flatten();
+    if !status.success() {
+        return Err(match error {
+            Some(error) => Failure::new(
+                error["code"].as_str().unwrap_or("art.cook"),
+                error["message"].as_str().unwrap_or("the cooker failed"),
+            ),
+            None => failed("the cooker failed, as cargo said above".to_owned()),
+        });
+    }
+    read.map_err(|error| failed(format!("can't read the cooker's output: {error}")))?;
+    (out.lines().last())
+        .and_then(|line| serde_json::from_str(line).ok())
+        .ok_or_else(|| failed(format!("the cooker printed no line of JSON: {out:?}")))
+}
+
+/// A worker for a build, found or started as first needed, and stopped after if started.
+#[derive(Default)]
+struct Worker {
+    record: Option<Record>,
+    started: bool,
+}
+
+impl Worker {
+    fn get(&mut self) -> Result<&Record, Failure> {
+        if self.record.is_none() {
+            let found = match worker::find(None) {
+                Ok(record) => Some(record),
+                Err(failure) if failure.code == "art.no_worker" || failure.code == "art.busy" => {
+                    None
+                }
+                Err(failure) => return Err(failure),
+            };
+            self.started = found.is_none();
+            self.record = Some(match found {
+                Some(record) => record,
+                None => worker::start(Some("build"))?,
+            });
+        }
+        Ok(self.record.as_ref().expect("found or started"))
+    }
+
+    fn done(self) -> Result<(), Failure> {
+        match self.record {
+            Some(record) if self.started => worker::stop(&record),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Builds recipes `names` of `place`, or every one that isn't fresh, stopping at the first that
+/// fails. Returns what each did.
+///
+/// # Errors
+///
+/// - As [`build_one`] fails, and as the worker it started fails to stop.
+fn build_all(
+    place: &Place,
+    names: &[String],
+    force: bool,
+    timeout: Duration,
+) -> Result<Value, Failure> {
+    let names = if names.is_empty() {
+        place.names()?
+    } else {
+        names.to_vec()
+    };
+    let mut worker = Worker::default();
+    let mut cooker = None;
+    let mut built = Vec::new();
+    let mut result = Ok(());
+    for name in &names {
+        match build_one(place, name, force, &mut worker, &mut cooker, timeout) {
+            Ok(done) => built.push(done),
+            Err(failure) => {
+                result = Err(failure);
+                break;
+            }
+        }
+    }
+    worker.done()?;
+    result.map(|()| Value::Array(built))
+}
+
+/// Builds recipe `name` of `place`, unless it's fresh, or its outputs were edited, and not
+/// `force`d. Runs its script on `worker`, waiting `timeout`, and bakes with `cooker`, found as
+/// first needed.
+///
+/// # Errors
+///
+/// - `art.edited`: its outputs changed since it built them, and it isn't forced.
+/// - `art.unwritten`: its script didn't write a file it lists.
+/// - `art.lint`: a model its script wrote has errors the lint finds.
+/// - As reading it, its script's run, the bake and its stamp's write fail.
+fn build_one(
+    place: &Place,
+    name: &str,
+    force: bool,
+    worker: &mut Worker,
+    cooker: &mut Option<Cooker>,
+    timeout: Duration,
+) -> Result<Value, Failure> {
+    let start = Instant::now();
+    let recipe = Recipe::read(&place.recipe(name))?;
+    match recipe::status(place, name)? {
+        recipe::State::Fresh if !force => return Ok(json!({"recipe": name, "state": "fresh"})),
+        recipe::State::Edited { outputs } if !force => {
+            let message = format!(
+                "{name}'s outputs {} changed since it built them: `--force` overwrites them",
+                outputs.join(", ")
+            );
+            return Err(Failure::new("art.edited", message));
+        }
+        _ => {}
+    }
+    let inputs = Stamp::hashes(place, &place.inputs(name, &recipe))?;
+    let (mut outputs, mut warnings) = (Vec::new(), Vec::new());
+    if let Some(blender) = &recipe.blender {
+        let writes: Vec<PathBuf> = blender
+            .writes
+            .iter()
+            .map(|path| place.asset(path))
+            .collect();
+        for folder in writes.iter().filter_map(|path| path.parent()) {
+            std::fs::create_dir_all(folder).map_err(|error| {
+                let message = format!("can't make {}: {error}", folder.display());
+                Failure::new("recipe.write", message)
+            })?;
+        }
+        let mut args = blender.args.clone();
+        args["writes"] = json!(writes);
+        args["assets"] = json!(place.assets);
+        let script = Script::File(place.folder().join(&blender.script));
+        worker::run(worker.get()?, &script, &args, Some(timeout)).map_err(|failure| {
+            Failure::new(
+                failure.code,
+                format!("{name}'s script: {}", failure.message),
+            )
+        })?;
+        for path in &writes {
+            if !path.is_file() {
+                let message = format!(
+                    "{name}'s script didn't write {}, which it lists",
+                    path.display()
+                );
+                return Err(Failure::new("art.unwritten", message));
+            }
+            let model = (path.extension().and_then(|extension| extension.to_str()))
+                .is_some_and(|extension| matches!(extension, "glb" | "gltf"));
+            if model {
+                let linted = lint::lint(path)?;
+                let shown: Vec<String> = (linted.findings.iter())
+                    .map(|finding| format!("{}: {}", finding.code, finding.message))
+                    .collect();
+                if linted.failed() {
+                    let message = format!("{} has errors: {}", path.display(), shown.join("; "));
+                    return Err(Failure::new("art.lint", message));
+                }
+                warnings.extend(linted.findings.into_iter().map(|finding| {
+                    json!({"model": place.shown(path), "code": finding.code, "message": finding.message})
+                }));
+            }
+            outputs.push(place.shown(path));
+        }
+    }
+    if let Some(stage) = &recipe.bake {
+        let baking = Baking {
+            models: stage
+                .models
+                .iter()
+                .map(|model| place.asset(model))
+                .collect(),
+            sheet: place.asset(&stage.sheet),
+            look: stage.look.clone(),
+            tile: match stage.frame {
+                Frame::Pivot => None,
+                Frame::Tile(side) => Some(side),
+            },
+            directions: stage.directions,
+            gutter: stage.gutter,
+            columns: stage.columns,
+            shadow: stage.shadow,
+            manifest: None,
+        };
+        let cooker = match cooker {
+            Some(cooker) => cooker,
+            None => cooker.insert(Cooker::of(Some(&place.project))?),
+        };
+        let line = bake(&baking, cooker, &place.assets)?;
+        for sheet in line["sheets"].as_array().into_iter().flatten() {
+            if let Some(sheet) = sheet.as_str() {
+                outputs.push(place.shown(Path::new(sheet)));
+            }
+        }
+    }
+    let stamp = Stamp {
+        inputs,
+        outputs: Stamp::hashes(place, &outputs)?,
+    };
+    stamp.write(place, name)?;
+    Ok(json!({
+        "recipe": name,
+        "state": "built",
+        "outputs": outputs,
+        "lint": warnings,
+        "ms": crate::run::millis(start.elapsed()),
+    }))
+}
+
+/// Watches the recipes of the project in `dir` on a thread of its own, for `gg run`: when a
+/// recipe or a file it reads changes and has been quiet for 300 ms, it builds that recipe,
+/// printing `art_built` or `art_failed`.
+pub fn watch(dir: PathBuf) {
+    thread::spawn(move || {
+        let Ok(place) = Place::of(&dir) else {
+            return;
+        };
+        let mut seen = watched(&place);
+        let mut pending: Vec<String> = Vec::new();
+        let mut since = Instant::now();
+        loop {
+            thread::sleep(Duration::from_millis(250));
+            let now = watched(&place);
+            if now != seen {
+                for (name, files) in &now {
+                    let was = seen.iter().find(|(seen, _)| seen == name);
+                    if was.is_none_or(|(_, was)| was != files) && !pending.contains(name) {
+                        pending.push(name.clone());
+                    }
+                }
+                (seen, since) = (now, Instant::now());
+                continue;
+            }
+            if pending.is_empty() || since.elapsed() < Duration::from_millis(300) {
+                continue;
+            }
+            for name in std::mem::take(&mut pending) {
+                let names = [name.clone()];
+                match build_all(&place, &names, false, Duration::from_secs(RUN_TIMEOUT_S)) {
+                    Ok(built) => {
+                        let built = &built[0];
+                        if built["state"] == "built" {
+                            crate::run::event(&json!({"event": "art_built", "recipe": name,
+                                "outputs": built["outputs"], "ms": built["ms"]}));
+                        }
+                    }
+                    Err(failure) => {
+                        let error = json!({"code": failure.code, "message": failure.message});
+                        crate::run::event(
+                            &json!({"event": "art_failed", "recipe": name, "error": error}),
+                        );
+                    }
+                }
+            }
+            seen = watched(&place);
+        }
+    });
+}
+
+/// Each recipe of `place`, and when each file it reads was last written and its length.
+type Watched = Vec<(String, Vec<(String, Option<(SystemTime, u64)>)>)>;
+
+fn watched(place: &Place) -> Watched {
+    let stamp = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    };
+    let names = place.names().unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| {
+            let files = match Recipe::read(&place.recipe(&name)) {
+                Ok(recipe) => place.inputs(&name, &recipe),
+                Err(_) => vec![format!("{}/{name}.{}", recipe::FOLDER, recipe::EXTENSION)],
+            };
+            let stamps = files.into_iter().map(|file| {
+                let at = stamp(&place.project.join(&file));
+                (file, at)
+            });
+            (name, stamps.collect())
+        })
+        .collect()
+}
+
+/// The manifest of the project `scope` names, which recipes need.
+///
+/// Fails with `gg.project` outside a project.
+fn project(scope: Option<crate::Scope>) -> Result<PathBuf, Failure> {
+    project_of(scope.as_ref().map(|scope| scope.manifest.as_path()))
+}
+
+fn project_of(manifest: Option<&Path>) -> Result<PathBuf, Failure> {
+    manifest.map(Path::to_path_buf).ok_or_else(|| {
+        let message = "recipes are a project's: run gg in one, or name it with `--project`";
+        Failure::new("gg.project", message)
+    })
+}
+
+fn place_of(manifest: Option<&Path>) -> Result<Place, Failure> {
+    let manifest = project_of(manifest)?;
+    Place::of(manifest.parent().unwrap_or(Path::new(".")))
+}
+
+/// A list of paths in an MCP tool's arguments.
+fn paths(value: Option<Value>, name: &str) -> Result<Vec<PathBuf>, Failure> {
+    let list = names(value)?;
+    if list.is_empty() {
+        return Err(bad(format!("`{name}` is a list of one or more paths")));
+    }
+    Ok(list.into_iter().map(PathBuf::from).collect())
+}
+
+/// A list of strings in an MCP tool's arguments; none if absent.
+fn names(value: Option<Value>) -> Result<Vec<String>, Failure> {
+    match value {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .into_iter()
+            .map(|item| match item {
+                Value::String(text) => Ok(text),
+                other => Err(bad(format!("a list of strings holds {other}"))),
+            })
+            .collect(),
+        Some(other) => Err(bad(format!("a list of strings, not {other}"))),
     }
 }
 

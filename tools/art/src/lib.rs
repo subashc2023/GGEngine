@@ -4,10 +4,14 @@
 //! - [`blender`] finds Blender and tells its version.
 //! - [`worker`] starts, lists, calls and stops workers: Blenders running
 //!   `tools/blender/serve.py`, which runs code sent over the loopback.
+//! - [`lint`] finds what in a glTF model the engine or its baker would read wrongly.
+//! - [`recipe`] reads recipes, `art/<name>.art`, and tells from their stamps which are stale.
 //!
 //! Python runs only inside Blender. Everything here is Rust, and nothing links Blender.
 
 pub mod blender;
+pub mod lint;
+pub mod recipe;
 pub mod worker;
 
 use std::{

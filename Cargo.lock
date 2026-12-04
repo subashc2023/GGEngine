@@ -1265,6 +1265,8 @@ name = "gg-art"
 version = "0.1.0"
 dependencies = [
  "gg-api",
+ "gg-sha256",
+ "ron",
  "serde",
  "serde_json",
 ]

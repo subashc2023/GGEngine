@@ -92,6 +92,8 @@ gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a che
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
 gg art run make.py --args '{"out":"rock.glb"}'  # Python in a headless Blender, with `bpy` and `gg`
+gg art bake rock.glb --sheet rock --look oblique # a model's sheets drawn in a look, and rock.sheet
+gg art build                                     # rebuilds a game's stale recipes, art/*.art
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The

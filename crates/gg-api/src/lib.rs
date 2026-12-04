@@ -3,9 +3,9 @@
 //!
 //! Also here: the session file ([`Session`]), the view's shared memory ([`view`]), a [`Client`],
 //! the project manifest ([`Project`]), assets' ID files ([`asset`]), the fetch list ([`Fetch`]), a
-//! game's source digest ([`build`]), looks ([`Look`]) and the Luau API's definitions for editors
-//! ([`luau`]). No engine crate is a dependency, so tools and build scripts build without the GPU's
-//! toolchain.
+//! game's source digest ([`build`]), looks ([`Look`]), sheets' descriptions ([`Sheet`]) and the
+//! Luau API's definitions for editors ([`luau`]). No engine crate is a dependency, so tools and
+//! build scripts build without the GPU's toolchain.
 //!
 //! # Wire
 //!
@@ -485,6 +485,7 @@ mod look;
 pub mod luau;
 pub mod pixel;
 mod project;
+mod sheet;
 // It maps memory another process shares, which only unsafe code reaches.
 #[allow(unsafe_code)]
 pub mod view;
@@ -505,6 +506,7 @@ use serde_json::value::RawValue;
 pub use fetch::Fetch;
 pub use look::Look;
 pub use project::{Project, UNBUILT};
+pub use sheet::Sheet;
 
 /// The most bytes a line may have, not counting its line break.
 ///

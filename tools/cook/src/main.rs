@@ -7,12 +7,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use gg_engine::cook::{Bake, Kind};
+use gg_engine::cook::{Bake, Frame, Kind};
 use serde_json::json;
 
 const USAGE: &str = "\
 Usage: gg-cook <PROJECT> <PACKAGE>
-       gg-cook bake <MODEL> <SHEETS> [--directions N] [--cell PIXELS] [--pitch DEGREES] [--yaw DEGREES]
+       gg-cook bake <MODEL>... <SHEETS> [--look NAME] [--assets DIR] [OPTIONS]
 
 Cooks the game's project in the directory PROJECT, which holds its `project.ron`, into the package
 at PACKAGE, which a build of the game without `dev` runs from as `<executable>.ggpk` beside its
@@ -24,13 +24,27 @@ names it for code or mods that load it. Prints a line of JSON for each file the 
 its path, kind, ID and size; one, `cook.model_images`, for the images it left out; then one for
 the package; and an error as a line of JSON on stderr.
 
-`bake` draws the glTF model at MODEL on the GPU, as an isometric game sees it, into sprite sheets:
-SHEETS.png of its colors, SHEETS.normal.png of its normals and SHEETS.surface.png of its occlusion,
-roughness and metalness, each a 128-pixel cell (`--cell`) for each of 8 directions (`--directions`)
-down, row k facing k of them counterclockwise from the ground's +X. It sees as from 30 degrees
-above level (`--pitch`), turned 45 degrees about the ground's up (`--yaw`). It prints a line of JSON
-of what shows them: the sheets, a sprite's `span` (its scale), a billboard's `pivot`, and the
-`camera` rotation to see them from.
+`bake` draws the glTF models on the GPU into sprite sheets, every cell framed alike: SHEETS.png of
+their colors, SHEETS.normal.png of their normals and SHEETS.surface.png of their occlusion,
+roughness and metalness. With a light, SHEETS.shadow.png of their shadows on the ground; where a
+material emits, SHEETS.glow.png; where one is named `..._tint`, SHEETS.tint.png. SHEETS.sheet
+describes them (gg-api's `Sheet`). A model is a column of cells, row k facing k of the directions
+counterclockwise from the ground's +X. It prints a line of JSON of the files and the description.
+
+  --look NAME               A look's camera, scale, directions and light: DIR/looks/NAME.ron, else
+                            a built-in one (`iso`, `oblique`). DIR is `--assets`, `.` by default.
+                            The options below change what it sets.
+  --directions N            Rows a model faces, 8 by default
+  --pitch DEGREES           How far the view looks down, 30 by default
+  --yaw DEGREES             How far it turns about the ground's up, 45 by default
+  --y-scale X               What screen y is stretched by, 1 by default
+  --pixels-per-metre X      A fixed scale; without one, the models fit a cell of `--cell` pixels,
+                            128 by default
+  --tile METRES             Cells framed round a square of ground that tiles, not the origin
+  --light X,Y,Z             Toward the key light, in the view's axes, for shadows; `none` for
+                            none
+  --gutter PIXELS           Pixels round each cell repeating its edge, 0 by default
+  --columns N               Models across the sheets before the next row, all by default
 
 Exits 0 once the package or sheets are written, 1 on an error, and 2 on bad arguments.";
 
@@ -94,14 +108,19 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Runs `bake` with its arguments: a model, the sheets' path without its extension, and options.
+/// Runs `bake` with its arguments: models, the sheets' path without its extension, and options.
 fn bake(args: &[std::ffi::OsString]) -> ExitCode {
     let bad = |message: String| {
         let error = json!({"error": {"code": "cook.args", "message": message}});
         let _ = writeln!(std::io::stderr().lock(), "{error}");
         ExitCode::from(2)
     };
-    let mut options = Bake::default();
+    let failed = |code: &str, message: String| {
+        let error = json!({"error": {"code": code, "message": message}});
+        let _ = writeln!(std::io::stderr().lock(), "{error}");
+        ExitCode::FAILURE
+    };
+    let mut flags = Vec::new();
     let mut paths = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -112,12 +131,63 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
         let Some(value) = args.next().and_then(|value| value.to_str()) else {
             return bad(format!("{flag} takes a value"));
         };
-        let degrees = || value.parse::<f32>().ok().map(gg_engine::math::to_radians);
+        flags.push((flag, value));
+    }
+    // A look first, so the other options change what it sets.
+    let assets = (flags.iter().find(|(flag, _)| *flag == "--assets"))
+        .map_or_else(|| PathBuf::from("."), |(_, dir)| PathBuf::from(dir));
+    let mut options = Bake::default();
+    let look = flags
+        .iter()
+        .find(|(flag, _)| *flag == "--look")
+        .map(|(_, name)| *name);
+    if let Some(name) = look {
+        let look = match gg_api::Look::find(&assets, name) {
+            Ok(look) => look,
+            Err(failure) => return failed(&failure.code, failure.message),
+        };
+        options = Bake {
+            directions: look.directions,
+            pitch: gg_engine::math::to_radians(look.pitch),
+            yaw: gg_engine::math::to_radians(look.yaw),
+            y_scale: look.y_scale(),
+            pixels_per_metre: Some(look.pixels_per_metre),
+            light: Some(gg_engine::math::Vec3::from(look.light)),
+            ..options
+        };
+    }
+    for &(flag, value) in &flags {
+        let number = || {
+            value
+                .parse::<f32>()
+                .ok()
+                .filter(|number| number.is_finite())
+        };
+        let degrees = || number().map(gg_engine::math::to_radians);
         let parsed = match flag {
+            "--look" | "--assets" => Some(()),
             "--directions" => value.parse().ok().map(|n| options.directions = n),
             "--cell" => value.parse().ok().map(|n| options.cell = n),
             "--pitch" => degrees().map(|angle| options.pitch = angle),
             "--yaw" => degrees().map(|angle| options.yaw = angle),
+            "--y-scale" => number().map(|scale| options.y_scale = scale),
+            "--pixels-per-metre" => number().map(|scale| options.pixels_per_metre = Some(scale)),
+            "--tile" => number().map(|side| options.frame = Frame::Tile(side)),
+            "--gutter" => value.parse().ok().map(|n| options.gutter = n),
+            "--columns" => value.parse().ok().map(|n| options.columns = n),
+            "--light" if value == "none" => {
+                options.light = None;
+                Some(())
+            }
+            "--light" => {
+                let axes: Vec<f32> = value
+                    .split(',')
+                    .filter_map(|axis| axis.trim().parse().ok())
+                    .collect();
+                <[f32; 3]>::try_from(axes)
+                    .ok()
+                    .map(|light| options.light = Some(gg_engine::math::Vec3::from(light)))
+            }
             _ => {
                 return bad(format!(
                     "`bake` has no option {flag}; `gg-cook --help` says more"
@@ -125,52 +195,85 @@ fn bake(args: &[std::ffi::OsString]) -> ExitCode {
             }
         };
         if parsed.is_none() {
-            return bad(format!("{flag}'s value {value} isn't a number it takes"));
+            return bad(format!("{flag}'s value {value} isn't one it takes"));
         }
     }
-    let [model, sheets] = <[_; 2]>::try_from(paths).unwrap_or_else(|_| {
-        let message =
-            "`gg-cook bake` takes a model and the sheets' path; `gg-cook --help` says more";
-        let _ = bad(message.into());
-        std::process::exit(2);
-    });
-    let baked = match gg_engine::cook::bake(&model, &options) {
+    let Some(sheets) = paths.pop().filter(|_| !paths.is_empty()) else {
+        return bad(
+            "`gg-cook bake` takes models and the sheets' path; `gg-cook --help` says more".into(),
+        );
+    };
+    let models: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
+    let baked = match gg_engine::cook::bake(&models, &options) {
         Ok(baked) => baked,
-        Err(error) => {
-            let error = json!({"error": {"code": error.code(), "message": format!("{error:#}")}});
-            let _ = writeln!(std::io::stderr().lock(), "{error}");
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return failed(error.code(), format!("{error:#}")),
     };
     let name = sheets
         .file_name()
         .map(|name| name.to_string_lossy().into_owned());
     let name = name.unwrap_or_default();
+    let maps = [
+        ("color", Some(&baked.colors)),
+        ("normal", Some(&baked.normals)),
+        ("surface", Some(&baked.surfaces)),
+        ("shadow", baked.shadows.as_ref()),
+        ("glow", baked.glows.as_ref()),
+        ("tint", baked.tints.as_ref()),
+    ];
     let mut written = Vec::new();
-    for (suffix, pixels) in [
-        ("png", &baked.colors),
-        ("normal.png", &baked.normals),
-        ("surface.png", &baked.surfaces),
-    ] {
-        let path = sheets.with_file_name(format!("{name}.{suffix}"));
+    let mut drawn = Vec::new();
+    for (map, pixels) in maps {
+        let Some(pixels) = pixels else {
+            continue;
+        };
+        let file = match map {
+            "color" => format!("{name}.png"),
+            map => format!("{name}.{map}.png"),
+        };
+        let path = sheets.with_file_name(file);
         if let Err(error) = std::fs::write(&path, gg_engine::cook::png(pixels, baked.size)) {
-            let message = format!("can't write {}: {error}", path.display());
-            let error = json!({"error": {"code": "cook.write", "message": message}});
-            let _ = writeln!(std::io::stderr().lock(), "{error}");
-            return ExitCode::FAILURE;
+            return failed(
+                "cook.write",
+                format!("can't write {}: {error}", path.display()),
+            );
         }
         written.push(path);
+        drawn.push(map.to_owned());
     }
-    let camera = options.camera().to_array();
+    let stem = |path: &std::path::Path| {
+        let stem = path
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned());
+        stem.unwrap_or_default()
+    };
+    let sheet = gg_api::Sheet {
+        look: look.map(str::to_owned),
+        models: models.iter().map(|model| stem(model)).collect(),
+        maps: drawn,
+        size: baked.size,
+        cell: baked.cell,
+        gutter: baked.gutter,
+        columns: baked.columns,
+        directions: baked.directions,
+        pixels_per_metre: baked.pixels_per_metre,
+        y_scale: options.y_scale,
+        span: baked.span,
+        pivot: baked.pivot.to_array(),
+        camera: options.camera().to_array(),
+        glow: baked.glow,
+    };
+    let path = sheets.with_file_name(format!("{name}.{}", gg_api::Sheet::EXTENSION));
+    if let Err(error) = std::fs::write(&path, sheet.text()) {
+        return failed(
+            "cook.write",
+            format!("can't write {}: {error}", path.display()),
+        );
+    }
+    written.push(path);
     let line = json!({
-        "baked": model,
+        "baked": paths,
         "sheets": written,
-        "size": baked.size,
-        "cell": options.cell,
-        "directions": options.directions,
-        "span": baked.span,
-        "pivot": baked.pivot.to_array(),
-        "camera": camera,
+        "sheet": sheet,
     });
     print(&line.to_string());
     ExitCode::SUCCESS

@@ -88,6 +88,7 @@ fn model() -> (Imported, Vec<Vec<u8>>) {
             alpha: AlphaMode::Mask { cutoff: 0.25 },
             double_sided: true,
             unlit: true,
+            tint: false,
         },
         joints: Vec::new(),
         weights: Vec::new(),

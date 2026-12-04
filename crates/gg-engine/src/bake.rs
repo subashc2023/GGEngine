@@ -1,22 +1,22 @@
-//! Sprites baked from 3D models: a model drawn from each of several directions into sheets of its
-//! colors, normals and surface, for lit [`Billboard`](crate::Billboard) sprites in an isometric
-//! view.
+//! Sprites baked from 3D models: models drawn from each of several directions into sheets of their
+//! colors, normals and surface, and of their shadows, glow and tint, for lit
+//! [`Billboard`](crate::Billboard) sprites seen as a look sees them (ARCHITECTURE.md's Art).
 //!
-//! The cooker's `bake` command writes the sheets as PNGs. Each sheet has a row per direction and a
-//! cell per row. The normal and surface sheets have the color sheet's size, as a lit sprite's maps
-//! must ([`Sprite::normal_map`]).
+//! The cooker's `bake` command writes the sheets as PNGs. Each sheet has a column per model and a
+//! row per direction, every cell one size. Every sheet has the color sheet's size, as a lit
+//! sprite's maps must ([`Sprite::normal_map`]).
 
 use std::f32::consts::{FRAC_PI_2, TAU};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3};
+use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 #[cfg(doc)]
 use gg_renderer::Sprite;
 use gg_renderer::{
     Antialiasing, Channel, ColorGrading, DEFAULT_UPLOAD_BUDGET, Draws, Lens, Materials, Meshes,
-    Projection, RenderData, Renderer, Scene, Settings, Shaders, Textures, Tonemapper, Ui, Uploads,
-    ViewMode, Viewpoint, Viewport,
+    Projection, RenderData, Renderer, Sampled, Scene, Settings, Shaders, Textures, Tonemapper, Ui,
+    Uploads, ViewMode, Viewpoint, Viewport,
 };
 
 use crate::gltf::Imported;
@@ -25,13 +25,13 @@ use crate::model::{self, Stores};
 use crate::package::Files;
 use crate::{Transform, gltf};
 
-/// How [`bake`] draws a model.
+/// How [`bake`] draws models.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bake {
-    /// The directions it faces, a row each: row `k` faces `k` of `directions` turns
+    /// The directions each model faces, a row each: row `k` faces `k` of `directions` turns
     /// counterclockwise from the ground's +X, seen from above.
     pub directions: u32,
-    /// A cell's side, in pixels.
+    /// A cell's side, in pixels, which the models are fit into when `pixels_per_metre` is `None`.
     pub cell: u32,
     /// How far the view looks down from level, in radians: 30°, π/6, for the 2:1 tiles of
     /// classic isometric games, and π/2 straight down.
@@ -39,16 +39,40 @@ pub struct Bake {
     /// How far the view turns about the ground's +Z, in radians: π/4 sees a square grid as
     /// diamonds.
     pub yaw: f32,
+    /// What screen y is stretched by: 1 / sin(pitch) for a look whose ground is square on
+    /// screen, else 1. Normals stay the model's own, unstretched.
+    pub y_scale: f32,
+    /// Pixels a metre across. With it, every model keeps its size and cells are as large as the
+    /// models need. Without it, the models are fit into `cell`.
+    pub pixels_per_metre: Option<f32>,
+    /// What a cell is framed round.
+    pub frame: Frame,
+    /// Toward the key light, in the view's axes: x right, y up, z toward the viewer. With it, a
+    /// shadow sheet is drawn.
+    pub light: Option<Vec3>,
+    /// Pixels round each cell that repeat its edge, so a filtered or mipmapped sheet doesn't
+    /// bleed one cell into the next.
+    pub gutter: u32,
+    /// Models across the sheet before the next row of them, each a column of `directions`
+    /// cells; 0 for all in one row.
+    pub columns: u32,
 }
 
 impl Default for Bake {
-    /// Eight directions of 128-pixel cells, seen as classic isometric games see.
+    /// Eight directions of 128-pixel cells, seen as classic isometric games see, framed round the
+    /// models' origin, no shadow and no gutters.
     fn default() -> Self {
         Self {
             directions: 8,
             cell: 128,
             pitch: std::f32::consts::FRAC_PI_6,
             yaw: std::f32::consts::FRAC_PI_4,
+            y_scale: 1.0,
+            pixels_per_metre: None,
+            frame: Frame::Pivot,
+            light: None,
+            gutter: 0,
+            columns: 0,
         }
     }
 }
@@ -62,28 +86,89 @@ impl Bake {
     }
 }
 
+/// What a cell is framed round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Frame {
+    /// The models' origin, at the same pixel of every cell, with all each model draws inside.
+    /// At a fixed scale, 3 clear pixels lie round what any draws, shadows included.
+    Pivot,
+    /// A square of ground this many metres a side, centered on the origin, that tiles. The
+    /// ground's square fills the cell's width and its bottom; the cell is as tall as the tallest
+    /// model rises above it. What falls outside is cut. It needs pixels per metre.
+    Tile(f32),
+}
+
 /// The sheets [`bake`] drew, and how to show them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Baked {
-    /// Each a cell across and a cell per direction down, as RGBA8 rows, top row first.
+    /// Each [`size`](Self::size), as RGBA8 rows, top row first.
     ///
-    /// - `colors`: the base colors, sRGB-encoded, alpha the share of each pixel the model covers.
+    /// - `colors`: the base colors, sRGB-encoded, alpha the share of each pixel a model covers.
     /// - `normals`: the sprite's normal map: each normal in the view's space, -1 to 1 as 0 to 255.
     /// - `surfaces`: occlusion, roughness and metalness, 0 to 1 as 0 to 255.
     pub colors: Vec<u8>,
     pub normals: Vec<u8>,
     pub surfaces: Vec<u8>,
+    /// The key light's shadow on the ground, the ground under a model included: black, alpha the
+    /// share of each pixel where the light is blocked. Drawn under the sprites, darkest winning,
+    /// so overlapping shadows don't darken twice.
+    ///
+    /// `None` without a light, or with one at or below 6° over the ground.
+    pub shadows: Option<Vec<u8>>,
+    /// Emissive surfaces where they show: their light, sRGB-encoded with 255 standing for
+    /// [`glow`](Self::glow), alpha their share of each pixel. Drawn over the sprites after
+    /// darkening for night, so lamps stay bright. `None` if no model's material emits.
+    pub glows: Option<Vec<u8>>,
+    /// Surfaces of materials named `…_tint` where they show: white, alpha their share of each
+    /// pixel, for a game to color by team or player. `None` if no model has one.
+    pub tints: Option<Vec<u8>>,
     /// The sheets' size in pixels, across then down.
     pub size: [u32; 2],
-    /// How many world units a cell spans: a sprite's scale that shows the model at its size.
+    /// A cell's size in pixels, without its gutters.
+    pub cell: [u32; 2],
+    /// Pixels round each cell that repeat its edge.
+    pub gutter: u32,
+    /// Models across the sheet; each is a column of a cell per direction.
+    pub columns: u32,
+    pub directions: u32,
+    /// Pixels a metre across, as given or as the models were fit at.
+    pub pixels_per_metre: f32,
+    /// How many world units a cell spans across: a sprite's scale that shows the model at its
+    /// size.
     pub span: f32,
-    /// Where the model's origin is in a cell, as a [`Billboard`](crate::Billboard)'s pivot: from
+    /// Where the models' origin is in a cell, as a [`Billboard`](crate::Billboard)'s pivot: from
     /// -0.5 to 0.5, across then up.
     pub pivot: Vec2,
+    /// The linear emission that 255 stands for in the glow sheet: the brightest material's.
+    pub glow: f32,
 }
 
-/// How many pixels across and down a baked pixel averages.
+impl Baked {
+    /// The pixel at the top left of model `model`'s cell facing row `direction`, inside its
+    /// gutter.
+    pub fn at(&self, model: usize, direction: u32) -> [u32; 2] {
+        let layout = Layout {
+            cell: self.cell,
+            gutter: self.gutter,
+            columns: self.columns,
+            directions: self.directions,
+            size: self.size,
+        };
+        layout.at(model, direction)
+    }
+}
+
+/// How many pixels across and down a baked pixel averages, at no stretch.
 const SAMPLES: u32 = 4;
+
+/// The most pixels a cell is across or down.
+const MOST_CELL: u32 = 1024;
+
+/// The most pixels a sheet is across or down, as textures may be.
+const MOST_SHEET: u32 = 8192;
+
+/// Clear pixels round what a model draws, at a fixed scale framed round its origin.
+const MARGIN: u32 = 3;
 
 /// The channels drawn, each a frame for each direction.
 const CHANNELS: [Channel; 5] = [
@@ -94,64 +179,286 @@ const CHANNELS: [Channel; 5] = [
     Channel::Metallic,
 ];
 
-/// Draws model `path` as `bake` says, on the GPU, into sheets of its colors, normals and surface.
+/// Draws the models at `models` as `bake` says, on the GPU, into sheets: colors, normals and
+/// surface, and shadows, glow and tint where they apply.
 ///
-/// - **Seen.** Orthographically, as from [`Bake::camera`], the model's +Y up in the world's +Z, as
-///   a glTF model stands on a 2D world's ground. Row `k` turns its front (+Z, as glTF faces) to
-///   `k` of `directions` turns counterclockwise from the ground's +X.
-/// - **Framed.** Every row's cell frames the model as the widest direction needs, centered across
-///   on its origin. [`Baked::pivot`] says where its origin is.
-/// - **Drawn.** Each pixel averages 4 by 4 samples of the channels' views, by what the model
-///   covers of it. Pixels it doesn't cover take their covered neighbors' colors at no alpha, so a
-///   filtered edge doesn't darken.
-/// - Lights, sky and shadows aren't drawn: a lit sprite takes the game's own.
+/// - **Seen.** Orthographically, as from [`Bake::camera`], screen y stretched by
+///   [`Bake::y_scale`], a model's +Y up in the world's +Z, as a glTF model stands on a 2D world's
+///   ground. Row `k` turns its front (+Z, as glTF faces) to `k` of `directions` turns
+///   counterclockwise from the ground's +X.
+/// - **Framed.** Every cell of every model is framed alike, as [`Bake::frame`] says, so the
+///   origin is at the same pixel of each.
+/// - **Drawn.** Each pixel averages 4 samples down and 4 × `y_scale` across, of the channels'
+///   views, by what the models cover of it. Pixels they don't cover take their covered
+///   neighbors' colors at no alpha, so a filtered edge doesn't darken.
+/// - **Shadows.** Each model flattened onto the ground along the light, drawn as the model is.
+///   So a mask material's holes let light through. A single-sided face turned from the light
+///   casts none.
+/// - Lights, sky and the shading's own shadows aren't drawn: a lit sprite takes the game's own.
+/// - An unlit material's black is lost, as no channel tells it from nothing.
 ///
 /// # Errors
 ///
-/// - `bake.options`: no directions, or a cell of no pixels or past 1,024.
-/// - `bake.skinned`: the model has a skin, which this doesn't pose.
-/// - `bake.empty`: the model draws nothing.
+/// - `bake.options`: no models or directions, a cell of no pixels or past 1,024 to fit into, no
+///   pixels per metre to frame a tile, or a stretch, scale or tile that isn't positive.
+/// - `bake.skinned`: a model has a skin, which this doesn't pose.
+/// - `bake.empty`: a model draws nothing.
+/// - `bake.too_big`: a cell would pass 1,024 pixels, or the sheet 8,192.
 /// - As a model's read ([`Context::add_model`](crate::Context::add_model)) fails, and as the
 ///   renderer starts and renders.
-pub fn bake(path: &Path, bake: &Bake) -> Result<Baked> {
+pub fn bake(models: &[&Path], bake: &Bake) -> Result<Baked> {
     let _zone = gg_core::zone!();
-    if bake.directions == 0 || bake.cell == 0 || bake.cell > 1024 {
-        let message = format!(
-            "baking takes 1 or more directions and a cell of 1 to 1,024 pixels, not {} and {}",
-            bake.directions, bake.cell
-        );
-        return Err(Error::new("bake.options", message));
+    check(models.len(), bake)?;
+    let mut read = Vec::with_capacity(models.len());
+    for path in models {
+        let name = path.display().to_string();
+        let (imported, _) = gltf::read_listing(&name, path, &Files::default())?;
+        if imported.parts.iter().any(|part| part.skin.is_some()) {
+            let message = format!("{name} has a skin, which baking doesn't pose yet");
+            return Err(Error::new("bake.skinned", message));
+        }
+        read.push(Read {
+            name,
+            path: path.to_path_buf(),
+            imported,
+        });
     }
-    let name = path.display().to_string();
-    let (imported, _) = gltf::read_listing(&name, path, &Files::default())?;
-    if imported.parts.iter().any(|part| part.skin.is_some()) {
-        let message = format!("{name} has a skin, which baking doesn't pose yet");
-        return Err(Error::new("bake.skinned", message));
-    }
-    let mut baker = Baker::new("gg-cook bake", bake.cell)?;
-    baker.draw(&name, path, imported, bake, Framing::Pivot)
+    let framing = match bake.frame {
+        Frame::Pivot => Framing::Pivot,
+        Frame::Tile(side) => Framing::Tile(side),
+    };
+    Baker::new("gg-cook bake", bake.cell.min(MOST_CELL))?.draw_all(read, bake, framing)
 }
 
-/// How [`Baker::draw`] frames a model in a cell.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// `bake.options` for a bake of `models` models as `bake` says, if it can't be drawn.
+fn check(models: usize, bake: &Bake) -> Result<()> {
+    let positive = |value: f32| value.is_finite() && value > 0.0;
+    let problem = if models == 0 {
+        Some("baking takes 1 or more models".to_owned())
+    } else if bake.directions == 0 {
+        Some("baking takes 1 or more directions".to_owned())
+    } else if bake.pixels_per_metre.is_none() && (bake.cell == 0 || bake.cell > MOST_CELL) {
+        Some(format!(
+            "baking fits models into a cell of 1 to 1,024 pixels, not {}",
+            bake.cell
+        ))
+    } else if !positive(bake.y_scale) || !bake.pixels_per_metre.is_none_or(positive) {
+        Some(format!(
+            "baking takes a positive stretch and scale, not {} and {:?}",
+            bake.y_scale, bake.pixels_per_metre
+        ))
+    } else if let Frame::Tile(side) = bake.frame {
+        if bake.pixels_per_metre.is_none() {
+            Some("a tile's framing needs pixels per metre".to_owned())
+        } else if !positive(side) {
+            Some(format!("a tile is a positive number of metres, not {side}"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    match problem {
+        Some(message) => Err(Error::new("bake.options", message)),
+        None => Ok(()),
+    }
+}
+
+/// A model read for a bake.
+pub(crate) struct Read {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) imported: Imported,
+}
+
+/// How [`Baker::draw_all`] frames models in a cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Framing {
-    /// Centered across on its origin, for [`Baked::pivot`]. A skinned part is refused before.
+    /// As [`Frame::Pivot`]. A skinned part is refused before.
     Pivot,
+    /// As [`Frame::Tile`].
+    Tile(f32),
     /// Centered on what it draws, both ways. A skinned part draws at rest: its vertices as read,
     /// its node's place ignored, as glTF ignores a skinned mesh's node.
     #[cfg(feature = "dev")]
     Centered,
 }
 
-/// A headless renderer and the stores it draws from, kept for many models of one cell size.
+/// A headless renderer and the stores it draws from, kept for many bakes.
 ///
 /// Each model's meshes and textures are removed after it's drawn. Its materials stay, because a
 /// renderer's materials are never removed, a few dozen bytes each.
 pub(crate) struct Baker {
     renderer: Renderer,
     drawing: Drawing,
-    /// A cell's side, in pixels.
+    /// The cell it was started for, which thumbnails keep it by.
+    #[cfg(feature = "dev")]
     pub(crate) cell: u32,
+}
+
+/// A model placed for drawing: each part's place in the model, and the parts that draw a
+/// primitive.
+struct Placed {
+    places: Vec<Mat4>,
+    drawn: Vec<(usize, usize)>,
+}
+
+impl Placed {
+    fn of(imported: &Imported) -> Self {
+        // Each part's place in the model, its parent's first.
+        let mut places: Vec<Mat4> = Vec::with_capacity(imported.parts.len());
+        for part in &imported.parts {
+            let own = matrix_of(&part.transform);
+            let place = match part.parent {
+                Some(parent) => places[parent] * own,
+                None => own,
+            };
+            places.push(place);
+        }
+        for (place, part) in places.iter_mut().zip(&imported.parts) {
+            if part.skin.is_some() {
+                *place = Mat4::IDENTITY;
+            }
+        }
+        let drawn = (imported.parts.iter().enumerate())
+            .filter_map(|(part, at)| at.primitive.map(|primitive| (part, primitive)))
+            .collect();
+        Self { places, drawn }
+    }
+}
+
+/// Where views reach: across and up, unstretched, and from the view's origin.
+#[derive(Clone, Copy, Debug)]
+struct Extent {
+    left: f32,
+    right: f32,
+    low: f32,
+    high: f32,
+    reach: f32,
+}
+
+impl Default for Extent {
+    fn default() -> Self {
+        Self {
+            left: f32::MAX,
+            right: f32::MIN,
+            low: f32::MAX,
+            high: f32::MIN,
+            reach: 0.0,
+        }
+    }
+}
+
+impl Extent {
+    fn add(&mut self, seen: Vec3) {
+        (self.left, self.right) = (self.left.min(seen.x), self.right.max(seen.x));
+        (self.low, self.high) = (self.low.min(seen.y), self.high.max(seen.y));
+        self.reach = self.reach.max(seen.length());
+    }
+
+    fn merge(&mut self, other: Self) {
+        (self.left, self.right) = (self.left.min(other.left), self.right.max(other.right));
+        (self.low, self.high) = (self.low.min(other.low), self.high.max(other.high));
+        self.reach = self.reach.max(other.reach);
+    }
+}
+
+/// A cell's framing in the view: its size in pixels, the view's box it shows and the origin's
+/// place in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    pixels_per_metre: f32,
+    cell: [u32; 2],
+    /// The box's middle, across and up, in the view's unstretched units.
+    middle: Vec2,
+    /// The box's height, in the view's unstretched units. Its width is the cell's across.
+    height: f32,
+    pivot: Vec2,
+}
+
+impl Shape {
+    /// The framing `framing` gives cells of models reaching `extent` (`ground`, with the
+    /// models' own reach only, for a tile's), seen through `view` as `bake` says.
+    fn of(bake: &Bake, framing: Framing, extent: Extent, ground: Extent, view: Mat4) -> Self {
+        let stretch = bake.y_scale;
+        let Some(pixels) = bake.pixels_per_metre else {
+            // Fit into the cell, with a margin of a pixel and a half on each side for the
+            // averaged edge.
+            let margin = 1.0 + 3.0 / bake.cell as f32;
+            let (across, wide) = match framing {
+                Framing::Pivot | Framing::Tile(_) => {
+                    (0.0, 2.0 * extent.left.abs().max(extent.right.abs()))
+                }
+                #[cfg(feature = "dev")]
+                Framing::Centered => {
+                    let Extent { left, right, .. } = extent;
+                    ((left + right) / 2.0, right - left)
+                }
+            };
+            let span = wide.max((extent.high - extent.low) * stretch) * margin;
+            let up = (extent.low + extent.high) / 2.0;
+            let height = span / stretch;
+            return Self {
+                pixels_per_metre: bake.cell as f32 / span,
+                cell: [bake.cell; 2],
+                middle: Vec2::new(across, up),
+                height,
+                pivot: Vec2::new(-across / span, -up / height),
+            };
+        };
+        let down = pixels * stretch;
+        // Whole pixels, but for a part of one that rounding makes.
+        let ceil = |value: f32| (value - 1e-3).ceil().max(0.0) as u32;
+        match framing {
+            Framing::Tile(side) => {
+                let mut square = Extent::default();
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    square.add(view.transform_point3(Vec3::new(x, y, 0.0) * side / 2.0));
+                }
+                let width = ((square.right - square.left) * pixels).round().max(1.0) as u32;
+                let floor = ((square.high - square.low) * down).round().max(1.0) as u32;
+                let above = ceil((ground.high - square.high) * down);
+                let cell = [width, floor + above];
+                let height = cell[1] as f32 / down;
+                let middle = Vec2::new(
+                    (square.left + square.right) / 2.0,
+                    square.low + height / 2.0,
+                );
+                Self {
+                    pixels_per_metre: pixels,
+                    cell,
+                    middle,
+                    height,
+                    pivot: Vec2::new(-middle.x * pixels / width as f32, -middle.y / height),
+                }
+            }
+            Framing::Pivot => {
+                let half = ceil(extent.left.abs().max(extent.right.abs()) * pixels) + MARGIN;
+                let up = ceil(extent.high.max(0.0) * down) + MARGIN;
+                let under = ceil((-extent.low).max(0.0) * down) + MARGIN;
+                let cell = [2 * half, up + under];
+                Self {
+                    pixels_per_metre: pixels,
+                    cell,
+                    middle: Vec2::new(0.0, (up as f32 - under as f32) / 2.0 / down),
+                    height: cell[1] as f32 / down,
+                    pivot: Vec2::new(0.0, (under as f32 - cell[1] as f32 / 2.0) / cell[1] as f32),
+                }
+            }
+            #[cfg(feature = "dev")]
+            Framing::Centered => unreachable!("thumbnails fit models into their cell"),
+        }
+    }
+}
+
+/// The maps a bake draws beside colors, normals and surfaces.
+#[derive(Clone, Copy, Debug, Default)]
+struct Extras {
+    /// Flattens the world onto the ground along the light.
+    squash: Option<Mat4>,
+    /// The brightest emission, if any material emits.
+    glow: Option<f32>,
+    tint: bool,
 }
 
 impl Baker {
@@ -172,18 +479,19 @@ impl Baker {
             pipeline_cache_file: None,
             capture: None,
         };
-        let side = cell * SAMPLES;
+        let side = cell.max(1) * SAMPLES;
         Ok(Self {
             renderer: Renderer::headless(&settings, side, side)?,
             drawing: Drawing::default(),
+            #[cfg(feature = "dev")]
             cell,
         })
     }
 
-    /// Draws model `name`, `imported` from `path`, as `bake` says and framed as `framing` says,
-    /// then removes it from the stores.
+    /// Draws model `name`, `imported` from `path`, as `bake` says and framed as `framing` says.
     ///
-    /// `bake.cell` is this baker's. Fails as [`bake`] does, except for its options and skins.
+    /// Fails as [`bake`] does, except for its options and skins.
+    #[cfg(feature = "dev")]
     pub(crate) fn draw(
         &mut self,
         name: &str,
@@ -192,54 +500,135 @@ impl Baker {
         bake: &Bake,
         framing: Framing,
     ) -> Result<Baked> {
-        assert_eq!(bake.cell, self.cell, "a bake of this baker's cell");
-        // Each part's place in the model, its parent's first.
-        let mut places: Vec<Mat4> = Vec::with_capacity(imported.parts.len());
-        for part in &imported.parts {
-            let own = matrix_of(&part.transform);
-            let place = match part.parent {
-                Some(parent) => places[parent] * own,
-                None => own,
-            };
-            places.push(place);
-        }
-        for (place, part) in places.iter_mut().zip(&imported.parts) {
-            if part.skin.is_some() {
-                *place = Mat4::IDENTITY;
-            }
-        }
-        let drawn: Vec<(usize, usize)> = (imported.parts.iter().enumerate())
-            .filter_map(|(part, at)| at.primitive.map(|primitive| (part, primitive)))
+        let read = Read {
+            name: name.to_owned(),
+            path: path.to_path_buf(),
+            imported,
+        };
+        self.draw_all(vec![read], bake, framing)
+    }
+
+    /// Draws `models` as `bake` says, framed alike as `framing` says, into one set of sheets, then
+    /// removes each from the stores.
+    pub(crate) fn draw_all(
+        &mut self,
+        models: Vec<Read>,
+        bake: &Bake,
+        framing: Framing,
+    ) -> Result<Baked> {
+        let camera = bake.camera();
+        let view = Mat4::from_quat(camera.inverse());
+        let faces: Vec<Mat4> = (0..bake.directions).map(|k| face(bake, k)).collect();
+        let reads = |read: &Read| {
+            (read.imported.primitives.iter())
+                .map(|primitive| primitive.material)
+                .collect::<Vec<gltf::Material>>()
+        };
+        let peak = (models.iter().flat_map(&reads))
+            .flat_map(|material| material.emissive)
+            .fold(0.0_f32, f32::max);
+        let extras = Extras {
+            squash: (bake.light)
+                .map(|light| camera * light.normalize_or_zero())
+                .filter(|light| light.z > 0.1)
+                .map(squash),
+            glow: (peak > 0.0).then_some(peak),
+            tint: models.iter().flat_map(&reads).any(|material| material.tint),
+        };
+        // The models' reach over every direction, with their shadows' and without.
+        let placed: Vec<Placed> = models
+            .iter()
+            .map(|read| Placed::of(&read.imported))
             .collect();
-        let turns: Vec<Mat4> = (0..bake.directions).map(|k| turn(bake, k)).collect();
-        // The model's reach from its origin, and its extent across and up over every direction.
-        let mut reach = 0.0_f32;
-        let (mut left, mut right, mut low, mut high) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-        for &(part, primitive) in &drawn {
-            for &position in &imported.primitives[primitive].positions {
-                let at = places[part].transform_point3(Vec3::from(position));
-                reach = reach.max(at.length());
-                for turn in &turns {
-                    let seen = turn.transform_point3(at);
-                    (left, right) = (left.min(seen.x), right.max(seen.x));
-                    (low, high) = (low.min(seen.y), high.max(seen.y));
+        let (mut extent, mut own) = (Extent::default(), Extent::default());
+        for (read, placed) in models.iter().zip(&placed) {
+            let mut model = Extent::default();
+            for &(part, primitive) in &placed.drawn {
+                for &position in &read.imported.primitives[primitive].positions {
+                    let at = placed.places[part].transform_point3(Vec3::from(position));
+                    for face in &faces {
+                        model.add((view * *face).transform_point3(at));
+                        if let Some(squash) = extras.squash {
+                            extent.add((view * squash * *face).transform_point3(at));
+                        }
+                    }
                 }
             }
+            if placed.drawn.is_empty() || model.reach.is_nan() || model.reach <= 0.0 {
+                return Err(Error::new(
+                    "bake.empty",
+                    format!("{} draws nothing", read.name),
+                ));
+            }
+            own.merge(model);
         }
-        if drawn.is_empty() || reach.is_nan() || reach <= 0.0 {
-            return Err(Error::new("bake.empty", format!("{name} draws nothing")));
-        }
-        // A margin of a pixel and a half on each side, for the averaged edge.
-        let margin = 1.0 + 3.0 / bake.cell as f32;
-        let (across, wide): (f32, f32) = match framing {
-            Framing::Pivot => (0.0, 2.0 * left.abs().max(right.abs())),
-            #[cfg(feature = "dev")]
-            Framing::Centered => ((left + right) / 2.0, right - left),
-        };
-        let span = wide.max(high - low) * margin;
-        let middle = (low + high) / 2.0;
-        let pivot = Vec2::new(0.0, -middle / span);
+        extent.merge(own);
+        let shape = Shape::of(bake, framing, extent, own, view);
+        let layout = Layout::of(bake, models.len(), shape.cell)?;
 
+        let stretch = bake.y_scale;
+        let [width, height] = shape.cell;
+        let rendered = [
+            ((width * SAMPLES) as f32 * stretch - 1e-3).ceil() as u32,
+            height * SAMPLES,
+        ];
+        self.renderer.resize(rendered[0], rendered[1]);
+        let reach = extent.reach * 1.01 + 1e-3;
+        let viewpoint = Viewpoint {
+            position: DVec3::new(f64::from(shape.middle.x), f64::from(shape.middle.y), 0.0),
+            rotation: Quat::IDENTITY,
+            projection: Projection::Orthographic {
+                height: shape.height,
+                near: -reach,
+                far: reach,
+            },
+        };
+        let sampler = Sampler::new(shape.cell, rendered[0], stretch);
+        let mut sheets = Sheets::new(&layout, extras);
+        for (index, (read, placed)) in models.into_iter().zip(&placed).enumerate() {
+            let target = Target {
+                viewpoint,
+                size: rendered,
+                sampler: &sampler,
+                view,
+                faces: &faces,
+                extras,
+            };
+            for (direction, cell) in self.cells(read, placed, &target)?.iter().enumerate() {
+                sheets.place(&layout, cell, index, direction as u32);
+            }
+        }
+        sheets.gutters(&layout);
+        Ok(Baked {
+            colors: sheets.colors,
+            normals: sheets.normals,
+            surfaces: sheets.surfaces,
+            shadows: sheets.shadows,
+            glows: sheets.glows,
+            tints: sheets.tints,
+            size: layout.size,
+            cell: shape.cell,
+            gutter: layout.gutter,
+            columns: layout.columns,
+            directions: bake.directions,
+            pixels_per_metre: shape.pixels_per_metre,
+            span: width as f32 / shape.pixels_per_metre,
+            pivot: shape.pivot,
+            glow: peak,
+        })
+    }
+
+    /// Adds model `read`, draws a cell per direction of it as `target` says, then removes its
+    /// meshes and textures.
+    fn cells(&mut self, read: Read, placed: &Placed, target: &Target<'_>) -> Result<Vec<Cell>> {
+        let Read {
+            name,
+            path,
+            imported,
+        } = read;
+        let materials: Vec<gltf::Material> = (imported.primitives.iter())
+            .map(|primitive| primitive.material)
+            .collect();
         let stores = Stores {
             meshes: &mut self.drawing.meshes,
             shaders: &mut self.drawing.shaders,
@@ -247,62 +636,64 @@ impl Baker {
             materials: &mut self.drawing.materials,
         };
         let mut loader = Loader::inline();
-        let (nodes, made) = model::add(name, path, imported, stores, &mut loader)?;
-        let viewpoint = Viewpoint {
-            position: DVec3::new(f64::from(across), f64::from(middle), 0.0),
-            rotation: Quat::IDENTITY,
-            projection: Projection::Orthographic {
-                height: span,
-                near: -reach * 1.01,
-                far: reach * 1.01,
-            },
-        };
-        let draws_of = |turn: Mat4| {
+        let (nodes, made) = model::add(&name, &path, imported, stores, &mut loader)?;
+        let draws_of = |matrix: Mat4| {
             let mut draws = Draws::default();
-            for &(part, primitive) in &drawn {
-                draws.push_draw(turn * places[part], &nodes.draws[primitive], 0);
+            for &(part, primitive) in &placed.drawn {
+                let place = matrix * placed.places[part];
+                draws.push_draw(place, &nodes.draws[primitive], 0);
             }
             draws
         };
-        let sheets = self.sheets(name, &mut loader, viewpoint, &turns, draws_of);
+        let drawn = self.draw_cells(&name, &mut loader, target, &draws_of, |replaced, pass| {
+            for (i, read) in materials.iter().enumerate() {
+                let mut material = model::material(read, &made.images);
+                match pass {
+                    Pass::Glow(peak) => material.emissive /= peak,
+                    Pass::Tint => {
+                        material.emissive = if read.tint { Vec3::ONE } else { Vec3::ZERO };
+                        material.emissive_texture = Sampled::WHITE;
+                    }
+                }
+                replaced.replace(made.materials[i], &material);
+            }
+        });
         for &mesh in &made.meshes {
             self.drawing.meshes.remove(mesh);
         }
         for &(texture, _) in &made.images {
             self.drawing.textures.remove(texture);
         }
-        let (colors, normals, surfaces) = sheets?;
-        Ok(Baked {
-            colors,
-            normals,
-            surfaces,
-            size: [self.cell, self.cell * bake.directions],
-            span,
-            pivot,
-        })
+        drawn
     }
 
-    /// Streams what `loader` loads, then draws each of `turns`' draws (`draws_of`) seen from
-    /// `viewpoint` into a row of the sheets: colors, normals and surfaces.
-    fn sheets(
+    /// Streams what `loader` loads, then draws a cell per direction as `target` says, each of
+    /// `draws_of`'s draws through a matrix from the model's space to the view's. `replace` sets
+    /// the model's materials for a pass of glow or tint.
+    fn draw_cells(
         &mut self,
         name: &str,
         loader: &mut Loader,
-        viewpoint: Viewpoint,
-        turns: &[Mat4],
-        draws_of: impl Fn(Mat4) -> Draws,
-    ) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+        target: &Target<'_>,
+        draws_of: &dyn Fn(Mat4) -> Draws,
+        replace: impl Fn(&mut Materials, Pass),
+    ) -> Result<Vec<Cell>> {
         let Self {
-            renderer,
-            drawing,
-            cell,
+            renderer, drawing, ..
         } = self;
-        let side = *cell * SAMPLES;
+        let Target {
+            viewpoint,
+            size,
+            sampler,
+            view,
+            faces,
+            extras,
+        } = *target;
         loader.take(&mut drawing.textures);
         // Everything streamed before the first frame read.
-        let still = draws_of(turns[0]);
+        let still = draws_of(view * faces[0]);
         for frame in 0.. {
-            drawing.render(renderer, side, viewpoint, &still, Channel::BaseColor)?;
+            drawing.render(renderer, size, viewpoint, &still, Channel::BaseColor)?;
             if renderer.streaming().is_empty() && loader.pending() == 0 {
                 break;
             }
@@ -314,34 +705,91 @@ impl Baker {
                 ));
             }
         }
-        let cell = *cell as usize;
-        let mut sheets = Sheets::new(cell, cell * turns.len());
-        for (row, &turn) in turns.iter().enumerate() {
-            let draws = draws_of(turn);
-            let mut views: Vec<Vec<u8>> = Vec::with_capacity(CHANNELS.len());
+        let mut view_of = |drawing: &mut Drawing, draws: &Draws, channel| {
+            drawing.view(renderer, size, viewpoint, draws, channel)
+        };
+        let mut cells = Vec::with_capacity(faces.len());
+        for &face in faces {
+            let draws = draws_of(view * face);
+            let mut views = Vec::with_capacity(CHANNELS.len());
             for channel in CHANNELS {
-                drawing.render(renderer, side, viewpoint, &draws, channel)?;
-                let pixels = renderer
-                    .read_back()?
-                    .expect("a headless renderer reads back");
-                views.push(pixels);
+                views.push(view_of(drawing, &draws, channel)?);
             }
-            sheets.average(&views, row * cell, side as usize);
+            let mut cell = Cell::new(sampler.cell);
+            cell.average(&views, sampler);
+            if let Some(squash) = extras.squash {
+                let flat = draws_of(view * squash * face);
+                let colors = view_of(drawing, &flat, Channel::BaseColor)?;
+                let rough = view_of(drawing, &flat, Channel::Roughness)?;
+                let alpha = sampler.share(&[&colors, &rough]);
+                cell.shadows = Some(alpha.iter().flat_map(|&a| [0, 0, 0, a]).collect());
+            }
+            cells.push(cell);
         }
-        sheets.bleed();
-        Ok((sheets.colors, sheets.normals, sheets.surfaces))
+        if let Some(peak) = extras.glow {
+            replace(&mut drawing.materials, Pass::Glow(peak));
+            for (cell, &face) in cells.iter_mut().zip(faces) {
+                let emitted = view_of(drawing, &draws_of(view * face), Channel::Emissive)?;
+                cell.glows = Some(sampler.glow(&emitted));
+            }
+        }
+        if extras.tint {
+            replace(&mut drawing.materials, Pass::Tint);
+            for (cell, &face) in cells.iter_mut().zip(faces) {
+                let tinted = view_of(drawing, &draws_of(view * face), Channel::Emissive)?;
+                let alpha = sampler.share(&[&tinted]);
+                cell.tints = Some(alpha.iter().flat_map(|&a| [255, 255, 255, a]).collect());
+            }
+        }
+        for cell in &mut cells {
+            cell.bleed();
+        }
+        Ok(cells)
     }
 }
 
-/// The turn of row `k`: from the model's space (+Y up, facing +Z) to the view's, its front
-/// turned to the row's direction on the ground (+Z up), seen from [`Bake::camera`].
-fn turn(bake: &Bake, k: u32) -> Mat4 {
+/// What a model's cells are drawn into and how.
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    viewpoint: Viewpoint,
+    /// The renderer's size in pixels.
+    size: [u32; 2],
+    sampler: &'a Sampler,
+    view: Mat4,
+    faces: &'a [Mat4],
+    extras: Extras,
+}
+
+/// A pass with the model's materials replaced.
+#[derive(Clone, Copy, Debug)]
+enum Pass {
+    /// Emission divided by the brightest's.
+    Glow(f32),
+    /// Emission white on tint materials, black on the rest.
+    Tint,
+}
+
+/// From the model's space (+Y up, facing +Z) to the world's, its front turned to row `k`'s
+/// direction on the ground (+Z up).
+fn face(bake: &Bake, k: u32) -> Mat4 {
     let facing = k as f32 / bake.directions as f32 * TAU;
     // Standing: the model's +Y up the ground's +Z, its front (+Z) to the ground's -Y, a quarter
     // turn clockwise from +X. Then turned to face `facing`.
     let standing = Quat::from_rotation_x(FRAC_PI_2);
-    let faced = Quat::from_rotation_z(facing + FRAC_PI_2) * standing;
-    Mat4::from_quat(bake.camera().inverse() * faced)
+    Mat4::from_quat(Quat::from_rotation_z(facing + FRAC_PI_2) * standing)
+}
+
+/// Flattens the world onto the ground (z = 0) along `light`, toward it, with z above 0.
+///
+/// A thousandth of each point's height is kept, so the matrix inverts and triangles keep their
+/// winding: a face toward the light stays a front seen from above.
+fn squash(light: Vec3) -> Mat4 {
+    Mat4::from_cols(
+        Vec4::X,
+        Vec4::Y,
+        Vec4::new(-light.x / light.z, -light.y / light.z, 1e-3, 0.0),
+        Vec4::W,
+    )
 }
 
 /// `transform`'s matrix in `f32`, as a model's parts are near its origin.
@@ -351,6 +799,168 @@ fn matrix_of(transform: &Transform) -> Mat4 {
         transform.rotation,
         transform.translation.as_vec3(),
     )
+}
+
+/// Where cells go in the sheets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Layout {
+    cell: [u32; 2],
+    gutter: u32,
+    columns: u32,
+    directions: u32,
+    size: [u32; 2],
+}
+
+impl Layout {
+    /// The layout of `models` models' cells of `cell` pixels, as `bake` says.
+    ///
+    /// Fails with `bake.too_big` past [`MOST_CELL`] or [`MOST_SHEET`].
+    fn of(bake: &Bake, models: usize, cell: [u32; 2]) -> Result<Self> {
+        if cell[0] > MOST_CELL || cell[1] > MOST_CELL {
+            let message = format!(
+                "cells would be {}×{} pixels, past 1,024: take fewer pixels per metre",
+                cell[0], cell[1]
+            );
+            return Err(Error::new("bake.too_big", message));
+        }
+        let models = models as u64;
+        let columns = match u64::from(bake.columns) {
+            0 => models,
+            columns => columns.min(models),
+        };
+        let rows = models.div_ceil(columns) * u64::from(bake.directions);
+        let size = [
+            columns * u64::from(cell[0] + 2 * bake.gutter),
+            rows * u64::from(cell[1] + 2 * bake.gutter),
+        ];
+        if size.iter().any(|&side| side > u64::from(MOST_SHEET)) {
+            let message = format!(
+                "the sheets would be {}×{} pixels, past 8,192: take fewer columns, models or \
+                 pixels per metre",
+                size[0], size[1]
+            );
+            return Err(Error::new("bake.too_big", message));
+        }
+        Ok(Self {
+            cell,
+            gutter: bake.gutter,
+            columns: columns as u32,
+            directions: bake.directions,
+            size: size.map(|side| side as u32),
+        })
+    }
+
+    fn at(&self, model: usize, direction: u32) -> [u32; 2] {
+        let columns = self.columns as usize;
+        let row = (model / columns) as u32 * self.directions + direction;
+        let column = (model % columns) as u32;
+        let [width, height] = self.cell.map(|side| side + 2 * self.gutter);
+        [self.gutter + column * width, self.gutter + row * height]
+    }
+}
+
+/// How the renderer's pixels average into a cell's: each of the cell's columns' rendered
+/// columns and their shares of it, and [`SAMPLES`] rendered rows a row.
+struct Sampler {
+    cell: [u32; 2],
+    /// The rendered image's width.
+    width: usize,
+    columns: Vec<Vec<(usize, f32)>>,
+}
+
+impl Sampler {
+    /// Rendered columns for a cell `cell` pixels, the image `width` wide, with screen y stretched
+    /// by `stretch`: the image is drawn at one scale both ways, so a pixel's samples are
+    /// 4 × `stretch` across, centered.
+    fn new(cell: [u32; 2], width: u32, stretch: f32) -> Self {
+        let per = SAMPLES as f32 * stretch;
+        let offset = (width as f32 - cell[0] as f32 * per) / 2.0;
+        let columns = (0..cell[0])
+            .map(|x| {
+                let (from, to) = (offset + x as f32 * per, offset + (x + 1) as f32 * per);
+                let first = from.floor().max(0.0) as usize;
+                let last = (to.ceil() as usize).min(width as usize);
+                (first..last)
+                    .filter_map(|column| {
+                        let left = from.max(column as f32);
+                        let right = to.min(column as f32 + 1.0);
+                        (right - left > 1e-4).then_some((column, right - left))
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            cell,
+            width: width as usize,
+            columns,
+        }
+    }
+
+    /// Cell pixel `x`, `y`'s samples: their byte offsets in a rendered image, and weights.
+    fn samples(&self, x: usize, y: usize) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let n = SAMPLES as usize;
+        (0..n).flat_map(move |sy| {
+            (self.columns[x].iter())
+                .map(move |&(column, weight)| (((y * n + sy) * self.width + column) * 4, weight))
+        })
+    }
+
+    /// Each pixel's share, 0 to 255, where any of `views` isn't black.
+    fn share(&self, views: &[&[u8]]) -> Vec<u8> {
+        let [width, height] = self.cell.map(|side| side as usize);
+        let mut alpha = Vec::with_capacity(width * height);
+        for y in 0..height {
+            for x in 0..width {
+                let (mut covered, mut all) = (0.0, 0.0);
+                for (at, weight) in self.samples(x, y) {
+                    all += weight;
+                    if views.iter().any(|view| view[at..at + 3] != [0, 0, 0]) {
+                        covered += weight;
+                    }
+                }
+                alpha.push(byte(covered / all));
+            }
+        }
+        alpha
+    }
+
+    /// The glow sheet's cell of emission view `emitted`: the mean light where it isn't black,
+    /// sRGB-encoded, alpha its share.
+    fn glow(&self, emitted: &[u8]) -> Vec<u8> {
+        let [width, height] = self.cell.map(|side| side as usize);
+        let mut glow = Vec::with_capacity(width * height * 4);
+        for y in 0..height {
+            for x in 0..width {
+                let (mut light, mut covered, mut all) = (Vec3::ZERO, 0.0, 0.0);
+                for (at, weight) in self.samples(x, y) {
+                    all += weight;
+                    if emitted[at..at + 3] != [0, 0, 0] {
+                        light += decoded(&emitted[at..at + 3]) * weight;
+                        covered += weight;
+                    }
+                }
+                if covered == 0.0 {
+                    glow.extend([0; 4]);
+                    continue;
+                }
+                let light = light / covered;
+                let [r, g, b] = light.to_array().map(|channel| byte(encoded(channel)));
+                glow.extend([r, g, b, byte(covered / all)]);
+            }
+        }
+        glow
+    }
+}
+
+/// An sRGB-encoded color's bytes, decoded to linear.
+fn decoded(bytes: &[u8]) -> Vec3 {
+    let srgb = Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0;
+    Vec3::new(linear(srgb.x), linear(srgb.y), linear(srgb.z))
+}
+
+/// 0 to 1 as 0 to 255.
+fn byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 /// The renderer's stores a bake draws from, and the uploads they make.
@@ -365,12 +975,12 @@ struct Drawing {
 }
 
 impl Drawing {
-    /// Renders `draws` seen from `viewpoint` into the renderer's `side`-pixel square, showing
+    /// Renders `draws` seen from `viewpoint` into the renderer's image of `size` pixels, showing
     /// `channel` of shading, on black.
     fn render(
         &mut self,
         renderer: &mut Renderer,
-        side: u32,
+        size: [u32; 2],
         viewpoint: Viewpoint,
         draws: &Draws,
         channel: Channel,
@@ -408,7 +1018,7 @@ impl Drawing {
             lens: Lens::NONE,
             viewport: Viewport {
                 origin: [0, 0],
-                size: [side, side],
+                size,
             },
             viewpoint,
             origin: DVec3::ZERO,
@@ -433,93 +1043,110 @@ impl Drawing {
         renderer.render(data, ui, &mut [])?;
         Ok(())
     }
+
+    /// [`render`](Self::render)'s image, read back.
+    fn view(
+        &mut self,
+        renderer: &mut Renderer,
+        size: [u32; 2],
+        viewpoint: Viewpoint,
+        draws: &Draws,
+        channel: Channel,
+    ) -> Result<Vec<u8>> {
+        self.render(renderer, size, viewpoint, draws, channel)?;
+        Ok(renderer
+            .read_back()?
+            .expect("a headless renderer reads back"))
+    }
 }
 
-/// The sheets as they're averaged, RGBA8 rows.
-struct Sheets {
+/// A cell's maps as they're averaged, RGBA8 rows.
+struct Cell {
     width: usize,
     colors: Vec<u8>,
     normals: Vec<u8>,
     surfaces: Vec<u8>,
-    /// Each pixel's covered samples, 0 to `SAMPLES²`.
-    covered: Vec<u8>,
+    shadows: Option<Vec<u8>>,
+    glows: Option<Vec<u8>>,
+    tints: Option<Vec<u8>>,
+    /// Whether any sample covers each pixel.
+    covered: Vec<bool>,
 }
 
-impl Sheets {
-    fn new(width: usize, height: usize) -> Self {
+impl Cell {
+    fn new(size: [u32; 2]) -> Self {
+        let [width, height] = size.map(|side| side as usize);
         let pixels = width * height;
         Self {
             width,
             colors: vec![0; pixels * 4],
             normals: [128, 128, 255, 255].repeat(pixels),
             surfaces: [255, 255, 0, 255].repeat(pixels),
-            covered: vec![0; pixels],
+            shadows: None,
+            glows: None,
+            tints: None,
+            covered: vec![false; pixels],
         }
     }
 
-    /// Averages a direction's `views`, one per [`CHANNELS`] entry, each `side` pixels square, into
-    /// the cell whose top row is `top`.
+    /// Averages a direction's `views`, one per [`CHANNELS`] entry, as `sampler` says.
     ///
     /// A sample is covered where the normal view isn't black, as an encoded unit normal never is,
     /// or the base color isn't. An unlit material shows black but for its base color: its sample
     /// takes the flat normal (+Z) and the default surface, as a sprite's missing maps do. So a
     /// black unlit sample is lost.
-    fn average(&mut self, views: &[Vec<u8>], top: usize, side: usize) {
+    fn average(&mut self, views: &[Vec<u8>], sampler: &Sampler) {
         let [normals, colors, occlusion, roughness, metalness] = views else {
             unreachable!("a view per channel");
         };
-        let n = SAMPLES as usize;
-        let cell = side / n;
-        for y in 0..cell {
-            for x in 0..cell {
-                let (mut count, mut color, mut normal) = (0u32, Vec3::ZERO, Vec3::ZERO);
-                let mut surface = Vec3::ZERO;
-                for sy in 0..n {
-                    for sx in 0..n {
-                        let at = ((y * n + sy) * side + x * n + sx) * 4;
-                        let seen = &normals[at..at + 3];
-                        let base = &colors[at..at + 3];
-                        let unlit = seen == [0, 0, 0];
-                        if unlit && base == [0, 0, 0] {
-                            continue;
-                        }
-                        count += 1;
-                        let decoded = |bytes: &[u8]| {
-                            Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0
-                        };
-                        let srgb = decoded(base);
-                        color += Vec3::new(linear(srgb.x), linear(srgb.y), linear(srgb.z));
-                        if unlit {
-                            normal += Vec3::Z;
-                            surface += Vec3::new(1.0, 1.0, 0.0);
-                            continue;
-                        }
-                        normal += decoded(seen) * 2.0 - Vec3::ONE;
-                        surface += Vec3::new(
-                            f32::from(occlusion[at]),
-                            f32::from(roughness[at]),
-                            f32::from(metalness[at]),
-                        ) / 255.0;
+        let height = self.covered.len() / self.width;
+        for y in 0..height {
+            for x in 0..self.width {
+                let (mut covered, mut all) = (0.0, 0.0);
+                let (mut color, mut normal, mut surface) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+                for (at, weight) in sampler.samples(x, y) {
+                    all += weight;
+                    let seen = &normals[at..at + 3];
+                    let base = &colors[at..at + 3];
+                    let unlit = seen == [0, 0, 0];
+                    if unlit && base == [0, 0, 0] {
+                        continue;
                     }
+                    covered += weight;
+                    color += decoded(base) * weight;
+                    if unlit {
+                        normal += Vec3::Z * weight;
+                        surface += Vec3::new(1.0, 1.0, 0.0) * weight;
+                        continue;
+                    }
+                    let unit = |bytes: &[u8]| {
+                        Vec3::new(bytes[0].into(), bytes[1].into(), bytes[2].into()) / 255.0
+                    };
+                    normal += (unit(seen) * 2.0 - Vec3::ONE) * weight;
+                    surface += Vec3::new(
+                        f32::from(occlusion[at]),
+                        f32::from(roughness[at]),
+                        f32::from(metalness[at]),
+                    ) / 255.0
+                        * weight;
                 }
-                if count == 0 {
+                if covered == 0.0 {
                     continue;
                 }
-                let pixel = (top + y) * self.width + x;
+                let pixel = y * self.width + x;
                 let at = pixel * 4;
-                let mean = |sum: Vec3| sum / count as f32;
-                let color = mean(color);
-                let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+                let color = color / covered;
                 self.colors[at..at + 4].copy_from_slice(&[
                     byte(encoded(color.x)),
                     byte(encoded(color.y)),
                     byte(encoded(color.z)),
-                    byte(count as f32 / (n * n) as f32),
+                    byte(covered / all),
                 ]);
                 let normal = normal.normalize_or(Vec3::Z) * 0.5 + Vec3::splat(0.5);
                 self.normals[at..at + 3].copy_from_slice(&normal.to_array().map(byte));
-                self.surfaces[at..at + 3].copy_from_slice(&mean(surface).to_array().map(byte));
-                self.covered[pixel] = count as u8;
+                let surface = surface / covered;
+                self.surfaces[at..at + 3].copy_from_slice(&surface.to_array().map(byte));
+                self.covered[pixel] = true;
             }
         }
     }
@@ -530,7 +1157,7 @@ impl Sheets {
     fn bleed(&mut self) {
         let height = self.covered.len() / self.width;
         for _ in 0..2 {
-            let filled: Vec<bool> = self.covered.iter().map(|&count| count > 0).collect();
+            let filled = self.covered.clone();
             let mut grown = Vec::new();
             for y in 0..height {
                 for x in 0..self.width {
@@ -570,19 +1197,121 @@ impl Sheets {
                         *byte = mean as u8;
                     }
                 }
-                // Filled for the next pass, still uncovered.
-                self.covered[pixel] = u8::MAX;
-            }
-            for count in &mut self.covered {
-                if *count == u8::MAX {
-                    *count = 1;
-                }
+                // Filled for the next pass, still uncovered: its alpha stays 0.
+                self.covered[pixel] = true;
             }
         }
     }
 
     fn sheets(&self) -> [&[u8]; 3] {
         [&self.colors, &self.normals, &self.surfaces]
+    }
+}
+
+/// The sheets cells are placed into, RGBA8 rows.
+struct Sheets {
+    width: usize,
+    colors: Vec<u8>,
+    normals: Vec<u8>,
+    surfaces: Vec<u8>,
+    shadows: Option<Vec<u8>>,
+    glows: Option<Vec<u8>>,
+    tints: Option<Vec<u8>>,
+}
+
+impl Sheets {
+    /// Empty sheets: clear colors, flat normals and the default surface, as a sprite's missing
+    /// maps have.
+    fn new(layout: &Layout, extras: Extras) -> Self {
+        let pixels = layout.size[0] as usize * layout.size[1] as usize;
+        let clear = || vec![0; pixels * 4];
+        Self {
+            width: layout.size[0] as usize,
+            colors: clear(),
+            normals: [128, 128, 255, 255].repeat(pixels),
+            surfaces: [255, 255, 0, 255].repeat(pixels),
+            shadows: extras.squash.map(|_| clear()),
+            glows: extras.glow.map(|_| clear()),
+            tints: extras.tint.then(clear),
+        }
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Vec<u8>> {
+        [&mut self.colors, &mut self.normals, &mut self.surfaces]
+            .into_iter()
+            .chain(
+                [&mut self.shadows, &mut self.glows, &mut self.tints]
+                    .into_iter()
+                    .flatten(),
+            )
+    }
+
+    /// Copies `cell` to model `model`'s cell facing `direction`.
+    fn place(&mut self, layout: &Layout, cell: &Cell, model: usize, direction: u32) {
+        let [left, top] = layout.at(model, direction).map(|at| at as usize);
+        let row = cell.width * 4;
+        let width = self.width;
+        let maps = [
+            Some(&cell.colors),
+            Some(&cell.normals),
+            Some(&cell.surfaces),
+            cell.shadows.as_ref(),
+            cell.glows.as_ref(),
+            cell.tints.as_ref(),
+        ];
+        let sheets = [
+            Some(&mut self.colors),
+            Some(&mut self.normals),
+            Some(&mut self.surfaces),
+            self.shadows.as_mut(),
+            self.glows.as_mut(),
+            self.tints.as_mut(),
+        ];
+        for (sheet, map) in sheets.into_iter().zip(maps) {
+            let (Some(sheet), Some(map)) = (sheet, map) else {
+                continue;
+            };
+            for (y, line) in map.chunks_exact(row).enumerate() {
+                let at = ((top + y) * width + left) * 4;
+                sheet[at..at + row].copy_from_slice(line);
+            }
+        }
+    }
+
+    /// Fills each cell's gutter with its nearest edge pixel, in every sheet.
+    fn gutters(&mut self, layout: &Layout) {
+        let gutter = layout.gutter as usize;
+        if gutter == 0 {
+            return;
+        }
+        let [cell_width, cell_height] = layout.cell.map(|side| side as usize);
+        let [columns, rows] = [
+            layout.size[0] as usize / (cell_width + 2 * gutter),
+            layout.size[1] as usize / (cell_height + 2 * gutter),
+        ];
+        let width = self.width;
+        for sheet in self.all() {
+            for row in 0..rows {
+                for column in 0..columns {
+                    let left = column * (cell_width + 2 * gutter);
+                    let top = row * (cell_height + 2 * gutter);
+                    for y in 0..cell_height + 2 * gutter {
+                        let from_y = top + y.clamp(gutter, gutter + cell_height - 1);
+                        for x in 0..cell_width + 2 * gutter {
+                            let inside = (gutter..gutter + cell_width).contains(&x)
+                                && (gutter..gutter + cell_height).contains(&y);
+                            if inside {
+                                continue;
+                            }
+                            let from_x = left + x.clamp(gutter, gutter + cell_width - 1);
+                            let from = (from_y * width + from_x) * 4;
+                            let to = ((top + y) * width + left + x) * 4;
+                            sheet.copy_within(from..from + 4, to);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

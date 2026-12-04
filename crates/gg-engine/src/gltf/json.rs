@@ -234,6 +234,7 @@ pub(super) struct Buffer {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub(super) struct Material {
+    pub(super) name: Option<String>,
     pub(super) pbr_metallic_roughness: Pbr,
     pub(super) normal_texture: Option<NormalTextureInfo>,
     pub(super) occlusion_texture: Option<OcclusionTextureInfo>,

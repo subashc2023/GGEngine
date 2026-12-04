@@ -1188,8 +1188,12 @@ ignores keys.
             name: "art",
             usage: "art up [N] [--tag NAME] | art ls | art down [PORT...]
                 art run [FILE.py] [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep]
-                art look [NAME]",
-            summary: "Run code in headless Blenders, and show the looks sprites are drawn from",
+                art look [NAME]
+                art bake MODEL... --sheet PATH --look NAME [--tile M] [--directions N]
+                    [--gutter PX] [--columns N] [--no-shadow]
+                art lint MODEL...
+                art status [RECIPE...] | art build [RECIPE...] [--force] [--timeout S]",
+            summary: "Make art: run code in headless Blenders, bake sprites, build recipes",
             details: "  up [N]      Start N workers (1): Blenders without windows, reading none of the user's
               settings, that run code sent to them. They run on until `art down`
   ls          The workers: port, pid, Blender's version, log, and `idle` or `busy`
@@ -1203,8 +1207,26 @@ ignores keys.
   look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
               (`iso`, `oblique`), with its camera's rotation and where a metre along each axis
               lands on screen
+  bake        Draw glTF models into sprite sheets in look NAME, with the cooker of the engine the
+              project builds with: PATH.png of colors, PATH.normal.png, PATH.surface.png, and
+              PATH.shadow.png, PATH.glow.png (emissive materials) and PATH.tint.png (materials
+              named `..._tint`) where they apply. PATH.sheet describes them. A model is a column
+              of a cell per direction, every cell framed alike: round the models' origin, or
+              --tile M, a square of ground M metres a side that tiles. --gutter repeats each
+              cell's edge PX pixels round it; --columns wraps models into rows
+  lint        What in each glTF model the engine or the baker would read wrongly: errors and
+              warnings, with the triangles it draws and its bounds
+  status      Each recipe, `art/NAME.art` beside the project's manifest, and its state: fresh,
+              unbuilt, stale (the files that changed), missing or edited (outputs changed since
+              it built them). Reads only the files and their stamps, `art/NAME.stamp`
+  build       Build those recipes, or every one that isn't fresh: run its script in a worker
+              (an idle one, else one started for the build), lint the models it writes, bake its
+              sheets, then stamp it. --force builds fresh ones, and overwrites edited outputs.
+              Under `gg run`, a recipe builds as it or a file it reads is saved
 Blender is GG_BLENDER, else the OS's usual install, else `blender` on the PATH; version 5.3 or
-later. Workers' records and logs are in the user's GGEngine folder, under `art`.
+later. Workers' records and logs are in the user's GGEngine folder, under `art`. A recipe is RON:
+`blender: Some((script, args, writes, uses))` and `bake: Some((models, sheet, look, frame,
+directions, gutter, columns, shadow))`; ARCHITECTURE.md's Art says more.
 ",
         }],
     ),
@@ -1492,7 +1514,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 46] = [
+const VALUED: [&str; 52] = [
     "--parent",
     "--name",
     "--children",
@@ -1539,6 +1561,12 @@ const VALUED: [&str; 46] = [
     "--args",
     "--port",
     "--tag",
+    "--sheet",
+    "--look",
+    "--tile",
+    "--directions",
+    "--gutter",
+    "--columns",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.

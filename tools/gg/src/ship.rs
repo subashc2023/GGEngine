@@ -385,7 +385,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
 /// They name the cooker's `tools/cook` manifest. For an engine outside the game's workspace
 /// `root`, they also name `target/gg-cook`, because the engine's own may sit in cargo's git
 /// checkout.
-fn cooker(engine: &Path, root: &Path, target: &Path) -> Vec<OsString> {
+pub(crate) fn cooker(engine: &Path, root: &Path, target: &Path) -> Vec<OsString> {
     let manifest = engine.join("tools").join("cook").join("Cargo.toml");
     let mut args: Vec<OsString> = vec!["run".into(), "--manifest-path".into(), manifest.into()];
     if engine != root {

@@ -8,6 +8,10 @@ publish.workspace = true
 [dependencies]
 # Failures as the tool API gives them, looks, and tokens from the OS's secure randomness.
 gg-api.workspace = true
+# Stamps: the hashes of what a recipe read and wrote.
+gg-sha256.workspace = true
+# Recipes are RON, as the engine's data is.
+ron.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

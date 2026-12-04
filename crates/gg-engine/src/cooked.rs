@@ -712,6 +712,8 @@ impl<'a> Reader<'a> {
             alpha,
             double_sided: flag(double_sided, "double-sided")?,
             unlit: flag(unlit, "unlitness")?,
+            // Only bakes read it, and they read glTF.
+            tint: false,
         };
         if !material.is_finite() {
             return Err("has a material of a number that isn't finite".to_owned());

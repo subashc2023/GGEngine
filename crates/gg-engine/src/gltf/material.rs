@@ -34,6 +34,9 @@ pub(crate) struct Material {
     /// A triangle's front is the side where its vertices go counterclockwise.
     pub(crate) double_sided: bool,
     pub(crate) unlit: bool,
+    /// Whether its name ends in `_tint`, any case: a bake draws where it shows into a tint sheet,
+    /// for a game to color by team or player.
+    pub(crate) tint: bool,
 }
 
 impl Default for Material {
@@ -50,6 +53,7 @@ impl Default for Material {
             alpha: AlphaMode::Opaque,
             double_sided: false,
             unlit: false,
+            tint: false,
         }
     }
 }
@@ -221,6 +225,8 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             alpha,
             double_sided: material.double_sided,
             unlit: extensions.unlit.is_some(),
+            tint: (material.name.as_deref())
+                .is_some_and(|name| name.to_ascii_lowercase().ends_with("_tint")),
             ..Material::default()
         };
         // The emissive factor times its strength can pass f32's range, even if each one is in it.
