@@ -20,7 +20,7 @@
             Name: ("Hint"),
             Parent: ("7e5a1c0d00000001"),
             Text: (
-                text: "Terrain from a seed: levels, cliffs, ramps, and a bridge a boat passes under. Walk pans, Shift pans faster, - and = zoom",
+                text: "Terrain from a seed: levels, cliffs, ramps, and a bridge arched for a boat to pass under. Walk pans, Shift pans faster, - and = zoom",
                 font: None,
                 size: 0.9,
                 color: (0.95, 0.95, 0.9, 1.0),
@@ -384,6 +384,15 @@
                         ],
                         tiles: "-----",
                     ),
+                    (
+                        x: -1,
+                        y: -1,
+                        runs: [
+                            736,
+                            2,
+                        ],
+                        tiles: "--",
+                    ),
                 ],
             ),
             Transform: (
@@ -421,12 +430,19 @@
             ),
         ),
         "7e5a1c0d00000006": (
+            Crossing: (
+                from: -37.0,
+                height: 0.0,
+                ramp: 1.0,
+                rise: 0.5,
+                to: -30.0,
+            ),
             Name: ("Walker"),
             Parent: ("7e5a1c0d00000003"),
             Shuttle: (
                 period: 7.0,
                 time: 0.0,
-                way: (2.5, 0.0, 0.0),
+                way: (3.5, 0.0, 0.0),
             ),
             Sprite: (
                 color: (1.0, 1.0, 1.0, 1.0),
@@ -443,7 +459,7 @@
                 snap: false,
             ),
             Transform: (
-                translation: (-34.5, 8.5, 0.3),
+                translation: (-33.5, 8.5, 0.3),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

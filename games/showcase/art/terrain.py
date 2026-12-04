@@ -62,7 +62,8 @@ pad()
 
 # Rows 1 and 2: walls and the bridge.
 save(gg.walls("wall", gg.materials.stone("wall_stone", seed=3)), "wall")
-save(gg.deck("deck", gg.materials.wood("deck_wood", seed=4)), "deck")
+trim = gg.materials.wood("deck_trim", color=(0.06, 0.03, 0.012), seed=5)
+save(gg.deck("deck", gg.materials.wood("deck_wood", seed=4), trim), "deck")
 
 # Row 3: cliffs, then row 4: ramps.
 top = gg.materials.ground("cliff_top", "dirt", seed=5)

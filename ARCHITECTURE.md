@@ -631,6 +631,9 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - **Ramps** are one wedge, turned in Blender for each side it climbs, since a tile's piece
     can't be turned once lit. **Walls and decks** are `Joins::Sides` sets of boxes: a deck's rail
     runs along a side only when neither it nor the side across joins, so its ends stay open.
+    A deck's ends slope from the land up to a run half a metre up, on piers, so a bridge reads
+    as raised over a river at its banks' level. A flat crossing would be a dam, or a river far
+    below.
     **Props** (rocks, trees, grass tufts) stand on their pivot within budgets of 400, 1,000 and
     100 triangles.
   - **One sheet a tile world.** Every cell of a sheet is as tall as its tallest piece, so a
@@ -926,7 +929,10 @@ lines.
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
   draws under the deck, a walker's higher one over it. A walker that `Stands` on the ground draws
-  in the ground's order, so under a deck.
+  in the ground's order, so under a deck. The engine doesn't know a deck's heights, which are
+  its art's: a walker rises over a deck by its own script (the showcase's `Crossing`). A deck's
+  end lands on dry ground in its own row and the row in front of it, which shows below its foot.
+  Across a diagonal river, that takes a tile more on the downstream bank.
 
 ## ECS
 

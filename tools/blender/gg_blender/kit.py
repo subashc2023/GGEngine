@@ -111,18 +111,39 @@ def walls(name, stone, height=0.8, thick=0.35, size=64, samples=16):
     return pieces
 
 
-def deck(name, wood, height=0.2, thick=0.08, rail=0.45, size=64, samples=16):
-    """A bridge deck's 16 pieces, `name_00` to `name_15`: planks a tile square, their top `height`
-    over the ground, with a rail along each side that faces open water.
+def deck(name, wood, trim=None, height=0.5, thick=0.08, rail=0.4, size=64, samples=16):
+    """A bridge deck's 16 pieces, `name_00` to `name_15`: planks a tile square that slope up from
+    the bridge's ends to a run `height` metres over the ground, with a rail along each side that
+    faces open water.
 
-    A side gets a rail when neither it nor the side across from it joins, so a deck's ends stay
-    open where they meet the land. Each is baked at `size` with occlusion. Returns the 16
-    objects.
+    - A piece joined on one side only is an end. It slopes from `thick` at its open side to
+      `height` at the side it joins, so a bridge climbs from the land and comes down to it.
+    - A piece joined on two sides or more is the run, `height` up. Two or more ends in a row
+      peak between them.
+    - A piece joined on none lies `thick` over the ground.
+    - A side gets a rail when neither it nor the side across from it joins, so ends stay open.
+      A pier holds up the middle of each railed side where the planks are off the ground.
+
+    Rails and piers are of `trim`, else of `wood`: a darker trim keeps the rail in front from
+    melting into the planks behind it. Each is baked at `size` with occlusion. Returns the 16 objects.
     """
-    post, top = 0.05, height + rail
+    post, pier = 0.05, 0.06
+    materials, slot = ([wood, trim], 1) if trim else ([wood], 0)
     pieces = []
     for sides in range(16):
-        boxes = [((-0.5, -0.5, height - thick), (0.5, 0.5, height))]
+        joins = [(x, y) for bit, (x, y) in SIDES if sides & bit]
+        # An end climbs `height - thick` toward the side it joins; the rest lie flat.
+        climb = (*joins[0], height - thick) if len(joins) == 1 else (0, 0, 0.0)
+        low = height if len(joins) > 1 else thick
+
+        def lift(x, y):
+            return climb[2] * (climb[0] * x + climb[1] * y + 0.5)
+
+        # Sheared up toward the joined side, a box's vertical edges stay vertical.
+        shear = Matrix.Identity(4)
+        shear[2][0], shear[2][1], shear[2][3] = climb[0] * climb[2], climb[1] * climb[2], climb[2] / 2
+        boxes = [((-0.5, -0.5, low - thick), (0.5, 0.5, low))]
+        piers = []
         for (bit, (x, y)), (across, _) in zip(SIDES, SIDES[2:] + SIDES[:2]):
             if sides & (bit | across):
                 continue
@@ -130,9 +151,14 @@ def deck(name, wood, height=0.2, thick=0.08, rail=0.45, size=64, samples=16):
             edge = 0.5 - post
             for along in (-edge, edge):
                 at = (x * edge + y * along, y * edge - x * along)
-                boxes.append(_post(at, post, height, top))
-            boxes.append(_arm(x, y, edge, 0.5, (-0.5, 0.5), (top - post, top)))
-        pieces.append(_baked(f"{name}_{sides:02}", boxes, [wood], size, samples))
+                boxes.append((*_post(at, post, low, low + rail), slot))
+            bar = _arm(x, y, edge, 0.5, (-0.5, 0.5), (low + rail - post, low + rail))
+            boxes.append((*bar, slot))
+            at = (x * (0.5 - pier), y * (0.5 - pier))
+            under = low - thick + lift(*at)
+            if under > 0.1:
+                piers.append((*_post(at, pier, 0.0, under), slot))
+        pieces.append(_baked(f"{name}_{sides:02}", boxes, materials, size, samples, shear, piers))
     return pieces
 
 
@@ -149,19 +175,29 @@ def _post(at, half, low, high):
     return ((at[0] - half, at[1] - half, low), (at[0] + half, at[1] + half, high))
 
 
-def _baked(name, boxes, materials, size, samples):
-    """An object of axis-aligned `boxes`, each `(least, most)`, unwrapped and baked."""
+def _baked(name, boxes, materials, size, samples, shear=None, upright=()):
+    """An object of axis-aligned `boxes`, each `(least, most)` or `(least, most, slot)` for a
+    material's slot other than 0, unwrapped and baked.
+
+    `shear`, a matrix, applies to `boxes` only; `upright` boxes stand as they are.
+    """
     mesh = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, mesh)
     for material in materials:
         mesh.materials.append(material)
     bm = bmesh.new()
     try:
-        for least, most in boxes:
+        shear = shear or Matrix.Identity(4)
+        for box, sheared in [(box, True) for box in boxes] + [(box, False) for box in upright]:
+            least, most, slot = (*box, 0) if len(box) == 2 else box
             middle = [(a + b) / 2.0 for a, b in zip(least, most)]
             scale = [b - a for a, b in zip(least, most)]
             matrix = Matrix.Translation(middle) @ Matrix.Diagonal((*scale, 1.0))
-            bmesh.ops.create_cube(bm, size=1.0, matrix=matrix)
+            if sheared:
+                matrix = shear @ matrix
+            made = bmesh.ops.create_cube(bm, size=1.0, matrix=matrix)
+            for face in {face for vert in made["verts"] for face in vert.link_faces}:
+                face.material_index = slot
         bmesh.ops.triangulate(bm, faces=bm.faces[:])
         bm.to_mesh(mesh)
     finally:

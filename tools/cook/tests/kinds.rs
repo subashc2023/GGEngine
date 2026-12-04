@@ -1,6 +1,7 @@
 //! The terrain's kinds of art, made in a real Blender by `tools/blender`'s library and drawn by the
 //! engine's baker in the oblique look: a ground's and a cliff's 16 dual-grid pieces meet without
-//! seams, a ramp turns, walls and decks reach the sides they join, and props keep their budgets.
+//! seams, a ramp turns, walls and decks reach the sides they join, a deck's ends climb to its run,
+//! and props keep their budgets.
 //!
 //! It skips without Blender, as in CI's jobs, and with `GG_SKIP_GPU_TESTS`.
 
@@ -33,7 +34,8 @@ gg.finish(tree, "tree", size=128)
 gg.export_glb(tree, os.path.join(out, "tree.glb"))
 gg.export_glb(gg.grass("tuft", seed=5), os.path.join(out, "tuft.glb"))
 gg.export_set(gg.walls("wall", gg.materials.stone("wall_stone", seed=3)), out, "wall")
-gg.export_set(gg.deck("deck", gg.materials.wood("deck_wood", seed=4)), out, "deck")
+trim = gg.materials.wood("deck_trim", color=(0.06, 0.03, 0.012), seed=5)
+gg.export_set(gg.deck("deck", gg.materials.wood("deck_wood", seed=4), trim), out, "deck")
 turned = gg.turned(ramp, 1, "ramp_right")
 gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
 "#;
@@ -161,6 +163,30 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
             edge(10, last) > 0 && edge(10, 0) > 0,
             "{name}: a run reaches both ends"
         );
+        if name == "deck" {
+            // The lowest pixel drawn in column `x`, from the cell's top.
+            let lowest = |k: usize, x: u32| -> u32 {
+                let [left, top] = sides.at(k, 0);
+                (0..sides.cell[1])
+                    .rev()
+                    .find(|&y| pixel(&sides, &sides.colors, left + x, top + y)[3] > 128)
+                    .expect("a column drawn")
+            };
+            // An end climbs toward its join, a third of a tile or more, to the run's height.
+            let third = sides.cell[0] / 3;
+            for (k, open, joined) in [(2, 0, last), (8, last, 0)] {
+                assert!(
+                    lowest(k, open) >= lowest(k, joined) + third,
+                    "deck end {k} climbs toward its join: {} to {}",
+                    lowest(k, open),
+                    lowest(k, joined)
+                );
+            }
+            assert!(
+                lowest(10, 0).abs_diff(lowest(2, last)) <= 2,
+                "an end meets the run"
+            );
+        }
     }
 
     let standing = bake(&refs(&props[1..]), &oblique()).expect("the props bake");

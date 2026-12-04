@@ -243,8 +243,9 @@ its own folder. What the engine still needs for them:
       cliffs, ramp and objects; terraces in front hide what stands behind; `Stands` sprites draw
       among them; `TileWorld::tile_seen` picks by levels.
     - The art, done (2026-12-04): the showcase's `terrain` recipe bakes grounds, cliffs, ramps,
-      trees, ores, walls and the bridge's deck into one sheet in the legend's layout; grounds are
-      `Dual` and draw their ground square alone; `gg`'s walls, decks and turned copies.
+      trees, ores, walls and the bridge's deck, climbing from its ends to a run on piers, into one
+      sheet in the legend's layout; grounds are `Dual` and draw their ground square alone; `gg`'s
+      walls, decks and turned copies.
 13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
     viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
     tile.
