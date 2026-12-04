@@ -98,6 +98,10 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Asset thumbnails**: the editor's Assets panel shows textures shrunk, models lit from a corner
   as the bake draws them and sounds' spectrograms, drawn on a thread and kept on disk until a file
   changes (2026-12-03)
+- **Sound from outcomes**: `.sound` files of tones, noise and recordings rendered at load; `gg
+  spectrogram --against`, `gg fit-sound` and `gg refine-sound` bring a sound near a recording; the
+  editor's spectrogram window plays, zooms, compares and paints sounds, and drags a sound file's
+  lines; the Assets panel records (2026-12-03)
 
 ## Open
 
@@ -206,34 +210,6 @@ Its milestones, in the order the scale probe set:
    rows, the hash keeps a term per value and reads a line's items as one sum. On every core the
    flagship's tick averages 4.1 ms, with 6.0 at worst; one thread's worst, 16.6 ms, is in
    DEFECTS.md.
-
-**Sound from outcomes.** An agent makes the sounds a game needs, judged by numbers because it
-can't hear: a recording or a description is the target, and a sound is near it when their
-spectrograms are.
-
-- A sound is tones (partials whose pitch and level move), noise (whose spectrum's shape moves) and
-  transients. Most effects fit: impacts, whooshes, engines, screeches, UI sounds and ambiences.
-- Voices, music and rich foley fit badly, so sound files take recordings too, pitched, stretched,
-  filtered and layered.
-
-Its milestones:
-
-1. **Listening**, done (2026-12-03): the editor's spectrogram window plays a sound, a selection
-   or from a marker, looping if asked, and zooms and pans time and frequency, drawing what's shown
-   again at its pixels; the cursor reads time, frequency and level.
-2. **Comparing**, done (2026-12-03): `gg spectrogram A --against B` draws where two sounds
-   differ, measures their distance and names the regions that differ most, by time, octave, level
-   and pitch; any span draws finer; the editor flips between the sounds and their difference.
-3. **Sound files**, done (2026-12-03): a `.sound` file of tones, noise and recordings, with
-   filters, envelopes, FM and curves over time, rendered at load from a seed alike everywhere,
-   reloaded as it or a recording is saved, with ranges drawn anew for each variant.
-4. **Fitting a recording**, done (2026-12-03): `gg fit-sound` tracks a recording's partials and
-   noise into a short `.sound` file of tones and bands, keeping a layer only if it brings the fit
-   nearer; the editor draws a sound file's pitch lines and noise bands over its spectrogram to drag.
-5. **Fitting automatically**, done (2026-12-03): `gg refine-sound` moves a sound file's
-   frequencies, levels and times a step at a time, keeping what brings it nearer a recording, its
-   tries spread over the cores and alike everywhere.
-6. Maybe: painting the spectrogram's pixels, made sound by Griffin-Lim; recording in the editor.
 
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
@@ -377,6 +353,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Sound files: synthesis live on the audio thread, driven by a game's numbers; recordings stretched in time at their pitch; LFOs, pulse widths and more filters; the editor showing each take | A game drives a sound by its numbers, or a sound file needs one |
 | Fitting recordings: noise under 94 Hz, stereo, sounds shorter than the 43 ms window fitting nearer, transients as layers of their own | A fit misses a game's sound by ear or by distance |
 | Refining sound files: moves that add or remove a layer or a curve's point, ranges and pans; fewer tries, as a coarse spectrogram first or a layer's render kept between tries | A refine misses what a layer more would catch, or takes too long in a development build |
+| Painting and recording sounds: strokes through the tool API, levels held to what was painted (now within about 2 dB, and up to 6 dB under for a line a bin wide), an input device chosen, more than two channels kept | An agent paints a sound, or someone records from another device |
 | The spectrogram's lines: levels and pans dragged, points added and removed, other filters' frequencies, Cmd+Z for a drag | Someone shapes a sound file by hand in the editor |
 | A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 

@@ -19,6 +19,10 @@ mod fit;
 #[cfg(feature = "dev")]
 mod lines;
 #[cfg(feature = "dev")]
+mod paint;
+#[cfg(feature = "dev")]
+mod record;
+#[cfg(feature = "dev")]
 mod refine;
 #[cfg(feature = "dev")]
 mod spectrogram;
@@ -33,6 +37,10 @@ pub(crate) use decode::{Encoded, decode, is_sound_file, read_music};
 pub use fit::SoundFit;
 #[cfg(feature = "dev")]
 pub use lines::{NoiseBand, PitchLine, PitchPoint, SoundLines, SoundNumber};
+#[cfg(feature = "dev")]
+pub use paint::{SoundBrush, SoundStroke};
+#[cfg(feature = "dev")]
+pub use record::SoundRecorder;
 #[cfg(feature = "dev")]
 pub use refine::{SoundRefined, refine_sound};
 #[cfg(feature = "dev")]

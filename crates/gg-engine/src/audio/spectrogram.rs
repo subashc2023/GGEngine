@@ -161,6 +161,47 @@ impl DecodedSound {
         })
     }
 
+    /// A sound of `frames` at `rate` frames a second, read from no file.
+    pub fn from_frames(rate: u32, frames: Vec<Frame>) -> Self {
+        Self {
+            data: StaticSoundData {
+                sample_rate: rate,
+                frames: frames.into(),
+                settings: Default::default(),
+                slice: None,
+            },
+            files: Vec::new(),
+        }
+    }
+
+    /// Its frames as a WAV file's bytes: 16-bit PCM, two channels, at its rate. Samples beyond
+    /// full scale are clipped.
+    pub fn wav(&self) -> Vec<u8> {
+        let frames = &self.data.frames;
+        let rate = self.data.sample_rate;
+        // A WAV's sizes are 32-bit: a sound's most frames are far below them.
+        let data = u32::try_from(frames.len() * 4).unwrap_or(u32::MAX - 36);
+        let mut bytes = Vec::with_capacity(44 + frames.len() * 4);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36 + data).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        // The format's length; PCM, two channels; frames and bytes a second; bytes a frame and
+        // bits a sample.
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&[1, 0, 2, 0]);
+        bytes.extend_from_slice(&rate.to_le_bytes());
+        bytes.extend_from_slice(&(rate * 4).to_le_bytes());
+        bytes.extend_from_slice(&[4, 0, 16, 0]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&data.to_le_bytes());
+        let sample = |value: f32| roundf(value.clamp(-1.0, 1.0) * 32_767.0) as i16;
+        for frame in frames.iter() {
+            bytes.extend_from_slice(&sample(frame.left).to_le_bytes());
+            bytes.extend_from_slice(&sample(frame.right).to_le_bytes());
+        }
+        bytes
+    }
+
     /// The files it was read from, its own first: a sound file's recordings follow.
     pub fn files(&self) -> &[PathBuf] {
         &self.files

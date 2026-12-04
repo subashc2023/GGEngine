@@ -2170,11 +2170,16 @@ thread: what plays follows from the world, and never feeds it.
   - It never adds or removes a layer or a point, so what the sound is made of stays its author's.
   - Its budget is a count of renders, not seconds. A round's tries run on every core but one, and
     what's kept depends only on their distances, so a refine comes out alike everywhere.
-- **A spectrogram's lines edit its sound file, not its pixels.**
+- **A spectrogram's lines edit its sound file; its paint edits a recording.**
   - The editor draws a sound file's tones' frequencies and its noise's bands over its spectrogram.
     A drag rewrites only the number it moves, so the file stays readable text.
-  - Painted pixels would need their phase made up, and come out smeared; lines and bands stay
-    clean and editable.
+  - A brush paints or erases any sound's spectrogram, and Griffin-Lim makes up the phases of
+    what it painted ([paint.rs](crates/gg-engine/src/audio/paint.rs) says how). Bins under no
+    brush keep their values, so only what's painted can smear.
+  - The result is a WAV beside the sound, never the sound file: a painted file's text would be
+    its pixels, which no one edits, and Griffin-Lim is too slow to run at each load.
+- **The editor records from the default input device** through cpal, which kira already brings,
+  into a WAV in the folder the Assets panel shows. A tool records, never a game.
 - **Windowed and embedded runs play sound**, the editor's game among them.
   - They open the system's default output when their first sound or music loads.
   - Headless runs, replays and tests play none.

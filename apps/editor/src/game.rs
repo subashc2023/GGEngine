@@ -27,8 +27,8 @@
 //!   follows them; and what the game and the build print.
 //! - Assets shows the asset root's files, and the ID files that `assets` lists with a problem.
 //!   Textures, models and sounds show thumbnails ([`thumbnails`](crate::thumbnails)). A sound's
-//!   file shows its spectrogram, to zoom through and listen to ([`sound`](crate::sound)).
-//!   [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
+//!   file shows its spectrogram, to zoom through, listen to and paint, and Record records from
+//!   the microphone ([`sound`](crate::sound)). [Scenes](crate::scenes). [Debugger](crate::debugger) shows the scripts.
 //! - The view's Paint tool draws the picked tile map's tiles through the Inspector's link, from a
 //!   palette of its sheet's cells over the view ([`paint`](crate::paint)).
 //! - The title bar shows how the run goes. While a game serves, it also shows whether the game is

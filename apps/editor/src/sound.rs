@@ -20,8 +20,13 @@
 //!   selection and the marker stay as it flips, and Play plays the sound shown. Below the
 //!   difference: the distance and the regions that differ most, each with a button to zoom to it.
 //! - A sound file's tones and bands of noise draw over it, to drag ([`lines`]). Lines hides them.
+//! - Paint and Erase paint the spectrogram with a brush, made sound on a thread ([`brush`]).
+//! - The Assets panel's Record records from the microphone into the folder it shows
+//!   ([`record`]), then shows the recording's spectrogram.
 
+mod brush;
 mod lines;
+mod record;
 
 use std::fs;
 use std::io::Read as _;
@@ -35,10 +40,14 @@ use gg_engine::egui::{
     self, Align2, Color32, FontId, Grid, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, pos2, vec2,
 };
 use gg_engine::math::libm::{floor, log2f, log10, pow, powf};
-use gg_engine::{Comparison, Context, DecodedSound, SoundImage, SoundSpan};
+use gg_engine::{Comparison, Context, DecodedSound, SoundImage, SoundRecorder, SoundSpan};
 use tracing::warn;
 
+use brush::{Asked, Brush};
 use lines::Lines;
+use record::{Done, Recording};
+
+pub use record::Recorder;
 
 /// The first image's columns and rows, drawn before the window's size is known.
 const FIRST: [u32; 2] = [1024, 256];
@@ -81,7 +90,7 @@ pub fn is_sound(path: &Path) -> bool {
     })
 }
 
-/// What plays a sound to listen to it: the editor's [`Context`], or a test's.
+/// What plays a sound to listen to it, and records one: the editor's [`Context`], or a test's.
 pub trait Ears {
     /// [`Context::listen`].
     fn listen(&mut self, sound: &DecodedSound, seconds: [f64; 2], looping: bool);
@@ -89,6 +98,9 @@ pub trait Ears {
     fn listening(&self) -> Option<f64>;
     /// [`Context::stop_listening`].
     fn stop_listening(&mut self);
+    /// Starts recording from the default input device ([`SoundRecorder::start`]), or says why it
+    /// can't.
+    fn record(&mut self) -> Result<Box<dyn Recorder>, String>;
 }
 
 impl Ears for Context {
@@ -103,6 +115,11 @@ impl Ears for Context {
     fn stop_listening(&mut self) {
         Context::stop_listening(self);
     }
+
+    fn record(&mut self) -> Result<Box<dyn Recorder>, String> {
+        let recorder = SoundRecorder::start().map_err(|error| error.to_string())?;
+        Ok(Box::new(recorder))
+    }
 }
 
 /// The spectrogram shown, if any: one at a time.
@@ -113,6 +130,8 @@ pub struct Spectrograms {
     comparing: Option<(PathBuf, Receiver<Result<DecodedSound, String>>)>,
     /// Whether to stop what plays at the next frame, because its sound is no longer shown.
     stop: bool,
+    /// A recording from the microphone, one at a time.
+    recording: Option<Recording>,
 }
 
 struct Shown {
@@ -148,6 +167,8 @@ struct Looked {
     held: Option<f64>,
     /// A sound file's lines, to draw and drag.
     lines: Option<Lines>,
+    /// The brush that paints it.
+    brush: Brush,
     /// The sound decoding again since its file was written, on its thread.
     reading: Option<Receiver<Result<DecodedSound, String>>>,
     /// Why the file written last doesn't decode, which was logged.
@@ -304,6 +325,20 @@ impl Spectrograms {
         self.comparing = Some((path, decoded));
     }
 
+    /// Starts recording from the microphone through `ears` into `folder`, unless recording
+    /// already.
+    pub fn record(&mut self, folder: PathBuf, ears: &mut dyn Ears) {
+        if self.recording.is_none() {
+            self.recording = Some(Recording::new(folder, ears.record()));
+        }
+    }
+
+    /// The folder recording into, if any.
+    #[cfg(test)]
+    pub fn recording(&self) -> Option<&Path> {
+        self.recording.as_ref().map(Recording::folder)
+    }
+
     /// Starts drawing the spectrogram of the sound at `path`, in place of any shown, whose sound
     /// stops.
     pub fn open(&mut self, path: PathBuf) {
@@ -326,6 +361,16 @@ impl Spectrograms {
     /// controls and axes, and what the part shown measures, or why it couldn't be drawn. Closing
     /// it drops the spectrogram and stops its sound.
     pub fn show(&mut self, ctx: &egui::Context, ears: &mut dyn Ears) {
+        if let Some(recording) = &mut self.recording {
+            match recording.show(ctx) {
+                Done::Not => {}
+                Done::Dropped => self.recording = None,
+                Done::Saved(path) => {
+                    self.recording = None;
+                    self.open(path);
+                }
+            }
+        }
         if mem::take(&mut self.stop) {
             ears.stop_listening();
         }
@@ -418,6 +463,7 @@ impl Looked {
             looping: false,
             held: None,
             lines: Lines::read(path),
+            brush: Brush::default(),
             reading: None,
             unread: None,
             stale: false,
@@ -438,6 +484,7 @@ impl Looked {
                     self.span = self.within(self.span);
                     self.unread = None;
                     self.stale = true;
+                    self.brush.forget();
                 }
                 done => {
                     let why = match done {
@@ -541,6 +588,20 @@ impl Looked {
         }
         self.comparison(ui, path, flip, ears);
         self.controls(ui, playing, space, ears);
+        let paints = self.view != View::Against || self.against.is_none();
+        match self.brush.controls(ui, paints) {
+            Asked::Nothing => {}
+            Asked::Undo => {
+                if let Some(sound) = self.brush.undo() {
+                    self.sound = sound;
+                    self.stale = true;
+                }
+            }
+            Asked::Save => self.brush.save(path, &self.sound),
+        }
+        if self.brush.paint(ui.ctx(), &mut self.sound) {
+            self.stale = true;
+        }
         let width = (ui.available_width() - LABELS).max(64.0);
         let height = (width * TALL).max(LEAST_HEIGHT);
         let line = ui.text_style_height(&egui::TextStyle::Small);
@@ -782,7 +843,7 @@ impl Looked {
                 self.span = self.kept_in_pitch(self.span.hz.map(|hz| hz * powf(2.0, up)));
             }
         }
-        if self.drag_lines(ui, path, response, axes) {
+        if self.brush.handle(ui, response, axes) || self.drag_lines(ui, path, response, axes) {
             return;
         }
         if response.drag_started() {
@@ -915,6 +976,7 @@ impl Looked {
         if let Some(lines) = self.lines.as_ref().filter(|_| self.shows_lines()) {
             lines.paint(&painter, axes, hovered);
         }
+        self.brush.draw(&painter, axes, hovered);
         let across = |seconds: f64, color: Color32| {
             let x = axes.x(seconds);
             painter.line_segment(
@@ -1008,6 +1070,19 @@ impl Looked {
         let at = y as usize * image.size[0] as usize + x as usize;
         inside.then(|| image.levels[at])
     }
+}
+
+/// A file in `folder` named `stem` with `.wav`, or with `-2`, `-3` and on after `stem` if that's
+/// taken.
+fn unused(folder: &Path, stem: &str) -> PathBuf {
+    let path = folder.join(format!("{stem}.wav"));
+    if !path.exists() {
+        return path;
+    }
+    (2..)
+        .map(|count| folder.join(format!("{stem}-{count}.wav")))
+        .find(|path| !path.exists())
+        .unwrap_or(path)
 }
 
 /// Reads and decodes the sound at `path`, and draws it whole, or says why it can't.
@@ -1250,6 +1325,34 @@ pub(crate) mod tests {
         pub(crate) asked: Vec<([f64; 2], bool)>,
         pub(crate) at: Option<f64>,
         pub(crate) stops: usize,
+        /// What a recording records, as a WAV file's bytes, or why it can't start: none by
+        /// default.
+        pub(crate) taped: Option<Result<Vec<u8>, String>>,
+    }
+
+    /// A recorder that has recorded a WAV file's sound, half a second of it.
+    struct Taped(Vec<u8>);
+
+    impl Recorder for Taped {
+        fn seconds(&self) -> f64 {
+            0.5
+        }
+
+        fn peak_db(&mut self) -> Option<f32> {
+            Some(-12.0)
+        }
+
+        fn full(&self) -> bool {
+            false
+        }
+
+        fn failed(&self) -> Option<String> {
+            None
+        }
+
+        fn stop(self: Box<Self>) -> DecodedSound {
+            DecodedSound::decode(Path::new("taped.wav"), self.0).expect("a WAV decodes")
+        }
     }
 
     impl Ears for Heard {
@@ -1265,6 +1368,14 @@ pub(crate) mod tests {
         fn stop_listening(&mut self) {
             self.stops += 1;
             self.at = None;
+        }
+
+        fn record(&mut self) -> Result<Box<dyn Recorder>, String> {
+            match self.taped.clone() {
+                Some(Ok(bytes)) => Ok(Box::new(Taped(bytes))),
+                Some(Err(why)) => Err(why),
+                None => Err("There's no input device to record from".to_owned()),
+            }
         }
     }
 
@@ -1571,6 +1682,85 @@ Sound(seconds: 0.1, layers: [
         run.drag(pos2(x(0.0), y(1_000.0)), pos2(x(0.05), y(1_000.0)));
         assert!(run.looked().and_then(|looked| looked.selection).is_some());
         assert_eq!(fs::read_to_string(&path).expect("read"), rewritten);
+    }
+
+    /// Runs frames until the brush has painted and the sound is drawn again.
+    fn painted(run: &mut Run) {
+        let started = std::time::Instant::now();
+        loop {
+            run.frame(Vec::new());
+            let looked = run.looked().expect("drawn");
+            if !looked.brush.busy() && !looked.stale && looked.redrawing.is_none() {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 20, "never painted");
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Paint paints a drag over the sound, which plays as painted; Save as WAV writes it beside
+    /// its file, and Undo paint takes it back. Select selects again.
+    #[test]
+    fn a_brush_paints_the_sound() {
+        let scratch = Scratch::new("spectrogram-paint");
+        let mut run = Run::new();
+        let drawn = run.buzzing(&scratch);
+        let (left, right, _) = image(&drawn);
+        let [one, two] = ["1 kHz", "2 kHz"].map(|label| find(&drawn, label).center().y);
+        let wav = |run: &Run| run.looked().expect("drawn").sound.wav();
+        let buzz = wav(&run);
+        run.click(find(&drawn, "Paint").center());
+        let drawn = run.frame(Vec::new());
+        assert!(has("Size")(&drawn) && has("Level")(&drawn), "{drawn:?}");
+        // Clicks the button labeled `label` as last drawn.
+        let button = |run: &mut Run, label: &str| {
+            let at = find(&run.frame(Vec::new()), label).center();
+            run.click(at);
+        };
+        run.drag(pos2(left + 20.0, two), pos2(right - 20.0, two));
+        painted(&mut run);
+        let painted_buzz = wav(&run);
+        assert_eq!(painted_buzz.len(), buzz.len());
+        assert_ne!(painted_buzz, buzz);
+        assert_eq!(run.looked().and_then(|looked| looked.selection), None);
+
+        button(&mut run, "Save as WAV");
+        let path = brush::painted_path(&scratch.0.join("buzz.wav"));
+        assert_eq!(fs::read(&path).expect("saved"), painted_buzz);
+        run.until(has("Saved as buzz-painted.wav"));
+
+        button(&mut run, "Undo paint");
+        painted(&mut run);
+        assert_eq!(wav(&run), buzz);
+        button(&mut run, "Select");
+        run.drag(pos2(left + 20.0, one), pos2(right - 20.0, one));
+        assert!(run.looked().and_then(|looked| looked.selection).is_some());
+    }
+
+    /// Record writes what it recorded into its folder and shows its spectrogram, beside an earlier
+    /// recording; a recording that can't start says why.
+    #[test]
+    fn a_recording_is_saved_and_shown() {
+        let scratch = Scratch::new("spectrogram-record");
+        fs::write(scratch.0.join("recording.wav"), buzz()).expect("written");
+        let mut run = Run::new();
+        run.ears.taped = Some(Ok(buzz()));
+        run.spectrograms.record(scratch.0.clone(), &mut run.ears);
+        assert_eq!(run.spectrograms.recording(), Some(scratch.0.as_path()));
+        let drawn = run.until(has("Recording: 0.5 s"));
+        run.click(find(&drawn, "Stop and save").center());
+        let saved = scratch.0.join("recording-2.wav");
+        assert_eq!(
+            fs::read(&saved).expect("saved").len(),
+            buzz().len() + 4_800 * 2
+        );
+        assert_eq!(run.spectrograms.recording(), None);
+        assert_eq!(run.spectrograms.shown(), Some(saved.as_path()));
+        run.until(has("Loudest"));
+
+        run.ears.taped = None;
+        run.spectrograms.record(scratch.0.clone(), &mut run.ears);
+        run.until(has("There's no input device to record from"));
     }
 
     /// A drag selects a stretch, which Play plays; a click marks where to play from instead, and

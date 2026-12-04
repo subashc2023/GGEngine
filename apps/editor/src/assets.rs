@@ -72,6 +72,7 @@ type Run = Box<dyn FnMut(Shell, &Path) + Send>;
 /// - A right click opens an entry's menu. Reveal shows the entry in the OS's file manager. Open
 ///   opens a file with the OS's app for its kind ([`Shell`]). Spectrogram shows a sound's, and
 ///   Compare with shown compares the spectrogram shown with another sound's.
+/// - Record records from the microphone into the folder shown ([`sound`](crate::sound)).
 /// - An asset's ID file, `<file>.meta` beside it, doesn't show, unless the game lists a problem
 ///   with it, such as `asset.bad_meta` or `asset.duplicate_id`. That ID file shows in the warning
 ///   color, with the problem under the pointer.
@@ -131,6 +132,8 @@ enum Chosen {
     Spectrogram(PathBuf),
     /// A sound to compare the spectrogram shown with.
     Compare(PathBuf),
+    /// A folder to record into from the microphone.
+    Record(PathBuf),
 }
 
 impl Assets {
@@ -175,11 +178,11 @@ impl Assets {
 
     /// Draws the panel.
     ///
-    /// First come Back, off at the root and while searching, and where the folder shown is. Then
-    /// come the search field and the folder's entries or the search's finds, or why they couldn't
-    /// be listed. The panel lists first if the listing is older than [`RELIST`] or of another
-    /// search. A click's choice and a search's finds show from the next frame. A sound's
-    /// spectrogram plays through `ears`.
+    /// First come Back, off at the root and while searching, where the folder shown is, and
+    /// Record. Then come the search field and the folder's entries or the search's finds, or why
+    /// they couldn't be listed. The panel lists first if the listing is older than [`RELIST`] or
+    /// of another search. A click's choice and a search's finds show from the next frame. A
+    /// sound's spectrogram plays and records through `ears`.
     pub fn show(&mut self, ui: &mut egui::Ui, ears: &mut dyn Ears) {
         let now = Instant::now();
         let search = self.search.trim().to_lowercase();
@@ -199,6 +202,10 @@ impl Assets {
                 chosen = above.map(|above| Chosen::Folder(above.to_path_buf()));
             }
             ui.label(self.place(searching));
+            let tip = "Records from the microphone into this folder";
+            if ui.button("Record").on_hover_text(tip).clicked() {
+                chosen = Some(Chosen::Record(self.folder.clone()));
+            }
         });
         let field = TextEdit::singleline(&mut self.search)
             .hint_text("Search assets")
@@ -231,6 +238,7 @@ impl Assets {
             Some(Chosen::Shell(shell, path)) => (self.run)(shell, &path),
             Some(Chosen::Spectrogram(path)) => self.spectrograms.open(path),
             Some(Chosen::Compare(path)) => self.spectrograms.compare(path),
+            Some(Chosen::Record(folder)) => self.spectrograms.record(folder, ears),
             None => {}
         }
         self.thumbnails.ask(ui.ctx());
@@ -1184,7 +1192,7 @@ pub(crate) mod tests {
 
     /// A double click on a sound, or its menu's Spectrogram, shows its spectrogram. Other files'
     /// menus have no Spectrogram. Another sound's menu compares it with the one shown, and the
-    /// shown sound's menu doesn't.
+    /// shown sound's menu doesn't. Record records into the folder shown.
     #[test]
     fn a_sound_shows_its_spectrogram() {
         let scratch = Scratch::new("assets-sound");
@@ -1228,6 +1236,11 @@ pub(crate) mod tests {
         let miss = scratch.0.join("miss.wav");
         assert_eq!(assets.spectrograms.comparing(), Some(miss.as_path()));
         assert_eq!(assets.spectrograms.shown(), Some(hit.as_path()));
+        // Record records into the folder shown, its button uncovered.
+        assets.spectrograms = Spectrograms::default();
+        let shown = frame(&ctx, &mut assets, Vec::new());
+        click(&ctx, &mut assets, find(&shown, "Record").center(), 1);
+        assert_eq!(assets.spectrograms.recording(), Some(scratch.0.as_path()));
     }
 
     /// Reveal and Open run the OS's own commands on the path.

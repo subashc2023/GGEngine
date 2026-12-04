@@ -151,9 +151,10 @@ that start things: `run`, `check`, `ship`, `new` and `fetch` need a shell. The r
   prints its levels, clipping, silences and spectrum. `--against <TARGET>` shows where the two
   differ and names the regions that differ most. `gg fit-sound <RECORDING> <PATH>` writes a sound
   file near a recording, to edit from, and `gg refine-sound <SOUND> <RECORDING>` moves a sound
-  file's numbers nearer it. Each sound or music started logs
-  `Sound started` or `Music started` at the debug level, with `silent` in a headless run. None
-  starts while paused, as in the ticks `gg step` runs.
+  file's numbers nearer it. The editor's spectrogram window paints sounds, and its Assets panel
+  records them. Each sound or music started logs `Sound started` or `Music started` at the debug
+  level, with `silent` in a headless run. None starts while paused, as in the ticks `gg step`
+  runs.
 
 ## Gates
 

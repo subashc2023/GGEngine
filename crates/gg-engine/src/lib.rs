@@ -322,8 +322,9 @@ pub use animation::{
 pub use audio::{Bus, Music, Place, Sound, SoundOptions};
 #[cfg(feature = "dev")]
 pub use audio::{
-    Comparison, DecodedSound, NoiseBand, PitchLine, PitchPoint, SoundFit, SoundImage, SoundLines,
-    SoundNumber, SoundRefined, SoundSpan, refine_sound, spectrogram,
+    Comparison, DecodedSound, NoiseBand, PitchLine, PitchPoint, SoundBrush, SoundFit, SoundImage,
+    SoundLines, SoundNumber, SoundRecorder, SoundRefined, SoundSpan, SoundStroke, refine_sound,
+    spectrogram,
 };
 pub use belts::{BELT_STEPS, Belt, BeltItem, BeltItems, ItemLooks, step_belts};
 pub use billboard::Billboard;
