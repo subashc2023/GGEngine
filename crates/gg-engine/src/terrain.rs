@@ -35,6 +35,12 @@ use wfc::Model;
 ///   never its level.
 /// - **Rivers** wind where a third field is near its middle, about `rivers` of places across,
 ///   through the biomes `river_through` lists, as `river`.
+/// - **Caves** wind through the biomes `caves_in` lists, mountains by default, where a fourth field
+///   crosses its middle, 2 tiles wide and wider by `caves`, their turns about `cave_scale` tiles
+///   apart.
+///   A cave's tile is `cave`, or `mouth` where a side of it meets ground outside its mountain, so
+///   walkers come in there. A [`TileWorld`](crate::TileWorld)'s `roofs` draw the mountain over a
+///   cave until a viewer stands in it.
 /// - **Patches.** Each of `patches` takes about its `share` of the tiles it may be `on`, in blobs
 ///   about `size` tiles across. The first that takes a tile has it.
 /// - **Sites.** Each of `sites` stands in at most one place of each square of `every` tiles, by
@@ -84,6 +90,22 @@ pub struct TerrainGen {
     /// The characters of the biomes rivers cross.
     #[reflect(default = ".dgT".to_owned())]
     pub river_through: String,
+    /// How much wider than 2 tiles caves are, from 0 for none to 1: about the share of the biomes
+    /// `caves_in` lists they take past that.
+    #[reflect(min = 0.0, max = 1.0, default = 0.06)]
+    pub caves: f32,
+    /// Tiles between caves' turns.
+    #[reflect(min = 4.0, max = 1_000_000.0, default = 40.0)]
+    pub cave_scale: f32,
+    /// The characters of the biomes caves wind through: mountains, by default.
+    #[reflect(default = "M".to_owned())]
+    pub caves_in: String,
+    /// A cave's floor's character.
+    #[reflect(default = "v".to_owned())]
+    pub cave: String,
+    /// The character of a cave's tile with a side on ground outside its mountain: its mouth.
+    #[reflect(default = "o".to_owned())]
+    pub mouth: String,
     /// Ore and other blobs over the biomes, the first that takes a tile counting.
     #[reflect(default = default_patches())]
     pub patches: Vec<Patch>,
@@ -293,6 +315,11 @@ impl Default for TerrainGen {
             rivers: 0.03,
             river: "w".to_owned(),
             river_through: ".dgT".to_owned(),
+            caves: 0.06,
+            cave_scale: 40.0,
+            caves_in: "M".to_owned(),
+            cave: "v".to_owned(),
+            mouth: "o".to_owned(),
             patches: default_patches(),
             sites: default_sites(),
             made: 0,
@@ -348,6 +375,11 @@ impl TerrainGen {
         word(u64::from(self.rivers.to_bits()));
         text(&mut word, &self.river);
         text(&mut word, &self.river_through);
+        word(u64::from(self.caves.to_bits()));
+        word(u64::from(self.cave_scale.to_bits()));
+        text(&mut word, &self.caves_in);
+        text(&mut word, &self.cave);
+        text(&mut word, &self.mouth);
         word(self.patches.len() as u64);
         for patch in &self.patches {
             text(&mut word, &patch.symbol);
@@ -453,6 +485,7 @@ pub(crate) struct TerrainMaker {
     rivers: f32,
     river: u8,
     river_through: Bytes,
+    caves: Option<CaveMaker>,
     patches: Vec<PatchMaker>,
     sites: Vec<SiteMaker>,
     /// Each site's tiles by its square, or `None` where it doesn't stand.
@@ -466,6 +499,18 @@ struct Seeds {
     warp: [u64; 2],
     rivers: u64,
     ramps: u64,
+}
+
+/// Caves' tunnels, as a [`TerrainMaker`] digs them.
+#[derive(Debug)]
+struct CaveMaker {
+    /// Half the band of the caves' noise they take, as a share.
+    band: f32,
+    scale: f64,
+    within: Bytes,
+    cave: u8,
+    mouth: u8,
+    seed: u64,
 }
 
 #[derive(Debug)]
@@ -555,6 +600,14 @@ impl TerrainMaker {
                 }
             })
             .collect();
+        let caves = (generator.caves > 0.0).then(|| CaveMaker {
+            band: generator.caves.clamp(0.0, 1.0) / 2.0,
+            scale: f64::from(generator.cave_scale.max(4.0)),
+            within: set(&mut palette, &generator.caves_in),
+            cave: palette.index(one(&generator.cave)),
+            mouth: palette.index(one(&generator.mouth)),
+            seed: mix(seed ^ mix(0x6361_7665)),
+        });
         let seeds = [1, 2, 3, 4, 5, 6].map(|n| mix(seed ^ mix(n)));
         Self {
             palette: palette.symbols,
@@ -575,6 +628,7 @@ impl TerrainMaker {
             rivers: generator.rivers.clamp(0.0, 1.0) / 2.0,
             river,
             river_through,
+            caves,
             patches,
             sites,
             solved: Mutex::new(HashMap::new()),
@@ -738,9 +792,8 @@ impl TerrainMaker {
         self.ground(column, row)
     }
 
-    /// The tile at `column` of `row` before sites: its biome, a river, or a patch.
-    fn ground(&self, column: i64, row: i64) -> u8 {
-        let [x, y] = self.warped(column, row);
+    /// The biome at `column` of `row`, read at `x` and `y` of the noise.
+    fn biome(&self, [x, y]: [f64; 2]) -> u8 {
         let seeds = &self.seeds;
         let height = share(octaves(seeds.height, x, y, self.scale));
         let moisture = share(octaves(seeds.moisture, x, y, self.scale));
@@ -748,7 +801,25 @@ impl TerrainMaker {
             let within = |at: f32, from: f32, to: f32| from <= at && (at < to || to >= 1.0);
             within(height, *h0, *h1) && within(moisture, *m0, *m1)
         });
-        let mut tile = biome.map_or(0, |&(byte, _)| byte);
+        biome.map_or(0, |&(byte, _)| byte)
+    }
+
+    /// The tile at `column` of `row` before sites: its biome, a cave, a river, or a patch.
+    fn ground(&self, column: i64, row: i64) -> u8 {
+        let [x, y] = self.warped(column, row);
+        let seeds = &self.seeds;
+        let mut tile = self.biome([x, y]);
+        if let Some(caves) = &self.caves
+            && caves.within.has(tile)
+            && caves.digs([column, row], |at| self.warped(at[0], at[1]))
+        {
+            // A mouth where a side meets a biome caves don't wind through.
+            let outside = [[0, -1], [1, 0], [0, 1], [-1, 0]].iter().any(|[dx, dy]| {
+                let side = self.biome(self.warped(column + dx, row + dy));
+                !caves.within.has(side)
+            });
+            tile = if outside { caves.mouth } else { caves.cave };
+        }
         if self.rivers > 0.0 && self.river_through.has(tile) {
             let river = share(octaves(seeds.rivers, x, y, self.scale));
             if (river - 0.5).abs() < self.rivers {
@@ -830,6 +901,25 @@ impl SiteMaker {
             square[0] * self.every + offset[0],
             square[1] * self.every + offset[1],
         ]
+    }
+}
+
+impl CaveMaker {
+    /// Whether a cave is at `column` of `row`, its noise read where `warped` says.
+    ///
+    /// Where the field is within the band of its middle, or crosses it between the tile and one
+    /// of its sides: so a tunnel is joined by sides, never only at its corners, and is 2 tiles
+    /// wide at least.
+    fn digs(&self, [column, row]: [i64; 2], warped: impl Fn([i64; 2]) -> [f64; 2]) -> bool {
+        let field = |at: [i64; 2]| {
+            let [x, y] = warped(at);
+            share(octaves(self.seed, x, y, self.scale)) - 0.5
+        };
+        let here = field([column, row]);
+        here.abs() < self.band
+            || [[0, -1], [1, 0], [0, 1], [-1, 0]]
+                .iter()
+                .any(|[dx, dy]| (field([column + dx, row + dy]) < 0.0) != (here < 0.0))
     }
 }
 

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Procedural materials for terrain: grounds that repeat every tile, stone, bark, wood and leaves.
+"""Procedural materials for terrain: grounds and roofs that repeat every tile, stone, bark, wood
+and leaves.
 
 Each is one Principled BSDF fed by noise, which `gg.bake` turns into images. Colors are linear
 RGB. A `seed` moves the noise, so two seeds of one kind differ while keeping their look.
@@ -20,15 +21,26 @@ GROUNDS = {
     "paving": ((0.26, 0.2, 0.14), (0.45, 0.37, 0.27), (0.15, 0.12, 0.09), 0.85, 0.5),
     "shallow": ((0.02, 0.12, 0.2), (0.05, 0.22, 0.3), (0.12, 0.32, 0.38), 0.2, 0.15),
     "deep": ((0.005, 0.025, 0.08), (0.01, 0.06, 0.16), (0.03, 0.1, 0.22), 0.15, 0.15),
+    "cave": ((0.014, 0.011, 0.009), (0.04, 0.032, 0.025), (0.075, 0.07, 0.064), 1.0, 0.6),
+}
+
+# Roof kinds, shingles laid in courses: their colors (dark, light, gap), roughness, how strong
+# their bump is, and how many courses a period and shingles a course. Courses must be even, so
+# that every other course's half-shingle shift repeats.
+ROOFS = {
+    "roof": ((0.2, 0.045, 0.02), (0.42, 0.11, 0.045), (0.03, 0.008, 0.004), 0.7, 1.0, 8, 4),
 }
 
 
 def ground(name, kind="grass", period=1.0, seed=0, scale=1.0):
-    """A ground that repeats every `period` metres in x and y: one of `GROUNDS`' kinds.
+    """A ground that repeats every `period` metres in x and y: one of `GROUNDS`' or `ROOFS`' kinds.
 
-    Two noises make it: a broad one for patches between dark and light, and fine Voronoi cells
-    for specks, both 4D on a torus. `scale` sizes both: 2 halves their features.
+    Two noises make a `GROUNDS` kind: a broad one for patches between dark and light, and fine
+    Voronoi cells for specks, both 4D on a torus. `scale` sizes both: 2 halves their features.
+    A `ROOFS` kind is shingles in courses along x (`_shingles`), which `scale` doesn't size.
     """
+    if kind in ROOFS:
+        return _shingles(name, ROOFS[kind], period, seed)
     dark, light, speck, roughness, bump = GROUNDS[kind]
     material, tree, surface = _new(name)
     vector, w = torus(tree, period)
@@ -41,6 +53,63 @@ def ground(name, kind="grass", period=1.0, seed=0, scale=1.0):
     surface.inputs["Roughness"].default_value = roughness
     height = _add(tree, broad.outputs["Fac"], fine.outputs["Distance"], 0.5)
     _bump(tree, surface, height, bump, 0.02)
+    return material
+
+
+def _shingles(name, kind, period, seed):
+    """A roof seen from above: rounded shingles in courses along x, every other one shifted by half.
+
+    A shingle's lower edge curves down to its middle. Between two shingles' curves shows the top
+    of the course below, in the shadow of the course over it. Each shingle takes a shade between
+    dark and light from white noise of its course and place, both counted modulo a period, so a
+    shingle cut by the period's edge is one shade.
+    """
+    dark, light, gap, roughness, bump, courses, across = kind
+    material, tree, surface = _new(name)
+    coords = tree.nodes.new("ShaderNodeTexCoord")
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(coords.outputs["Object"], split.inputs["Vector"])
+    rows = _math(tree, "MULTIPLY", split.outputs["Y"], courses / period)
+    x = _math(tree, "MULTIPLY", split.outputs["X"], across / period)
+
+    def placed(course):
+        """Where along its course x falls: shingles from the course's start, in shingles."""
+        shift = _math(tree, "MULTIPLY", _math(tree, "FLOORED_MODULO", course, 2.0), 0.5)
+        return _math(tree, "ADD", x, shift)
+
+    # In a course, `up` runs from 0 at its lower edge to 1 at its top, and `side` from 0 at a
+    # shingle's sides to 0.5 at its middle. Below its curve, a point is in the course below.
+    course = _math(tree, "FLOOR", rows)
+    up = _math(tree, "FRACT", rows)
+    side = _math(tree, "PINGPONG", placed(course), 0.5)
+    off = _math(tree, "SUBTRACT", 1.0, _math(tree, "MULTIPLY", side, 2.0))
+    curve = _math(tree, "MULTIPLY", _math(tree, "MULTIPLY", off, off), 0.45)
+    below = _math(tree, "LESS_THAN", up, curve)
+    course = _math(tree, "SUBTRACT", course, below)
+    up = _math(tree, "ADD", up, below)
+    along = placed(course)
+    side = _math(tree, "PINGPONG", along, 0.5)
+    which = tree.nodes.new("ShaderNodeCombineXYZ")
+    place = _math(tree, "FLOOR", along)
+    tree.links.new(_math(tree, "FLOORED_MODULO", place, float(across)), which.inputs["X"])
+    tree.links.new(_math(tree, "FLOORED_MODULO", course, float(courses)), which.inputs["Y"])
+    which.inputs["Z"].default_value = seed * 3.19
+    shade = tree.nodes.new("ShaderNodeTexWhiteNoise")
+    shade.noise_dimensions = "3D"
+    tree.links.new(which.outputs["Vector"], shade.inputs["Vector"])
+    vector, w = _seeded(tree, *torus(tree, period), seed)
+    grain = _noise4(tree, vector, w, 24.0, detail=4.0, roughness=0.6)
+    tone = _add(tree, shade.outputs["Value"], grain.outputs["Fac"], 0.5)
+    base = _ramp(tree, tone, [(0.35, dark), (1.15, light)])
+    overhang = _smoothstep(tree, up, 0.7, 1.15)
+    base = _mix(tree, base, tuple(c * 0.35 for c in dark), overhang)
+    parted = _step(tree, side, 0.04)
+    base = _mix(tree, base, gap, parted)
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = roughness
+    height = _add(tree, _math(tree, "SUBTRACT", 1.0, up), grain.outputs["Fac"], 0.15)
+    height = _add(tree, height, parted, -0.5)
+    _bump(tree, surface, height, bump, 0.03)
     return material
 
 
@@ -258,17 +327,36 @@ def _add(tree, a, b, weight):
     return node.outputs["Value"]
 
 
+def _math(tree, operation, a, b=None):
+    """A Math node's `operation` of `a` and `b`: each a socket or a number."""
+    node = tree.nodes.new("ShaderNodeMath")
+    node.operation = operation
+    for slot, value in ((0, a), (1, b)):
+        if value is None:
+            continue
+        if isinstance(value, (int, float)):
+            node.inputs[slot].default_value = value
+        else:
+            tree.links.new(value, node.inputs[slot])
+    return node.outputs["Value"]
+
+
+def _smoothstep(tree, value, low, high):
+    """From 0 where `value` is under `low` to 1 over `high`, smoothly."""
+    node = tree.nodes.new("ShaderNodeMapRange")
+    node.interpolation_type = "SMOOTHSTEP"
+    tree.links.new(value, node.inputs["Value"])
+    node.inputs["From Min"].default_value = low
+    node.inputs["From Max"].default_value = high
+    return node.outputs["Result"]
+
+
 def _upward(tree, low, high):
     """From 0 where a face's normal's z is under `low` to 1 over `high`."""
     geometry = tree.nodes.new("ShaderNodeNewGeometry")
     split = tree.nodes.new("ShaderNodeSeparateXYZ")
     tree.links.new(geometry.outputs["Normal"], split.inputs["Vector"])
-    node = tree.nodes.new("ShaderNodeMapRange")
-    node.interpolation_type = "SMOOTHSTEP"
-    tree.links.new(split.outputs["Z"], node.inputs["Value"])
-    node.inputs["From Min"].default_value = low
-    node.inputs["From Max"].default_value = high
-    return node.outputs["Result"]
+    return _smoothstep(tree, split.outputs["Z"], low, high)
 
 
 def _bump(tree, surface, height, strength, distance):

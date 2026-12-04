@@ -246,9 +246,9 @@ its own folder. What the engine still needs for them:
       trees, ores, walls and the bridge's deck, climbing from its ends to a run on piers, into one
       sheet in the legend's layout; grounds are `Dual` and draw their ground square alone; `gg`'s
       walls, decks and turned copies.
-13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
-    viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
-    tile.
+13. **Roofs and caves**, done (2026-12-04), `roofs.ron`: a `TerrainGen` winds caves through its
+    mountains to mouths at their edges; a `TileWorld`'s `roofs` draw a cave as its mountain and a
+    house as its roof, lifted over the cave or room a `Peeks` sprite stands in.
 14. **Fields on tiles**: temperature, gas, liquid depth and fire per tile, flowing by data's rules
     seen from above, in chunks that sleep once settled. They act on the properties of the
     materials data declares, never on named pairs, and machines trade with them. They are hashed,
@@ -353,6 +353,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Destructible terrain: pieces cut loose falling as bodies, carving 3D meshes | A game drops what it undercuts |
 | Dug worlds: changed tiles marked as set, in place of each step comparing the whole map with its last copy (4.8 MB); culling for tilted and perspective views; minimaps, collider outlines and navigation bakes by chunk | Saves of large worlds take too long, a large map's step shows in a profile, or a dug world is seen at an angle |
 | Tile light: back walls that stop the sky down a dug shaft, light brighter than 1 at corners, maps past 262,144 tiles in views that aren't straight down | A game's caves look wrong, or its light blooms |
+| Roofs: a fade as one lifts, roofs raised a level over their walls with eaves, rooms' roofs from the path grid, tile light and `tile_seen` that read roofs, and a `Stands` sprite that is a body itself, so a walker needs no stand-in | A game's roofs look flat or pop, or its houses are built by players |
 | 2D light by Radiance Cascades: soft light and shadows from any shape, beyond tiles. Until then lit sprites off a tile map take the 3D lights | A game's light needs shapes that aren't tiles |
 | Tile rules: several neighbors in one rule, counters such as heat or wetness per tile, rules from Luau, stepping only what changed | A game's materials need temperature, or a map past a million tiles steps every tick |
 | Rewinding: entities that don't rewind, playing back faster than a tick a tick, copies kept as differences, each player's own rewind in a session | A puzzle needs what stays put in time, or ten seconds of a large world don't fit in memory |

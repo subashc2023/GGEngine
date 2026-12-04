@@ -185,6 +185,7 @@
                 cliffs: None,
                 ramps: None,
                 level_shade: 0.0,
+                roofs: [],
                 edits: [],
             ),
             Transform: (

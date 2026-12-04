@@ -100,6 +100,11 @@
                 rivers: 0.03,
                 river: "w",
                 river_through: ".dgT",
+                caves: 0.06,
+                cave_scale: 40.0,
+                caves_in: "M",
+                cave: "v",
+                mouth: "o",
                 patches: [
                     (
                         symbol: "i",
@@ -244,6 +249,39 @@
                         under: "",
                     ),
                     (
+                        symbol: "v",
+                        cell: 240,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Dual,
+                        joins_with: "",
+                        under: "",
+                    ),
+                    (
+                        symbol: "o",
+                        cell: 11,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Alone,
+                        joins_with: "",
+                        under: "v",
+                    ),
+                    (
+                        symbol: "R",
+                        cell: 256,
+                        variants: 1,
+                        frames: 1,
+                        rate: 4.0,
+                        solid: false,
+                        joins: Dual,
+                        joins_with: "",
+                        under: "",
+                    ),
+                    (
                         symbol: "T",
                         cell: 0,
                         variants: 3,
@@ -338,6 +376,16 @@
                     under: "",
                 )),
                 level_shade: 0.07,
+                roofs: [
+                    (
+                        over: "v",
+                        symbol: "M",
+                    ),
+                    (
+                        over: "=#",
+                        symbol: "R",
+                    ),
+                ],
                 edits: [],
             ),
             Transform: (
@@ -374,6 +422,7 @@
                 cliffs: None,
                 ramps: None,
                 level_shade: 0.0,
+                roofs: [],
                 edits: [
                     (
                         x: -2,
@@ -492,6 +541,7 @@
                 cliffs: None,
                 ramps: None,
                 level_shade: 0.0,
+                roofs: [],
                 edits: [
                     (
                         x: -2,

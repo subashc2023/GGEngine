@@ -10,6 +10,7 @@
 | 64-67 | Ramps climbing up, right, down and left |
 | 80-223 | Grounds, dual-grid sets: deep water's two frames, shallow water, sand, dirt, grass, paving, stone, slate |
 | 224-239 | The deck's fronts: what of its rails stands in front of a walker on it |
+| 240-271 | Grounds, dual-grid sets: a cave's floor, then a roof's shingles |
 
 Cells left over are clear. Grounds and cliffs cut their edges from one seed and edge, so a cliff's
 walls meet the ground above them.
@@ -94,5 +95,10 @@ for stem, kind, seed in GROUNDS:
 
 # Row 14: the deck's fronts, which a tile world over the walkers draws.
 save(fronts, "deck_front")
+
+# Rows 15 and 16: grounds added after the fronts, so earlier cells keep their places.
+for stem, kind, seed in [("cave", "cave", 10), ("roof", "roof", 11)]:
+    material = gg.materials.ground(f"{stem}_ground", kind, seed=seed)
+    save(gg.dual(material, stem, size=64, edge=EDGE, seed=SEED), stem)
 
 result = [os.path.relpath(path, args["assets"]) for path in models]

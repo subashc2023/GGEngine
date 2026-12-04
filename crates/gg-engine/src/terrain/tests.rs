@@ -143,7 +143,7 @@ fn terrain_is_the_same_everywhere() {
         mix(hash ^ u64::from(maker.symbol_of(byte)) ^ level << 21)
     });
     // A change here is a change to what every seed makes: rewrite it only for one meant.
-    assert_eq!(hash, 7_292_035_867_354_859_409);
+    assert_eq!(hash, 17_942_675_518_625_410_648);
 }
 
 /// The digest changes with what the generator makes, and not with `made`.
@@ -327,4 +327,60 @@ fn cliff_feet_block_walkers() {
     let (key, place) = crate::tile_world::chunk_of(foot).expect("a chunk");
     source.fill(key, &mut classes);
     assert_eq!(classes[usize::from(place)], BLOCKED);
+}
+
+/// Caves wind through mountains alone, and open as mouths where they meet ground outside.
+#[test]
+fn caves_wind_through_mountains_to_mouths() {
+    let terrain = TerrainGen {
+        seed: 6,
+        patches: Vec::new(),
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    let maker = terrain.maker();
+    let side = 512;
+    let mut bytes = vec![0; side * side];
+    maker.square([0, 0], side, &mut bytes);
+    let at = |x: usize, y: usize| maker.symbol_of(bytes[y * side + x]);
+    let [mut caves, mut mouths, mut mountains] = [0; 3];
+    for y in 1..side - 1 {
+        for x in 1..side - 1 {
+            let sides = [at(x, y - 1), at(x + 1, y), at(x, y + 1), at(x - 1, y)];
+            let inside = |symbol: char| "Mvo".contains(symbol);
+            match at(x, y) {
+                'v' => {
+                    caves += 1;
+                    assert!(sides.into_iter().all(inside), "a cave inside, at {x}, {y}");
+                }
+                'o' => {
+                    mouths += 1;
+                    assert!(
+                        !sides.into_iter().all(inside),
+                        "a mouth outside, at {x}, {y}"
+                    );
+                }
+                'M' => mountains += 1,
+                _ => {}
+            }
+        }
+    }
+    let share = f64::from(caves + mouths) / f64::from(caves + mouths + mountains);
+    assert!(
+        (0.04..0.3).contains(&share),
+        "caves take {share} of mountains"
+    );
+    assert!(
+        mouths > 0 && caves > 4 * mouths,
+        "{caves} caves, {mouths} mouths"
+    );
+    let none = TerrainGen {
+        caves: 0.0,
+        ..terrain
+    };
+    let none = none.maker();
+    let dug = (0..side * side)
+        .map(|at| [(at % side) as i64, (at / side) as i64])
+        .any(|[x, y]| "vo".contains(none.symbol_at(x, y)));
+    assert!(!dug, "no caves without `caves`");
 }

@@ -450,7 +450,8 @@ pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use tile_world::{
-    ChunkEdits, ChunkKey, Stands, TileChunks, TileEdits, TileWorld, chunk_corner, chunk_of,
+    ChunkEdits, ChunkKey, Peeks, Roof, Stands, TileChunks, TileEdits, TileWorld, chunk_corner,
+    chunk_of,
 };
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};

@@ -932,6 +932,21 @@ lines.
     `Stands` on the world draws after its row's objects, raised to its ground and rising up ramps.
   - A point's tile as drawn is the first, from the highest level `L` down, of the tiles `L` rows
     nearer that reaches level `L` (`TileWorld::tile_seen`).
+- **Caves are the mountain's tiles dug out, under a roof drawn as the mountain.** Mountains are
+  rock on the land's top level, not a level of their own, so a cave needs no second level per
+  tile and digging needs no new rules. A `TerrainGen` winds caves where a fourth field crosses its
+  middle, so a tunnel is joined by sides and 2 tiles wide at least. A cave's tile with a side
+  outside its mountain is its mouth, unroofed, where walkers come in.
+- **Roofs are drawing: a roofed tile draws as another until a viewer stands under it.** A
+  `TileWorld`'s `roofs` name the characters each covers and the tile it draws as: a cave as the
+  mountain round it, a house's floors and walls as shingles. Roofs come from the legend, so they
+  need no path grid, and edits move them with the tiles.
+  - A `Peeks` sprite lifts the roof over the roofed tiles joined to its own by sides through open
+    ones, and over the walls beside them or at their corners: its cave or room, bounded by rock or
+    walls. A flood each frame, up to 4096 tiles a viewer.
+  - What `Stands` under a roof no viewer lifts doesn't draw.
+  - Roofs are never the world's state: collision, paths, the hash and snapshots don't read them.
+    Who views is drawing's question, and each peer draws its own.
 - **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
   generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
   class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`

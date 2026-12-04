@@ -66,6 +66,8 @@ const MOST_CARVED: f64 = 256.0;
 ///   `cliffs` step up between levels, each standing on the level below. A terrace in front hides
 ///   the feet of what stands behind it. A [`Stands`] sprite draws among what stands, raised to its
 ///   ground. [`tile_seen`](Self::tile_seen) finds the tile drawn at a point.
+/// - **Roofs.** `roofs` draw over a building's floors and walls, or a mountain's caves, until a
+///   [`Peeks`] sprite stands under them ([`Roof`]).
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileWorld {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
@@ -110,6 +112,9 @@ pub struct TileWorld {
     /// draw.
     #[reflect(min = 0.0, max = 1.0, default = 0.0)]
     pub level_shade: f32,
+    /// Roofs over some of its characters, each drawn as another until a [`Peeks`] sprite stands
+    /// under it. The first that roofs a character counts.
+    pub roofs: Vec<Roof>,
     /// The tiles changed from the generator's, by chunk.
     pub edits: TileEdits,
 }
@@ -129,6 +134,7 @@ impl Default for TileWorld {
             cliffs: None,
             ramps: None,
             level_shade: 0.0,
+            roofs: Vec::new(),
             edits: TileEdits::default(),
         }
     }
@@ -157,6 +163,43 @@ impl Writable for TileWorld {}
 ///   isn't a tile world doesn't draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub struct Stands;
+
+/// A roof over some of a [`TileWorld`]'s characters: a building's over its floors and walls, or a
+/// mountain's over its caves.
+///
+/// - **Drawn.** A tile of a character in `over` draws as `symbol`'s tile does, ground or object.
+///   So a roofed cave draws as the mountain round it, and a roofed house as its roof. Characters
+///   past ASCII aren't roofed.
+/// - **Lifted.** Where a [`Peeks`] sprite stands on a roofed tile that isn't solid, the roofed
+///   tiles joined to it by sides through others that aren't solid draw as themselves, and so do
+///   the solid roofed tiles beside them or at their corners: the cave or room it's in, and its
+///   walls. Up to 4096 tiles a viewer.
+/// - **What stands under it** ([`Stands`]) doesn't draw while it's roofed.
+/// - **Drawing only.** Collision, paths, the hash and snapshot files are as without it.
+#[derive(Clone, Debug, Default, PartialEq, Reflect)]
+pub struct Roof {
+    /// The characters it roofs.
+    pub over: String,
+    /// The character whose tile it draws as.
+    pub symbol: String,
+}
+
+impl Roof {
+    /// A roof over the characters of `over`, drawn as `symbol`'s tile.
+    pub fn new(over: &str, symbol: char) -> Self {
+        Self {
+            over: over.into(),
+            symbol: symbol.into(),
+        }
+    }
+}
+
+/// Lifts the [`Roof`]s of its parent's [`TileWorld`] over where its [`Stands`] sprite stands: the
+/// cave or room it's in draws as itself.
+///
+/// Drawing only, as [`Stands`]. Each viewer lifts the roof over its own place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Peeks;
 
 /// The chunk of the tile at `column` of `row`, and the tile's place in it: its row in the chunk
 /// times 32, plus its column in the chunk. `None` past `i32`'s chunks.

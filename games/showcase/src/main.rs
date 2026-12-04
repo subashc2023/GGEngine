@@ -168,12 +168,17 @@
 //!   fills.
 //! - `terrain.ron`: terrain seen from above, without edges, from a seed (`TerrainGen`): seas,
 //!   coasts, grassland, forest, dry ground, hills and mountains by height and moisture, rivers, ore
-//!   patches, and ruins built by wave function collapse. Ground draws between tiles, so coasts and
-//!   banks round, and walls connect (`Joins`). The land rises in levels with cliffs and ramps
+//!   patches, ruins built by wave function collapse, and caves winding through the mountains.
+//!   Ground draws between tiles, so coasts and banks round, and walls connect (`Joins`). Roofs
+//!   draw the mountain over its caves and shingles over the ruins (`Roof`). The land rises in levels with cliffs and ramps
 //!   between. A bridge climbs from each bank to a run high enough for a boat to pass under, and a
 //!   walker rises and falls as it crosses (`scripts/crossing.luau`), behind the near rail, a tile
 //!   world of the deck's fronts over it. `Walk` pans, `Dash` pans faster, and `Time` zooms
 //!   (`scripts/survey.luau`).
+//! - `roofs.ron`: the terrain's mountains and ruins from inside. An explorer starts in a cave,
+//!   its roof lifted (`Peeks`); walking out through its mouth, the mountain closes over it, and
+//!   walking into another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it.
+//!   `Walk` moves (`scripts/explorer.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks

@@ -28,7 +28,7 @@ use crate::tint::Shade;
 use crate::transform::from_origin;
 use crate::{
     BELT_STEPS, Belt, Billboard, Emissive, Entity, EntityId, Flipbook, MotorJuice, Parallax,
-    Parent, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
+    Parent, Peeks, Sand, Stands, Text, Tick, TileMap, TileWorld, Tint, Transform, World,
 };
 
 /// What drawing sorts and computes, kept between frames.
@@ -1028,7 +1028,13 @@ fn standing_on<'w>(
         let place = placed.drawn(world, child)?.matrix;
         sprite.color *= placed.shade(world, child).tint;
         let id = world.id(child)?.get();
-        Some(Standing { place, sprite, id })
+        let peeks = world.get::<Peeks>(child).is_some();
+        Some(Standing {
+            place,
+            sprite,
+            id,
+            peeks,
+        })
     })
 }
 
@@ -2472,6 +2478,55 @@ mod tests {
             plain - 1,
             "standing on nothing, it doesn't draw"
         );
+    }
+
+    /// A sprite standing under a roof doesn't draw, but one that [`Peeks`] lifts the roof and
+    /// draws.
+    #[test]
+    fn a_sprite_under_a_roof_draws_only_if_it_peeks() {
+        let draw = |peeks: bool| {
+            let mut world = World::seeded(1);
+            // No generator: every tile is a space, roofed by `M`.
+            let tiles = crate::TileWorld {
+                legend: [' ', 'M'].map(|it| crate::Tile::new(it, 0)).to_vec(),
+                roofs: vec![crate::Roof::new(" ", 'M')],
+                ..crate::TileWorld::default()
+            };
+            world.register::<Sprite>().expect("registered");
+            world.register::<Stands>().expect("registered");
+            world.register::<Peeks>().expect("registered");
+            let ground = world.spawn((Transform::default(), tiles));
+            let at = Transform::from_translation(DVec3::new(4.5, -4.5, 0.0));
+            let walker = world.spawn((at, Sprite::default(), Stands));
+            world.set_parent(walker, Some(ground)).expect("parented");
+            if peeks {
+                world.insert(walker, Peeks).expect("alive");
+            }
+            let mut scratch = Scratch {
+                view: Some([Vec2::new(1.0, -31.0), Vec2::new(31.0, -1.0)]),
+                ..Scratch::default()
+            };
+            let mut draws = Draws::default();
+            for _ in 0..2 {
+                draws.clear();
+                draw_world(
+                    &world,
+                    &Past::default(),
+                    &Placed::of(&world, &Past::default(), 1.0),
+                    (1.0, DVec3::ZERO),
+                    None,
+                    Quat::IDENTITY,
+                    0,
+                    &mut draws,
+                    &mut Shaders::default(),
+                    &mut Fonts::new(&mut Textures::default()),
+                    &mut scratch,
+                );
+            }
+            draws.len()
+        };
+        assert_eq!(draw(false), 1024, "a chunk's roofs alone");
+        assert_eq!(draw(true), 1024 + 1, "its tiles and the sprite");
     }
 
     /// Text draws among the rest back to front by z. At one z it draws over circles and under
