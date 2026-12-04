@@ -18,9 +18,9 @@ pub use made::TileChunks;
 pub(crate) use made::{Made, added, around, local_tile, stream};
 
 use crate::ecs::Writable;
-use crate::tile_gen::Maker;
+use crate::tile_gen::{Generator, Maker};
 use crate::tile_map::Lookup;
-use crate::{Component, Entity, EntityId, Reflect, Tile, TileGen, World};
+use crate::{Component, Entity, EntityId, Reflect, Slope, Tile, World};
 
 /// Tiles across and down a chunk: physics' chunk of a [`TileMap`](crate::TileMap) too, and at a
 /// scale of 1, drawing's and the simulation's [`CHUNK`](crate::CHUNK) of units.
@@ -36,8 +36,9 @@ pub type ChunkKey = [i32; 2];
 /// The farthest [`TileWorld::carve`] reaches, in tiles.
 const MOST_CARVED: f64 = 256.0;
 
-/// A world of tiles without edges, made a chunk at a time from its entity's [`TileGen`] where
-/// something needs it, that keeps only the tiles changed since.
+/// A world of tiles without edges, made a chunk at a time from its entity's [`TileGen`](crate::TileGen)
+/// or [`TerrainGen`](crate::TerrainGen) where something needs it, that keeps only the tiles changed
+/// since.
 ///
 /// - **Placement.** As a [`TileMap`](crate::TileMap)'s: column `c` of row `r` covers x from `c`
 ///   to `c + 1` and y from `-r - 1` to `-r`, in the entity's space, for any `c` and `r` of
@@ -57,7 +58,8 @@ const MOST_CARVED: f64 = 256.0;
 /// - **Collision.** On an entity with a [`RigidBody2D`](crate::RigidBody2D), the solid tiles of
 ///   each chunk near a body that moves, a character or a bullet collide as one collider of boxes,
 ///   as a [`TileMap`](crate::TileMap)'s chunk does. Colliders of chunks no longer near go.
-/// - **Drawing.** Tiles draw as a tile map's do, only the chunks the view sees, seen straight down.
+/// - **Drawing.** Tiles draw as a tile map's do, only the chunks the view sees, seen straight down:
+///   ground, then `cliffs` between the generator's levels, then `ramps`, then objects.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileWorld {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
@@ -87,6 +89,19 @@ pub struct TileWorld {
     /// least lately needed is dropped.
     #[reflect(min = 1, default = 4096)]
     pub most: u32,
+    /// How cliffs draw between levels, as ground does: on the dual grid, a piece at each corner
+    /// for each step up between the tiles round it, its corners those of the higher tiles. Its
+    /// `symbol` is unused. `None` draws none.
+    pub cliffs: Option<Tile>,
+    /// How ramps draw: over their tiles, under objects, 4 cells a look, by the side they climb to:
+    /// up, right, down and left. Its `symbol` and `joins` are unused. `None` draws none.
+    pub ramps: Option<Tile>,
+    /// How much darker each level below the generator's highest draws, from 0 for alike to 1:
+    /// at 0.1, ground two levels down draws at 0.8. Its shade blends between the middles of
+    /// tiles, so it lifts what's higher without an edge of its own. Only where `cliffs` or `ramps`
+    /// draw.
+    #[reflect(min = 0.0, max = 1.0, default = 0.0)]
+    pub level_shade: f32,
     /// The tiles changed from the generator's, by chunk.
     pub edits: TileEdits,
 }
@@ -103,6 +118,9 @@ impl Default for TileWorld {
             membership: u32::MAX,
             filter: u32::MAX,
             most: 4096,
+            cliffs: None,
+            ramps: None,
+            level_shade: 0.0,
             edits: TileEdits::default(),
         }
     }
@@ -132,13 +150,13 @@ pub fn chunk_corner([x, y]: ChunkKey) -> [i64; 2] {
 }
 
 /// What makes `generator`'s tiles in a world, if there's a generator.
-pub(crate) fn maker(generator: Option<&TileGen>) -> Option<Maker> {
-    generator.map(|made| made.maker(i64::from(made.height) - i64::from(made.lava)))
+pub(crate) fn maker(generator: Option<Generator<'_>>) -> Option<Maker> {
+    generator.map(Generator::world_maker)
 }
 
 /// The digest of what `generator` makes, which made chunks are kept by: 0 for none.
-pub(crate) fn made_by(generator: Option<&TileGen>) -> u64 {
-    generator.map_or(0, TileGen::digest)
+pub(crate) fn made_by(generator: Option<Generator<'_>>) -> u64 {
+    generator.map_or(0, Generator::digest)
 }
 
 /// The character `maker` makes at `at`: a space without one.
@@ -162,20 +180,46 @@ impl TileWorld {
     }
 
     /// The character at `at`, a column and row: its edit, else what `generator` makes there.
-    pub fn tile(&self, generator: Option<&TileGen>, at: [i64; 2]) -> char {
+    pub fn tile<'g>(&self, generator: Option<impl Into<Generator<'g>>>, at: [i64; 2]) -> char {
         let edited = chunk_of(at).and_then(|(key, place)| self.edits.get(key, place));
-        edited.unwrap_or_else(|| made_at(maker(generator).as_ref(), at))
+        edited.unwrap_or_else(|| made_at(maker(generator.map(Into::into)).as_ref(), at))
+    }
+
+    /// The level of the ground at `at`, a column and row, and its slope, as `generator` makes
+    /// them: level 0 and flat without one. Edits change neither.
+    pub fn level<'g>(
+        &self,
+        generator: Option<impl Into<Generator<'g>>>,
+        at: [i64; 2],
+    ) -> (u8, Slope) {
+        match maker(generator.map(Into::into)) {
+            Some(maker) => {
+                let byte = maker.byte_at(at[0], at[1]);
+                (maker.level_of(byte), maker.slope_of(byte))
+            }
+            None => (0, Slope::Flat),
+        }
     }
 
     /// Puts `symbol` at `at`, a column and row, and returns whether that changed the tile.
     ///
     /// A tile set to what `generator` makes there is no longer an edit. A tile past `i32`'s chunks
     /// isn't set.
-    pub fn set(&mut self, generator: Option<&TileGen>, at: [i64; 2], symbol: char) -> bool {
+    pub fn set<'g>(
+        &mut self,
+        generator: Option<impl Into<Generator<'g>>>,
+        at: [i64; 2],
+        symbol: char,
+    ) -> bool {
+        self.set_made(maker(generator.map(Into::into)).as_ref(), at, symbol)
+    }
+
+    /// [`set`](Self::set), the tiles made by `maker`.
+    pub(crate) fn set_made(&mut self, maker: Option<&Maker>, at: [i64; 2], symbol: char) -> bool {
         let Some((key, place)) = chunk_of(at) else {
             return false;
         };
-        let made = made_at(maker(generator).as_ref(), at);
+        let made = made_at(maker, at);
         let now = self.edits.get(key, place).unwrap_or(made);
         if now == symbol {
             return false;
@@ -196,9 +240,20 @@ impl TileWorld {
     /// tiles carves 256. A point or radius that isn't finite, or a radius below 0, carves nothing.
     ///
     /// Determinism: `f64` arithmetic only, so every platform carves the same tiles.
-    pub fn carve(
+    pub fn carve<'g>(
         &mut self,
-        generator: Option<&TileGen>,
+        generator: Option<impl Into<Generator<'g>>>,
+        at: DVec2,
+        radius: f64,
+        with: char,
+    ) -> u32 {
+        self.carve_made(maker(generator.map(Into::into)).as_ref(), at, radius, with)
+    }
+
+    /// [`carve`](Self::carve), the tiles made by `maker`.
+    pub(crate) fn carve_made(
+        &mut self,
+        maker: Option<&Maker>,
         at: DVec2,
         radius: f64,
         with: char,
@@ -213,12 +268,11 @@ impl TileWorld {
         ) else {
             return 0;
         };
-        let maker = maker(generator);
         let lookup = Lookup::new(&self.legend);
         let reach = radius * radius;
         let mut carved = 0;
         for column in least[0]..=most[0] {
-            let profile = maker.as_ref().map(|maker| maker.column(column));
+            let profile = maker.map(|maker| maker.profile(column));
             for row in least[1]..=most[1] {
                 let middle = Self::middle([column, row]) - at;
                 if middle.x * middle.x + middle.y * middle.y > reach {
@@ -227,8 +281,8 @@ impl TileWorld {
                 let Some((key, place)) = chunk_of([column, row]) else {
                     continue;
                 };
-                let made = match (&maker, profile) {
-                    (Some(maker), Some(profile)) => maker.symbol(maker.layer(column, row, profile)),
+                let made = match (maker, profile) {
+                    (Some(maker), Some(profile)) => maker.symbol_in(column, row, profile),
                     _ => ' ',
                 };
                 let now = self.edits.get(key, place).unwrap_or(made);
@@ -266,14 +320,14 @@ pub(crate) fn lowest_at(world: &World, at: DVec2) -> Option<(EntityId, Entity, [
 /// The character at `tile` of `entity`'s tile world, as it is now.
 pub(crate) fn tile_of(world: &World, entity: Entity, tile: [i64; 2]) -> char {
     let tiles = world.get::<TileWorld>(entity).expect("a tile world");
-    tiles.tile(world.get::<TileGen>(entity), tile)
+    tiles.tile(Generator::of(world, entity), tile)
 }
 
 /// Puts `symbol` at `tile` of `entity`'s tile world, and returns whether that changed it.
 pub(crate) fn set_tile_of(world: &mut World, entity: Entity, tile: [i64; 2], symbol: char) -> bool {
-    let generator = world.get::<TileGen>(entity).cloned();
+    let maker = maker(Generator::of(world, entity));
     let tiles = world.get_mut::<TileWorld>(entity).expect("a tile world");
-    tiles.set(generator.as_ref(), tile, symbol)
+    tiles.set_made(maker.as_ref(), tile, symbol)
 }
 
 /// Carves every tile world at `at`, in the world, as [`carve_tiles`](crate::carve_tiles) says,
@@ -290,9 +344,9 @@ pub(crate) fn carve_worlds(world: &mut World, at: DVec2, radius: f64, with: char
         let placed = world.global_transform(entity).expect("alive").matrix;
         let scale = placed.matrix3.x_axis.length();
         let local = placed.inverse().transform_point3(at.extend(0.0)).truncate();
-        let generator = world.get::<TileGen>(entity).cloned();
+        let maker = maker(Generator::of(world, entity));
         let tiles = world.get_mut::<TileWorld>(entity).expect("queried");
-        carved += tiles.carve(generator.as_ref(), local, radius / scale, with);
+        carved += tiles.carve_made(maker.as_ref(), local, radius / scale, with);
     }
     carved
 }

@@ -6,11 +6,10 @@ use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3};
 #[cfg(test)]
 use crate::World;
 use crate::draw::DrawnTransforms;
-use crate::tile_gen::Layer;
-use crate::tile_map::{Lookup, Window, row_chars};
+use crate::tile_map::{Lookup, Spot, Window, row_chars};
 use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, chunk_of, local_tile};
 use crate::transform::from_origin;
-use crate::{Component, Entity, EntityId, Reflect, Tile, TileGen, TileMap, TileWorld, Transform};
+use crate::{Component, Entity, EntityId, Reflect, Tile, TileMap, TileWorld, Transform};
 
 #[cfg(test)]
 mod tests;
@@ -274,7 +273,7 @@ impl TileLights {
         if world.component::<TileWorld>().is_some() {
             let origin = drawn_transforms.origin();
             for (entity, light, tiles) in world.query::<(Entity, &TileLight, &TileWorld)>() {
-                let generator = world.get::<TileGen>(entity);
+                let generator = crate::tile_gen::Generator::of(world, entity);
                 let (Some(id), Ok(placed)) = (world.id(entity), world.global_transform(entity))
                 else {
                     continue;
@@ -352,7 +351,11 @@ impl TileLights {
     fn light_world(
         &mut self,
         (id, matrix): (EntityId, DAffine3),
-        (light, tiles, generator): (&TileLight, &TileWorld, Option<&TileGen>),
+        (light, tiles, generator): (
+            &TileLight,
+            &TileWorld,
+            Option<crate::tile_gen::Generator<'_>>,
+        ),
         (origin, view): (DVec3, Option<[Vec2; 2]>),
         worlds: &mut WorldsDrawn,
     ) {
@@ -503,12 +506,12 @@ impl TileLights {
         open.clear();
         tops.clear();
         // Air that takes light keeps the sky out everywhere.
-        let air = maker.map_or(' ', |maker| maker.symbol(Layer::Air));
+        let air = maker.map_or(' ', |maker| maker.air());
         if shine(air).1 > 0 {
             open.resize(lit.across, false);
             return;
         }
-        let surface = |column| maker.map_or(i64::MAX, |maker| maker.column(column).0);
+        let surface = |column| maker.map_or(i64::MAX, |maker| maker.surface(column));
         tops.extend((first..first + lit.across as i64).map(surface));
         let side = i64::from(SIDE);
         let last_row = i32::try_from(top.div_euclid(side)).unwrap_or(i32::MAX);
@@ -527,7 +530,7 @@ impl TileLights {
         }
         for (index, &highest) in tops.iter().enumerate() {
             let column = first + index as i64;
-            let profile = maker.map(|maker| maker.column(column));
+            let profile = maker.map(|maker| maker.profile(column));
             let mut row = highest;
             let closed = loop {
                 if row >= top {
@@ -536,7 +539,7 @@ impl TileLights {
                 let edited =
                     chunk_of([column, row]).and_then(|(key, place)| tiles.edits.get(key, place));
                 let symbol = edited.unwrap_or_else(|| match (maker, profile) {
-                    (Some(maker), Some(profile)) => maker.symbol(maker.layer(column, row, profile)),
+                    (Some(maker), Some(profile)) => maker.symbol_in(column, row, profile),
                     _ => ' ',
                 });
                 if shine(symbol).1 > 0 {
@@ -707,7 +710,7 @@ impl TileLights {
     /// The light at the corners of the tile at `tile`, a column and row of `lit`'s map or world:
     /// bottom left, bottom right, top right and top left, each the mean of the four tiles that
     /// meet there.
-    pub(crate) fn corners(&self, lit: &LitMap, tile: [i64; 2]) -> [Vec3; 4] {
+    fn corners(&self, lit: &LitMap, tile: [i64; 2]) -> [Vec3; 4] {
         let [column, row] = [tile[0] - lit.corner[0], tile[1] - lit.corner[1]];
         let meet = |left: i64, top: i64| {
             let sum = self.tile(lit, left, top)
@@ -722,6 +725,29 @@ impl TileLights {
             meet(column, row - 1),
             meet(column - 1, row - 1),
         ]
+    }
+
+    /// The light at the corners of a sprite at `spot` of `lit`'s map or world, in the sprite's own
+    /// order before it turns: bottom left, bottom right, top right and top left.
+    ///
+    /// A sprite over a tile takes [`corners`](Self::corners). One on a tile's corner up and left
+    /// has its own corners at the middles of the four tiles round it, each that tile's light.
+    pub(crate) fn shade(&self, lit: &LitMap, spot: Spot) -> [Vec3; 4] {
+        match spot {
+            Spot::Tile(tile) => self.corners(lit, tile),
+            Spot::Corner(tile, quarters) => {
+                let [column, row] = [tile[0] - lit.corner[0], tile[1] - lit.corner[1]];
+                let world = [
+                    self.tile(lit, column - 1, row),
+                    self.tile(lit, column, row),
+                    self.tile(lit, column, row - 1),
+                    self.tile(lit, column - 1, row - 1),
+                ];
+                // Turned clockwise, the sprite's corner `i` lies at the world's `i - quarters`.
+                let quarters = usize::from(quarters & 3);
+                std::array::from_fn(|at| world[(at + 4 - quarters) % 4])
+            }
+        }
     }
 
     /// The light at `at`, from the frame's origin, of the first lit map whose lit tiles hold it,

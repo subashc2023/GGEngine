@@ -244,15 +244,15 @@ impl Whole {
             }
         }
         self.grown.sort_unstable_by_key(|&(id, ..)| id);
-        let made = world.get::<TileGen>(grid).cloned();
+        let made = crate::tile_world::maker(crate::tile_gen::Generator::of(world, grid));
         let tiles = world.get_mut::<TileWorld>(grid).expect("a tile world");
         for &(_, _, kind, at) in &self.done {
             if kind == MINE {
-                tiles.set(made.as_ref(), at, ' ');
+                tiles.set_made(made.as_ref(), at, ' ');
             }
         }
         for &(.., at) in &self.grown {
-            tiles.set(made.as_ref(), at, '%');
+            tiles.set_made(made.as_ref(), at, '%');
         }
         // Every 16th door in turn, shut one tick, open the next.
         let bits = mix(mix(3) ^ (number / 2));
@@ -262,7 +262,7 @@ impl Whole {
         ];
         let door = [i64::from(x / ROOM * ROOM), i64::from(y / ROOM * ROOM + 8)];
         let shut = if number.is_multiple_of(2) { '#' } else { '+' };
-        tiles.set(made.as_ref(), door, shut);
+        tiles.set_made(made.as_ref(), door, shut);
         for &(_, entity, _) in &self.grown {
             world.despawn(entity).expect("alive");
         }

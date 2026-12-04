@@ -22,7 +22,7 @@
 //!   looks at every walker's path once. Searches run on the job system's threads, each on its own,
 //!   and claims are made one at a time in a fixed order.
 
-mod grid;
+pub(crate) mod grid;
 mod needs;
 #[cfg(test)]
 mod probe;
@@ -45,7 +45,7 @@ pub use rooms::{RoomAt, RoomId};
 pub use walk::{TILE_STEPS, Walker};
 pub use work::{Job, Worker};
 
-use self::grid::{Source, changed_since, width};
+use self::grid::{Source, changed_since, decks_of, width};
 use self::regions::{RegionKey, Regions};
 use self::rooms::Rooms;
 use self::search::{High, Low, STEPS, steps};
@@ -79,6 +79,8 @@ struct GridState {
     /// A tile map's rows, and a tile world's edits, as last looked.
     rows: Vec<String>,
     edits: TileEdits,
+    /// Its decks' edits, as last looked.
+    deck_edits: TileEdits,
     regions: Regions,
     rooms: Rooms,
     /// Chunks whose tiles changed since walkers last looked at their paths, in order, each once.
@@ -100,6 +102,7 @@ impl GridState {
             seen: 0,
             rows: Vec::new(),
             edits: TileEdits::default(),
+            deck_edits: TileEdits::default(),
             regions: Regions::default(),
             rooms: Rooms::default(),
             changed: Vec::new(),
@@ -147,14 +150,24 @@ impl GridState {
             return false;
         };
         let digest = source.digest(world, grid);
+        let decks = decks_of(world, grid).map(|decks| &decks.edits);
         if fresh || digest != self.digest {
             self.reset(digest);
             self.edits = tiles.edits.clone();
+            self.deck_edits = decks.cloned().unwrap_or_default();
             return false;
         }
         tiles.edits.changed_from(&self.edits, &mut self.changed);
         if self.changed.len() > start {
             self.edits = tiles.edits.clone();
+        }
+        let decked = self.changed.len();
+        let no_decks = TileEdits::default();
+        decks
+            .unwrap_or(&no_decks)
+            .changed_from(&self.deck_edits, &mut self.changed);
+        if self.changed.len() > decked {
+            self.deck_edits = decks.cloned().unwrap_or_default();
         }
         self.remake(start, &source);
         false

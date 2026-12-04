@@ -211,6 +211,55 @@ Its milestones, in the order the scale probe set:
    flagship's tick averages 4.1 ms, with 6.0 at worst; one thread's worst, 16.6 ms, is in
    DEFECTS.md.
 
+Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
+tile and act on materials, and mods written by players' own coding agents. The game's pitch is in
+its own folder. What the engine still needs for them:
+
+10. **Terrain seen from above**, done (2026-12-04), `terrain.ron`: a `TerrainGen` makes biomes
+    from noise read as shares, rivers, ore patches and sites solved by wave function collapse, a
+    chunk at a time. Ground draws on the dual grid from 5 pieces a ground; levels step the land
+    with cliffs and ramps; decks carry bridges that boats pass under.
+11. **Art made first party**: `gg art` drives Blender and the Craft apps, from a shell or through
+    `gg mcp`, and recipes in a game's repository rebuild on save ([Art](../ARCHITECTURE.md#art)).
+    It is written afresh from what ~/dev/3D and ~/dev/2D learned; they retire after it.
+    - Workers and looks, done (2026-12-04): `gg art up`, `ls`, `down`, `run` and `look`, also
+      `gg mcp`'s `art`; the library's core (edits, geometry nodes' inputs, UVs, Cycles' texture
+      bakes, glTF export); looks as RON in gg-api; Blender found by `gg setup`.
+    - Sheets in a look: the baker draws from a look, the square stretch included; cells framed by
+      a tile or a pivot; shadow, glow and tint maps; sheets packed with gutters and described
+      beside them. A glTF lint of what Blender exports. Recipes, stamps, `gg art build` and
+      `status`, rebuilt under `gg run`.
+    - The terrain's kinds: seamless tile sets made periodic on a torus, rocks, kit pieces, trees
+      and grass, each checked against the engine's frames.
+    - 2D: the Craft apps installed by `gg setup` and driven by `gg art craft`, with Craft steps as
+      a recipe's stage. Pixel-art passes: hard alpha, one palette fitted in OKLab, outlines inside
+      the silhouette, posterized normals. Textures kept exact past BC7 by import settings.
+12. **Terrain baked from 3D at 64 px**: every piece is a model drawn in the `oblique` look at 64
+    pixels a tile.
+    - The engine: tile sheets with normal and surface sheets, lit by 2D lights; gutters round
+      cells, so mipmaps under a linear sampler don't bleed; tiles taller than a cell, standing on
+      their tile and drawn nearest last.
+    - The art, as recipes through `gg art`: grounds, cliffs as a piece per dual-grid corner mask,
+      ramps, trees, rocks and the bridge, packed in the legend's layout.
+13. **Roofs and caves**: a roof layer over a building or a mountain's inside, hidden while a
+    viewer stands under it, and caves as a level inside a mountain that walkers enter by a mouth
+    tile.
+14. **Fields on tiles**: temperature, gas, liquid depth and fire per tile, flowing by data's rules
+    seen from above, in chunks that sleep once settled. They act on the properties of the
+    materials data declares, never on named pairs, and machines trade with them. They are hashed,
+    saved by chunk touched and sent to joiners.
+15. **The grid drawn in 3D at scale**: machines, belts and items as instanced models, culled by
+    chunk, measured first at 100,000 machines; the fields as water, smoke and heat; walls cut away
+    near the cursor.
+16. **Mods made by players' agents**:
+    - mods carry sounds, textures and models, decoded at load in shipped builds;
+    - mods reload as they're saved;
+    - a modding switch serves a narrow tool API: reading the world, captures, logs and reloads,
+      never a save's edits;
+    - the game ships luau-lsp types and an AGENTS.md for mod authors.
+17. **Layers to dig into**, after the slice: a `TileWorld`, its fields and a `PathGrid` in
+    depth, and a 3D view that reads them.
+
 **2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
 repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
 as templates and tests. The late 1980s are under Open.
@@ -382,7 +431,15 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Levels of detail: in dev runs, hysteresis, simplified by attributes, small parts pruned, shared borders locked | A pop, color shift or gap shows |
 | Packages: meshes compressed, compression chosen per texture, one image compressed on several threads, bytes alike on every OS | Size, cook time, art or build caches need it |
 | Import settings in assets' ID files: a part a `.meta` file may add, which older files take the default of | An asset needs settings of its own |
-| Bakes: skinned models posed by their clips, a sheet's description or prefab beside it, `gg bake` through the tool's cooker, normal maps loaded linear or as BC5, a factory's Cycles bake of the same sheets | A game's units walk, or an agent bakes without a shell |
+| Bakes: skinned models posed by their clips, normal maps loaded linear or as BC5 | A game's units walk |
+
+### Art
+
+| Deferred | Add when |
+|---|---|
+| Kinds past the terrain's: characters and rigs, machines, levels, cleaned scans, LODs and impostors, vertex animation, a retro look | A game needs one |
+| Console rules: palettes per area, tile and sprite budgets, sprites a scanline, hand ramps per material | A game targets an era's hardware |
+| `gg art` driving the user's open Blender, through Blender Lab's MCP add-on | An agent edits a scene the user is working in |
 
 ### ECS, scenes and simulation
 

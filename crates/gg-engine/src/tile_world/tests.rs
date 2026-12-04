@@ -5,8 +5,8 @@ use gg_core::math::{DVec2, DVec3, Vec3};
 
 use super::*;
 use crate::{
-    BodyType, BoxCollider2D, RigidBody2D, StreamingSource, Transform, World, step_animation,
-    step_physics,
+    BodyType, BoxCollider2D, RigidBody2D, StreamingSource, TileGen, Transform, World,
+    step_animation, step_physics,
 };
 
 fn generator(seed: u64) -> TileGen {
@@ -74,8 +74,8 @@ fn a_world_is_its_generators_map_made_a_chunk_at_a_time() {
     }
     let keys: Vec<ChunkKey> = (-2..4).flat_map(|y| (-3..3).map(move |x| [x, y])).collect();
     let [mut forward, mut backward] = [Made::default(), Made::default()];
-    forward.renew(Some(&generator));
-    backward.renew(Some(&generator));
+    forward.renew(Some((&generator).into()));
+    backward.renew(Some((&generator).into()));
     forward.want(&keys, 1, 64);
     let reversed: Vec<ChunkKey> = keys.iter().rev().copied().collect();
     for key in &reversed {
@@ -101,7 +101,7 @@ fn chunks_billions_of_tiles_out_are_made_exactly() {
     let (key, place) = chunk_of(far).expect("within i32's chunks");
     assert_eq!(chunk_corner(key), [far[0] - i64::from(place % 32), far[1]]);
     let mut made = Made::default();
-    made.renew(Some(&generator));
+    made.renew(Some((&generator).into()));
     made.want(&[key], 1, 4);
     let layers = made.get(key).expect("made");
     let tiles = TileWorld::default();

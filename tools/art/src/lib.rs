@@ -1,0 +1,98 @@
+//! `gg art`'s work: headless Blenders as workers, and the files they read and write
+//! (ARCHITECTURE.md's Art).
+//!
+//! - [`blender`] finds Blender and tells its version.
+//! - [`worker`] starts, lists, calls and stops workers: Blenders running
+//!   `tools/blender/serve.py`, which runs code sent over the loopback.
+//!
+//! Python runs only inside Blender. Everything here is Rust, and nothing links Blender.
+
+pub mod blender;
+pub mod worker;
+
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
+
+use gg_api::Failure;
+
+/// The engine's `tools/blender`, whose `serve.py` workers run and whose `gg_blender` their code
+/// reaches as `gg`.
+///
+/// It's `GG_BLENDER_SCRIPTS` where set, else the folder in the engine checkout this crate was
+/// built from, so scripts and engine stay one version.
+///
+/// # Errors
+///
+/// - `art.no_scripts`: the folder has no `serve.py`.
+pub fn scripts() -> Result<PathBuf, Failure> {
+    let dir = match std::env::var_os("GG_BLENDER_SCRIPTS") {
+        Some(dir) => PathBuf::from(dir),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../blender"),
+    };
+    let dir = dir.canonicalize().unwrap_or(dir);
+    if !dir.join("serve.py").is_file() {
+        let message = format!(
+            "no serve.py in {}: set GG_BLENDER_SCRIPTS to an engine checkout's tools/blender",
+            dir.display()
+        );
+        return Err(Failure::new("art.no_scripts", message));
+    }
+    Ok(dir)
+}
+
+/// The folder `gg art` keeps its own state in, for this user: workers' records and logs.
+///
+/// # Errors
+///
+/// - `art.no_home`: the variables it's made from, HOME or LOCALAPPDATA on Windows, are unset.
+pub fn state_dir() -> Result<PathBuf, Failure> {
+    state_in(std::env::consts::OS, &|name| std::env::var_os(name)).ok_or_else(|| {
+        let message = "can't tell the user's folders: HOME, or LOCALAPPDATA on Windows, is unset";
+        Failure::new("art.no_home", message)
+    })
+}
+
+/// `gg setup`'s folders' base, as its `tools_in` makes it, with `art` in place of `tools`.
+fn state_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let path = |name: &str| {
+        let value = PathBuf::from(var(name)?);
+        value.is_absolute().then_some(value)
+    };
+    let base = match os {
+        "windows" => path("LOCALAPPDATA")?.join("GGEngine"),
+        "macos" => path("HOME")?.join("Library/Application Support/GGEngine"),
+        _ => (path("XDG_DATA_HOME"))
+            .or_else(|| Some(path("HOME")?.join(".local/share")))?
+            .join("ggengine"),
+    };
+    Some(base.join("art"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn state_is_beside_setups_tools() {
+        let home = |name: &str| (name == "HOME").then(|| OsString::from("/home/a"));
+        assert_eq!(
+            state_in("linux", &home),
+            Some(PathBuf::from("/home/a/.local/share/ggengine/art"))
+        );
+        assert_eq!(
+            state_in("macos", &home),
+            Some(PathBuf::from(
+                "/home/a/Library/Application Support/GGEngine/art"
+            ))
+        );
+        assert_eq!(state_in("linux", &|_| None), None);
+    }
+
+    #[test]
+    fn the_engines_scripts_are_found() {
+        let dir = scripts().expect("found");
+        assert!(dir.join("gg_blender").join("__init__.py").is_file());
+    }
+}

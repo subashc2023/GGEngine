@@ -1,0 +1,15 @@
+[package]
+name = "gg-art"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Failures as the tool API gives them, looks, and tokens from the OS's secure randomness.
+gg-api.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

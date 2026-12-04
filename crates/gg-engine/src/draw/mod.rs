@@ -739,13 +739,8 @@ impl Scratch {
                         let id = item.id.get();
                         match lights.map(id) {
                             Some(lit) => {
-                                draws.extend_shaded_sprites(tiles.map(|(at, sprite, tile)| {
-                                    (
-                                        at,
-                                        sprite,
-                                        lights.corners(lit, [tile.x, tile.y].map(i64::from)),
-                                        id,
-                                    )
+                                draws.extend_shaded_sprites(tiles.map(|(at, sprite, spot)| {
+                                    (at, sprite, lights.shade(lit, spot), id)
                                 }))
                             }
                             None => {

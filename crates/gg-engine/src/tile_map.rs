@@ -3,7 +3,7 @@
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
-use crate::{Component, Entity, EntityId, Reflect, World};
+use crate::{Component, Entity, EntityId, Joins, Reflect, World};
 
 /// A grid of tiles, each a cell of a sheet, drawn as sprites a unit square each.
 ///
@@ -24,6 +24,9 @@ use crate::{Component, Entity, EntityId, Reflect, World};
 /// - **Variants and frames.** A [`Tile`] of several `variants` picks one by its column and row, so
 ///   a floor looks worn without a character per look. One of several `frames` plays them at
 ///   `rate` a second, as drawn, like a torch's flame. Neither reaches the world or its hash.
+/// - **Joins.** A [`Tile`] that [`Joins`] its neighbors by their sides picks its cell by which
+///   are alike, so walls connect. Ground tiles draw on the dual grid, between tiles, so coasts
+///   round, and draw before every object. An object's `under` tile draws beneath it.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct TileMap {
     /// The sheet the tiles are cells of. `None` is the engine's white texture, so each tile is a
@@ -89,6 +92,15 @@ pub struct Tile {
     pub rate: f32,
     /// Whether it collides, as a wall does.
     pub solid: bool,
+    /// How it picks its cell by its neighbors, and whether it's ground: an object alone, by
+    /// default.
+    pub joins: Joins,
+    /// The other characters that join it as its own does: for [`Joins::Sides`].
+    pub joins_with: String,
+    /// The character of the tile under an object: none for none. Ground under it draws as the
+    /// ground of its tile, so its edges meet the ground round it. An object under it draws its
+    /// whole cell first.
+    pub under: String,
 }
 
 impl Default for Tile {
@@ -100,6 +112,9 @@ impl Default for Tile {
             frames: 1,
             rate: 4.0,
             solid: false,
+            joins: Joins::Alone,
+            joins_with: String::new(),
+            under: String::new(),
         }
     }
 }
@@ -129,8 +144,63 @@ impl Tile {
         chars.next() == Some(symbol) && chars.next().is_none()
     }
 
-    /// The cell it shows at column `column` of row `row`, `seconds` into the run.
+    /// This tile, joined to its neighbors as `joins` says, those of `with` too, over the tile of
+    /// `under`.
+    #[must_use]
+    pub fn joined(self, joins: Joins, with: &str, under: &str) -> Self {
+        Self {
+            joins,
+            joins_with: with.into(),
+            under: under.into(),
+            ..self
+        }
+    }
+
+    /// Whether a neighbor of `symbol` joins it.
+    pub(crate) fn joins_to(&self, symbol: char) -> bool {
+        self.is(symbol) || self.joins_with.contains(symbol)
+    }
+
+    /// The cell it shows at column `column` of row `row`, `seconds` into the run, its neighbors'
+    /// characters `near` says, by their column and row from it: `None` joins it.
+    pub(crate) fn look(
+        &self,
+        [column, row]: [u32; 2],
+        seconds: f64,
+        near: impl Fn(i32, i32) -> Option<char>,
+    ) -> u32 {
+        let joins = |dx, dy| near(dx, dy).is_none_or(|symbol| self.joins_to(symbol));
+        let join = self.joins.cell(joins);
+        self.cell_of(column, row, seconds, join)
+    }
+
+    /// The cell it shows under another at column `column` of row `row`, `seconds` into the run:
+    /// as though every neighbor joined it.
+    pub(crate) fn look_under(&self, [column, row]: [u32; 2], seconds: f64) -> u32 {
+        self.cell_of(column, row, seconds, self.joins.whole())
+    }
+
+    /// The cell it shows at column `column` of row `row`, `seconds` into the run, unjoined.
+    #[cfg(test)]
     pub(crate) fn cell_at(&self, column: u32, row: u32, seconds: f64) -> u32 {
+        self.cell_of(column, row, seconds, 0)
+    }
+
+    /// The cell `join` of its [`Joins`]' set it shows at column `column` of row `row`, `seconds`
+    /// into the run.
+    pub(crate) fn cell_of(&self, column: u32, row: u32, seconds: f64, join: u32) -> u32 {
+        self.cell_in([column, row], seconds, self.joins.looks(), join)
+    }
+
+    /// The cell `which` of each look of `looks` cells it shows at `place`, a column and row,
+    /// `seconds` into the run.
+    pub(crate) fn cell_in(
+        &self,
+        [column, row]: [u32; 2],
+        seconds: f64,
+        looks: u32,
+        which: u32,
+    ) -> u32 {
         let variants = self.variants.max(1);
         let variant = match variants {
             1 => 0,
@@ -143,9 +213,79 @@ impl Tile {
         } else {
             0
         };
+        let set = variant.saturating_add(frame.saturating_mul(variants));
         (self.cell)
-            .saturating_add(variant)
-            .saturating_add(frame.saturating_mul(variants))
+            .saturating_add(set.saturating_mul(looks))
+            .saturating_add(which)
+    }
+}
+
+/// Where a tile's sprite stands, for its light: over the tile at a column and row, or on the
+/// corner up and left of it, turned clockwise by a number of quarters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    Tile([i64; 2]),
+    Corner([i64; 2], u8),
+}
+
+/// The grounds of a corner's four tiles, up left, up right, down left and down right, as legend
+/// indices: each ground's piece, lowest first, with the corners it covers as
+/// [`Joins::Dual`]'s bits.
+///
+/// A ground covers the tiles of its own and every later ground, so each draws over the last.
+pub(crate) struct CornerPieces {
+    grounds: [Option<u16>; 4],
+    /// The last ground given.
+    last: Option<u16>,
+}
+
+impl CornerPieces {
+    pub(crate) fn new(grounds: [Option<u16>; 4]) -> Self {
+        Self {
+            grounds,
+            last: None,
+        }
+    }
+}
+
+impl Iterator for CornerPieces {
+    type Item = (u16, u8);
+
+    fn next(&mut self) -> Option<(u16, u8)> {
+        let above =
+            |ground: &Option<u16>| ground.filter(|&at| self.last.is_none_or(|last| at > last));
+        let ground = self.grounds.iter().filter_map(above).min()?;
+        self.last = Some(ground);
+        let corners = (0..4).fold(0, |corners, bit| {
+            let covered = self.grounds[bit].is_some_and(|at| at >= ground);
+            corners | u8::from(covered) << bit
+        });
+        Some((ground, corners))
+    }
+}
+
+/// The matrix that turns a unit square clockwise by `quarters`, exactly.
+pub(crate) fn quarter_turns(quarters: u8) -> Mat4 {
+    let [cos, sin] = match quarters & 3 {
+        0 => [1.0, 0.0],
+        1 => [0.0, -1.0],
+        2 => [-1.0, 0.0],
+        _ => [0.0, 1.0],
+    };
+    Mat4::from_cols(
+        Vec4::new(cos, sin, 0.0, 0.0),
+        Vec4::new(-sin, cos, 0.0, 0.0),
+        Vec4::Z,
+        Vec4::W,
+    )
+}
+
+/// `text`'s one character, if it's one.
+pub(crate) fn one(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(symbol), None) => Some(symbol),
+        _ => None,
     }
 }
 
@@ -193,10 +333,13 @@ impl Window {
 
 /// What each character of a legend is: the index of its tile, the legend's first for it.
 ///
-/// It finds an ASCII character's tile in a table, and any other's by going through the legend.
+/// It finds an ASCII character's tile and ground in tables, and any other's by going through the
+/// legend.
 #[derive(Clone, Copy)]
 pub(crate) struct Lookup<'m> {
     ascii: [u16; 128],
+    /// Each ASCII character's ground ([`ground`](Self::ground)), `NONE` for none.
+    grounds: [u16; 128],
     legend: &'m [Tile],
 }
 
@@ -216,7 +359,52 @@ impl<'m> Lookup<'m> {
                 ascii[symbol as usize] = index as u16;
             }
         }
-        Self { ascii, legend }
+        let mut lookup = Self {
+            ascii,
+            grounds: [Self::NONE; 128],
+            legend,
+        };
+        for byte in 0..128u8 {
+            let ground = lookup.ground_slow(char::from(byte));
+            lookup.grounds[usize::from(byte)] = ground.unwrap_or(Self::NONE);
+        }
+        lookup
+    }
+
+    /// Whether any tile is ground ([`Joins::ground`]).
+    pub(crate) fn has_ground(&self) -> bool {
+        self.legend.iter().any(|tile| tile.joins.ground())
+    }
+
+    /// The index of `symbol`'s ground in the legend: its tile's if that's ground, else its
+    /// `under` tile's if that is.
+    pub(crate) fn ground(&self, symbol: char) -> Option<u16> {
+        match symbol.is_ascii() {
+            true => Some(self.grounds[symbol as usize]).filter(|&at| at != Self::NONE),
+            false => self.ground_slow(symbol),
+        }
+    }
+
+    fn ground_slow(&self, symbol: char) -> Option<u16> {
+        let index = self.index(symbol)?;
+        let tile = &self.legend[index];
+        let index = match tile.joins.ground() {
+            true => index,
+            false => self.index(one(&tile.under)?)?,
+        };
+        let ground = self.legend[index].joins.ground() && index < usize::from(Self::NONE);
+        ground.then_some(index as u16)
+    }
+
+    /// The legend's tile at `index`.
+    pub(crate) fn at(&self, index: u16) -> &'m Tile {
+        &self.legend[usize::from(index)]
+    }
+
+    /// `tile`'s `under` tile, if it's an object's: ground draws apart.
+    pub(crate) fn under(&self, tile: &Tile) -> Option<&'m Tile> {
+        let under = self.tile(one(&tile.under)?)?;
+        (!tile.joins.ground() && !under.joins.ground()).then_some(under)
     }
 
     /// The index of `symbol`'s tile in the legend.
@@ -352,8 +540,12 @@ impl TileMap {
     }
 
     /// Each tile of `window` drawn by an entity at `matrix`, `seconds` into the run, tinted by
-    /// `tint`, with where it draws and its column and row: row by row from the top, each row left
-    /// to right.
+    /// `tint`, with where it draws and where it stands, for light.
+    ///
+    /// Ground draws first: each corner's pieces, lowest ground first, corner by corner, row by row
+    /// from the top, the map's right and bottom edges' corners too. Past the map's edges is no
+    /// ground, so its edges are straight. Objects draw after, row by row from the top, each row
+    /// left to right, an object's `under` object before it.
     ///
     /// It allocates nothing. It looks each tile up twice: once to count them, because the renderer
     /// makes room for them all at once.
@@ -363,37 +555,106 @@ impl TileMap {
         tint: Vec4,
         seconds: f64,
         window: Window,
-    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, UVec2)> + '_ {
+    ) -> impl ExactSizeIterator<Item = (Mat4, Sprite, Spot)> + '_ {
         let (columns, rows) = (self.columns.max(1), self.rows.max(1));
         let last = columns.saturating_mul(rows) - 1;
         let size = Vec2::new(columns as f32, rows as f32);
         let color = self.color * tint;
         let lookup = Lookup::new(&self.legend);
+        let ground = lookup.has_ground();
+        // Only joined tiles and ground read the map's width, for its edges.
+        let joined = ground || self.legend.iter().any(|tile| tile.joins == Joins::Sides);
+        let width = if joined { self.width() } else { 0 };
         let [from, to] = window.columns;
+        // The corners up and left of the tiles of the window, and those of the map's edges.
+        let ground_rows = match ground {
+            true => window.rows[0]..window.rows[1].min(self.tiles.len() as u32 + 1),
+            false => 0..0,
+        };
+        let ground_columns = from..to.min(width.saturating_add(1));
+        let corners = move || {
+            let columns = ground_columns.clone();
+            (ground_rows.clone())
+                .flat_map(move |row| columns.clone().map(move |column| [column, row]))
+        };
+        let ground_at = move |column: i64, row: i64| {
+            let text = self.tiles.get(usize::try_from(row).ok()?)?;
+            let column = u32::try_from(column).ok()?;
+            lookup.ground(row_chars(text, column, column + 1).next()?)
+        };
+        let pieces = move |[column, row]: [u32; 2]| {
+            let [x, y] = [i64::from(column), i64::from(row)];
+            let grounds = [[-1, -1], [0, -1], [-1, 0], [0, 0]];
+            CornerPieces::new(grounds.map(|[dx, dy]| ground_at(x + dx, y + dy)))
+        };
         let symbols = (self.rows_of(window)).flat_map(|(_, text)| row_chars(text, from, to));
-        let left = symbols
-            .filter(|&symbol| lookup.index(symbol).is_some())
-            .count();
-        let tiles = self.rows_of(window).flat_map(move |(row, text)| {
+        let objects = (symbols.filter_map(|symbol| lookup.tile(symbol)))
+            .filter(|tile| !tile.joins.ground())
+            .map(|tile| 1 + usize::from(lookup.under(tile).is_some()));
+        let left = objects.sum::<usize>() + corners().map(|at| pieces(at).count()).sum::<usize>();
+        let sprite = move |cell: u32| {
+            let cell = cell.min(last);
+            let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
+            Sprite {
+                color,
+                texture: self.sheet,
+                rect: [at / size, (at + Vec2::ONE) / size],
+                sampler: self.sampler,
+                ..Sprite::default()
+            }
+        };
+        let grounds = corners().flat_map(move |[column, row]| {
+            pieces([column, row]).filter_map(move |(ground, covered)| {
+                let tile = lookup.at(ground);
+                let (piece, quarters) = tile.joins.piece(covered)?;
+                let cell = tile.cell_of(column, row, seconds, piece);
+                let corner = Vec3::new(column as f32, -(row as f32), 0.0);
+                let at = matrix * Mat4::from_translation(corner) * quarter_turns(quarters);
+                let spot = Spot::Corner([column, row].map(i64::from), quarters);
+                Some((at, sprite(cell), spot))
+            })
+        });
+        let objects = self.rows_of(window).flat_map(move |(row, text)| {
             (from..)
                 .zip(row_chars(text, from, to))
-                .filter_map(move |(column, symbol)| {
-                    let tile = lookup.tile(symbol)?;
-                    let cell = tile.cell_at(column, row, seconds).min(last);
-                    let at = Vec2::new((cell % columns) as f32, (cell / columns) as f32);
-                    let sprite = Sprite {
-                        color,
-                        texture: self.sheet,
-                        rect: [at / size, (at + Vec2::ONE) / size],
-                        sampler: self.sampler,
-                        ..Sprite::default()
-                    };
+                .flat_map(move |(column, symbol)| {
                     let middle = Self::middle(column, row).extend(0.0);
-                    let place = UVec2::new(column, row);
-                    Some((matrix * Mat4::from_translation(middle), sprite, place))
+                    let at = matrix * Mat4::from_translation(middle);
+                    let spot = Spot::Tile([column, row].map(i64::from));
+                    let tile = lookup.tile(symbol).filter(|tile| !tile.joins.ground());
+                    let below = (tile.and_then(|tile| lookup.under(tile)))
+                        .map(|below| (at, sprite(below.look_under([column, row], seconds)), spot));
+                    let near = |dx: i32, dy: i32| self.near([column, row], [dx, dy], width);
+                    let shown = tile.map(|tile| {
+                        let cell = tile.look([column, row], seconds, near);
+                        (at, sprite(cell), spot)
+                    });
+                    below.into_iter().chain(shown)
                 })
         });
-        Counted { tiles, left }
+        Counted {
+            tiles: grounds.chain(objects),
+            left,
+        }
+    }
+
+    /// Columns in its widest row.
+    fn width(&self) -> u32 {
+        let row = |text: &String| match text.is_ascii() {
+            true => text.len(),
+            false => text.chars().count(),
+        };
+        self.tiles.iter().map(row).max().unwrap_or(0) as u32
+    }
+
+    /// The character `step` columns and rows from `at`, in a map `width` columns across: `None`
+    /// past its edges, which joins any tile.
+    fn near(&self, [column, row]: [u32; 2], [dx, dy]: [i32; 2], width: u32) -> Option<char> {
+        let column = column
+            .checked_add_signed(dx)
+            .filter(|&column| column < width)?;
+        let text = self.tiles.get(row.checked_add_signed(dy)? as usize)?;
+        Some(row_chars(text, column, column + 1).next().unwrap_or(' '))
     }
 
     /// The solid tiles as rectangles, each its top left tile's column and row, then its columns
@@ -726,6 +987,54 @@ mod tests {
         assert_eq!(floor.rect, [Vec2::ZERO, Vec2::new(0.25, 0.5)]);
     }
 
+    /// Ground draws first, a piece per ground at each corner, the map's edges' corners too and no
+    /// ground past them. Objects draw after, joined by their sides, their ground `under` them
+    /// drawn as ground.
+    #[test]
+    fn ground_draws_between_tiles_and_objects_over_it() {
+        let map = TileMap {
+            columns: 16,
+            rows: 4,
+            tiles: vec!["~g".into(), "~#".into()],
+            legend: vec![
+                Tile::new('~', 0).joined(Joins::Turned, "", ""),
+                Tile::new('g', 8).joined(Joins::Dual, "", ""),
+                Tile::new('#', 32).joined(Joins::Sides, "", "g"),
+            ],
+            ..TileMap::default()
+        };
+        let cell = |sprite: &Sprite| {
+            let at = sprite.rect[0] * Vec2::new(16.0, 4.0);
+            (at.y as u32) * 16 + at.x as u32
+        };
+        let drawn: Vec<_> = (map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, Window::ALL)).collect();
+        let cells: Vec<_> = drawn
+            .iter()
+            .map(|(_, sprite, spot)| (cell(sprite), *spot))
+            .collect();
+        assert_eq!(drawn.len(), 13, "{cells:?}");
+        // The top left corner has water down and right of it alone: the one-corner piece, turned
+        // half round.
+        assert_eq!(cells[0], (0, Spot::Corner([0, 0], 2)));
+        assert_eq!(drawn[0].0.w_axis.truncate(), Vec3::ZERO);
+        assert_eq!(drawn[0].0.x_axis.truncate(), Vec3::NEG_X);
+        // The middle corner: water whole, then grass over its right side, the wall's ground.
+        assert_eq!(cells[5], (4, Spot::Corner([1, 1], 0)));
+        assert_eq!(cells[6], (8 + (2 | 8), Spot::Corner([1, 1], 0)));
+        // The wall joins past the map's right and bottom edges.
+        assert_eq!(cells[12], (32 + (2 | 4), Spot::Tile([1, 1])));
+        assert_eq!(drawn[12].0.w_axis.truncate(), Vec3::new(1.5, -1.5, 0.0));
+        let window = Window {
+            columns: [1, 2],
+            rows: [0, 1],
+        };
+        let seen = map.sprites(Mat4::IDENTITY, Vec4::ONE, 0.0, window);
+        assert_eq!(
+            seen.len(),
+            2,
+            "the corner up and left of 1, 0 alone, and no object"
+        );
+    }
     /// Variants stay put across frames, and frames step at the rate.
     #[test]
     fn variants_hold_and_frames_play() {

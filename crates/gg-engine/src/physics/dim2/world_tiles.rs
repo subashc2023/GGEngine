@@ -15,13 +15,13 @@ use rapier2d::prelude::{
 use serde::{Deserialize, Serialize};
 
 use super::{Bullet2D, BulletEmitter2D, Physics2D, Rapier, at, met, replace, vector};
-use crate::tile_gen::{Maker, mix};
+use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::Lookup;
 use crate::tile_world::{
     AREA, ChunkKey, Made, SIDE, TileChunks, TileWorld, added, around, chunk_corner, local_tile,
     made_by, maker,
 };
-use crate::{Entity, Error, Result, Tick, TileGen, World};
+use crate::{Entity, Error, Result, Tick, World};
 
 /// A body's colliders of its tile world's chunks near what moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ pub(super) struct WorldColliders {
 
 /// What a chunk's collider is built by, beside its tiles: the generator, which characters are
 /// solid, the groups and the scale.
-fn built_by(tiles: &TileWorld, generator: Option<&TileGen>, scale: Vec3) -> u64 {
+fn built_by(tiles: &TileWorld, generator: Option<Generator<'_>>, scale: Vec3) -> u64 {
     let solid = tiles.legend.iter().map(|tile| {
         let symbol = tile
             .symbol
@@ -83,7 +83,7 @@ impl WorldColliders {
     pub(super) fn take(
         &mut self,
         rapier: &mut Rapier,
-        (tiles, generator): (&TileWorld, Option<&TileGen>),
+        (tiles, generator): (&TileWorld, Option<Generator<'_>>),
         made: &mut Made,
         pass: u64,
         scale: Vec3,
@@ -133,7 +133,7 @@ impl WorldColliders {
     /// and shape.
     pub(super) fn shapes(
         &self,
-        (tiles, generator): (&TileWorld, Option<&TileGen>),
+        (tiles, generator): (&TileWorld, Option<Generator<'_>>),
         scale: Vec3,
     ) -> Vec<(ColliderHandle, SharedShape)> {
         let maker = maker(generator);
@@ -220,7 +220,7 @@ impl Physics2D {
             let Some(tiles) = world.get::<TileWorld>(linked.entity) else {
                 continue;
             };
-            let generator = world.get::<TileGen>(linked.entity);
+            let generator = Generator::of(world, linked.entity);
             let Some(own) = rapier.bodies.get(linked.body) else {
                 continue;
             };
@@ -318,11 +318,13 @@ fn chunk_collider(
         let edited = edits
             .next_if(|&&(at, _)| at == place)
             .map(|&(_, symbol)| symbol);
+        let byte = layers[usize::from(place)];
         let symbol = edited.unwrap_or_else(|| match maker {
-            Some(maker) => maker.symbol_of(layers[usize::from(place)]),
+            Some(maker) => maker.symbol_of(byte),
             None => ' ',
         });
-        *solid = lookup.solid(symbol);
+        // A cliff's foot collides, whatever stands on it.
+        *solid = lookup.solid(symbol) || maker.is_some_and(|maker| maker.foot(byte));
     }
     solid_rects(&solid, rects);
     if rects.is_empty() {

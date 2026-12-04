@@ -1238,6 +1238,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "gg-api",
+ "gg-art",
  "gg-sha256",
  "object",
  "serde_json",
@@ -1251,11 +1252,21 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "gg-sha256",
+ "libm",
  "ron",
  "rustix 1.1.5",
  "serde",
  "serde_json",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "gg-art"
+version = "0.1.0"
+dependencies = [
+ "gg-api",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

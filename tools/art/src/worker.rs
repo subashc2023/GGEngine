@@ -1,0 +1,515 @@
+//! Workers: headless Blenders running `tools/blender/serve.py`, which runs the code sent to it.
+//!
+//! [`start`] records each worker in [`state_dir`](crate::state_dir)'s `workers` folder, a
+//! `<port>.json` file the user alone may read, because it holds the worker's token. Later calls,
+//! from any process of the user's, find workers there.
+//!
+//! The protocol is `serve.py`'s: one request a connection, JSON then a NUL byte each way. Every
+//! request carries the worker's token, a fresh [`nonce`](gg_api::nonce), which reaches Blender
+//! through its environment, never its command line.
+//!
+//! A worker is killed only while its pid's start time is the one its record holds. So a pid the
+//! OS gave another process since, such as the user's own Blender, is never killed.
+
+use std::{
+    fs,
+    io::{self, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use gg_api::Failure;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::blender::Blender;
+
+/// How long a worker has to start listening. Blender starts in a few seconds, more when its
+/// first start on a machine compiles shaders.
+const START: Duration = Duration::from_secs(120);
+/// How long a worker that isn't running a request has to answer a ping.
+const PING: Duration = Duration::from_millis(1500);
+/// How long a worker asked to quit has to end before it's killed.
+const QUIT: Duration = Duration::from_secs(10);
+
+/// A worker, as its record holds it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub port: u16,
+    pub pid: u32,
+    /// The pid's start time as the OS tells it, which tells this worker from a later process
+    /// given its pid. Empty where the OS wouldn't say, and such a worker is never killed.
+    pub started: String,
+    /// The secret its requests carry.
+    token: String,
+    /// Blender's version, such as `5.3.0`.
+    pub blender: String,
+    /// The `tools/blender` it serves.
+    pub scripts: PathBuf,
+    /// Where its output goes.
+    pub log: PathBuf,
+    /// A name given at its start, to tell workers apart.
+    pub tag: Option<String>,
+}
+
+impl Record {
+    /// The record as `gg art` shows it: all but the token.
+    pub fn shown(&self) -> Value {
+        json!({
+            "port": self.port,
+            "pid": self.pid,
+            "blender": self.blender,
+            "scripts": self.scripts,
+            "log": self.log,
+            "tag": self.tag,
+        })
+    }
+}
+
+/// What a worker is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Waiting for a request.
+    Idle,
+    /// Running one, or not answering.
+    Busy,
+}
+
+/// What a worker runs: code, or a file of it.
+#[derive(Clone, Debug)]
+pub enum Script {
+    Code(String),
+    File(PathBuf),
+}
+
+/// The folder of workers' records.
+fn records() -> Result<PathBuf, Failure> {
+    Ok(crate::state_dir()?.join("workers"))
+}
+
+/// Starts a worker, tagged `tag`, and records it. It runs on after this process ends, until
+/// [`stop`]ped.
+///
+/// # Errors
+///
+/// - As [`Blender::find`] and [`scripts`](crate::scripts) fail.
+/// - `art.start_failed`: Blender can't be started, ends before it listens, or doesn't listen
+///   within 2 minutes. The message has its log's last lines.
+/// - `art.io`: its record or log can't be written.
+pub fn start(tag: Option<&str>) -> Result<Record, Failure> {
+    let blender = Blender::find()?;
+    let scripts = crate::scripts()?;
+    let dir = records()?;
+    let logs = dir.join("logs");
+    fs::create_dir_all(&logs).map_err(|error| io_failure(&logs, &error))?;
+    let token = gg_api::nonce().map_err(|error| io_failure(&dir, &error))?;
+    let name = gg_api::nonce().map_err(|error| io_failure(&dir, &error))?;
+    let name = &name[..16];
+    let port_file = dir.join(format!("{name}.port"));
+    let log = logs.join(format!("{name}.log"));
+    let out = fs::File::create(&log).map_err(|error| io_failure(&log, &error))?;
+    let err = out.try_clone().map_err(|error| io_failure(&log, &error))?;
+    let mut command = Command::new(&blender.path);
+    command
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+            "--python",
+        ])
+        .arg(scripts.join("serve.py"))
+        .env("GG_ART_TOKEN", &token)
+        .env("GG_ART_PORT_FILE", &port_file)
+        .stdin(Stdio::null())
+        // A file, never a pipe: a pipe nobody reads blocks Blender once full.
+        .stdout(out)
+        .stderr(err);
+    detach(&mut command);
+    let failed = |message: String| {
+        let message = format!("{message}{}", tail(&log));
+        Failure::new("art.start_failed", message)
+    };
+    let mut child = (command.spawn())
+        .map_err(|error| failed(format!("can't start {}: {error}", blender.path.display())))?;
+    let began = Instant::now();
+    let port = loop {
+        if let Ok(text) = fs::read_to_string(&port_file) {
+            let _ = fs::remove_file(&port_file);
+            match text.trim().parse::<u16>() {
+                Ok(port) => break port,
+                Err(_) => return Err(failed(format!("it wrote the port {text:?}"))),
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(failed(format!("Blender ended before listening, {status}")));
+        }
+        if began.elapsed() > START {
+            let _ = child.kill();
+            return Err(failed("Blender didn't listen within 2 minutes".to_owned()));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let pid = child.id();
+    // Reaps it once it ends, while this process lives, as `gg mcp` does for long.
+    std::thread::spawn(move || child.wait());
+    let record = Record {
+        port,
+        pid,
+        started: started(pid).unwrap_or_default(),
+        token,
+        blender: blender.version_text(),
+        scripts,
+        log,
+        tag: tag.map(str::to_owned),
+    };
+    write_record(&dir, &record)?;
+    Ok(record)
+}
+
+/// The workers recorded, and what each is doing. Forgets those that ended.
+///
+/// # Errors
+///
+/// - `art.io`: the records' folder can't be read.
+pub fn list() -> Result<Vec<(Record, State)>, Failure> {
+    let dir = records()?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_failure(&dir, &error)),
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let Some(record) =
+            (fs::read(&path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        else {
+            let _ = fs::remove_file(&path);
+            continue;
+        };
+        match state(&record) {
+            Some(state) => found.push((record, state)),
+            None => {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    found.sort_by_key(|(record, _)| record.port);
+    Ok(found)
+}
+
+/// What `record`'s worker is doing, or None if it ended.
+fn state(record: &Record) -> Option<State> {
+    if !alive(record) {
+        return None;
+    }
+    match call(record, json!({"op": "ping"}), Some(PING)) {
+        Ok(_) => Some(State::Idle),
+        Err(failure) if failure.code == "art.timeout" => Some(State::Busy),
+        Err(_) => None,
+    }
+}
+
+/// Whether `record`'s process still runs: its pid's start time is the recorded one.
+fn alive(record: &Record) -> bool {
+    match started(record.pid) {
+        Some(now) => record.started.is_empty() || now == record.started,
+        None => false,
+    }
+}
+
+/// The worker on `port`, or else the first idle one.
+///
+/// # Errors
+///
+/// - `art.no_worker`: no worker is on `port`, or none is recorded.
+/// - `art.busy`: every worker is running a request.
+pub fn find(port: Option<u16>) -> Result<Record, Failure> {
+    let workers = list()?;
+    if let Some(port) = port {
+        let found = workers.into_iter().find(|(record, _)| record.port == port);
+        let message = format!("no worker on port {port}: `gg art ls` lists them");
+        return found
+            .map(|(record, _)| record)
+            .ok_or(Failure::new("art.no_worker", message));
+    }
+    if workers.is_empty() {
+        let message = "no worker: start one with `gg art up`";
+        return Err(Failure::new("art.no_worker", message));
+    }
+    let idle = workers.iter().find(|(_, state)| *state == State::Idle);
+    match idle {
+        Some((record, _)) => Ok(record.clone()),
+        None => {
+            let message = "every worker is running a request: wait, or start another with `gg \
+                           art up`";
+            Err(Failure::new("art.busy", message))
+        }
+    }
+}
+
+/// Runs `script` on `record`'s worker with `args` as its `args`, waiting at most `timeout`.
+///
+/// Returns the reply: `result`, `stdout`, `stderr` and `seconds`.
+///
+/// # Errors
+///
+/// - `art.script`: the script raised. The message has its traceback and what it printed.
+/// - `art.read`: `script` is a file that can't be read.
+/// - As [`call`] fails.
+pub fn run(
+    record: &Record,
+    script: &Script,
+    args: &Value,
+    timeout: Option<Duration>,
+) -> Result<Value, Failure> {
+    let request = match script {
+        Script::Code(code) => json!({"op": "run", "code": code, "args": args}),
+        Script::File(path) => {
+            let absolute = fs::canonicalize(path).map_err(|error| {
+                let message = format!("can't read the script {}: {error}", path.display());
+                Failure::new("art.read", message)
+            })?;
+            json!({"op": "run", "path": absolute, "args": args})
+        }
+    };
+    let mut reply = call(record, request, timeout)?;
+    if reply["ok"] != json!(true) {
+        let error = &reply["error"];
+        let mut message = format!(
+            "{}: {}\n{}",
+            error["type"].as_str().unwrap_or("Error"),
+            error["message"].as_str().unwrap_or(""),
+            error["traceback"].as_str().unwrap_or("")
+        );
+        for stream in ["stdout", "stderr"] {
+            if let Some(text) = reply[stream].as_str().filter(|text| !text.is_empty()) {
+                message += &format!("{stream}:\n{text}");
+            }
+        }
+        return Err(Failure::new("art.script", message.trim_end().to_owned()));
+    }
+    if let Some(object) = reply.as_object_mut() {
+        object.remove("ok");
+    }
+    Ok(reply)
+}
+
+/// Sends `request`, with the worker's token added, and waits at most `timeout` for the reply.
+///
+/// # Errors
+///
+/// - `art.no_worker`: nothing listens on the worker's port.
+/// - `art.timeout`: no reply within `timeout`. The worker may still be running the request.
+/// - `art.crashed`: the worker closed the connection without a reply, as Blender does when it
+///   crashes. The message has its log's last lines.
+/// - `art.refused`: the worker refused the request, as for a wrong token.
+pub fn call(
+    record: &Record,
+    mut request: Value,
+    timeout: Option<Duration>,
+) -> Result<Value, Failure> {
+    request["token"] = json!(record.token);
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, record.port));
+    let mut stream =
+        TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(|error| {
+            let message = format!("no worker listens on port {}: {error}", record.port);
+            Failure::new("art.no_worker", message)
+        })?;
+    let timed_out = || {
+        let message = format!(
+            "the worker on port {} didn't answer in time; it may still be running the request. \
+             `gg art down {}` stops it",
+            record.port, record.port
+        );
+        Failure::new("art.timeout", message)
+    };
+    let crashed = |what: String| {
+        let message = format!(
+            "the worker on port {} {what}{}",
+            record.port,
+            tail(&record.log)
+        );
+        Failure::new("art.crashed", message)
+    };
+    let _ = stream.set_read_timeout(timeout);
+    let mut bytes = serde_json::to_vec(&request).expect("JSON");
+    bytes.push(0);
+    stream
+        .write_all(&bytes)
+        .map_err(|error| crashed(format!("refused the request: {error}")))?;
+    let mut reply = Vec::new();
+    let mut chunk = [0; 1 << 16];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => return Err(crashed("closed without a reply".to_owned())),
+            Ok(read) => {
+                reply.extend_from_slice(&chunk[..read]);
+                if reply.last() == Some(&0) {
+                    reply.pop();
+                    break;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                return Err(timed_out());
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(crashed(format!("failed: {error}"))),
+        }
+    }
+    let reply: Value = serde_json::from_slice(&reply)
+        .map_err(|error| crashed(format!("answered what isn't JSON: {error}")))?;
+    if reply["ok"] != json!(true) && reply["error"]["type"] == "token" {
+        let message = format!("the worker on port {} refused its token", record.port);
+        return Err(Failure::new("art.refused", message));
+    }
+    Ok(reply)
+}
+
+/// Stops `record`'s worker: asks it to quit, and kills it if it hasn't within 10 s, as when it's
+/// running a request. Forgets its record.
+///
+/// # Errors
+///
+/// - `art.unkillable`: it didn't quit and its start time is unknown, so it isn't killed.
+pub fn stop(record: &Record) -> Result<(), Failure> {
+    let _ = call(record, json!({"op": "quit"}), Some(Duration::from_secs(2)));
+    let began = Instant::now();
+    while alive(record) && began.elapsed() < QUIT {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if alive(record) {
+        if record.started.is_empty() {
+            let message = format!(
+                "the worker on port {} didn't quit, and its pid {}'s start time is unknown, so \
+                 it isn't killed",
+                record.port, record.pid
+            );
+            return Err(Failure::new("art.unkillable", message));
+        }
+        kill(record.pid);
+    }
+    let _ = fs::remove_file(records()?.join(format!("{}.json", record.port)));
+    Ok(())
+}
+
+fn write_record(dir: &Path, record: &Record) -> Result<(), Failure> {
+    let path = dir.join(format!("{}.json", record.port));
+    let bytes = serde_json::to_vec_pretty(record).expect("JSON");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // It holds the token: the user's alone.
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|error| io_failure(&path, &error))?;
+    file.write_all(&bytes)
+        .map_err(|error| io_failure(&path, &error))
+}
+
+/// Runs `command` apart from this process's terminal, so the terminal's Ctrl-C doesn't reach it.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+}
+
+/// When the OS says process `pid` started, as text to compare, or None if it isn't running.
+fn started(pid: u32) -> Option<String> {
+    let output = if cfg!(windows) {
+        let script = format!("(Get-Process -Id {pid}).StartTime.ToString('o')");
+        Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .ok()?
+    } else {
+        let pid = pid.to_string();
+        Command::new("ps")
+            .args(["-o", "lstart=", "-p", &pid])
+            .output()
+            .ok()?
+    };
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    (output.status.success() && !text.is_empty()).then_some(text)
+}
+
+fn kill(pid: u32) {
+    let pid = pid.to_string();
+    let _ = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid])
+            .output()
+    } else {
+        Command::new("kill").args(["-KILL", &pid]).output()
+    };
+}
+
+/// The last lines of the log at `path`, as a message's end, or nothing.
+fn tail(path: &Path) -> String {
+    let Ok(text) = fs::read_to_string(path) else {
+        return String::new();
+    };
+    let lines: Vec<_> = text.lines().collect();
+    let last = &lines[lines.len().saturating_sub(20)..];
+    if last.is_empty() {
+        return String::new();
+    }
+    format!(". Its log, {}, ends:\n{}", path.display(), last.join("\n"))
+}
+
+fn io_failure(path: &Path, error: &io::Error) -> Failure {
+    Failure::new("art.io", format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// This test process is running, and its start time stays put.
+    #[test]
+    fn a_running_process_has_a_start_time() {
+        let pid = std::process::id();
+        let first = started(pid).expect("a start time");
+        assert_eq!(started(pid), Some(first));
+    }
+
+    /// A record never shows its token.
+    #[test]
+    fn records_show_no_token() {
+        let record = Record {
+            port: 1,
+            pid: 2,
+            started: String::new(),
+            token: "secret".to_owned(),
+            blender: "5.3.0".to_owned(),
+            scripts: PathBuf::from("s"),
+            log: PathBuf::from("l"),
+            tag: None,
+        };
+        assert!(!record.shown().to_string().contains("secret"));
+    }
+}

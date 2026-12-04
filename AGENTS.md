@@ -25,7 +25,8 @@ apps/             sandbox (up to 100,000 sprites), editor, player (a package's s
 games/            the engine's demos: shards (2D, networked), showcase (a scene per feature), and
                   six one-file genre demos: cards, fps, platformer, rts, topdown, tps. Games for
                   players are repositories of their own (ARCHITECTURE.md's Game code)
-tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages)
+tools/            gg/ (`cargo gg`), cook/ (the cooker of games' packages), art/ (`gg art`'s headless
+                  Blenders), blender/ (Python run inside Blender, GPL-3.0-or-later; no crate)
 docs/             PLAN.md (roadmap), DEFECTS.md (known defects), LUAU.md (the Luau API)
 ```
 
@@ -45,6 +46,8 @@ A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --op
   root](crates/gg-renderer/src/lib.rs), and each shader's header in [its
   shaders](crates/gg-renderer/shaders). Vulkan: [gg-gpu's root](crates/gg-gpu/src/lib.rs).
   Profiling and GPU captures: [gg-renderer's AGENTS.md](crates/gg-renderer/AGENTS.md).
+- Art made in Blender: [ARCHITECTURE.md's Art](ARCHITECTURE.md#art), `gg help art`, and
+  [tools/blender's AGENTS.md](tools/blender/AGENTS.md).
 - The tool API: `cargo gg help`. The protocol: [gg-api's root](crates/gg-api/src/lib.rs). How a game
   serves it: [Agents and tools](ARCHITECTURE.md#agents-and-tools) and [the
   server](crates/gg-engine/src/api/server.rs).
@@ -88,6 +91,7 @@ cargo install --locked --path tools/gg           # `gg`, for games of their own
 gg new <NAME> --engine <ENGINE>                  # outside: ./NAME; ENGINE a checkout or URL#REV
 cargo run -p cook -- games/shards target/debug/gg-shards.ggpk   # for a build --no-default-features
 cargo run -p cook -- bake MODEL.glb target/prop  # a sprite's sheets: colors, normals, surface
+gg art run make.py --args '{"out":"rock.glb"}'  # Python in a headless Blender, with `bpy` and `gg`
 ```
 
 Requirements are in [README.md](README.md#requirements); `cargo gg setup` installs what it can. The

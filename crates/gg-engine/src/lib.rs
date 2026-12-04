@@ -22,7 +22,10 @@
 //! - Animation has flipbooks and tweens. The frames emit and own particle emitters' particles.
 //!   [`Hitboxes`] set per flipbook cell resolve into hits at each tick, as fighting games' do.
 //! - A [`TileMap`]'s [`TileRules`] change its tiles by their neighbors, so fire spreads and water
-//!   flows as data says. [`carve_tiles`] destroys its terrain.
+//!   flows as data says. [`carve_tiles`] destroys its terrain. Its tiles may join their neighbors
+//!   ([`Joins`]), so walls connect and coasts round.
+//! - A [`TerrainGen`] makes terrain seen from above from a seed: biomes from noise, rivers, ore
+//!   patches, and sites built by wave function collapse, for a map or a world without edges.
 //! - A [`Sand`] grid's every cell is a material that falls, flows, burns or stays, as in a
 //!   falling-sand game. [`paint_sand`] pours and digs it.
 //! - Scenes and prefabs hold entities as canonical text. Worlds of cells, each cell a scene file,
@@ -264,11 +267,13 @@ mod sky;
 mod sleep;
 mod snapshot;
 mod sync_test;
+mod terrain;
 #[cfg(test)]
 mod testing;
 #[cfg(feature = "dev")]
 mod thumbnail;
 mod tile_gen;
+mod tile_joins;
 mod tile_light;
 mod tile_map;
 mod tile_rules;
@@ -435,9 +440,11 @@ pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 pub use sleep::{Asleep, wake_due};
 use snapshot::Snapshot;
+pub use terrain::{Biome, Patch, Site, Slope, TerrainGen};
 #[cfg(feature = "dev")]
 pub use thumbnail::{Thumbnail, Thumbnails, has_thumbnail};
-pub use tile_gen::TileGen;
+pub use tile_gen::{Generator, TileGen};
+pub use tile_joins::Joins;
 pub use tile_light::{TileLamp, TileLight, TileShine};
 pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};

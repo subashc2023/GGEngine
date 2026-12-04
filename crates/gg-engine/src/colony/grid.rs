@@ -2,10 +2,10 @@
 //! door, and what changed in them since the colony last looked.
 
 use crate::ecs::{ComponentId, Writable};
-use crate::tile_gen::{Maker, mix};
+use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::{Lookup, row_chars};
 use crate::tile_world::{AREA, ChunkKey, SIDE, chunk_corner, chunk_of, maker};
-use crate::{Component, Entity, Reflect, TileGen, TileMap, TileWorld, World};
+use crate::{Component, Entity, Reflect, TileMap, TileWorld, World};
 
 /// A tile walkers can't enter: solid, or off a tile map.
 pub(crate) const BLOCKED: u8 = 0;
@@ -17,9 +17,14 @@ pub(crate) const DOOR: u8 = 2;
 /// Makes its entity's [`TileMap`] or [`TileWorld`] a grid that [`Walker`](crate::Walker)s find
 /// paths over, that holds rooms, and that [`Job`](crate::Job)s are posted on.
 ///
-/// - **Tiles.** A tile is blocked if the legend makes it solid, and on a tile map, if it's off the
-///   map: left of column 0, above row 0, below the last row or right of the widest. Of the others,
-///   `doors`' characters are doors and the rest open.
+/// - **Tiles.** A tile is blocked if the legend makes it solid, on a tile map if it's off the
+///   map (left of column 0, above row 0, below the last row or right of the widest), and on a tile
+///   world if it's at a cliff's foot ([`Slope::Foot`](crate::Slope::Foot)). So walkers change
+///   level only by ramps. Of the others, `doors`' characters are doors and the rest open.
+/// - **Decks.** A tile world's first child with a [`TileWorld`] and no generator is its decks,
+///   as bridges are: drawn above it, at its own z. Where a deck has a tile, walkers walk the deck,
+///   by the deck's legend, in place of the tile under it. So a bridge crosses water, and things at
+///   a z between the two pass under it.
 /// - **Tiers.** Paths are found as [`step_colony`](crate::step_colony) says: over regions, each a
 ///   chunk's open or door tiles that touch, then over the tiles of the regions found.
 /// - **Rooms.** A room is open tiles that touch, bounded by blocked tiles and doors
@@ -105,6 +110,10 @@ impl<'w> Classes<'w> {
 }
 
 /// Where a grid's tiles come from, as they are now.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "made on the stack each tick: boxing its table would allocate"
+)]
 pub(crate) enum Source<'w> {
     Map {
         map: &'w TileMap,
@@ -116,9 +125,20 @@ pub(crate) enum Source<'w> {
         tiles: &'w TileWorld,
         maker: Option<Maker>,
         classes: Classes<'w>,
-        /// Each generator layer's class.
-        layers: [u8; 8],
+        /// The class of each byte the generator makes.
+        layers: [u8; 256],
+        /// The decks over it, and their tiles' classes.
+        decks: Option<(&'w TileWorld, Classes<'w>)>,
     },
+}
+
+/// The first child of `grid` with a tile world and no generator: its decks.
+pub(crate) fn decks_of(world: &World, grid: Entity) -> Option<&TileWorld> {
+    let mut children = world.children(grid).ok()?;
+    let deck = children.find(|&child| {
+        world.get::<TileWorld>(child).is_some() && Generator::of(world, child).is_none()
+    })?;
+    world.get::<TileWorld>(deck)
 }
 
 /// The columns of `map`'s widest row.
@@ -144,39 +164,51 @@ impl<'w> Source<'w> {
             });
         }
         let tiles = world.get::<TileWorld>(grid)?;
-        let generator = world.get::<TileGen>(grid);
-        let maker = maker(generator);
+        let maker = maker(Generator::of(world, grid));
         let classes = Classes::new(&tiles.legend, doors);
-        let mut layers = [classes.of(' '); 8];
+        let mut layers = [classes.of(' '); 256];
         if let Some(maker) = &maker {
-            for (byte, class) in (0..).zip(&mut layers) {
-                *class = classes.of(maker.symbol_of(byte));
+            for (byte, class) in (0..=u8::MAX).zip(layers.iter_mut()) {
+                *class = match maker.foot(byte) {
+                    true => BLOCKED,
+                    false => classes.of(maker.symbol_of(byte)),
+                };
             }
         }
+        let decks = decks_of(world, grid).map(|decks| (decks, Classes::new(&decks.legend, doors)));
         Some(Self::World {
             tiles,
             maker,
             classes,
             layers,
+            decks,
         })
     }
 
     /// A digest of what reads the tiles: the kind of grid, its legend, its doors, its generator
     /// and a map's size. Regions made under another are dropped.
     pub(crate) fn digest(&self, world: &World, grid: Entity) -> u64 {
-        let (legend, doors, kind) = match self {
-            Self::Map { map, size, .. } => (&map.legend, 0, mix(size[0] as u64) ^ size[1] as u64),
-            Self::World { tiles, .. } => {
-                let made = world.get::<TileGen>(grid).map_or(0, TileGen::digest);
-                (&tiles.legend, 1, mix(made ^ 0x5a5a))
+        let (legend, doors, kind, decks) = match self {
+            Self::Map { map, size, .. } => {
+                let size = mix(size[0] as u64) ^ size[1] as u64;
+                (&map.legend, 0, size, None)
+            }
+            Self::World { tiles, decks, .. } => {
+                let made = Generator::of(world, grid).map_or(0, Generator::digest);
+                let decks = decks.map(|(decks, _)| &decks.legend);
+                (&tiles.legend, 1, mix(made ^ 0x5a5a), decks)
             }
         };
         let mut state = mix(kind ^ doors);
-        for tile in legend {
-            for symbol in tile.symbol.chars() {
-                state = mix(state ^ u64::from(u32::from(symbol)));
+        let legends = std::iter::once(legend).chain(decks);
+        for (index, legend) in (0u64..).zip(legends) {
+            state = mix(state ^ index ^ 0x300);
+            for tile in legend {
+                for symbol in tile.symbol.chars() {
+                    state = mix(state ^ u64::from(u32::from(symbol)));
+                }
+                state = mix(state ^ u64::from(tile.solid) ^ 0x100);
             }
-            state = mix(state ^ u64::from(tile.solid) ^ 0x100);
         }
         let doors = world.get::<PathGrid>(grid).map_or("", |grid| &grid.doors);
         for symbol in doors.chars() {
@@ -211,14 +243,25 @@ impl<'w> Source<'w> {
                 tiles,
                 maker,
                 classes,
-                ..
+                layers,
+                decks,
             } => {
                 let Some((key, place)) = chunk_of([column, row]) else {
                     return BLOCKED;
                 };
-                match (tiles.edits.get(key, place), maker) {
+                let deck = decks.and_then(|(decks, classes)| {
+                    let symbol = decks.edits.get(key, place).filter(|&symbol| symbol != ' ');
+                    symbol.map(|symbol| classes.of(symbol))
+                });
+                if let Some(deck) = deck {
+                    return deck;
+                }
+                let byte = maker.as_ref().map(|maker| maker.byte_at(column, row));
+                let foot = (maker.as_ref().zip(byte)).is_some_and(|(maker, byte)| maker.foot(byte));
+                match (tiles.edits.get(key, place), byte) {
+                    _ if foot => BLOCKED,
                     (Some(symbol), _) => classes.of(symbol),
-                    (None, Some(maker)) => classes.of(maker.symbol_at(column, row)),
+                    (None, Some(byte)) => layers[usize::from(byte)],
                     (None, None) => classes.of(' '),
                 }
             }
@@ -256,18 +299,39 @@ impl<'w> Source<'w> {
                 maker,
                 classes,
                 layers,
+                decks,
             } => {
-                match maker {
-                    Some(maker) => {
-                        maker.square([left, top], side, out);
-                        for cell in out.iter_mut() {
-                            *cell = layers[usize::from(*cell).min(7)];
-                        }
+                let decks = || {
+                    let (decks, classes) = decks.as_ref()?;
+                    let tiles = decks.edits.chunk(key).iter();
+                    Some(
+                        tiles
+                            .filter(|&&(_, symbol)| symbol != ' ')
+                            .map(|&(place, symbol)| (place, classes.of(symbol))),
+                    )
+                };
+                let Some(maker) = maker else {
+                    out.fill(classes.of(' '));
+                    for &(place, symbol) in tiles.edits.chunk(key) {
+                        out[usize::from(place)] = classes.of(symbol);
                     }
-                    None => out.fill(classes.of(' ')),
+                    for (place, class) in decks().into_iter().flatten() {
+                        out[usize::from(place)] = class;
+                    }
+                    return;
+                };
+                maker.square([left, top], side, out);
+                let mut edits = tiles.edits.chunk(key).iter().peekable();
+                for (place, cell) in (0..).zip(out.iter_mut()) {
+                    let byte = *cell;
+                    *cell = match edits.next_if(|&&(at, _)| at == place) {
+                        _ if maker.foot(byte) => BLOCKED,
+                        Some(&(_, symbol)) => classes.of(symbol),
+                        None => layers[usize::from(byte)],
+                    };
                 }
-                for &(place, symbol) in tiles.edits.chunk(key) {
-                    out[usize::from(place)] = classes.of(symbol);
+                for (place, class) in decks().into_iter().flatten() {
+                    out[usize::from(place)] = class;
                 }
             }
         }

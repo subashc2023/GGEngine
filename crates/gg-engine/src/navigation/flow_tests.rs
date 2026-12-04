@@ -296,5 +296,5 @@ fn flow_fields_hash_as_their_reference_says() {
         assert!(!in_wall(&ARENA, at.as_vec3().truncate()), "{at}");
     }
     let content = world.hash().content;
-    assert_eq!(content, 0x0172_e23e_bdd8_fe60, "{content:#018x}");
+    assert_eq!(content, 0x23c1_1c48_1725_3092, "{content:#018x}");
 }

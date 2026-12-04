@@ -166,6 +166,12 @@
 //!   they craft, so they craft slower. The mod's sink takes whatever comes to the last line's front
 //!   (`mods/factory/sink.luau`). A pump fills a row of pipes (`Pipe`), which shade as their network
 //!   fills.
+//! - `terrain.ron`: terrain seen from above, without edges, from a seed (`TerrainGen`): seas,
+//!   coasts, grassland, forest, dry ground, hills and mountains by height and moisture, rivers, ore
+//!   patches, and ruins built by wave function collapse. Ground draws between tiles, so coasts and
+//!   banks round, and walls connect (`Joins`). The land rises in levels with cliffs and ramps
+//!   between, and a bridge carries a walker over a river that a boat passes under. `Walk` pans,
+//!   `Dash` pans faster, and `Time` zooms (`scripts/survey.luau`).
 //! - `colony.ron`: five colonists in a bedroom, a dining hall and a quarry, parted by doors
 //!   (`PathGrid`). They mine the quarry's ore from beside it (`Quarry`, `Job`), and it grows back.
 //!   Hunger and rest fall (`Needs`), and send them to the table's seats and the beds. Each walks

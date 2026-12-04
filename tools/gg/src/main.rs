@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod agents_md;
+mod art;
 mod build;
 mod classify;
 mod dx;
@@ -1182,6 +1183,32 @@ ignores keys.
         ],
     ),
     (
+        "Make art",
+        &[Help {
+            name: "art",
+            usage: "art up [N] [--tag NAME] | art ls | art down [PORT...]
+                art run [FILE.py] [--code CODE] [--args JSON] [--port P] [--timeout S] [--keep]
+                art look [NAME]",
+            summary: "Run code in headless Blenders, and show the looks sprites are drawn from",
+            details: "  up [N]      Start N workers (1): Blenders without windows, reading none of the user's
+              settings, that run code sent to them. They run on until `art down`
+  ls          The workers: port, pid, Blender's version, log, and `idle` or `busy`
+  down        Stop the workers on these ports, or every one, killing one that doesn't quit in
+              10 s; never a process the OS gave a worker's pid since
+  run         Run FILE.py, or CODE, inside Blender with `bpy`, `gg` (the engine's tools/blender
+              library) and `args` (--args' object) in scope, and print what it sets `result` to,
+              with what it printed. On the worker on --port, else an idle one, else on one
+              started for the run and stopped after it, unless --keep. Blender's data persists
+              between runs on a worker; Python's globals don't. --timeout: seconds (3600)
+  look        The look NAME, or every look: the project's `looks/NAME.ron`, else a built-in one
+              (`iso`, `oblique`), with its camera's rotation and where a metre along each axis
+              lands on screen
+Blender is GG_BLENDER, else the OS's usual install, else `blender` on the PATH; version 5.3 or
+later. Workers' records and logs are in the user's GGEngine folder, under `art`.
+",
+        }],
+    ),
+    (
         "Serve agents",
         &[Help {
             name: "mcp",
@@ -1254,6 +1281,7 @@ enum Command {
     Fetch(Scope),
     Setup,
     Gates,
+    Art(art::Art),
     /// A new game's name, and the engine a game outside the workspace builds against.
     New(String, Option<new::Engine>),
     /// The running games, only those of the project whose manifest it names.
@@ -1334,6 +1362,10 @@ fn main() -> ExitCode {
         Command::Fetch(scope) => fetch::fetch(&scope).map(|()| true),
         Command::Setup => setup::setup().map(|()| true),
         Command::Gates => gates::gates(),
+        Command::Art(asked) => art::art(&asked).map(|done| {
+            print(&done.to_string());
+            true
+        }),
         Command::New(name, engine) => new::new(&name, engine.as_ref()).map(|()| true),
         Command::Sessions(project) => game::sessions(project.as_deref()).map(|sessions| {
             print(&sessions.to_string());
@@ -1460,7 +1492,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 43] = [
+const VALUED: [&str; 46] = [
     "--parent",
     "--name",
     "--children",
@@ -1504,6 +1536,9 @@ const VALUED: [&str; 43] = [
     "--bands",
     "--path",
     "--tries",
+    "--args",
+    "--port",
+    "--tag",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -1750,6 +1785,7 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
             parsed.positional(0, 0, "gates")?;
             Command::Gates
         }
+        "art" => Command::Art(art::parse(&mut parsed)?),
         "mcp" => mcp_args(&mut parsed)?,
         "call" => call_args(&mut parsed)?,
         "types" if parsed.switch("--luau") => {

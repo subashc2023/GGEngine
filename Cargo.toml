@@ -16,6 +16,8 @@ members = [
     "games/topdown",
     "games/tps",
 ]
+# Python that runs inside Blender, GPL-3.0-or-later: no crate (ARCHITECTURE.md's Art).
+exclude = ["tools/blender"]
 
 [workspace.package]
 version = "0.1.0"
@@ -36,6 +38,7 @@ gg-engine = { path = "crates/gg-engine" }
 gg-macros = { path = "crates/gg-macros" }
 gg-relay = { path = "crates/gg-relay" }
 gg-sha256 = { path = "crates/gg-sha256" }
+gg-art = { path = "tools/art" }
 cook = { path = "tools/cook" }
 
 ash = "0.38.0"

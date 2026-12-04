@@ -125,6 +125,10 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - It isn't installed as `cargo-gg`, because the alias would shadow that name.
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
+- **`tools/art`:** `gg-art`, `gg art`'s work ([Art](#art)): headless Blenders as workers, and
+  looks. It needs only `gg-api`, so `gg` builds without the engine.
+- **`tools/blender`:** Python that runs inside Blender, GPL-3.0-or-later. It's no crate: the
+  workspace excludes it.
 
 Games build on `gg-engine` like apps do ([Game code](#game-code)). The v0.1 loop is tested on
 Shards. The showcase has a scene for each feature and grows with the engine.
@@ -553,6 +557,71 @@ Dedicated servers, CI and agents checking their work run this way. Rendering che
 offscreen. Simulation-only runs need no GPU. A run embedded in a tool renders offscreen in real
 time.
 
+### Art
+
+Agents make a game's art the way they make its code: from source in the game's repository,
+rebuilt on save. Blender makes models, the Craft apps make 2D art, and the engine's own baker
+draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
+
+| Part | Where | Language |
+|---|---|---|
+| Looks, workers, recipes, sheet packing, pixel-art passes, the Craft apps' client, glTF lint | `tools/art` | Rust |
+| The worker's server, the modeling library, recipes' Blender stages | `tools/blender` | Python, GPL-3.0-or-later |
+| Sprite sheets | gg-engine's [`bake.rs`](crates/gg-engine/src/bake.rs) | Rust |
+
+- **One look per game.** A look (`looks/<name>.ron`) is the camera every sprite is drawn from:
+  pitch, yaw, whether height is stretched to square tiles, pixels per metre, directions and the
+  key light.
+  - The baker and the game's camera both read it, so a sprite lands on the pixels its model would.
+  - `oblique` is the top-down view: yaw 0, pitch 45°, height stretched by √2. A metre of height
+    is as tall as a metre of ground is deep, so screen y is −(y + z).
+- **Blender makes models; the engine draws them.** A recipe's Blender stage ends in glTF files,
+  with procedural materials baked to textures by Cycles. The baker draws every sheet from them
+  through the renderer's own shading.
+  - So a sheet's colors, normals and surface are what the engine's materials make of the model,
+    with no second renderer to keep in step.
+  - Blender's sprite renders aren't kept. The baker gains what they had: the square stretch,
+    cells framed by a tile or a pivot, and shadow, glow and tint maps.
+- **Python runs only inside Blender.** Blender runs only Python, so `tools/blender` and recipes'
+  Blender stages are Python. Everything outside Blender is Rust.
+- **Licenses.** Blender treats scripts that use its Python API as GPL when they're distributed.
+  - `tools/blender` is GPL-3.0-or-later, under its own license file.
+  - The engine only starts Blender as a program and never links it, so everything else stays MIT
+    OR Apache-2.0.
+  - A game's recipes that import `bpy` are GPL if the game distributes them; their outputs aren't.
+- **Workers are headless Blenders that `gg art` starts.** Each runs `tools/blender`'s server with
+  `--background --factory-startup`, listening on the loopback for code to run.
+  - A request is JSON then a NUL byte, and so is its reply. Each carries the worker's token,
+    which reaches Blender through its environment, never its command line, which `ps` shows.
+  - Blender's data persists between calls; Python's globals don't.
+  - Factory startup reads none of the user's settings or add-ons.
+  - Logs go to a file, never to a pipe: a pipe nobody reads blocks Blender.
+  - A worker is killed only while its pid and start time match its record. So a reused pid, such
+    as the user's own Blender, is never killed.
+  - `gg` finds `tools/blender` in the engine checkout it was built from, so scripts and `gg` stay
+    one version. `GG_BLENDER_SCRIPTS` names another.
+  - Workers' records are in the user's GGEngine folder, so any `gg` process of the user's, `gg mcp`
+    included, finds them. A record holds its worker's token and is the user's alone to read.
+  - A worker reads `tools/blender`'s library anew when one of its files changes, so an edit to it
+    shows on the next run.
+- **The user's open Blender is theirs.** `gg art` never drives it. Blender Lab's MCP add-on stays
+  the user's own tool for it.
+- **Recipes are source; their outputs are committed.** A recipe (`art/<name>.art`, RON) names its
+  stages and the files it writes under the asset root. Stages are a Blender script, Craft steps,
+  a bake in the look, and passes over the pictures.
+  - `gg art build` remakes the outputs whose inputs changed.
+  - A stamp beside each output holds its inputs' hashes. So `gg art status` finds stale outputs
+    without Blender.
+  - Under `gg run`, saving a recipe or its script rebuilds it. The game reloads the textures as
+    it reloads any.
+  - Packages cook the committed outputs, so cooking and CI need neither Blender nor the Craft
+    apps.
+- **The Craft apps are installed tools.** PhotoCraft, VectorCraft and AniCraft are storytold's,
+  MIT OR Apache-2.0. `gg setup` installs their pinned command-line tools, as it does slangc.
+  `gg art craft` drives them headless over their MCP servers, confined to the project's folders.
+- **Checks run against the engine.** A bake must land on the pixels the engine draws. Tests that
+  need Blender run where it's found and skip elsewhere, CI's jobs included.
+
 ## Project state
 
 A project's state is text that people and agents edit, diff and merge with ordinary tools. The
@@ -695,19 +764,21 @@ lines.
   - While stopped, as the editor edits, cells come in around the viewport's viewpoint and are edited
     as files.
   - A save writes each streamed root to the file of the cell it stands in.
-- **Generated worlds save as their generator.** A `TileGen` fills its entity's `TileMap` from a
-  seed, so a scene holds a few numbers, not millions of tiles.
+- **Generated worlds save as their generator.** A `TileGen`, a side view, or a `TerrainGen`, seen
+  from above, fills its entity's `TileMap` from a seed, so a scene holds a few numbers, not
+  millions of tiles.
   - A scene saves the map's `tiles` empty, and the map fills again as the scene loads. So a dug
     world saves as it was made: a scene is where play starts.
   - Snapshots, as restarts, rollback and recordings take, keep the tiles as they are.
   - Removing the generator saves the tiles, for a map made by hand from a generated start.
-  - Integer hashes, value noise and IEEE arithmetic make the same map on every platform.
+  - Integer hashes, value and gradient noise and IEEE arithmetic make the same map on every
+    platform.
   - A `Sand` grid with `shapes` saves the same way: its cells empty, made again from the shapes
     as the scene loads. A grid without shapes saves its cells as text of runs, `index*count`, so
     a settled grid of 512 by 512 cells is about 3 KB.
 - **Worlds without edges are their generator and their edits.** A `TileWorld` beside a `TileGen`
-  is a world of tiles 2^37 across each way, made a chunk of 32 by 32 tiles at a time
-  ([tile_world.rs](crates/gg-engine/src/tile_world.rs)).
+  or a `TerrainGen` is a world of tiles 2^37 across each way, made a chunk of 32 by 32 tiles at a
+  time ([tile_world.rs](crates/gg-engine/src/tile_world.rs)).
   - A tile depends on the seed, the generator's numbers and its own column and row alone. So
     chunks made in any order, on any thread or peer, are alike. Columns and rows are `i64`, chunk
     keys `i32`, and the noise reads a place's fraction by `rem_euclid`, so a chunk a billion tiles
@@ -726,6 +797,41 @@ lines.
     dig rehashes its own chunk, however much of the world is dug.
   - 10,000 dug chunks are 0.5 MB of a snapshot file's world and 0.1 MB packed for a joiner. A
     scene's text holds them in 5.7 MB, so scenes should hold a world's start and few edits.
+- **Terrain from above is noise read as shares, and sites solved by wave function collapse.** A
+  `TerrainGen` ([terrain.rs](crates/gg-engine/src/terrain.rs)) makes biomes, rivers, ore patches
+  and sites, each tile from its place alone, so it streams as a `TileGen` does.
+  - Height and moisture are gradient noise, read through the noise's measured quantiles as the
+    share of places below. So a biome's range says how much of the world it takes, whatever the
+    seed or scale, and data can name "the lowest fifth" without knowing the noise.
+  - A site stands in at most one place of each square of `every` tiles, at a place the square's
+    hash picks, so whichever chunk asks first, the site is the same. Its tiles are solved whole
+    from the square's seed and kept by the maker, a few hundred at most, never in the world.
+  - Wave function collapse runs on integer counts and hashes, so a site is the same on every
+    platform. A solve that contradicts itself tries the next seed, 8 at most, then the site isn't
+    built.
+  - A chunk of 32 by 32 tiles takes about 0.23 ms on one thread, and a site's solve about 0.8 ms.
+- **Tiles join their neighbors by data.** A legend's `Tile` says how it joins its neighbors
+  (`Joins`), so coasts round and walls connect with no character per look. Joining is drawing
+  alone: the world's state and physics read characters.
+  - Objects, as walls and fences, join by sides: 16 cells.
+  - Ground is drawn on the dual grid: a piece at each corner where four tiles meet, picked by which
+    of them have it. 16 pieces make every edge and corner, or 5 turned a quarter at a time for
+    ground alike every way round, where the blob set takes 47.
+  - Grounds stack in legend order, each covering the tiles of every later one, so each ground's
+    edges show the one below. An object stands on its `under` tile's ground.
+- **Terrain has levels, drawn as cliffs.** A tile's level is how many of `terraces` its height
+  reaches, so land rises in flat steps. Levels are the generator's: edits change characters, never
+  levels.
+  - A tile beside a higher one is a cliff's foot: walkers can't stand there, and it collides. A few
+    feet below a straight cliff of one step are ramps up it. The slope is part of the tile's byte,
+    so the path grid, physics and drawing read it without asking the generator.
+  - Cliffs draw as a dual-grid layer per step: a corner's piece is picked by which of its tiles
+    reach the step. Ramps draw half a tile toward the side they climb, so the stairs cut through
+    the cliff's face. Each level below the highest draws `level_shade` darker.
+- **Decks are a tile world above another.** A grid's first child with a `TileWorld` and no
+  generator is its decks, as bridges: where a deck has a tile, the path grid reads the deck's
+  class, not the ground's. What crosses or passes under it is drawing order: a boat's lower `z`
+  draws under the deck, a walker's higher one over it.
 
 ## ECS
 
@@ -1800,7 +1906,7 @@ nothing.
   - `gg-cook bake` draws a glTF model offscreen through the renderer's shading views into sheets
     of base color, normals and surface: a row per direction, 4 by 4 samples a pixel, edges bled.
     Its default camera is the isometric one, pitched 30° and turned 45°, whose tiles are 2:1
-    diamonds. Another renderer, such as Blender's Cycles, may write the same sheets.
+    diamonds. It draws every sheet [Art](#art) makes; Blender makes only the models.
 - **HD-2D is pixel-art sprites in a lit 3D world.** Sprites stand among models as billboards,
   shadowed and casting shadows, under a tilt-shift.
   - A sprite with a `cutoff` draws opaque through its own engine shader, `sprite cut`. Below the

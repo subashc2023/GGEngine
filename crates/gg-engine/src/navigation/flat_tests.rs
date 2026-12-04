@@ -288,5 +288,5 @@ fn navigation_in_2d_hashes_as_its_reference_says() {
         );
     }
     let content = world.hash().content;
-    assert_eq!(content, 0x3686_b46b_6e5f_5e95, "{content:#018x}");
+    assert_eq!(content, 0x2656_aa5d_19d1_3bd2, "{content:#018x}");
 }

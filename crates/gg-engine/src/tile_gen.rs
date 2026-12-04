@@ -1,8 +1,11 @@
 //! Seeded worlds as data: a tile map filled from a seed and a few numbers.
 
+use std::sync::Arc;
+
 use crate::ecs::ComponentId;
 use crate::reflect::Value;
-use crate::{Component, Entity, TileMap, World};
+use crate::terrain::{Slope, TerrainMaker};
+use crate::{Component, Entity, TerrainGen, TileMap, World};
 
 #[cfg(test)]
 mod tests;
@@ -110,7 +113,7 @@ const MOST: u64 = 1 << 26;
 /// Half the width of a tunnel, in noise: where two-octave noise is this near its middle.
 const TUNNEL: f32 = 0.03;
 
-/// What a generator makes at a place. [`Maker::symbol`] gives its character.
+/// What a side view's generator makes at a place. [`SideMaker::symbol`] gives its character.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum Layer {
@@ -123,12 +126,171 @@ pub(crate) enum Layer {
     Cave,
 }
 
-/// A [`TileGen`] ready to make tiles one at a time, at any column and row `i64` holds.
+/// What makes a tile map's or a tile world's tiles: its entity's [`TileGen`], a side view, or its
+/// [`TerrainGen`], seen from above.
+#[derive(Clone, Copy, Debug)]
+pub enum Generator<'g> {
+    /// A side view's, as a platformer's.
+    Side(&'g TileGen),
+    /// Terrain seen from above, as a colony's.
+    Terrain(&'g TerrainGen),
+}
+
+impl<'g> From<&'g TileGen> for Generator<'g> {
+    fn from(generator: &'g TileGen) -> Self {
+        Self::Side(generator)
+    }
+}
+
+impl<'g> From<&'g TerrainGen> for Generator<'g> {
+    fn from(generator: &'g TerrainGen) -> Self {
+        Self::Terrain(generator)
+    }
+}
+
+impl<'g> Generator<'g> {
+    /// `entity`'s generator: its [`TileGen`], else its [`TerrainGen`].
+    pub fn of(world: &'g World, entity: Entity) -> Option<Self> {
+        let side = world.get::<TileGen>(entity).map(Self::Side);
+        side.or_else(|| world.get::<TerrainGen>(entity).map(Self::Terrain))
+    }
+
+    /// A hash of what it makes: its own generator's digest.
+    pub fn digest(self) -> u64 {
+        match self {
+            Self::Side(generator) => generator.digest(),
+            Self::Terrain(generator) => generator.digest(),
+        }
+    }
+
+    /// What makes its tiles in a world without edges: the caves of a side view's rows from
+    /// `height - lava` down are lava.
+    pub(crate) fn world_maker(self) -> Maker {
+        match self {
+            Self::Side(made) => {
+                Maker::Side(made.maker(i64::from(made.height) - i64::from(made.lava)))
+            }
+            Self::Terrain(made) => Maker::Terrain(made.maker()),
+        }
+    }
+}
+
+/// What makes a generator's tiles one at a time, at any column and row `i64` holds, as bytes a
+/// chunk holds one of per tile.
 ///
 /// A tile depends on the seed, the generator's numbers, and its own column and row alone. So tiles
 /// made in any order, a chunk at a time or a map at a time, are alike.
 #[derive(Clone, Debug)]
-pub(crate) struct Maker {
+pub(crate) enum Maker {
+    Side(SideMaker),
+    Terrain(Arc<TerrainMaker>),
+}
+
+/// What a column's tiles share, as [`Maker::profile`] gives it: a side view's surface row and
+/// dirt's last row.
+pub(crate) type Profile = (i64, i64);
+
+impl Maker {
+    /// The character of the tile whose byte is `byte`, as [`square`](Self::square) writes it.
+    pub(crate) fn symbol_of(&self, byte: u8) -> char {
+        match self {
+            Self::Side(maker) => maker.symbol_of(byte),
+            Self::Terrain(maker) => maker.symbol_of(byte),
+        }
+    }
+
+    /// The character at `column` of `row`.
+    pub(crate) fn symbol_at(&self, column: i64, row: i64) -> char {
+        match self {
+            Self::Side(maker) => maker.symbol_at(column, row),
+            Self::Terrain(maker) => maker.symbol_at(column, row),
+        }
+    }
+
+    /// The highest level it makes: 0 in a side view.
+    pub(crate) fn levels(&self) -> u8 {
+        match self {
+            Self::Side(_) => 0,
+            Self::Terrain(maker) => maker.highest(),
+        }
+    }
+
+    /// The level of the tile whose byte is `byte`: 0 in a side view.
+    pub(crate) fn level_of(&self, byte: u8) -> u8 {
+        match self {
+            Self::Side(_) => 0,
+            Self::Terrain(maker) => maker.level_of(byte),
+        }
+    }
+
+    /// The slope of the tile whose byte is `byte`: flat in a side view.
+    pub(crate) fn slope_of(&self, byte: u8) -> Slope {
+        match self {
+            Self::Side(_) => Slope::Flat,
+            Self::Terrain(_) => TerrainMaker::slope_of(byte),
+        }
+    }
+
+    /// Whether the tile whose byte is `byte` is at a cliff's foot, so blocked whatever its
+    /// character.
+    pub(crate) fn foot(&self, byte: u8) -> bool {
+        self.slope_of(byte) == Slope::Foot
+    }
+
+    /// The tile at `column` of `row`, as a byte.
+    pub(crate) fn byte_at(&self, column: i64, row: i64) -> u8 {
+        match self {
+            Self::Side(maker) => maker.layer(column, row, maker.column(column)) as u8,
+            Self::Terrain(maker) => maker.byte_at(column, row),
+        }
+    }
+
+    /// What `column`'s tiles share, for [`symbol_in`](Self::symbol_in).
+    pub(crate) fn profile(&self, column: i64) -> Profile {
+        match self {
+            Self::Side(maker) => maker.column(column),
+            Self::Terrain(_) => (0, 0),
+        }
+    }
+
+    /// The character at `column` of `row`, whose column's [`profile`](Self::profile) is
+    /// `profile`.
+    pub(crate) fn symbol_in(&self, column: i64, row: i64, profile: Profile) -> char {
+        match self {
+            Self::Side(maker) => maker.symbol(maker.layer(column, row, profile)),
+            Self::Terrain(maker) => maker.symbol_at(column, row),
+        }
+    }
+
+    /// `column`'s highest tile under the sky: none, `i64::MAX`, seen from above.
+    pub(crate) fn surface(&self, column: i64) -> i64 {
+        match self {
+            Self::Side(maker) => maker.column(column).0,
+            Self::Terrain(_) => i64::MAX,
+        }
+    }
+
+    /// The sky's character: a space, seen from above.
+    pub(crate) fn air(&self) -> char {
+        match self {
+            Self::Side(maker) => maker.symbol(Layer::Air),
+            Self::Terrain(_) => ' ',
+        }
+    }
+
+    /// Fills `out` with the tiles, as bytes, of the square of `side` tiles whose top left tile is
+    /// at `column` of `row`, row by row.
+    pub(crate) fn square(&self, corner: [i64; 2], side: usize, out: &mut [u8]) {
+        match self {
+            Self::Side(maker) => maker.square(corner, side, out),
+            Self::Terrain(maker) => maker.square(corner, side, out),
+        }
+    }
+}
+
+/// A [`TileGen`] ready to make tiles one at a time, at any column and row `i64` holds.
+#[derive(Clone, Debug)]
+pub(crate) struct SideMaker {
     seeds: [u64; 6],
     surface: i64,
     hills: f32,
@@ -141,7 +303,7 @@ pub(crate) struct Maker {
     symbols: [char; 7],
 }
 
-impl Maker {
+impl SideMaker {
     /// `column`'s surface row and dirt's last row.
     pub(crate) fn column(&self, column: i64) -> (i64, i64) {
         let broad = noise1(self.seeds[0], column, 48) * 2.0 - 1.0;
@@ -258,7 +420,7 @@ impl TileGen {
 
     /// What makes its tiles one at a time, anywhere: the caves of rows from `lava_from` down are
     /// lava.
-    pub(crate) fn maker(&self, lava_from: i64) -> Maker {
+    pub(crate) fn maker(&self, lava_from: i64) -> SideMaker {
         let symbols = [
             &self.air,
             &self.grass,
@@ -269,7 +431,7 @@ impl TileGen {
             &self.cave,
         ]
         .map(|symbol| one(symbol, ' '));
-        Maker {
+        SideMaker {
             seeds: [1, 2, 3, 4, 5, 6].map(|n| mix(self.seed ^ mix(n))),
             surface: i64::from(self.surface),
             hills: self.hills as f32,
@@ -287,34 +449,48 @@ impl TileGen {
     }
 }
 
-/// Fills each [`TileGen`]'s map that's empty or whose generator changed since it filled.
+/// Fills each [`TileGen`]'s and [`TerrainGen`]'s map that's empty or whose generator changed
+/// since it filled.
 ///
 /// It allocates nothing while no map needs filling.
 pub(crate) fn fill(world: &mut World) {
-    if world.component::<TileGen>().is_none() {
-        return;
+    if world.component::<TileGen>().is_some() {
+        let fills =
+            (world.query::<(&TileGen, &TileMap)>()).any(|(generator, map)| generator.fills(map));
+        if fills {
+            for (generator, map) in world.query_mut::<(&mut TileGen, &mut TileMap)>() {
+                if generator.fills(map) {
+                    map.tiles = generator.generate();
+                    generator.made = generator.digest();
+                }
+            }
+        }
     }
-    let fills =
-        (world.query::<(&TileGen, &TileMap)>()).any(|(generator, map)| generator.fills(map));
-    if !fills {
-        return;
-    }
-    for (generator, map) in world.query_mut::<(&mut TileGen, &mut TileMap)>() {
-        if generator.fills(map) {
-            map.tiles = generator.generate();
-            generator.made = generator.digest();
+    if world.component::<TerrainGen>().is_some() {
+        let fills = |generator: &TerrainGen, map: &TileMap| {
+            map.tiles.is_empty() || generator.made != generator.digest()
+        };
+        if (world.query::<(&TerrainGen, &TileMap)>()).any(|(it, map)| fills(it, map)) {
+            for (generator, map) in world.query_mut::<(&mut TerrainGen, &mut TileMap)>() {
+                if fills(generator, map) {
+                    map.tiles = generator.generate();
+                    generator.made = generator.digest();
+                }
+            }
         }
     }
 }
 
 /// `value`, the value of `entity`'s `component`, as a scene saves it: a generated map's without
-/// its tiles, which its [`TileGen`] makes again as the scene loads, and the generator's `made` 0.
-/// So a scene saves alike before and after its map fills.
+/// its tiles, which its [`TileGen`] or [`TerrainGen`] makes again as the scene loads, and the
+/// generator's `made` 0. So a scene saves alike before and after its map fills.
 pub(crate) fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
-    let generated = world.get::<TileGen>(entity).is_some();
+    let generated = Generator::of(world, entity).is_some();
+    let generator = Some(component) == world.component::<TileGen>()
+        || Some(component) == world.component::<TerrainGen>();
     let emptied = if Some(component) == world.component::<TileMap>() {
         ("tiles", Value::List(Vec::new()))
-    } else if Some(component) == world.component::<TileGen>() {
+    } else if generator {
         ("made", Value::UInt(0))
     } else {
         return value;

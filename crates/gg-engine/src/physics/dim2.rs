@@ -33,8 +33,8 @@ use crate::draw::DrawnTransforms;
 use crate::ecs::Saved;
 use crate::recording::text;
 use crate::{
-    Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileGen, TileMap, TileWorld,
-    Transform, World,
+    Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, TileWorld, Transform,
+    World,
 };
 
 mod bullet;
@@ -824,7 +824,7 @@ impl Saved for Physics2D {
                     ));
                 }
                 if let Some(tiles) = world.get::<TileWorld>(it.entity) {
-                    let made = (tiles, world.get::<TileGen>(it.entity));
+                    let made = (tiles, crate::tile_gen::Generator::of(world, it.entity));
                     shapes.extend(it.world_tiles.shapes(made, scale));
                 }
             }

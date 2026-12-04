@@ -6,8 +6,8 @@ use gg_core::math::{DAffine3, DVec2};
 
 use super::{AREA, ChunkKey, SIDE, TileWorld, chunk_corner, made_by, maker};
 use crate::ecs::Measure;
-use crate::tile_gen::Maker;
-use crate::{Entity, StreamingSource, TileGen, World, jobs};
+use crate::tile_gen::{Generator, Maker};
+use crate::{Entity, StreamingSource, World, jobs};
 
 /// The most chunks a streaming source asks for each way from its own: 65 by 65 chunks at most.
 const MOST_REACH: i64 = 32;
@@ -52,7 +52,7 @@ struct Slot {
 
 impl Made {
     /// Drops every chunk if `generator` isn't what made them.
-    pub(crate) fn renew(&mut self, generator: Option<&TileGen>) {
+    pub(crate) fn renew(&mut self, generator: Option<Generator<'_>>) {
         let made = made_by(generator);
         if made == self.made && (self.maker.is_some() == generator.is_some()) {
             return;
@@ -235,7 +235,7 @@ impl TileChunks {
     }
 
     /// `entity`'s chunks made, made `generator`'s.
-    pub(crate) fn of_mut(&mut self, entity: Entity, generator: Option<&TileGen>) -> &mut Made {
+    pub(crate) fn of_mut(&mut self, entity: Entity, generator: Option<Generator<'_>>) -> &mut Made {
         let at = self
             .worlds
             .binary_search_by_key(&entity.to_bits(), |(it, _)| it.to_bits());
@@ -324,7 +324,7 @@ impl TileChunks {
                 at
             });
             let made = &mut worlds[at].1;
-            made.renew(world.get::<TileGen>(entity));
+            made.renew(Generator::of(world, entity));
             made.want(wanted, pass, tiles.most as usize);
             for &key in kept.iter() {
                 made.keep(key, pass);

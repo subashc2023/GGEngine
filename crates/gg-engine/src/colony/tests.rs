@@ -592,6 +592,47 @@ fn paths_cross_a_tile_world_and_follow_its_digs() {
     assert_eq!(world.room_at(grid, [-400, 60]), Some(RoomAt::Outdoors));
 }
 
+/// A moat walkers can't cross until a deck, a child tile world, bridges it.
+#[test]
+fn walkers_cross_a_moat_by_its_bridge() {
+    let mut world = World::default();
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('~', 0).solid()],
+        ..TileWorld::default()
+    };
+    for at in -10..=10 {
+        for tile in [[10, at], [30, at], [20 + at, -10], [20 + at, 10]] {
+            tiles.set(None::<&TileGen>, tile, '~');
+        }
+    }
+    let grid = world.spawn((Transform::IDENTITY, tiles, PathGrid::default()));
+    let walker = Walker {
+        goal: Some([20, 0]),
+        speed: 0,
+        ..Walker::on(Some(grid), [0, 0])
+    };
+    let walker = world.spawn((Transform::IDENTITY, walker));
+    let mut number = 0;
+    tick(&mut world, &mut number, 2);
+    assert!(world.get::<Walker>(walker).expect("alive").stuck);
+    let mut decks = TileWorld {
+        legend: vec![Tile::new('=', 1)],
+        ..TileWorld::default()
+    };
+    decks.set(None::<&TileGen>, [10, 3], '=');
+    let bridge = world.spawn((Transform::IDENTITY, decks));
+    world.set_parent(bridge, Some(grid)).expect("parents");
+    world.get_mut::<Walker>(walker).expect("alive").goal = Some([20, 1]);
+    tick(&mut world, &mut number, 2);
+    let crossing = world.get::<Walker>(walker).expect("alive");
+    assert!(!crossing.stuck, "{crossing:?}");
+    let over = crossing.steps().any(|(tile, dir)| {
+        let [dx, dy] = STEPS[usize::from(dir)];
+        [tile[0] + dx, tile[1] + dy] == [10, 3]
+    });
+    assert!(over, "over the bridge");
+}
+
 #[test]
 fn runs_pack_a_direction_and_count() {
     let packed = search::run(5, 300);

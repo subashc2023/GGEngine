@@ -20,6 +20,8 @@
 
 use std::time::Instant;
 
+use crate::TileGen;
+
 use gg_core::math::DVec3;
 
 use super::*;
@@ -73,7 +75,7 @@ fn tile_world_probe() {
     for threads in [1, cores] {
         let made = jobs::on_threads(threads, || {
             let mut made = Made::default();
-            made.renew(Some(&generator));
+            made.renew(Some((&generator).into()));
             let start = Instant::now();
             made.want(&keys, 1, keys.len());
             ms(start)

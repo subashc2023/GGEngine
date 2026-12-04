@@ -26,7 +26,7 @@ use crate::{pixel, runs};
 /// agree on the three methods served. 2025-03-26 isn't served, because its servers take batches.
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2024-11-05"];
 
-/// The seconds `wait`, `rebuild` and `release` wait without `timeout_s`.
+/// The seconds `wait`, `rebuild`, `release` and `art`'s `run` wait without `timeout_s`.
 ///
 /// Many MCP clients give a call 60 s. An agent calls `wait` again on `gg.timeout`.
 const TIMEOUT_S: u64 = 50;
@@ -120,7 +120,10 @@ inside its tick, and so do the other tools' requests, but `logs` and `sessions`,
 continues or steps. Under `gg run`, an edit to the game's code is patched in, or rebuilt and the \
 game started again from a snapshot: `wait` waits until the game runs it, or says why it doesn't, \
 with rustc's errors; while it rebuilds, the other tools fail with `gg.rebuilding`, and once a build \
-has failed and the game has ended, with `gg.build_failed`.";
+has failed and the game has ended, with `gg.build_failed`. `art`, which needs no game, runs \
+Python inside headless Blenders, workers, with `bpy` and the engine's modeling library `gg` in \
+scope, to make models and bake their materials; and shows the looks, the cameras sprites are \
+drawn from.";
 
 /// Serves until stdin ends, then until each call under way is answered.
 ///
@@ -278,6 +281,38 @@ const TOOLS: &[Tool] = &[
                       run, and what it waits for, if anything.",
         properties: || json!({}),
         required: &[],
+    },
+    Tool {
+        name: "art",
+        description: "Runs Python inside a headless Blender, a worker, and shows looks; needs no \
+                      game. `action`: `run` runs `file` (a .py) or `code` with `bpy`, `gg` (the \
+                      engine's modeling library: `gg.empty`, `gg.edit`, `gg.gn`, `gg.unwrap`, \
+                      `gg.bake`, `gg.export_glb`) and `args` in scope, and answers what it sets \
+                      `result` to, JSON, with what it printed and its traceback if it raised; on \
+                      worker `port`, else an idle one, else one started for it and stopped after \
+                      unless `keep`. Blender's data persists between runs on a worker; Python's \
+                      globals don't. It waits `timeout_s` (50), and a run past it goes on in the \
+                      worker, which `down` stops. `up` starts `count` workers (1), `tag`ged; `ls` \
+                      lists them, idle or busy; `down` stops those on `ports`, or every one. \
+                      `look` answers the look `name`, or every look: the project's \
+                      `looks/NAME.ron`, else built in (`iso`, `oblique`), with its camera's \
+                      rotation and where a metre along each axis lands on screen.",
+        properties: || {
+            json!({
+                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look"]},
+                "file": {"type": "string", "description": "A Python file to run"},
+                "code": {"type": "string", "description": "Python to run"},
+                "args": {"type": "object", "description": "The script's `args`"},
+                "port": {"type": "integer", "description": "The worker to run on"},
+                "timeout_s": {"type": "integer", "minimum": 1},
+                "keep": {"type": "boolean", "description": "Keep a worker started for this run"},
+                "count": {"type": "integer", "minimum": 1},
+                "tag": {"type": "string"},
+                "ports": {"type": "array", "items": {"type": "integer"}},
+                "name": {"type": "string", "description": "A look's name"},
+            })
+        },
+        required: &["action"],
     },
     Tool {
         name: "status",
@@ -1695,6 +1730,11 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         "sessions" => {
             game::sessions(pick.project.as_deref()).map(|sessions| Ran::Json(sessions.to_string()))
         }
+        "art" => {
+            let timeout = Duration::from_secs(TIMEOUT_S);
+            let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
+            crate::art::art(&asked).map(|done| Ran::Json(done.to_string()))
+        }
         _ if crate::NO_PARAMETERS.contains(&name) || name == "snapshot" => call(name, Value::Null),
         // `scene`'s and `save_prefab`'s paths stay as given: from the asset root.
         "step" | "scene" | "pick" | "cast" | "world_to_screen" | "input" | "press" | "get"
@@ -2259,7 +2299,7 @@ mod tests {
         ];
         // Answered by gg itself, not by one of the game's methods.
         let gg_alone = [
-            "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel",
+            "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel", "art",
         ];
         let listed = tools();
         let listed = listed.as_array().expect("tools");
