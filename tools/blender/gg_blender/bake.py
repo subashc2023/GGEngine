@@ -123,6 +123,9 @@ def _setup(ob, margin, ao_distance):
     world = bpy.data.worlds.new(f"{ob.name}_bake_world")
     world.light_settings.distance = ao_distance
     cycles(scene)
+    # On the CPU, a bake is the same to the bit each run, so a rebuild rewrites only what changed.
+    # Metal's differs in a few texels each run; at a game's sizes it is also slower to start.
+    scene.cycles.device = "CPU"
     scene.world = world
     scene.render.bake.margin = margin
     scene.render.bake.margin_type = "EXTEND"

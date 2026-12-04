@@ -40,6 +40,11 @@ Each of these failed silently once.
 - **`normals_split_custom_set` stores normals as 16-bit angles**, up to 0.01 off. A FLOAT_VECTOR
   corner attribute named `custom_normal` is exact.
 - **Selected-to-active bakes sample once a texel:** supersample them.
+- **Cycles on Metal bakes a few texels differently each run**, so every rebuild rewrote every
+  model. `gg.bake` bakes on the CPU, the same to the bit each run.
+- **Faces inside or flush against other geometry bake black occlusion** on the CPU, and their
+  texels bleed into faces beside them. Merge overlapping boxes into one surface before baking, as
+  the kit's `_merge` does.
 - **`bmesh.ops.dissolve_limit` below about 0.01 radians merges nothing**, even faces exactly flat.
 - **A set of BMesh elements iterates by memory address**, which differs from run to run. bmesh
   ops whose result depends on their inputs' order get them in the mesh's order, by

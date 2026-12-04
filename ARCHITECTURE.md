@@ -586,6 +586,8 @@ draws sprites. `gg art` drives all three, from a shell or through `gg mcp`.
   - So a sheet's colors, normals and surface are what the engine's materials make of the model,
     with no second renderer to keep in step.
   - Blender's sprite renders aren't kept. The baker does what they did, listed below.
+  - Cycles bakes on the CPU, the same to the bit each run, so a rebuild rewrites only the models
+    that changed. Metal's bakes differ in a few texels each run.
 - **The baker draws in the look.** `gg art bake` and a recipe's bake call it through the cooker.
   - **The square stretch.** A look's stretched height is drawn at one scale both ways, then
     averaged down across. So normals stay true, and only the pixels stretch.

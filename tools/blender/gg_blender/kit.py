@@ -237,13 +237,54 @@ def _baked(name, boxes, materials, size, samples, shear=None, upright=()):
             made = bmesh.ops.create_cube(bm, size=1.0, matrix=matrix)
             for face in {face for vert in made["verts"] for face in vert.link_faces}:
                 face.material_index = slot
-        bmesh.ops.triangulate(bm, faces=bm.faces[:])
         bm.to_mesh(mesh)
     finally:
         bm.free()
+    _merge(ob)
     unwrap(ob, size=size)
     bake(ob, name, size=size, ao=True, samples=samples)
     return ob
+
+
+def _merge(ob):
+    """Makes `ob`'s overlapping boxes one surface, triangulated, by Blender's exact Boolean.
+
+    Faces inside another box, or flush against one, go. Occlusion's rays from such a face hit its
+    twin at once, so the CPU bakes it black, and its texels bleed into faces beside it.
+    """
+    scene = bpy.context.scene
+    scene.collection.objects.link(ob)
+    try:
+        merge = ob.modifiers.new("merge", "BOOLEAN")
+        merge.operation = "UNION"
+        merge.operand_type = "COLLECTION"
+        merge.solver = "EXACT"
+        merge.use_self = True
+        bpy.context.view_layer.update()
+        evaluated = ob.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        merged = bpy.data.meshes.new_from_object(evaluated)
+        ob.modifiers.remove(merge)
+    finally:
+        scene.collection.objects.unlink(ob)
+    old, ob.data = ob.data, merged
+    bpy.data.meshes.remove(old)
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(merged)
+        # The union cuts faces where boxes met; flat pieces of one material join again, except
+        # across the middle row, y = 0, where a deck splits.
+        def on_middle(vert):
+            return abs(vert.co.y) < 1e-4
+
+        verts = [v for v in bm.verts if not on_middle(v)]
+        edges = [e for e in bm.edges if not all(on_middle(v) for v in e.verts)]
+        bmesh.ops.dissolve_limit(
+            bm, angle_limit=0.02, verts=verts, edges=edges, delimit={"MATERIAL"}
+        )
+        bmesh.ops.triangulate(bm, faces=bm.faces[:])
+        bm.to_mesh(merged)
+    finally:
+        bm.free()
 
 
 def blank(name):
