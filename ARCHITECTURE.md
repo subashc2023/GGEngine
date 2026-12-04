@@ -530,6 +530,10 @@ port the OS picks. Clients can:
     its manifest.
   - `gg mcp` gives agents that speak MCP the same reach. It connects afresh at each call, so it
     reaches a restarted game.
+  - `gg mcp`'s tools load into every agent's context, so their descriptions say only what each
+    does and when to call it. The reference, each answer's fields and failures, is `gg help`'s,
+    which the `help` tool answers. Its instructions stay under 2 KB: Claude Code cuts them at about
+    4 KB.
 - **`gg run`** ([run.rs](tools/gg/src/run.rs)) supervises one game.
   - It runs a copy of the executable, so the game can build meanwhile.
   - It patches or rebuilds the game as its code changes ([Game code](#game-code)).

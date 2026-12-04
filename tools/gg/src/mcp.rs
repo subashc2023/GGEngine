@@ -43,7 +43,8 @@ const REFINE_TIMEOUT_S: u64 = 55;
 /// Models scale larger images down to about this, and some clients refuse much larger ones.
 const INLINED_SIDE: u32 = 1_568;
 
-/// The tools' `view_mode`, as gg-api's `ViewMode` says.
+/// How each view mode reads, which `help` gives for the tools that take one, as gg-api's
+/// `ViewMode` says.
 const VIEW_MODE: &str = "\
 A part of lit shading by name: `base_color` (sRGB, as a texture stores it), `normal` (which way \
 the point faces in the world, with its normal map: each axis -1 to 1 as byte / 255 * 2 - 1, X red, \
@@ -72,58 +73,34 @@ sky (black); \
 an image, from a frame drawn as the game's but without antialiasing, so every other pass's images \
 are there, as `bloom 1` or `depth of field near`.";
 
+/// The view modes' names, for the schemas; `VIEW_MODE` says how each reads.
+const VIEW_MODES: &str = "\
+A part of shading: `base_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, `occlusion`, \
+`emissive`, `specular_color`, `direct_light`, `sky_light`, `reflection`, `traced_reflection`, \
+`reflection_rays`, `diffuse_light`, `specular_light` or `path_traced`; or an image the frame makes, \
+by debug name, as `view depth`, or `{\"image\": name}`. `help` says how each reads";
+
+/// The tools whose `help` adds how each view mode reads.
+const VIEW_MODE_TOOLS: [&str; 3] = ["capture", "frames", "viewport"];
+
 /// What `initialize` tells the client's model.
+///
+/// Clients cut long instructions short (Claude Code at about 4 KB), so these stay under 2 KB, and
+/// each tool's reference is `help`'s.
 const INSTRUCTIONS: &str = "\
-These tools reach a GGEngine game's development build as it runs, usually under `gg run`, through \
-its tool API: read its world, step and capture it, and edit it. Entities are named by their IDs, \
-16 hex digits, which `entities` lists with their names and components; `entity` shows one's \
-components' values. An edit, `apply` or `set`, applies between ticks, paused or not, and `undo` \
-takes back your last; a scene file saved while the game runs is an edit too, its author the file's \
-path, which `undo` with that author takes back. A project's game under `gg run` plays a copy of \
-its world as edited, as the editor's Play does: edits and scene files' saves apply to both, its \
-ticks to the copy alone, and `stop` brings the world as edited back. `edits` lists each author's \
-edits. `scene` saves the open scene, the scene file `status` names, from the world as edited, so \
-not what play did; `unsaved` says whether it differs from the file, and `edited` whether you or \
-another author edited it since. It writes its entities, never those \
-the game's code made; or opens another scene file in its place, or empties it, neither of which \
-can be undone. `viewport` sets parts of the view's settings, its viewpoint, an outline round \
-entities, a grid, whether colliders' outlines show, and `view_mode`, which part of the lit shading \
-or which image the frame makes the view shows in place of its light, which the editor and any \
-other client set too, the last to set a part winning; give back, as null, what you set when you're \
-done. `capture` shows the view with the viewport's settings, or with its own `view_mode`, for that \
-capture alone, which an agent reads for what shading made of a pixel; several, taken together from \
-one world, are an array; and `pick` names the entity at a pixel of it, as a capture's PNG has it; \
-`pixel` reads the numbers of \
-what shading took and made at one pixel, which is the way to find what's wrong there. \
-Textures, models, fonts, prefabs and UIs have IDs, 16 hex digits, which `assets` lists with their \
-paths: the game, but a lockstep session's joiner, whose host does, writes each one's in an ID file \
-beside it, `<file>.meta`, such as `stone.png.meta`, as it starts and as it finds new files; commit it \
-with its file. Rename or move a file with its ID file or alone: the game moves an ID file left behind \
-beside the file it was renamed to, by what the file holds, as it runs or as it next starts, so \
-that it keeps its ID, unless you edit it in the same step, or rename it in a clone the game hasn't \
-run in yet; a warning then names the ID left behind. A texture's, a model's or a font's value is \
-its ID where its file has one, as scenes save it, a lockstep joiner's its host's, and else its \
-path; a value you give may name it either way, by its path from the asset root, and the game loads \
-one it hasn't loaded yet. A model is placed as an entity with a `ModelRoot` of it, under which the \
-game spawns the model's nodes, which you change through the model's file or the root, never \
-themselves. An entity's `Text` draws its text where the entity is, in its font, or the engine's \
-own for none. Edit the file of a shader, a texture, a model, a font, a UI, a sound or music the \
-game has loaded, and it reloads within a second or so, warning in its logs if it doesn't compile, \
-decode, bake or read, music playing on from where it was; in a recorded run or a lockstep session, \
-a model's nodes and materials change only as the game next starts. A game's UI from a `.ui` file, \
-its menus and HUDs, is laid out by the engine: `ui` lists each node's rectangle, text and state. \
-You can't hear the game, but its \
-logs say each sound and music it starts, `Sound started` and `Music started`, at the debug level. \
-`debug` debugs its Luau scripts: set a script's breakpoints by its path and lines, then wait for \
-a stop with `wait_ms`, and read the stack's locals; while a script has stopped, the game waits \
-inside its tick, and so do the other tools' requests, but `logs` and `sessions`, until `debug` \
-continues or steps. Under `gg run`, an edit to the game's code is patched in, or rebuilt and the \
-game started again from a snapshot: `wait` waits until the game runs it, or says why it doesn't, \
-with rustc's errors; while it rebuilds, the other tools fail with `gg.rebuilding`, and once a build \
-has failed and the game has ended, with `gg.build_failed`. `art`, which needs no game, runs \
-Python inside headless Blenders, workers, with `bpy` and the engine's modeling library `gg` in \
-scope, to make models and bake their materials; and shows the looks, the cameras sprites are \
-drawn from.";
+These tools reach a GGEngine game's development build as it runs, usually under `gg run`: read its \
+world, edit it, step it and capture it. Each tool's description says what it does and when to call \
+it; `help` with a tool's name gives what it answers, field by field, and its failures' codes.
+- Entities and assets (textures, models, fonts, prefabs, UIs) are named by IDs of 16 hex digits, \
+which `entities` and `assets` list. An asset's ID is in its ID file, `<file>.meta`: commit and move \
+it with its file.
+- `set` and `apply` are edits, which `undo` takes back. A project's game plays a copy of the world \
+as edited: edits apply to both, ticks to the copy alone, and `stop` brings the world as edited \
+back. `scene`'s `save` writes the world as edited, never what play did.
+- After saving an edit to the game's code, scenes, scripts, UIs or prefabs, call `wait` before \
+checking what it did: it answers rustc's errors and the game's warnings.
+- `viewport` settings are shared with the editor: give back, as null, what you set.
+- `art` needs no game: it runs Python in headless Blenders and bakes sprites.";
 
 /// Serves until stdin ends, then until each call under way is answered.
 ///
@@ -276,47 +253,31 @@ struct Tool {
 
 const TOOLS: &[Tool] = &[
     Tool {
+        name: "help",
+        description: "A tool's full reference, as `gg help` gives its command's: what it answers, \
+                      field by field, its defaults and its failures' codes. The tool takes the \
+                      arguments its schema lists in place of the command's options.",
+        properties: || json!({"tool": {"type": "string", "description": "A tool's name, such as `wait`"}}),
+        required: &["tool"],
+    },
+    Tool {
         name: "sessions",
-        description: "The running games: each one's app, process, address, engine, log, frames \
-                      run, and what it waits for, if anything.",
+        description: "The running games: each one's app, process, address, log, and what it \
+                      waits for.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "art",
-        description: "Makes art; needs no game. `run` runs `file` (a .py) or `code` inside a \
-                      headless Blender, a worker, with `bpy`, `gg` (the engine's modeling library: \
-                      `gg.empty`, `gg.edit`, `gg.gn`, `gg.unwrap`, `gg.bake`, `gg.export_glb`) and \
-                      `args` in scope, and answers what it sets `result` to, JSON, with what it \
-                      printed and its traceback if it raised; on worker `port`, else an idle one, \
-                      else one started for it and stopped after unless `keep`. Blender's data \
-                      persists between runs on a worker; Python's globals don't. It waits \
-                      `timeout_s` (50), and a run past it goes on in the worker, which `down` \
-                      stops. `up` starts `count` workers (1), `tag`ged; `ls` lists them; `down` \
-                      stops those on `ports`, or every one. `look` answers the look `name`, or \
-                      every look: the project's `looks/NAME.ron`, else built in (`iso`, \
-                      `oblique`), with where a metre along each axis lands on screen. `bake` \
-                      draws glTF `models` into sprite sheets at `sheet` (a path without extension) \
-                      in `look`: colors, normals, surface, and shadow, glow and tint where they \
-                      apply, with `sheet`.sheet describing them; cells framed round the origin, or \
-                      a `tile` of ground that many metres a side; `gutter` pixels round each; \
-                      `columns` models a row. `lint` finds what in glTF `models` the engine or \
-                      baker would read wrongly. `status` answers each of the project's `recipes` \
-                      (art/NAME.art), or every one: fresh, unbuilt, stale, missing or edited. \
-                      `build` builds them, or every one not fresh: script, lint, bake, stamp; \
-                      `force` rebuilds fresh ones and overwrites edited outputs. `bake` and \
-                      `build` wait for cargo and Blender, past 50 s the first time. `craft` works \
-                      in a headless session of Craft `app` (`photocraft`, `vectorcraft`, \
-                      `anicraft`), reading the project's art/ and asset root and writing only \
-                      under the asset root: `steps`, an array of {tool, args} run in order in one \
-                      session, where `{assets}` and `{art}` in strings are those folders' absolute \
-                      paths; or `list`: `tools`, or `commands` (the app's engine commands with \
-                      their parameters, those holding `filter`). Images a step gives are saved as \
-                      files and named. `pixel` makes `pictures` and the sheets at `sheet` pixel \
-                      art: alpha hard at `alpha` (128; null leaves it), one palette of `colors` \
-                      fitted in OKLab, an `outline` (#rrggbb) inside the silhouette, a sheet's \
-                      normals cut to `normals` directions; their ID files say `exact` unless \
-                      `exact` is false, so packages keep them uncompressed.",
+        description: "Makes art, with no game; `action` picks what. `run` runs Python (`file` or \
+                      `code`) in a headless Blender, a worker, with `bpy`, the engine's modeling \
+                      library `gg` and `args`, and answers what it sets `result` to; `up`, `ls` \
+                      and `down` start, list and stop workers. `look` answers a look, the camera \
+                      sprites are drawn from; `bake` draws glTF `models` into sprite sheets at \
+                      `sheet`; `lint` finds what the engine would read wrongly in them. `status` \
+                      and `build` check and build the project's recipes (art/NAME.art). `craft` \
+                      runs `steps` in a headless Craft `app`; `pixel` makes sheets and `pictures` \
+                      pixel art.",
         properties: || {
             json!({
                 "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "pixel"]},
@@ -356,66 +317,21 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "status",
-        description: "The game's ticks, pause and stop state, frames, entities, view size and open \
-                      scene's file (`scene`); `unsaved`, whether the scene differs from its file, \
-                      as a playing game's ticks make it; `edited`, whether authors edited it since \
-                      it was saved or opened, which ticks don't; in a world of cells, `cells`: how \
-                      many are in, and how many out keep what they held; `cursor_grabbed`, \
-                      whether the game wants the cursor grabbed, so it looks about by `motion` \
-                      events, not `cursor` moves; and `held`, what your `input` holds down until \
-                      an event lets go of it.",
+        description: "The game's ticks, pause and stop state, frames, entities, view size, open \
+                      scene's file (`scene`) and whether it's `unsaved` or `edited`, and what \
+                      your `input` holds down (`held`).",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "wait",
-        description: "Call after editing the game's code, scenes, scripts, UIs or prefabs, before checking \
-                      what the edit does: waits until the game under `gg run` runs the code of \
-                      every edit saved before the call, patched, or rebuilt and restarted, and has \
-                      looked at its scene, script, UI and prefab files since, and answers what the run is \
-                      doing. Its `reloads` lists every outcome the run had since the last `wait` or \
-                      `rebuild` answered, oldest first, at most 10 (`reloads_more` before them): \
-                      save twice, wait once, and it shows both. Each is a patch (`patched`, with its `files`, \
-                      `build_ms`, `apply_ms` and `saved_ms`, from the newest file's save), a restart \
-                      in place (`restarted`, with its `files`, `why`, `build_ms`, `restart_ms` and \
-                      `saved_ms`), a rebuild (`rebuilt`, with its `why`, \
-                      `build_ms`, which leaves out `queued_ms`, the time it waited for another \
-                      game's build, and, for a save's, `saved_ms` to when the game serves \
-                      again), or a failed one (`patch_failed`, `restart_failed`, \
-                      `rebuild_failed`, with its `error`), or the run's check of the game's test \
-                      code, which builds leave out, finding it broken (`tests_broken`, with its \
-                      `error`) or building again (`tests_fixed`), or a process of the game that \
-                      crashed or hung (`crashed`, `hung`, with its `pid`, its exit `status` or the \
-                      `seconds` its frames stopped, its first 5 `errors` and `errors_more`, its \
-                      `log`, a hang's sampled `stacks`, and what followed: `restored` (`snapshot`, \
-                      `ticks`, and `lost_ms`, the play lost since it was written, every edit since \
-                      the build patched in again) or null for a fresh start, `waits` for a \
-                      rebuild, or `ended`), with `at`, ms since the epoch; \
-                      `reload` is the latest patch or \
-                      rebuild. `files_looked` is when the game last looked at its scene, script \
-                      and asset files, and `files` the last event it logged of each scene, script \
-                      and asset file since the last `wait` answered, at most 20 files', with \
-                      its `timestamp`: \
-                      `scene.applied`, `script.reloaded`, `ui.reloaded`, `prefab.reloaded`, \
-                      `shader.reloaded`, `texture.reloaded`, `model.reloaded`, `font.reloaded`, \
-                      `sound.reloaded`, `music.reloaded`, a UI or sound added from its folder \
-                      (`ui.added`, `sound.added`), the actions' file bound again \
-                      (`actions.bound`), a warning why one didn't apply, a script's error. `warnings` lists the \
-                      warnings the game logged since the last `wait` answered, and those the \
-                      restarted games logged after each rebuild listed (`code`, `message`, \
-                      `count` if repeated, at most 20, `warnings_more` more), as a restore's \
-                      `snapshot.changed` or a script's `script.error`: read them. A script's \
-                      tick runs after the reload a `wait` answers, so its error shows in the \
-                      next. Fails with \
-                      `gg.build_failed` and rustc's errors if the edits don't build (the game runs \
-                      its old code); `gg.crashed` or `gg.hung` if a process of the game crashed \
-                      or hung since the last answer, with the latest's first error, the snapshot \
-                      it restarted from and its log; `gg.waiting` if the game ended and waits for \
-                      a change; `gg.held` while `hold` holds the edits; `gg.no_run`, naming \
-                      the target directories looked in; or \
-                      `gg.timeout`, after which a `wait` again waits on. A `wait` that fails with \
-                      `gg.build_failed`, `gg.crashed` or `gg.hung` answers the outcomes it failed \
-                      for, so the next lists only those after.",
+        description: "Call after saving an edit to the game's code, scenes, scripts, UIs or \
+                      prefabs, before checking what it does. Waits until the game under `gg run` \
+                      runs it, patched in or rebuilt and restarted from a snapshot, and answers \
+                      each outcome since the last `wait` (`reloads`), the files the game reloaded \
+                      and the `warnings` it logged: read them. Fails with `gg.build_failed` and \
+                      rustc's errors, or `gg.crashed` or `gg.hung`; on `gg.timeout`, call it \
+                      again.",
         properties: || {
             json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
                                  "description": "How long to wait, in seconds: kept under the \
@@ -425,36 +341,19 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "retry",
-        description: "Sends the last call that changes the game and went unanswered \
-                      (`api.timeout`, `api.closed`) again, with the key it went with, so the game \
-                      that took it answers as it did rather than doing it again; it waits as the \
-                      call did. The game's end forgets it. Fails with `gg.no_retry` if none is \
-                      kept; `api.forgotten`, doing nothing, if the game no longer keeps its \
-                      answer, having answered 64 keyed calls since; and `gg.no_keys` for a game \
-                      of an older engine, which ignores keys.",
+        description: "Sends the last call that changed the game and went unanswered \
+                      (`api.timeout`, `api.closed`) again, so the game answers as it did rather \
+                      than doing it twice.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "rebuild",
-        description: "Call after an edit `wait` says was patched in, but that the game won't run \
-                      again, as in a function reached only through `dyn` objects or function \
-                      pointers of the game's own that it keeps. A layer's own methods (`update`, \
-                      `tick`, `event`, `ui`, `commands`...) patch: the engine calls each through \
-                      the patch table. `gg run` rebuilds by itself for code only `main` or a \
-                      layer's `load` or `restored` reaches. Has \
-                      `gg run` rebuild the game with every edit saved, once no patch or build is \
-                      under way, and start it again from a snapshot, as an edit no patch carries \
-                      does. Then waits until the game runs the new build, and answers as `wait` \
-                      does, its `reload` the rebuild. Fails with `gg.build_failed` and rustc's \
-                      errors if it doesn't build (the game runs its old code), `gg.no_rebuild` if \
-                      the run doesn't build the game itself (`--no-patch`, or restarts off), \
-                      `gg.waiting` if the game ended as it started again, or `gg.timeout`. With \
-                      `fresh`, the game starts afresh instead, its layers' `attach` building the \
-                      world again: for an edit in `attach` (`gg.attach_changed`). The world's \
-                      state is lost, so `fresh` fails with `scene.unsaved` while the open scene \
-                      has unsaved edits, unless `discard`: the `scene` tool's `save` writes them \
-                      first.",
+        description: "Rebuilds the game under `gg run`, starts it again from a snapshot and \
+                      answers as `wait` does. Call it when `wait` says an edit was patched in but \
+                      the game won't run it again, as code reached only through the game's own \
+                      `dyn` objects or function pointers. `fresh` starts the game afresh, its \
+                      layers' `attach` building the world again, for an edit in `attach`.",
         properties: || {
             json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
                                  "description": "How long to wait, in seconds; on \
@@ -469,12 +368,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "hold",
-        description: "Call before an edit across several files. Has `gg run` hold the edits \
-                      saved from now on: it watches the sources but neither patches, restarts \
-                      nor rebuilds for them, so a half-done edit never restarts the game and \
-                      drops field values. Answers with the run's state once it holds. `wait` \
-                      fails with `gg.held` meanwhile. `release` lets go. Fails with \
-                      `gg.no_rebuild` if the run doesn't build the game itself.",
+        description: "Call before an edit across several files: `gg run` holds the edits saved \
+                      from now on, so a half-done edit never restarts the game. `release` lets \
+                      go; `wait` fails with `gg.held` meanwhile.",
         properties: || {
             json!({"timeout_s": {"type": "integer", "minimum": 1, "default": HOLD_TIMEOUT_S,
                                  "description": "How long to wait for the run to hold, in \
@@ -484,8 +380,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "release",
-        description: "Call once an edit `hold` held is whole. Has `gg run` act on every edit \
-                      saved since `hold` at once, then waits and answers as `wait` does.",
+        description: "Call once an edit `hold` held is whole: `gg run` acts on every edit saved \
+                      since, and the answer is as `wait`'s.",
         properties: || {
             json!({"timeout_s": {"type": "integer", "minimum": 1, "default": TIMEOUT_S,
                                  "description": "How long to wait, in seconds"}})
@@ -507,18 +403,16 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "play",
         description: "Plays a copy of the game's world as edited in its place, until `stop`: \
-                      edits apply to both, its ticks to the copy alone. A game already playing, \
-                      as a project's game under `gg run` starts, is left as it is.",
+                      edits apply to both, its ticks to the copy alone. A game already playing is \
+                      left as it is.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "stop",
-        description: "Stops the game: no tick runs, and its world is the world as edited, which \
-                      only edits, scene saves and `scene`'s `open` and `new` change. Stopping a \
-                      playing copy brings the world as edited back, with the edits made \
-                      meanwhile: what the copy's ticks did goes, and the IDs of what they made. \
-                      Recorded runs and lockstep peers refuse it.",
+        description: "Stops the game: no tick runs, and its world is the world as edited, what a \
+                      playing copy's ticks did dropped. Recorded runs and lockstep peers refuse \
+                      it.",
         properties: || json!({}),
         required: &[],
     },
@@ -535,31 +429,24 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "scene",
-        description: "Saves, opens or empties the open scene (the scene file the game started in, \
-                      or one opened since) and answers the status. The open scene owns its file's \
-                      entities and those clients' edits made since, their creates and duplicates, \
-                      never those the game's code made.",
+        description: "Saves, opens or empties the open scene, the scene file `status` names, and \
+                      answers the status. A save writes the world as edited, never the entities \
+                      the game's code made. `open` and `new` can't be undone.",
         properties: || {
             json!({
                 "action": {
                     "type": "string",
                     "enum": ["save", "open", "new"],
-                    "description": "`save` writes the scene's entities to its file, or to `path`, \
-                                    its file from then on (a lockstep host's to its file alone, \
-                                    which both peers apply as any save of it; a joiner \
-                                    refuses); `open` puts the entities of the file \
-                                    at `path` in their place, keeping the game's own; `new` \
-                                    deletes them, leaving the scene untitled. `open` and `new` \
-                                    can't be undone, start every author's edits afresh, stop a \
-                                    playing copy, and are refused while the scene has unsaved \
-                                    edits (`scene.unsaved`), unless `discard`",
+                    "description": "`save` writes the scene to its file, or to `path`, its file \
+                                    from then on; `open` puts the entities of the file at `path` \
+                                    in place of the scene's; `new` empties it. `open` and `new` \
+                                    are refused while the scene has unsaved edits \
+                                    (`scene.unsaved`), unless `discard`",
                 },
                 "path": {
                     "type": "string",
-                    "description": "The scene file to open, or to save as: from the game's asset \
-                                    root, as `status` names the open scene, such as \
-                                    `scenes/level2.ron`, or absolute; in one of the project's \
-                                    scenes folders, ending in `.ron`",
+                    "description": "The scene file, from the game's asset root, as \
+                                    `scenes/level2.ron`, or absolute",
                 },
                 "discard": {
                     "type": "boolean",
@@ -573,22 +460,19 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "capture",
-        description: "Writes the game's view as a PNG once a frame renders it, as it's shown, the \
-                      viewport and the game's `.ui` menus and HUDs included, without egui's stats \
-                      and panels; and answers its `path`, which a tool that reads images opens, \
-                      and its size. The game keeps its newest 32 captures.",
+        description: "Writes the game's view as a PNG as it's shown, the viewport and the game's \
+                      `.ui` menus and HUDs included, and answers its `path` and size; `inline` \
+                      puts the PNG in the answer too. `view_mode` shows a part of shading or an \
+                      image the frame makes in place of the light, for this capture alone.",
         properties: || {
             json!({
                 "own": {"type": "boolean", "default": false,
-                        "description": "As the game shows it on its own: through its own \
-                                        viewpoint, without the viewport"},
+                        "description": "As the game shows it on its own, without the viewport"},
                 "view_mode": {
                     "anyOf": [view_mode(), {"type": "array", "minItems": 1, "items": view_mode()}],
                     "description": format!("What this capture alone shows in place of the \
-                                            view's light, the viewport unchanged, in a frame that \
-                                            isn't published. An array is taken in order from \
-                                            one world, the game paused for it if it plays, and \
-                                            answers an array of captures. {VIEW_MODE}"),
+                                            light. An array is captured in order from one world \
+                                            and answers an array. {VIEW_MODES}"),
                 },
                 "rect": {
                     "type": "array",
@@ -596,7 +480,7 @@ const TOOLS: &[Tool] = &[
                     "minItems": 4,
                     "maxItems": 4,
                     "description": "The part of the view to keep, [x, y, width, height] in pixels \
-                                    from its top left, as a HUD's corner",
+                                    from its top left",
                 },
                 "most_side": {
                     "type": "integer",
@@ -605,27 +489,21 @@ const TOOLS: &[Tool] = &[
                                             down to it; {INLINED_SIDE} by default with `inline`"),
                 },
                 "inline": {"type": "boolean", "default": false,
-                           "description": "Whether the answer holds each PNG too, scaled down as \
-                                           `most_side` says; `path` has that PNG"},
+                           "description": "Whether the answer holds the PNG too"},
             })
         },
         required: &[],
     },
     Tool {
         name: "frames",
-        description: "Writes the game's next frames in a row, none skipped, as PNGs in `dir`, to \
-                      see how the view settles, shimmers, flickers or trails frame by frame \
-                      through a scripted move and a hold. Pause the game first to see the view \
-                      alone change. Answers `frames` once all are written: each one's `path`, \
-                      size, `ticks`, `streaming` and `viewpoint`.",
+        description: "Writes the game's next `count` frames in a row, none skipped, as PNGs in \
+                      `dir`, to see how the view settles, shimmers or trails through scripted \
+                      `viewpoints`. Pause the game first to see the view alone change.",
         properties: || {
             json!({
                 "dir": {"type": "string",
-                        "description": "An absolute path to a directory that exists, which gets \
-                                        `frame-0001.png` on"},
-                "count": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_FRAMES,
-                          "description": "How many frames, from the first with nothing on its \
-                                          way to the GPU"},
+                        "description": "An absolute path to a directory that exists"},
+                "count": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_FRAMES},
                 "viewpoints": {
                     "type": "array",
                     "items": {
@@ -634,22 +512,18 @@ const TOOLS: &[Tool] = &[
                         "required": ["position", "rotation", "projection"],
                     },
                     "description": "Each frame's viewpoint in turn, as `viewport`'s, the last \
-                                    held for the frames after it; without them, the view as it's \
-                                    shown, the viewport included",
+                                    held for the frames after it",
                 },
                 "rect": {
                     "type": "array",
                     "items": {"type": "integer", "minimum": 0},
                     "minItems": 4,
                     "maxItems": 4,
-                    "description": "The part of each frame to keep, [x, y, width, height] in \
-                                    pixels from the view's top left: the frames hold at most \
-                                    1 GiB of pixels",
+                    "description": "The part of each frame to keep, [x, y, width, height]",
                 },
                 "view_mode": {
                     "anyOf": [view_mode(), {"type": "null"}],
-                    "description": "What to show in place of the view's light, a name as \
-                                    `capture`'s `view_mode` takes it",
+                    "description": "What to show in place of the light, as `capture` takes it",
                 },
             })
         },
@@ -657,85 +531,60 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "viewport",
-        description: "Sets parts of the view's settings, which any client (such as the editor) \
-                      sets, the last to set a part winning, until a client changes it or the game \
-                      restarts. Leave a part out to keep it; null gives it back to the game, as \
-                      you should what you set when done. Answers each part (null where it's the \
-                      game's own), `by` (the client that set each), `revision` (changes in the \
-                      run), `run`, and `seen` (the viewpoint the last frame drew from, null before \
-                      the first or while it isn't finite).",
+        description: "Sets parts of the view's settings, which the editor and other clients set \
+                      too, the last to set a part winning, and answers them. Leave a part out to \
+                      keep it; null gives it back to the game: give back what you set when done.",
         properties: || {
             json!({
                 "viewpoint": {
                     "type": ["object", "null"],
-                    "description": "Where the view is seen from, in place of the game's camera. \
-                                    World space is right-handed with +Y up, and a viewpoint \
-                                    without rotation looks down -Z",
+                    "description": "Where the view is seen from, in place of the game's camera; \
+                                    +Y is up, and no rotation looks down -Z",
                     "properties": viewpoint(),
                     "required": ["position", "rotation", "projection"],
                 },
                 "outline": {
                     "type": ["object", "null"],
-                    "description": "An outline round what the view shows of entities and of \
-                                    every entity under each, one shape where they touch, with \
-                                    a glow past its band, in place of any the game draws; no \
-                                    IDs outline nothing",
+                    "description": "An outline round entities and every entity under each",
                     "properties": {
-                        "ids": {
-                            "type": "array",
-                            "items": id(),
-                            "description": "The entities to outline, by ID",
-                        },
-                        "color": numbers(4, "Linear RGBA, alpha not multiplied in"),
-                        "width": {
-                            "type": "number",
-                            "exclusiveMinimum": 0,
-                            "description": "The band's width in the view's pixels, past 8 \
-                                            drawing 8; the glow reaches as far again",
-                        },
+                        "ids": {"type": "array", "items": id()},
+                        "color": numbers(4, "Linear RGBA"),
+                        "width": {"type": "number", "exclusiveMinimum": 0,
+                                  "description": "In the view's pixels, at most 8"},
                     },
                     "required": ["ids", "color", "width"],
                 },
                 "grid": {
                     "type": ["string", "null"],
                     "enum": ["xy", "xz", "yz", null],
-                    "description": "The plane a grid is drawn in, fitted to the view: `xy`, \
-                                    where 2D games are, or `xz`, the ground",
+                    "description": "The plane a grid is drawn in: `xy` for 2D, `xz` the ground",
                 },
                 "colliders": {
                     "type": ["boolean", "null"],
-                    "description": "Whether colliders' outlines show, in place of whether the \
-                                    game shows them",
+                    "description": "Whether colliders' outlines show",
                 },
                 "view_mode": {
                     "anyOf": [view_mode(), {"type": "null"}],
-                    "description": format!("What the view shows in place of its light, to see \
-                                            how it's made, and which any capture without its own \
-                                            `view_mode` shows: {VIEW_MODE}"),
+                    "description": format!("What the view shows in place of its light, and \
+                                            captures without their own: {VIEW_MODES}"),
                 },
                 "skip": {
                     "type": ["array", "null"],
                     "items": {"enum": passes()},
-                    "description": "The passes the view leaves out, to narrow down which one makes \
-                                    what it shows, each by the name of the environment's field \
-                                    that turns it on, or `shadows`: each left out as the game \
-                                    would draw without it, the game itself unchanged, and a \
-                                    capture with `own` showing it as it is. `[]` or null gives \
-                                    them back",
+                    "description": "The passes the view leaves out, to find which one makes what \
+                                    it shows; `[]` or null gives them back",
                 },
                 "max_fps": {
                     "type": ["integer", "null"],
                     "minimum": 1,
-                    "description": "The most frames a second an embedded run renders, as a \
-                                    window's frame rate limit: at 2 to 10 the view changes frame \
-                                    by frame. A run on its own takes its `--max-fps`",
+                    "description": "The most frames a second an embedded run renders: at 2 to 10 \
+                                    the view changes frame by frame",
                 },
                 "render_scale": {
                     "type": ["number", "null"],
                     "minimum": 0.25,
                     "maximum": 1,
-                    "description": "The share of the view's pixels rendered across and down, in \
-                                    place of the game's own, as its graphics settings set it",
+                    "description": "The share of the view's pixels rendered across and down",
                 },
             })
         },
@@ -743,31 +592,23 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "overlays",
-        description: "Turns the game's debug overlays on and off, those its key below Esc's bar \
-                      offers in a development build with `App::debug_overlays`, and answers each \
-                      overlay's `name`, `group` (stats, inspect, world, game), whether it's \
-                      `on` and, for a World overlay on, the lines and labels it `drew` in the last \
-                      frame (0: nothing to show), the names on that no overlay has yet \
-                      (`waiting`), the `view_mode`, the \
-                      passes left out (`skip`) and whether the `bar` shows. World overlays \
-                      (colliders, contacts, velocities, hitboxes, navigation, cells, bounds, axes, \
-                      names, skeletons, cameras, lights, sounds) draw with the world, so \
-                      `capture` shows them; stats and panels are UI, which it doesn't. Kept for \
-                      the game's next runs. Leave every part out to read them.",
+        description: "Turns the game's debug overlays on and off by name, and answers each one's \
+                      `name`, `group` and whether it's `on`. World overlays (colliders, \
+                      velocities, bounds, names...) draw with the world, so `capture` shows them; \
+                      stats and panels are UI, which it doesn't. Kept for the game's next runs. \
+                      Leave every part out to read them.",
         properties: || {
             json!({
                 "on": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Names to turn on, in any case, `_` or `-` for a space: the \
-                                    engine's, such as `fps`, `memory`, `log`, `inspector`, \
-                                    `colliders`, `velocities`, `bounds` or `names`, or the \
-                                    game's own, which waits until the game asks for it",
+                    "description": "Names to turn on: the engine's, such as `fps`, `colliders`, \
+                                    `velocities` or `names`, or the game's own",
                 },
                 "off": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Names to turn off; a name in both `on` and `off` is refused",
+                    "description": "Names to turn off",
                 },
                 "only": {
                     "type": "boolean",
@@ -779,15 +620,13 @@ const TOOLS: &[Tool] = &[
                              "occlusion", "emissive", "specular_color", "direct_light",
                              "sky_light", "reflection", "diffuse_light", "specular_light",
                              "traced_reflection", "reflection_rays", null],
-                    "description": "The part of shading the view shows in place of its light, as \
-                                    the bar's Render menu picks it; null for the light. The \
-                                    viewport's `view_mode` wins over it",
+                    "description": "The part of shading the view shows, as the bar's Render menu \
+                                    picks it; the viewport's `view_mode` wins over it",
                 },
                 "skip": {
                     "type": "array",
                     "items": {"enum": passes()},
-                    "description": "The passes the view leaves out, in place of those before, \
-                                    with the viewport's own; `[]` for none",
+                    "description": "The passes the view leaves out, with the viewport's own",
                 },
                 "bar": {
                     "type": "boolean",
@@ -799,55 +638,40 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "pick",
-        description: "The entity the view shows at a pixel, as it's shown, the viewport included: \
-                      its ID and name, then its `parent` and `parent_name`, as a unit's for its \
-                      shape; all null outside the view or where none draws. A model's node gives \
-                      the model's root, which tools change in its place. Answers about four \
-                      frames on, and fails while the game runs no frames, as while its window is \
-                      minimized.",
+        description: "The entity the view shows at a pixel, as a capture's PNG has it: its ID \
+                      and name, null where none draws. A model's node gives the model's root, \
+                      unless `within` names the model.",
         properties: || {
             json!({
-                "at": numbers(2, "The pixel, [x, y] from the view's top left, as a capture's PNG \
-                                  has it"),
+                "at": numbers(2, "The pixel, [x, y] from the view's top left"),
                 "within": {"type": "string",
-                           "description": "The ID or name of the model's root, or of one of its nodes: \
-                                           answers the node drawn at the pixel, not the root"},
+                           "description": "The ID or name of a model's root or node: answers \
+                                           its node at the pixel"},
             })
         },
         required: &["at"],
     },
     Tool {
         name: "cast",
-        description: "What a ray from the view's camera through a pixel, or the view's middle where \
-                      a crosshair is, hits first of the colliders, sensors skipped, a 2D one \
-                      where it holds the point the ray crosses z = 0: the entity's ID and name, \
-                      the `point` hit, the surface's `normal` there and the `distance` from the \
-                      camera; ID and name null for none. Reads the camera the last frame drew \
-                      and the colliders as the last tick left them, as a game's shot does: what \
-                      a shot would hit, where `pick` says what shows, a HUD included. Fails with \
-                      api.no_view before a frame has drawn the view.",
+        description: "What a ray from the camera through a pixel, or the view's middle, hits \
+                      first of the colliders: the entity, `point`, `normal` and `distance`. It's \
+                      what a shot would hit, where `pick` says what shows.",
         properties: || {
             json!({
-                "at": numbers(2, "The pixel, [x, y] from the view's top left, as `pick` takes \
-                                  it; the view's middle without it"),
+                "at": numbers(2, "The pixel, [x, y] from the view's top left; the view's \
+                                  middle without it"),
                 "exclude": {"type": "string",
                             "description": "The ID or name of an entity whose colliders the ray \
-                                            passes through, as a player's in front of the camera. \
-                                            Colliders the camera is inside are passed through \
-                                            without it"},
+                                            passes through"},
             })
         },
         required: &[],
     },
     Tool {
         name: "world_to_screen",
-        description: "Where the view shows an entity, by the middle of what it draws, else its \
-                      origin, or a world point, from the camera the last frame drew: `at`, the \
-                      pixel as `pick` takes it, null outside the view or behind the camera; `turn`, \
-                      the radians [right, up] the camera turns to face it, about its own axes, \
-                      null without perspective; `distance` from the camera. Hidden or not. To aim \
-                      a camera turned by mouse motion, move by `turn` over the game's sensitivity; \
-                      a camera orbiting its player moves as it turns, so ask again.",
+        description: "Where the view shows an entity or a world point: `at`, the pixel as `pick` \
+                      takes it, null off the view; `turn`, the radians [right, up] the camera \
+                      turns to face it; and `distance`.",
         properties: || {
             json!({
                 "entity": {"type": "string", "description": "An entity's ID or name"},
@@ -858,61 +682,37 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "images",
-        description: "The images the next frame makes that a `view_mode` (of `capture` or \
-                      `viewport`) names, in the order made, each once: its debug name (`view \
-                      depth`, `ambient occlusion`, `bloom 1`), what it holds (`color`, `hdr`, \
-                      `ids`, `motion`, `visibility`, `depth` or `scalar`, which says how a view \
-                      mode reads it) and its [width, height]. A frame showing a part of shading \
-                      makes none after the \
-                      view's passes, such as bloom's. Answers once a frame renders; fails while \
-                      the game runs no frames, as while its window is minimized.",
+        description: "The images the next frame makes that a `view_mode` can name: each one's \
+                      debug name, what it holds and its size.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "pixel",
-        description: "What shading took and made at one pixel of the view, as numbers: the way to \
-                      find what's wrong there (its material, its normal, which light reaches it), \
-                      rather than reading a PNG by eye. Captures the pixel as each part of \
-                      shading, writing no PNG, with a `pick` and a `viewport`, from one world, the \
-                      game paused for them if it plays. Answers `at`, `size` (the view's [width, \
-                      height]), `ticks`; `base_color`, `emissive`, `specular_color` (reflected \
-                      head-on): linear RGB from 0; `normal` (with its normal map), \
-                      `vertex_normal` (without): [x, y, z] in the world, -1 to 1; `metallic`, \
-                      `roughness` (from 0.045), `occlusion` (the share of the light from all \
-                      around that reaches it): 0 to 1; `direct_light` (the frame's lights', \
-                      shadows and all), `sky_light` (from all around, darkened by occlusion), \
-                      `reflection`, `diffuse_light`, `specular_light` (diffused and reflected, of \
-                      all three), `shown` (the view's pixel): sRGB bytes [r, g, b], exposed and \
-                      tonemapped as shown, not linear; `depth`: reversed, 1 at the near plane and \
-                      smaller farther, 0 where nothing drew; `distance`: `near / depth` in world \
-                      units in front of the viewpoint, not from it, null where nothing drew or \
-                      without a perspective; `entity`, `{id, name}` as `pick` answers; \
-                      `quantized`: values are 8-bit, good to about 1/255, `distance` to about 3%. \
-                      Every value is null for a pixel outside the view. On an unlit material, \
-                      each part of shading but `base_color` is 0, and normals [-1, -1, -1].",
+        description: "What shading took and made at one pixel, as numbers: the way to find \
+                      what's wrong there, rather than reading a PNG by eye. Answers `at`, `size`, \
+                      `ticks`, `entity`; the parts of shading `base_color`, `emissive`, \
+                      `specular_color`, `normal`, `vertex_normal`, `metallic`, `roughness`, \
+                      `occlusion`, `direct_light`, `sky_light`, `reflection`, `diffuse_light` and \
+                      `specular_light`; and `shown`, `depth`, `distance` and `quantized`. `help` \
+                      gives each one's units.",
         properties: || {
             json!({
-                "at": numbers(2, "The pixel, [x, y] from the view's top left, not negative, as a \
-                                  capture's PNG has it"),
+                "at": numbers(2, "The pixel, [x, y] from the view's top left"),
                 "own": {"type": "boolean", "default": false,
                         "description": "Whether to read the view as the game shows it on its \
-                                        own, through its own viewpoint, without the viewport"},
+                                        own, without the viewport"},
             })
         },
         required: &["at"],
     },
     Tool {
         name: "input",
-        description: "Hands the game's layers input events, in order, as its window would, as a \
-                      frame starts, a `wait` running ticks between them. Release each key and \
-                      button you press, and bring sticks and triggers back to rest: the game \
-                      holds them until then, or give `hold`. Set the game's actions by name, as \
-                      `actions` lists them, with `action` events. \
-                      A press of what's down already changes nothing. Without `hold` or a \
-                      `wait`, it answers before a tick sees the events, with what your inputs \
-                      hold down (`held`) and the presses that changed nothing (`already_down`); \
-                      paused, no tick sees them until a `step`.",
+        description: "Hands the game's layers input events, in order, as its window would. \
+                      Release each key and button you press, and bring sticks and triggers back \
+                      to rest, or give `hold`: the game holds them until then. `wait` events run \
+                      ticks between events, and `action` events set the game's actions by name. \
+                      Paused, no tick sees the events until a `step`.",
         properties: || {
             json!({
                 "events": input(),
@@ -920,12 +720,8 @@ const TOOLS: &[Tool] = &[
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 10000,
-                    "description": "Ticks (64 a second) to hold what the events press and leave \
-                                    down or away from rest, after the last event. It's let go \
-                                    after exactly that many, and the answer is the status then, \
-                                    as `step`'s; the next tick sees the release. With none left \
-                                    down, such as a click's, it just runs the ticks. Paused, the \
-                                    hold steps its ticks; refused while stopped.",
+                    "description": "Ticks (64 a second) to hold what the events leave down, \
+                                    then let go; the answer is the status then",
                 },
             })
         },
@@ -933,46 +729,29 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "actions",
-        description: "The game's controls, to learn them without reading its code. `actions`: \
-                      each `name`, its `layer`, `kind` (`button`; `axis`, -1 to 1; `axis2`, \
-                      [x, y]), `does` (what its value moves, in what units, and when) and \
-                      `bindings`, each a list of sources named as `input` hands them: a button's \
-                      one; an axis's negative then positive; a pair of axes' left, right, down \
-                      and up. Set one by name with `input`'s `action` event. `controls`: what the \
-                      layers read apart from actions, each with its `layer`, `reads` (a source, \
-                      or \"motion\", \"scroll\" or \"cursor\", handed as `input`'s events of those \
-                      names) and `does`. A layer lists them through `Layer::actions`; a game's \
-                      layer that doesn't lists none.",
+        description: "The game's controls, to learn them without reading its code: each \
+                      action's `name`, `kind`, what it `does` and its `bindings`, named as `input` \
+                      hands them; and `controls`, what its layers read apart from actions.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "press",
-        description: "Clicks a `.ui` button or widget by name, at the middle of what shows of it, \
-                      as a player would: a button presses, a toggle flips, a drop-down opens or \
-                      closes, a text field takes the focus, a slider takes its middle value. \
-                      Answers the `ui` and `node`, the pixel clicked `at`, the `ticks`, and \
-                      `events`: what the UIs gave the game's layers, each `{\"ui\", \"kind\", \
-                      \"node\", \"value\"}` with `kind` `pressed`, `focused`, `changed` or `back`. \
-                      Empty `events` means no UI took the click, as when another covers it. \
-                      Refused, clicking nothing, for a node that's disabled (`ui.disabled`), \
-                      doesn't show (`ui.hidden`), isn't a button or widget (`ui.wrong_kind`), or \
-                      whose UI takes no input or didn't draw (`ui.no_input`).",
+        description: "Clicks a `.ui` button or widget by name, as a player would, and answers the \
+                      `events` the UIs gave the game's layers: none when no UI took the click. \
+                      Refused for a node that's disabled, hidden or not a button or widget.",
         properties: || {
             json!({
                 "node": {"type": "string", "description": "The node's name, as `ui` lists it"},
                 "ui": {
                     "type": "string",
-                    "description": "The UI's name, as `ui` lists it: needed only where several \
-                                    UIs have a node of the name",
+                    "description": "The UI's name: needed only where several have the node",
                 },
                 "ticks": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 10000,
-                    "description": "Ticks (64 a second) to run after the click before answering, \
-                                    as `step` does, so the game has acted on it; refused while \
-                                    stopped",
+                    "description": "Ticks to run after the click before answering",
                 },
             })
         },
@@ -980,23 +759,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "entities",
-        description: "A page of the world's entities: each one's ID, name, parent, first \
-                      `children` (`children_more` counts the rest) and components' types, and with \
-                      `fields`, each one's values of them, as `get` reads them: many entities' \
-                      positions or health in one call. Pages follow the order queries find \
-                      entities in, which shifts while the game plays, as an entity gains or loses \
-                      a component.",
+        description: "A page of the world's entities: each one's ID, name, parent, children and \
+                      components' types; with `fields`, their values, as many entities' positions \
+                      in one call.",
         properties: || {
             json!({
                 "with": {"type": "string", "description": "Only those with this component"},
                 "roots": {"type": "boolean", "default": false,
-                          "description": "Only roots: the level's top, not the nodes a model \
-                                          spawns"},
-                "parent": {
-                    "type": "string",
-                    "description": "Only this entity's children, in order, by ID or name, as \
-                                    `entity` takes it; not with `roots`",
-                },
+                          "description": "Only roots, not the nodes a model spawns"},
+                "parent": {"type": "string",
+                           "description": "Only this entity's children, by ID or name"},
                 "name": {"type": "string",
                          "description": "Only those whose name holds this text, in any case"},
                 "children": children(),
@@ -1005,11 +777,8 @@ const TOOLS: &[Tool] = &[
                 "fields": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Fields to read of each entity, answered in its `fields` by \
-                                    field: a component's type for the whole component, or its \
-                                    type, `.` and a path, as `Transform.translation` or \
-                                    `Sprite.rect[1]`. An entity without the component goes \
-                                    without the field.",
+                    "description": "Fields to read of each entity: a component's type, or its \
+                                    type, `.` and a path, as `Transform.translation`",
                 },
             })
         },
@@ -1017,27 +786,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "entity",
-        description: "An entity: its ID, name, parent, first `children` (`children_more` counts \
-                      the rest, which `entities` with `parent` lists) and components' values; \
-                      `bounds`, the sphere round what it and those under it draw, and `box`, the \
-                      box along the world's axes round the same, `{\"min\", \"max\"}`; and \
-                      `touching`, the entities its colliders touched at the last step of physics \
-                      and those a character hit as it moved or stands on, or touch now \
-                      for a body whose transform or colliders were set since, each \
-                      `{\"id\", \"name\", \"sensor\"}`. For an instance's entity (its root, or \
-                      one its prefab gives), `instance` too: the \
-                      outermost instance's `root` and `prefab`; `link`, its own prefab, if it's an \
-                      instance's root; `overrides`, each component differing from its prefab with \
-                      the fields that differ (`\"\"` for the whole), as `revert` takes them; and \
-                      `added`, the components its prefab doesn't give.",
+        description: "An entity: its ID, name, parent, children and components' values; `bounds` \
+                      and `box` round what it draws; `touching`, what its colliders touch; and \
+                      for a prefab's instance, `instance`, with what differs from its prefab.",
         properties: || json!({"id": entity(), "children": children()}),
         required: &["id"],
     },
     Tool {
         name: "get",
         description: "A component's value, or its field at a path, such as `translation.x` or \
-                      `rect[1]`. The path may instead follow the component's type and `.`, as \
-                      `Transform.translation.x`.",
+                      `rect[1]`.",
         properties: || {
             json!({
                 "id": entity(),
@@ -1049,19 +807,15 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "types",
-        description: "The world's component types in registration order, each with the value an \
-                      `add` without one gives it, or why there's none; and the descriptions of the \
-                      types they hold, by which values are read and written: fields and variants, \
-                      with their types, bounds, defaults and docs. All of them run to some 100 KB: \
-                      name the types to ask about in `names`.",
+        description: "The world's component types and the types they hold: fields and variants, \
+                      with their types, bounds, defaults and docs, by which values are read and \
+                      written. All of them run to some 100 KB: name those to ask about.",
         properties: || {
             json!({
                 "names": {
                     "type": "array",
                     "items": {"type": "string"},
-                    "description": "Only these types, components or the types they hold, such as \
-                                    `PointLight`, and the types they hold; refused with \
-                                    `reflect.unknown_type` for a name no type has",
+                    "description": "Only these types, such as `PointLight`, and those they hold",
                 },
                 "docs": {"type": "boolean", "default": true,
                          "description": "Whether types and fields carry their docs"},
@@ -1077,52 +831,31 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "cells",
-        description: "The world's cells, where `Cells` cuts it into scene files that come in \
-                      around its streaming sources: its `Cells` entity, folder and cell size; \
-                      its streaming sources, each where it is and its radius (the viewport's \
-                      viewpoint among them while stopped, as the editor's camera is); and each \
-                      cell in, coming, keeping what it held, refused, holding a streamed root or \
-                      filed, with its streamed roots' count and whether a scene save would write \
-                      it. `world` is null without cells.",
+        description: "The world's cells, where `Cells` streams scene files in around its sources: \
+                      the sources, and each cell's state. `world` is null without cells.",
         properties: || json!({}),
         required: &[],
     },
     Tool {
         name: "spectrogram",
-        description: "Decodes a sound's file whole and writes its spectrogram as a PNG, which \
-                      shows it to an agent that can't hear: time left to right over the whole \
-                      sound; frequency up, evenly in octaves from `low_hz` to `high_hz`; black at \
-                      -80 dBFS or quieter, through purple and orange to pale yellow at 0 dBFS. \
-                      Dashed gray lines mark 100 Hz, 1 kHz and 10 kHz, and a red strip along the \
-                      top marks columns with a clipped sample. Answers the PNG's `path` and what \
-                      the sound measures: `seconds`, `rate`, `peak_db` and `rms_db` (dBFS, -120 \
-                      for silence), `clipped` (samples at full scale: more than a few is \
-                      clipping), `silent` (seconds before and after the sound), `loudest_hz`, \
-                      `centroid_hz` (higher is brighter) and `bands` (shares of energy below \
-                      250 Hz, to 4 kHz, and above). With `against`, compares it with a target: \
-                      both drawn from 0 to the longer's end over the frequencies both have, the \
-                      PNG orange where the sound is louder, cyan where quieter (full at 30 dB), \
-                      gray where they match. `compared` then holds the target's facts, \
-                      `distance_db` (mean difference a pixel: smaller is closer, 0 the same) and \
-                      the 8 `regions` that differ most, most first: `seconds`, `hz`, `level_db` \
-                      (positive where the sound is louder), `share` of the difference, each \
-                      sound's `loudest_hz` there and the `cents` between them. Draw a region again \
-                      with its `seconds` and `hz` to see it finer: fewer octaves see pitch finer.",
+        description: "Draws a sound's file as a spectrogram PNG, which shows it to an agent that \
+                      can't hear: time across, frequency up in octaves, louder brighter, and red \
+                      along the top where it clips. Answers its `path` and what the sound \
+                      measures. With `against`, compares it with a target: orange where it's \
+                      louder, cyan where quieter, and the regions that differ most.",
         properties: || {
             json!({
                 "sound": {"type": "string",
                           "description": "The file, from the asset root as `sounds/hit.wav`, or \
-                                          absolute: WAV, Ogg Vorbis, FLAC or MP3, or a sound \
-                                          file (`.sound`), whose take 0 it renders"},
+                                          absolute: WAV, Ogg Vorbis, FLAC, MP3 or `.sound`"},
                 "against": {"type": "string",
-                            "description": "A target's file to compare the sound with, named the \
-                                            same way"},
+                            "description": "A target's file to compare the sound with"},
                 "seconds": {"type": "array", "items": {"type": "number"},
                             "minItems": 2, "maxItems": 2,
-                            "description": "From and to, in seconds: all of it unless given"},
+                            "description": "From and to, in seconds"},
                 "hz": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0},
                        "minItems": 2, "maxItems": 2,
-                       "description": "From and to in Hz: 20 Hz to half the rate unless given"},
+                       "description": "From and to, in Hz"},
                 "width": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[0],
                           "default": 512, "description": "Columns: time"},
                 "height": {"type": "integer", "minimum": 1, "maximum": gg_api::MOST_SPECTROGRAM[1],
@@ -1135,27 +868,16 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "fit_sound",
-        description: "Fits a recording with a sound file, short text to read and edit, and \
-                      writes it at `path`: sine tones, the recording's partials, their pitch and \
-                      level as curves over time, and the noise left, in bands split evenly in \
-                      octaves, each white noise through a band-pass, its level a curve. The fit \
-                      is mono, and the window it hears through blurs time by some 20 ms either \
-                      way. A tone or band stays only if the fit is nearer with it. Answers the \
-                      `path`, the `tones` and `bands` it holds, and `compared`, \
-                      as `spectrogram` with the fit as the sound and the recording as `against` \
-                      answers it: `distance_db`, smaller nearer, and the regions that differ \
-                      most. Draw one with `spectrogram` to see it, edit the file, and compare \
-                      again.",
+        description: "Fits a recording with a sound file of sine tones and bands of noise, short \
+                      text to read and edit, written at `path`, and answers how near it comes \
+                      (`compared`). Draw it with `spectrogram`, edit it, and compare again.",
         properties: || {
             json!({
                 "sound": {"type": "string",
-                          "description": "The recording's file, from the asset root as \
-                                          `sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC \
-                                          or MP3, or a sound file, whose take 0 it renders"},
+                          "description": "The recording's file, from the asset root, or \
+                                          absolute"},
                 "path": {"type": "string",
-                         "description": "The sound file to write, ending `.sound`, named the \
-                                         same way. A file there is replaced, and a game whose \
-                                         sounds folder holds it adds it"},
+                         "description": "The sound file to write, ending `.sound`"},
                 "tones": {"type": "integer", "minimum": 0, "maximum": gg_api::MOST_FIT_LAYERS,
                           "default": 16,
                           "description": "The most tones; with `bands`, 32 at most"},
@@ -1167,28 +889,19 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "refine_sound",
-        description: "Brings a sound file nearer a recording by moving its numbers, and writes \
-                      it: its frequencies, levels and times, a step up and down at a time, and a \
-                      curve's or envelope's levels or frequencies together, keeping what brings \
-                      it nearer and halving a step that doesn't, until each step is at its \
-                      finest or `tries` renders are spent. Ranges, pans, the sound's length and \
-                      names stay. Only the numbers it moved are rewritten, so comments and layout \
-                      stay. Use it on a file from `fit_sound`, whose window blurs attacks, or on \
-                      one written by hand with the layers the sound needs. Answers the `path`, \
-                      `before_db`, the `numbers` it could move, how many it `changed`, the \
-                      `tries` it took, and `compared`, as `fit_sound` answers it. A try takes \
-                      some 20 ms on 18 cores in a development build; the call waits 55 s.",
+        description: "Moves a sound file's numbers to bring it nearer a recording, keeping its \
+                      layers, comments and layout, and writes it. Use it on a file from \
+                      `fit_sound`, or one written by hand. Waits up to 55 s.",
         properties: || {
             json!({
                 "sound": {"type": "string",
-                          "description": "The sound file (`.sound`), from the asset root as \
-                                          `sounds/hit.sound`, or absolute"},
+                          "description": "The sound file (`.sound`), from the asset root, or \
+                                          absolute"},
                 "against": {"type": "string",
-                            "description": "The recording to bring it nearer, named the same \
-                                            way: WAV, Ogg Vorbis, FLAC or MP3, or a sound file"},
+                            "description": "The recording to bring it nearer"},
                 "path": {"type": "string",
-                         "description": "Where the refined file goes, ending `.sound`: `sound` \
-                                         itself unless given"},
+                         "description": "Where the refined file goes: `sound` itself unless \
+                                         given"},
                 "tries": {"type": "integer", "minimum": 1,
                           "maximum": gg_api::MOST_REFINE_TRIES, "default": 1000,
                           "description": "The most renders"},
@@ -1198,14 +911,9 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "assets",
-        description: "A page of the game's assets by path from its asset root, as `scene` names \
-                      files: each one's ID (16 hex digits, null while it has none), kind, whether \
-                      a layer added it, and `problem` with its ID file, as `asset.duplicate_id`; \
-                      and `orphans`, ID files whose assets are gone, as after a rename made with \
-                      an edit. Answers once the game has looked at the asset root since the call, \
-                      so files added or renamed before it are listed. The game, but a lockstep \
-                      joiner, writes each missing ID file, `<file>.meta` (commit it with its \
-                      file), and moves one a lone rename left behind.",
+        description: "A page of the game's assets by path from its asset root: each one's ID, \
+                      kind and any `problem` with its ID file; and `orphans`, ID files whose \
+                      assets are gone.",
         properties: || {
             json!({
                 "kind": {
@@ -1221,17 +929,10 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "ui",
-        description: "Each UI the game's layers added from a `.ui` file, laid out for its view, to \
-                      check a layout as data: `name`, its file's `asset` ID and `path`, whether \
-                      the last frame `drawn` it, `input`, `focus`, and `nodes`, each after its \
-                      parent: `name`, `kind`, `parent`, `rect` ([x, y, width, height] from the \
-                      view's top left in canvas units, 1,080 to its height), `pixels` (the same in \
-                      the view's pixels, as a capture has them), `visible`, `text`, a widget's \
-                      `value` ({\"number\": 0.5}, {\"on\": true} or {\"choice\": 1}), `disabled`, \
-                      `focused` and `pressed`. An edited file reloads, each node keeping what the \
-                      game's code set. Press a button or widget by name with `press`; type into a \
-                      text field pressed so with `input`'s `text`; scroll a list under the cursor \
-                      with `input`'s `scroll`.",
+        description: "Each UI the game's layers added from a `.ui` file, laid out, to check a \
+                      layout as data: each node's `name`, `kind`, `rect`, `pixels` (as a capture \
+                      has them), `visible`, `text`, value and state. Click one with `press`, and \
+                      type into a text field with `input`'s `text`.",
         properties: || json!({}),
         required: &[],
     },
@@ -1245,10 +946,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "apply",
         description: "Applies operations in order as one edit, all or none, which `undo` takes \
-                      back, and answers the IDs of the entities it made. While a copy plays, \
-                      `not_kept` says the world as edited refused what the copy took, as an edit \
-                      of an entity the copy's code spawned: a stop drops it, and a scene save \
-                      leaves it out.",
+                      back, and answers the IDs of the entities it made.",
         properties: || {
             json!({"operations": {
                 "type": "array",
@@ -1259,34 +957,25 @@ const TOOLS: &[Tool] = &[
                                 {\"id\", \"copies\"?}}, {\"delete\": {\"id\"}}, {\"add\": {\"id\", \
                                 \"component\", \"value\"?}}, {\"remove\": {\"id\", \
                                 \"component\"}}, {\"reparent\": {\"id\", \"parent\", \
-                                \"in_place\"?}}, keeping the entity's own transform, or with \
-                                \"in_place\" true where it is in the world; {\"unlink\": \
-                                {\"id\"}}, unlinking a prefab's instance into entities of its \
-                                own; {\"revert\": {\"id\", \"component\", \"path\"?}}, setting a \
-                                field of an instance's entity back to its prefab's. Values are \
-                                JSON as `entity` shows them; a struct missing fields takes \
-                                their defaults",
+                                \"in_place\"?}}, {\"unlink\": {\"id\"}}, {\"revert\": {\"id\", \
+                                \"component\", \"path\"?}}. Values are JSON as `entity` shows \
+                                them; a struct missing fields takes their defaults",
             }, "play": play()})
         },
         required: &["operations"],
     },
     Tool {
         name: "save_prefab",
-        description: "Saves an entity and its descendants as a new prefab with its ID file, \
-                      writing over nothing, its root at its origin, and links the entity to it as \
-                      one edit, which `undo` unlinks, leaving the file; its entities keep their \
-                      IDs. Answers the prefab's path from the asset root and its name, its asset \
-                      ID. A run started afresh has it only where code loads it \
-                      (`Context::add_prefab`) or a scene names it.",
+        description: "Saves an entity and its descendants as a new prefab, writing over nothing, \
+                      and links the entity to it as one edit. Answers the prefab's path and \
+                      asset ID.",
         properties: || {
             json!({
                 "id": entity(),
                 "path": {
                     "type": "string",
-                    "description": "The prefab's file, from the game's asset root, in a folder \
-                                    there that its scan reaches (no hidden or `target` folder), \
-                                    ending in `.prefab`; by default in `prefabs/`, named after \
-                                    the entity",
+                    "description": "The prefab's file, from the asset root, ending in `.prefab`; \
+                                    in `prefabs/`, named after the entity, by default",
                 },
             })
         },
@@ -1295,9 +984,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "set",
         description: "Sets a component's field at a path, such as `translation.x`, or the whole \
-                      component for an empty path, as an edit `undo` takes back. The path may \
-                      instead follow the component's type and `.`, as `Transform.translation.x`. \
-                      Answers as `apply` does, `not_kept` included.",
+                      component for an empty path, as one edit, which `undo` takes back.",
         properties: || {
             json!({
                 "id": entity(),
@@ -1311,30 +998,27 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "undo",
-        description: "Undoes an author's last edit, yours by default, and answers it; null if \
-                      there's none. Refused and kept where it would change what another author \
-                      set since (`ops.overwrites`), which `force` overrides.",
+        description: "Undoes an author's last edit, yours by default, and answers it, or null. \
+                      Refused where another author set the same since (`ops.overwrites`), unless \
+                      `force`.",
         properties: || json!({"author": author(), "force": force()}),
         required: &[],
     },
     Tool {
         name: "redo",
-        description: "Redoes the last edit an author undid, yours by default, and answers it; null \
-                      if there's none. Refused and forced like `undo`.",
+        description: "Redoes the last edit an author undid, yours by default, and answers it, or \
+                      null. Refused and forced as `undo` is.",
         properties: || json!({"author": author(), "force": force()}),
         required: &[],
     },
     Tool {
         name: "edits",
-        description: "Each author's edits, or one author's: the last of those undo steps back \
-                      through, and of those redo does, with `done_more` and `undone_more` counting \
-                      the rest. A log keeps an author's last 1,000 edits.",
+        description: "Each author's edits, or one author's: the last of those `undo` and `redo` \
+                      step through.",
         properties: || {
             json!({
                 "author": author(),
-                "last": {"type": "integer", "minimum": 0, "default": crate::MOST_EDITS,
-                         "description": "The most edits of each list, those undo and redo step \
-                                         first"},
+                "last": {"type": "integer", "minimum": 0, "default": crate::MOST_EDITS},
             })
         },
         required: &[],
@@ -1342,18 +1026,15 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "debug",
         description: "Debugs the game's Luau scripts: sets `breakpoints`, does `action`, waits up \
-                      to `wait_ms` for a stop; then answers where a script `stopped` (its stack, \
-                      each function's script, line, locals and upvalues), the pause or step \
-                      `asked`, the `breakpoints` and the `scripts`. A stopped script waits inside \
-                      its tick, and the game with it, the tools but `debug`, `logs` and `sessions` \
-                      waiting too, until `debug` has it go on. A stop no `debug` asks about for 2 \
-                      minutes goes on, every breakpoint cleared (`script.unattended`).",
+                      to `wait_ms` for a stop, and answers where a script `stopped`, with its \
+                      stack's locals. While a script is stopped, the game waits, and so do the \
+                      tools but `debug`, `logs` and `sessions`: `continue` when done.",
         properties: || {
             json!({
                 "breakpoints": {
                     "type": "object",
-                    "description": "A script's breakpoints, in place of those it had, each at its \
-                                    line or the next with code; no lines clears them",
+                    "description": "A script's breakpoints, in place of those it had; no lines \
+                                    clears them",
                     "properties": {
                         "script": {
                             "type": "string",
@@ -1368,8 +1049,6 @@ const TOOLS: &[Tool] = &[
                 "action": {
                     "type": "string",
                     "enum": ["pause", "continue", "step_into", "step_over", "step_out"],
-                    "description": "`pause` stops the next line a script runs; from a stop, \
-                                    `continue` goes on to the next, and the steps step",
                 },
                 "wait_ms": {"type": "integer", "minimum": 0, "maximum": 10000, "default": 0,
                             "description": "How long to wait for a script to stop, if none has"},
@@ -1380,9 +1059,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "logs",
         description: "The game's log's events at `level` or above, each its JSON log's line: the \
-                      `last` it keeps, or those since `from`. Answers them with `next` and \
-                      `run`, for the next call, and how many it `missed`, dropped before they were \
-                      read.",
+                      `last` few, or those since an earlier answer's `next` and `run`.",
         properties: || {
             json!({
                 "level": {
@@ -1393,25 +1070,21 @@ const TOOLS: &[Tool] = &[
                 "from": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "An earlier answer's `next`, with that answer's `run`: the \
-                                    events since it",
+                    "description": "An earlier answer's `next`, with that answer's `run`",
                 },
                 "run": {
                     "type": "integer",
                     "minimum": 0,
-                    "description": "The earlier answer's `run`, so that after the game restarts, \
-                                    its events are read from the oldest kept",
+                    "description": "The earlier answer's `run`",
                 },
                 "last": {
                     "type": "integer",
                     "minimum": 0,
                     "default": crate::MOST_LOG_LINES,
-                    "description": "How many of the last events, without `from`",
                 },
                 "code": {
                     "type": "string",
-                    "description": "Only events whose `code` starts with this, as `script.` for \
-                                    every script's error",
+                    "description": "Only events whose `code` starts with this, as `script.`",
                 },
             })
         },
@@ -1459,11 +1132,8 @@ fn play() -> Value {
     json!({
         "type": "boolean",
         "default": false,
-        "description": "Whether the edit changes the copy a project's game plays alone, as its \
-                        ticks do: a test's setup, which `stop` drops and a scene save leaves out; \
-                        `undo` and `redo` step it in the copy alone. Without it, an edit passes \
-                        through to the world as edited. Refused while the game is stopped \
-                        (`api.stopped`); any edit where no copy plays",
+        "description": "Whether the edit changes only the copy a project's game plays, as a \
+                        test's setup, which `stop` drops and a scene save leaves out",
     })
 }
 
@@ -1471,17 +1141,15 @@ fn force() -> Value {
     json!({
         "type": "boolean",
         "default": false,
-        "description": "Whether to put the edit's values back over another author's later sets \
-                        of what it changes, which refuse it otherwise; what the game's ticks \
-                        changed refuses nothing",
+        "description": "Whether to put the edit's values back over another author's later sets",
     })
 }
 
 fn author() -> Value {
     json!({
         "type": "string",
-        "description": "Whose edits: an MCP client's name, `gg`, or a scene file's path, such as \
-                        `scenes/grid.ron`; yours without one",
+        "description": "Whose edits: an MCP client's name, `gg`, or a scene file's path; yours \
+                        without one",
     })
 }
 
@@ -1571,8 +1239,8 @@ fn input() -> Value {
         "items": {"anyOf": [
             variant("key", json!({
                 "type": "object",
-                "description": "A key went down or up, by its position, as W3C UI Events' `code` \
-                                names it, such as `KeyW`, `Space`, `ArrowLeft` or `ShiftLeft`",
+                "description": "A key went down or up, by its W3C `code`, such as `KeyW`, \
+                                `Space` or `ShiftLeft`",
                 "properties": {
                     "key": {"type": "string"},
                     "pressed": {"type": "boolean"},
@@ -1589,16 +1257,15 @@ fn input() -> Value {
                 "type": "string",
                 "description": "Text a key's press typed, after the press",
             })),
-            variant("cursor", numbers(2, "The cursor moved over the view, to [x, y], pixels from \
-                                          its top left, as a capture's PNG has it")),
+            variant("cursor", numbers(2, "The cursor moved to [x, y], pixels from the view's top \
+                                          left")),
             {
                 "type": "string",
                 "enum": ["cursor_entered", "cursor_left"],
                 "description": "The cursor came over the view, or left it",
             },
-            variant("motion", numbers(2, "The mouse moved [x, y] in its own units, as its raw \
-                                          motion goes, positive right and down, moving no \
-                                          cursor: for looking about with the cursor grabbed")),
+            variant("motion", numbers(2, "The mouse's raw motion [x, y], right and down, moving \
+                                          no cursor: to look about with it grabbed")),
             variant("button", json!({
                 "type": "object",
                 "description": "A mouse button went down or up",
@@ -1609,8 +1276,7 @@ fn input() -> Value {
                             "type": "integer",
                             "minimum": 0,
                             "maximum": 65535,
-                            "description": "Another button, by its number, which differs from \
-                                            one platform to another",
+                            "description": "Another button, by its platform's number",
                         })),
                     ]},
                     "pressed": {"type": "boolean"},
@@ -1633,29 +1299,21 @@ fn input() -> Value {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 10000,
-                "description": "Ticks (64 a second) to run before the events after it, stepped \
-                                while paused: a key held across a jump, a click once a unit has \
-                                walked. The answer is then the status once the last event is \
-                                handed or the hold ends, as `step`'s. The waits and `hold` run \
-                                10,000 ticks at most together",
+                "description": "Ticks (64 a second) to run before the events after it, as a \
+                                key held across a jump; the answer is then the status",
             })),
             variant("aim", json!({
                 "anyOf": [
                     {"type": "string"},
                     {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 ],
-                "description": "The ID or name of an entity, or a point of the world's [x, y, z], \
-                                to move the cursor to, at the pixel `world_to_screen` answers for \
-                                it, read as the event is handed so a moving target is aimed at \
-                                where it is \
-                                then. Fails with api.unseen, handing nothing after it, where the \
-                                view doesn't show it",
+                "description": "The ID or name of an entity, or a world point [x, y, z], to move \
+                                the cursor onto where the view shows it",
             })),
             variant("pad_button", json!({
                 "type": "object",
                 "description": "A gamepad's button went down or up, by position: `south` is \
-                                Xbox's A and PlayStation's Cross. A trigger's press as a button \
-                                is `left_trigger` or `right_trigger`, apart from its travel",
+                                Xbox's A",
                 "properties": {
                     "pad": pad(),
                     "button": {"type": "string", "enum": PAD_BUTTONS},
@@ -1695,11 +1353,7 @@ fn input() -> Value {
             variant("action", json!({
                 "type": "object",
                 "description": "One of the game's actions, by name as `actions` lists it, set to \
-                                `value`. It's handed as the events of the first binding that \
-                                gives the value, as a player's keys or stick would, on pad 0, \
-                                the others let go of: keys and buttons give -1, 0 and 1; sticks \
-                                and triggers, values between. Fails with api.no_action, naming the actions, for a name \
-                                no layer binds, handing nothing",
+                                `value` through its first binding that gives it",
                 "properties": {
                     "name": {"type": "string"},
                     "value": {"anyOf": [
@@ -1707,8 +1361,7 @@ fn input() -> Value {
                             "type": "number",
                             "minimum": -1,
                             "maximum": 1,
-                            "description": "A button's 1, pressed, the default, or 0, released; \
-                                            an axis's -1 to 1",
+                            "description": "A button's 1 (the default) or 0; an axis's -1 to 1",
                         },
                         numbers(2, "A pair of axes' [x, y], each -1 to 1"),
                     ]},
@@ -1756,8 +1409,34 @@ fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
 }
 
 enum Ran {
+    /// The answer's text: JSON, but `help`'s plain text.
     Json(String),
     Image(String, Vec<Vec<u8>>),
+}
+
+/// `help`'s answer: the tool's command's section of `gg help`, and how each view mode reads for
+/// the tools that take one.
+///
+/// Fails with `gg.args` without `tool`, or for a name no tool has.
+fn help(arguments: &Map<String, Value>) -> Result<String, Failure> {
+    let tool = arguments
+        .get("tool")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if tool == "help" || !TOOLS.iter().any(|listed| listed.name == tool) {
+        let known: Vec<String> = (TOOLS.iter())
+            .filter(|listed| listed.name != "help")
+            .map(|listed| format!("`{}`", listed.name))
+            .collect();
+        let message = format!("`tool` names a tool: one of {}", known.join(", "));
+        return Err(Failure::new("gg.args", message));
+    }
+    let mut text = crate::section(&tool.replace('_', "-"))?;
+    if VIEW_MODE_TOOLS.contains(&tool) {
+        text += "\n\nHow each view mode reads: ";
+        text += VIEW_MODE;
+    }
+    Ok(text)
 }
 
 /// Fails with `gg.args` for an unknown tool. Otherwise fails like the call it makes.
@@ -1766,6 +1445,7 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         game::call(pick, method, params).map(|result| Ran::Json(result.get().to_owned()))
     };
     match name {
+        "help" => help(&arguments).map(Ran::Json),
         "retry" => game::retry(pick).map(|result| Ran::Json(result.get().to_owned())),
         "sessions" => {
             game::sessions(pick.project.as_deref()).map(|sessions| Ran::Json(sessions.to_string()))
@@ -2339,7 +2019,7 @@ mod tests {
         ];
         // Answered by gg itself, not by one of the game's methods.
         let gg_alone = [
-            "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel", "art",
+            "help", "sessions", "wait", "retry", "rebuild", "hold", "release", "pixel", "art",
         ];
         let listed = tools();
         let listed = listed.as_array().expect("tools");
@@ -2475,6 +2155,8 @@ mod tests {
         assert_eq!(pick.client, "claude-code");
         let instructions = answer["result"]["instructions"].as_str();
         assert!(instructions.is_some_and(|text| text.contains("<file>.meta")));
+        // Clients cut long instructions short.
+        assert!(INSTRUCTIONS.len() < 2_048, "{}", INSTRUCTIONS.len());
         let newer = r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}"#;
         let answer = super::answer(&mut pick, newer).expect("answered");
         assert_eq!(answer["result"]["protocolVersion"], VERSIONS[0]);
@@ -2504,8 +2186,36 @@ mod tests {
     #[test]
     fn each_tool_is_a_command_with_help() {
         for tool in tools().as_array().expect("tools") {
-            let name = tool["name"].as_str().expect("a name").replace('_', "-");
-            assert!(crate::section(&name).is_ok(), "{name}");
+            let name = tool["name"].as_str().expect("a name");
+            if name != "help" {
+                assert!(crate::section(&name.replace('_', "-")).is_ok(), "{name}");
+            }
+        }
+    }
+
+    /// `help` answers a tool's command's help, with how view modes read where it takes one.
+    #[test]
+    fn help_answers_a_tools_reference() {
+        let asked = |tool: Value| {
+            let arguments = Map::from_iter([("tool".to_owned(), tool)]);
+            run(&pick(), "help", arguments)
+        };
+        let Ok(Ran::Json(wait)) = asked(json!("wait")) else {
+            panic!("wait's help");
+        };
+        assert!(wait.starts_with("Usage: gg wait") && wait.contains("gg.build_failed"));
+        let Ok(Ran::Json(prefab)) = asked(json!("save_prefab")) else {
+            panic!("save_prefab's help");
+        };
+        assert!(prefab.starts_with("Usage: gg save-prefab"));
+        let Ok(Ran::Json(capture)) = asked(json!("capture")) else {
+            panic!("capture's help");
+        };
+        assert!(capture.ends_with(VIEW_MODE));
+        assert!(!wait.contains(VIEW_MODE));
+        for refused in [json!("nope"), json!("help"), json!(3)] {
+            let code = asked(refused).err().map(|failure| failure.code);
+            assert_eq!(code.as_deref(), Some("gg.args"));
         }
     }
 

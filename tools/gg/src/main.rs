@@ -1260,7 +1260,8 @@ order; ARCHITECTURE.md's Art says more.
             summary: "Serve the tool API to an agent that speaks MCP, on stdin and stdout",
             details: "\
 A tool for each command that talks to a game but `quit`, `call`, `logs --follow`, and `capture`'s
-and `snapshot`'s PATHs. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
+and `snapshot`'s PATHs; and `help`, which answers a tool's command's help, as tools' descriptions
+are kept short. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
 and `save-prefab`'s paths are from the game's asset root. Each call reaches the game the options
 choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits. Calls
 run side by side, so a long `wait` holds up no other; one the client cancels goes unanswered.
