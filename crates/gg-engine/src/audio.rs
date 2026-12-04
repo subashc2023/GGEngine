@@ -1,8 +1,8 @@
 //! Sounds and music that layers load from audio files, and sounds from sound files.
 //!
-//! Sounds decode whole on load, and sound files ([`synth`]) render whole. Ticks queue them and layers play them, each at its own volume and
-//! pitch if asked. Music decodes as it plays, one piece at a time, looping. Ticks queue music and
-//! the buses' volumes too, and layers set them. What plays follows the run: the tool API pauses and
+//! Sounds decode whole on load, and sound files ([`synth`]) render whole. Ticks queue them and
+//! layers play them, each at its own volume and pitch if asked. Music decodes as it plays, one
+//! piece at a time, looping. Ticks queue music and the buses' volumes too, and layers set them. What plays follows the run: the tool API pauses and
 //! stops it. Both mix through volume buses in kira, whose mixer runs on cpal's audio thread
 //! (ARCHITECTURE.md's Audio).
 //!
@@ -15,6 +15,10 @@
 
 mod decode;
 #[cfg(feature = "dev")]
+mod fit;
+#[cfg(feature = "dev")]
+mod lines;
+#[cfg(feature = "dev")]
 mod spectrogram;
 mod synth;
 
@@ -23,6 +27,10 @@ pub(crate) use decode::Decoded;
 #[cfg(feature = "dev")]
 pub(crate) use decode::MAX_MUSIC;
 pub(crate) use decode::{Encoded, decode, is_sound_file, read_music};
+#[cfg(feature = "dev")]
+pub use fit::SoundFit;
+#[cfg(feature = "dev")]
+pub use lines::{NoiseBand, PitchLine, PitchPoint, SoundLines, SoundNumber};
 #[cfg(feature = "dev")]
 pub use spectrogram::{Comparison, DecodedSound, SoundImage, SoundSpan, spectrogram};
 

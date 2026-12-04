@@ -227,8 +227,9 @@ Its milestones:
 3. **Sound files**, done (2026-12-03): a `.sound` file of tones, noise and recordings, with
    filters, envelopes, FM and curves over time, rendered at load from a seed alike everywhere,
    reloaded as it or a recording is saved, with ranges drawn anew for each variant.
-4. **Fitting a recording**: `gg sound fit` tracks a recording's partials and noise into a short
-   `.sound` file; the editor draws its pitch lines and noise bands over the spectrogram to drag.
+4. **Fitting a recording**, done (2026-12-03): `gg fit-sound` tracks a recording's partials and
+   noise into a short `.sound` file of tones and bands, keeping a layer only if it brings the fit
+   nearer; the editor draws a sound file's pitch lines and noise bands over its spectrogram to drag.
 5. **Fitting automatically**: a search over a sound file's numbers that brings its distance to the
    target down.
 6. Maybe: painting the spectrogram's pixels, made sound by Griffin-Lim; recording in the editor.
@@ -373,6 +374,8 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | Sounds seen: a live view of the mix, spectrograms of one channel | Someone mixes a game |
 | Comparing sounds: aligning onsets or stretching time first; a distance weighted as ears hear (A-weighting, masking) | Fitting a recording trips on a late onset, or matches by numbers but not by ear |
 | Sound files: synthesis live on the audio thread, driven by a game's numbers; recordings stretched in time at their pitch; LFOs, pulse widths and more filters; the editor showing each take | A game drives a sound by its numbers, or a sound file needs one |
+| Fitting recordings: noise under 94 Hz, stereo, sounds shorter than the 43 ms window fitting nearer, transients as layers of their own | A fit misses a game's sound by ear or by distance |
+| The spectrogram's lines: levels and pans dragged, points added and removed, other filters' frequencies, Cmd+Z for a drag | Someone shapes a sound file by hand in the editor |
 | A music folder watched for files saved to it as a development build runs, like sounds' | Someone adds music while the game runs |
 
 ### Input
@@ -502,12 +505,6 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 
 ## Open questions
 
-- **What a spectrogram's painting edits.**
-  - The choices: the pixels, made sound by phase reconstruction, or the sound file's pitch lines
-    and noise bands drawn over the image.
-  - Recommendation: the file's lines and bands. Pixels made sound come out smeared and phasey,
-    while lines and bands stay clean and stay editable as text.
-  - Decide before Sound from outcomes' milestone 4.
 - **Where uploads go on a device whose transfer queue copies only whole images** (granularity 0, 0,
   0).
   - Now: that queue is refused, so uploads take the compute queue's family and async compute is

@@ -1055,6 +1055,38 @@ const TOOLS: &[Tool] = &[
         required: &["sound"],
     },
     Tool {
+        name: "fit_sound",
+        description: "Fits a recording with a sound file, short text to read and edit, and \
+                      writes it at `path`: sine tones, the recording's partials, their pitch and \
+                      level as curves over time, and the noise left, in bands split evenly in \
+                      octaves, each white noise through a band-pass, its level a curve. The fit \
+                      is mono, and the window it hears through blurs time by some 20 ms either \
+                      way. A tone or band stays only if the fit is nearer with it. Answers the \
+                      `path`, the `tones` and `bands` it holds, and `compared`, \
+                      as `spectrogram` with the fit as the sound and the recording as `against` \
+                      answers it: `distance_db`, smaller nearer, and the regions that differ \
+                      most. Draw one with `spectrogram` to see it, edit the file, and compare \
+                      again.",
+        properties: || {
+            json!({
+                "sound": {"type": "string",
+                          "description": "The recording's file, from the asset root as \
+                                          `sounds/hit.wav`, or absolute: WAV, Ogg Vorbis, FLAC \
+                                          or MP3, or a sound file, whose take 0 it renders"},
+                "path": {"type": "string",
+                         "description": "The sound file to write, ending `.sound`, named the \
+                                         same way. A file there is replaced, and a game whose \
+                                         sounds folder holds it adds it"},
+                "tones": {"type": "integer", "minimum": 0, "maximum": gg_api::MOST_FIT_LAYERS,
+                          "default": 16,
+                          "description": "The most tones; with `bands`, 32 at most"},
+                "bands": {"type": "integer", "minimum": 0, "maximum": gg_api::MOST_FIT_LAYERS,
+                          "default": 6, "description": "The most bands of noise"},
+            })
+        },
+        required: &["sound", "path"],
+    },
+    Tool {
         name: "assets",
         description: "A page of the game's assets by path from its asset root, as `scene` names \
                       files: each one's ID (16 hex digits, null while it has none), kind, whether \
@@ -2081,6 +2113,13 @@ mod tests {
                 fields!(gg_api::Spectrogram),
                 &["path"],
                 &["inline"],
+            ),
+            (
+                "fit_sound",
+                "fit_sound",
+                fields!(gg_api::FitSound),
+                &[],
+                &[],
             ),
             (
                 "viewport",

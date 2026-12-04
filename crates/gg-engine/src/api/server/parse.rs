@@ -98,6 +98,14 @@ pub(super) enum Call {
         path: Option<PathBuf>,
         size: [u32; 2],
     },
+    /// A recording to fit and the sound file to write, as given, and the most tones and bands of
+    /// noise.
+    FitSound {
+        sound: PathBuf,
+        path: PathBuf,
+        tones: u32,
+        bands: u32,
+    },
     Entities {
         with: Option<String>,
         skip: usize,
@@ -536,6 +544,33 @@ pub(super) fn parse(request: &Request) -> Result<Call, Failure> {
                 hz,
                 path,
                 size,
+            }
+        }
+        "fit_sound" => {
+            let gg_api::FitSound {
+                sound,
+                path,
+                tones,
+                bands,
+            } = take(method, params)?;
+            let named = path.extension();
+            if !named.is_some_and(|named| named.eq_ignore_ascii_case("sound")) {
+                return Err(bad_params(method, "takes a `path` ending `.sound`"));
+            }
+            let [tones, bands] = [tones.unwrap_or(16), bands.unwrap_or(6)];
+            let most = gg_api::MOST_FIT_LAYERS;
+            if tones.saturating_add(bands) > most {
+                let what = format!(
+                    "takes `tones` and `bands` of at most {most} together, a sound file's layers, \
+                     not {tones} and {bands}"
+                );
+                return Err(bad_params(method, what));
+            }
+            Call::FitSound {
+                sound,
+                path,
+                tones,
+                bands,
             }
         }
         "frames" => {

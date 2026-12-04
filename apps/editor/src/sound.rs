@@ -19,6 +19,9 @@
 //!   over the time and frequencies both cover. F flips between the two sounds. The zoom, the
 //!   selection and the marker stay as it flips, and Play plays the sound shown. Below the
 //!   difference: the distance and the regions that differ most, each with a button to zoom to it.
+//! - A sound file's tones and bands of noise draw over it, to drag ([`lines`]). Lines hides them.
+
+mod lines;
 
 use std::fs;
 use std::io::Read as _;
@@ -34,6 +37,8 @@ use gg_engine::egui::{
 use gg_engine::math::libm::{floor, log2f, log10, pow, powf};
 use gg_engine::{Comparison, Context, DecodedSound, SoundImage, SoundSpan};
 use tracing::warn;
+
+use lines::Lines;
 
 /// The first image's columns and rows, drawn before the window's size is known.
 const FIRST: [u32; 2] = [1024, 256];
@@ -141,7 +146,20 @@ struct Looked {
     looping: bool,
     /// Where the drag selecting started, in seconds.
     held: Option<f64>,
+    /// A sound file's lines, to draw and drag.
+    lines: Option<Lines>,
+    /// The sound decoding again since its file was written, on its thread.
+    reading: Option<Receiver<Result<DecodedSound, String>>>,
+    /// Why the file written last doesn't decode, which was logged.
+    unread: Option<String>,
+    /// Whether the sound decoded again since the image was drawn.
+    stale: bool,
+    /// When the window last looked whether the file changed, in egui's seconds.
+    looked_at: f64,
 }
+
+/// How often the window looks whether a sound file it shows changed, in seconds.
+const LOOK_EVERY: f64 = 0.5;
 
 /// A sound a spectrogram is compared with.
 struct Against {
@@ -399,7 +417,61 @@ impl Looked {
             marker: None,
             looping: false,
             held: None,
+            lines: Lines::read(path),
+            reading: None,
+            unread: None,
+            stale: false,
+            looked_at: 0.0,
         }
+    }
+
+    /// Takes the sound decoded again, and starts decoding it again if its file changed.
+    fn reread(&mut self, ui: &egui::Ui, path: &Path) {
+        if let Some(reading) = &self.reading {
+            match reading.try_recv() {
+                Err(TryRecvError::Empty) => {
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                Ok(Ok(sound)) => {
+                    self.sound = sound;
+                    self.span = self.within(self.span);
+                    self.unread = None;
+                    self.stale = true;
+                }
+                done => {
+                    let why = match done {
+                        Ok(Err(why)) => why,
+                        _ => "its thread panicked".to_owned(),
+                    };
+                    let shown = path.display();
+                    warn!(code = "editor.sound_file", path = %shown, "{why}");
+                    self.unread = Some(why);
+                }
+            }
+            self.reading = None;
+        }
+        let now = ui.input(|input| input.time);
+        let Some(lines) = &mut self.lines else {
+            return;
+        };
+        if now - self.looked_at >= LOOK_EVERY {
+            self.looked_at = now;
+            if lines.reread() {
+                self.read_again(path);
+            }
+        }
+        ui.ctx().request_repaint_after_secs(LOOK_EVERY as f32);
+    }
+
+    /// Starts decoding the sound again from its file.
+    fn read_again(&mut self, path: &Path) {
+        let (send, read) = mpsc::channel();
+        let path = path.to_owned();
+        thread::spawn(move || {
+            let _ = send.send(read_sound(&path));
+        });
+        self.reading = Some(read);
     }
 
     /// Compares the sound with the one at `path`, as decoded, or says why it can't. A window
@@ -463,6 +535,10 @@ impl Looked {
         let keys = ui.rect_contains_pointer(window) && !ui.ctx().egui_wants_keyboard_input();
         let space = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Space));
         let flip = keys && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F));
+        self.reread(ui, path);
+        if let Some(why) = &self.unread {
+            ui.colored_label(ui.visuals().error_fg_color, why.as_str());
+        }
         self.comparison(ui, path, flip, ears);
         self.controls(ui, playing, space, ears);
         let width = (ui.available_width() - LABELS).max(64.0);
@@ -473,6 +549,7 @@ impl Looked {
         let response = ui.interact(shown, ui.scope_id().with("image"), Sense::click_and_drag());
         self.handle(
             ui,
+            path,
             &response,
             Axes {
                 rect: shown,
@@ -575,6 +652,11 @@ impl Looked {
             }
             let tip = "Plays it over and over, from the next play";
             ui.checkbox(&mut self.looping, "Loop").on_hover_text(tip);
+            if let Some(lines) = self.lines.as_mut().filter(|lines| lines.any()) {
+                let tip =
+                    "Draws the sound file's tones and bands of noise. Drag one to edit the file";
+                ui.checkbox(&mut lines.shown, "Lines").on_hover_text(tip);
+            }
             ui.separator();
             match (self.selection, self.marker) {
                 (Some([from, to]), _) => {
@@ -618,10 +700,60 @@ impl Looked {
         ears.listen(self.heard(), seconds, self.looping);
     }
 
-    /// Zooms, pans, marks and selects from the image's input.
+    /// Whether a sound file's lines show: unless hidden, or the other sound shows.
+    fn shows_lines(&self) -> bool {
+        let ours = self.view != View::Against || self.against.is_none();
+        ours && self.lines.as_ref().is_some_and(|lines| lines.shown)
+    }
+
+    /// Drags a sound file's lines from the image's input. Says whether the input was theirs.
+    fn drag_lines(
+        &mut self,
+        ui: &egui::Ui,
+        path: &Path,
+        response: &egui::Response,
+        axes: Axes,
+    ) -> bool {
+        let shown = self.shows_lines();
+        let Some(lines) = self.lines.as_mut().filter(|_| shown) else {
+            return false;
+        };
+        if let Some(pointer) = response.hover_pos()
+            && let Some(handle) = lines.under(axes, pointer)
+        {
+            ui.ctx().set_cursor_icon(lines.cursor(handle));
+        }
+        if response.drag_started() {
+            let origin = ui.input(|input| input.pointer.press_origin());
+            if !origin.is_some_and(|origin| lines.grab(axes, origin)) {
+                return false;
+            }
+        }
+        if !lines.holding() {
+            return false;
+        }
+        if let Some(pointer) = response.interact_pointer_pos() {
+            lines.drag(axes, pointer);
+        }
+        if response.drag_stopped() || !response.dragged() {
+            match lines.let_go() {
+                Ok(true) => self.read_again(path),
+                Ok(false) => {}
+                Err(why) => {
+                    let shown = path.display();
+                    warn!(code = "editor.sound_file", path = %shown, "{why}");
+                    self.unread = Some(why);
+                }
+            }
+        }
+        true
+    }
+
+    /// Zooms, pans, marks and selects from the image's input, or drags a sound file's lines.
     fn handle(
         &mut self,
         ui: &egui::Ui,
+        path: &Path,
         response: &egui::Response,
         axes: Axes,
         playing: Option<f64>,
@@ -649,6 +781,9 @@ impl Looked {
                 let up = scroll.y / axes.rect.height() * axes.octaves();
                 self.span = self.kept_in_pitch(self.span.hz.map(|hz| hz * powf(2.0, up)));
             }
+        }
+        if self.drag_lines(ui, path, response, axes) {
+            return;
         }
         if response.drag_started() {
             let origin = ui.input(|input| input.pointer.press_origin());
@@ -737,9 +872,11 @@ impl Looked {
         }
         let image = &self.drawn.images[0];
         let compared = self.drawn.compared.is_some();
-        if image.span == self.span && image.size == size && compared == self.against.is_some() {
+        let current = image.span == self.span && image.size == size && !self.stale;
+        if current && compared == self.against.is_some() {
             return;
         }
+        self.stale = false;
         let (send, drawn) = mpsc::channel();
         let (sound, span) = (self.sound.clone(), self.span);
         let against = self.against.as_ref().map(|against| against.sound.clone());
@@ -775,6 +912,9 @@ impl Looked {
         let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let texture = self.drawn.texture(self.view).id();
         painter.image(texture, placed, whole, Color32::WHITE);
+        if let Some(lines) = self.lines.as_ref().filter(|_| self.shows_lines()) {
+            lines.paint(&painter, axes, hovered);
+        }
         let across = |seconds: f64, color: Color32| {
             let x = axes.x(seconds);
             painter.line_segment(
@@ -1350,6 +1490,87 @@ pub(crate) mod tests {
         run.frame(vec![Event::PointerMoved(pos2((left + right) / 2.0, y))]);
         run.frame(vec![space]);
         assert_eq!(run.ears.asked[1], ([0.0, 0.1], true));
+    }
+
+    /// A sound file's tones and bands draw over it. A drag moves a point or an edge, and letting
+    /// go writes only that number to the file, which decodes again. A file written by something
+    /// else reads again, and Lines hides them, so a drag selects.
+    #[test]
+    fn a_sound_files_lines_drag_and_write_it() {
+        let scratch = Scratch::new("spectrogram-lines");
+        fs::create_dir_all(&scratch.0).expect("made");
+        let path = scratch.0.join("glide.sound");
+        let text = "// A glide over a band.
+Sound(seconds: 0.1, layers: [
+    Tone(hz: Curve([(0, 1000), (0.1, 2000)]), level: 0.3),
+    Noise(filter: Band(low: 4000, high: 8000), level: 0.05),
+])";
+        fs::write(&path, text).expect("written");
+        let mut run = Run::new();
+        run.spectrograms.open(path.clone());
+        let drawn = run.until(has("Loudest"));
+        let (left, right, _) = image(&drawn);
+        let x = |seconds: f32| left + (right - left) * seconds / 0.1;
+        let [one, two] = ["1 kHz", "2 kHz"].map(|label| find(&drawn, label).center().y);
+        let y = |hz: f32| one + (two - one) * log2f(hz / 1_000.0);
+        let read = || gg_engine::SoundLines::read(&fs::read_to_string(&path).expect("read"));
+
+        run.drag(pos2(x(0.1), y(2_000.0)), pos2(x(0.08), y(1_414.0)));
+        let tone = &read().tones[0];
+        let point = &tone.points[1];
+        let seconds = point.seconds.as_ref().expect("a time").value;
+        assert!((seconds - 0.08).abs() < 0.002, "{seconds}");
+        assert!(
+            (point.hz.value / 1_414.0 - 1.0).abs() < 0.03,
+            "{}",
+            point.hz.value
+        );
+        let written = fs::read_to_string(&path).expect("read");
+        assert!(
+            written.starts_with("// A glide over a band.\nSound(seconds: 0.1"),
+            "{written}"
+        );
+        assert!(written.contains("(0, 1000), (0.08"), "{written}");
+        // Runs frames until `done` holds of the run, the sound decoded and drawn again.
+        let settle = |run: &mut Run, done: &dyn Fn(&Run) -> bool| {
+            let started = std::time::Instant::now();
+            loop {
+                run.frame(Vec::new());
+                let looked = run.looked().expect("drawn");
+                let drawn = looked.reading.is_none() && !looked.stale && looked.redrawing.is_none();
+                if drawn && done(run) {
+                    return;
+                }
+                assert!(started.elapsed().as_secs() < 10, "never settled");
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(&mut run, &|_| true);
+        assert_eq!(run.looked().and_then(|looked| looked.selection), None);
+
+        run.drag(pos2(x(0.05), y(8_000.0)), pos2(x(0.05), y(6_000.0)));
+        let high = read().bands[0].high.value;
+        assert!((high / 6_000.0 - 1.0).abs() < 0.03, "{high}");
+        // An edge stays a semitone above the other.
+        run.drag(pos2(x(0.05), y(4_000.0)), pos2(x(0.05), y(20_000.0)));
+        let band = &read().bands[0];
+        assert!(band.low.value < band.high.value, "{band:?}");
+
+        let rewritten = text.replace("2000", "3000");
+        fs::write(&path, &rewritten).expect("written");
+        let lines_text = |run: &Run| {
+            let lines = run.looked().and_then(|looked| looked.lines.as_ref());
+            lines.map(|lines| lines.text().to_owned())
+        };
+        settle(&mut run, &|run| {
+            lines_text(run).as_deref() == Some(rewritten.as_str())
+        });
+
+        let lines = find(&run.frame(Vec::new()), "Lines").center();
+        run.click(lines);
+        run.drag(pos2(x(0.0), y(1_000.0)), pos2(x(0.05), y(1_000.0)));
+        assert!(run.looked().and_then(|looked| looked.selection).is_some());
+        assert_eq!(fs::read_to_string(&path).expect("read"), rewritten);
     }
 
     /// A drag selects a stretch, which Play plays; a click marks where to play from instead, and

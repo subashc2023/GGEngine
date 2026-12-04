@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 
-use gg_api::{Captured, Failure, FrameShot, Framed, Heard, Snapshotted};
+use gg_api::{Captured, Failure, Fitted, FrameShot, Framed, Heard, Snapshotted};
 use gg_core::{Error, Result};
 
 use super::connection::Reply;
@@ -92,12 +92,26 @@ pub(super) struct Hearing {
     pub(super) reply: Reply,
 }
 
-/// A capture, a `frames`' frames into its directory, or a sound's spectrogram.
+/// A `fit_sound` for the PNG thread, which reads, decodes and fits the recording.
+pub(super) struct Fitting {
+    /// The recording as given, which the fit's first line names.
+    pub(super) source: String,
+    /// The recording's file and the sound file's, resolved from the asset root.
+    pub(super) sound: PathBuf,
+    pub(super) path: PathBuf,
+    pub(super) tones: u32,
+    pub(super) bands: u32,
+    pub(super) files: Files,
+    pub(super) reply: Reply,
+}
+
+/// A capture, a `frames`' frames into its directory, a sound's spectrogram, or a recording's fit.
 ///
 /// The frames are numbered from 1 and answered once all are written.
 pub(super) enum Writing {
     Capture(Png),
     Spectrogram(Hearing),
+    Fit(Fitting),
     Frames {
         dir: PathBuf,
         shots: Vec<FilmShot>,
@@ -115,6 +129,13 @@ pub(super) fn write_pngs(pngs: &Receiver<Writing>) {
                 match heard(&hearing) {
                     Ok(heard) => hearing.reply.result(&heard),
                     Err(error) => hearing.reply.send(Err(failure(&error))),
+                }
+                continue;
+            }
+            Writing::Fit(fitting) => {
+                match fitted(&fitting) {
+                    Ok(fitted) => fitting.reply.result(&fitted),
+                    Err(error) => fitting.reply.send(Err(failure(&error))),
                 }
                 continue;
             }
@@ -219,6 +240,29 @@ fn heard(hearing: &Hearing) -> Result<Heard> {
         height,
         facts,
         compared,
+    })
+}
+
+/// Reads, decodes and fits `fitting`'s recording, writes the fit, and compares it with the
+/// recording.
+///
+/// Fails with `engine.bad_sound` for a recording that can't be read, decoded or fitted, and
+/// `api.sound_file` for a sound file that can't be written.
+fn fitted(fitting: &Fitting) -> Result<Fitted> {
+    let recording = decoded(&fitting.files, &fitting.sound)?;
+    let fit = recording.fit(fitting.tones, fitting.bands, &fitting.source)?;
+    fs::write(&fitting.path, &fit.text).map_err(|error| {
+        let message = format!("can't write the sound file {}", fitting.path.display());
+        Error::new("api.sound_file", message).with_source(error)
+    })?;
+    let sound = crate::DecodedSound::decode(&fitting.path, fit.text.into_bytes())?;
+    // As `spectrogram` compares at its size.
+    let comparison = sound.compare(&recording, [512, 256], sound.shared(&recording));
+    Ok(Fitted {
+        path: fitting.path.clone(),
+        tones: fit.tones as u32,
+        bands: fit.bands as u32,
+        compared: comparison.compared,
     })
 }
 

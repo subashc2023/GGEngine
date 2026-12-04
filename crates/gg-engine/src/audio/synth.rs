@@ -59,9 +59,12 @@
 //!
 //! - `fm` is `Fm(ratio, depth)`: a sine at `ratio` (a number) times the tone's frequency moves the
 //!   tone's frequency up and down by `depth` Hz (a value).
-//! - `filter` is `LowPass(hz, q)`, `HighPass(hz, q)` or `BandPass(hz, q)`: `hz` a value, kept from
-//!   10 Hz to just under half the rate; `q` a number from 0.1 to 40 (0.707, flat). A band-pass
-//!   passes its center at full.
+//! - `filter` is `LowPass(hz, q)`, `HighPass(hz, q)`, `BandPass(hz, q)` or `Band(low, high)`:
+//!   - `hz`, `low` and `high` are values, kept from 10 Hz to just under half the rate; `q` a number
+//!     from 0.1 to 40 (0.707, flat).
+//!   - A band-pass passes its center at full and falls 6 dB an octave away from it.
+//!   - `Band` passes from `low` to `high` and falls 12 dB an octave outside them: a flat high-pass
+//!     at `low`, then a flat low-pass at `high`.
 //! - A recording keeps its two channels, and plays until its end or the sound's.
 //!
 //! # Rendering
@@ -105,7 +108,7 @@ const MOST_SECONDS: f32 = 30.0;
 const MOST_VARIANTS: u32 = 16;
 
 /// The most layers a sound file holds.
-const MOST_LAYERS: usize = 32;
+pub(super) const MOST_LAYERS: usize = 32;
 
 /// The most bytes a recording's file may hold, as a sound's file may.
 const MOST_RECORDING: u64 = 16 << 20;
@@ -213,7 +216,7 @@ fn recording(name: &str, sound: &Path, path: &Path, files: &Files) -> Result<Arc
 }
 
 /// `frames` at `from` frames a second, at `to` instead, through cubic Hermite interpolation.
-fn resampled(frames: &[Frame], from: u32, to: u32) -> Arc<[Frame]> {
+pub(super) fn resampled(frames: &[Frame], from: u32, to: u32) -> Arc<[Frame]> {
     if from == to || frames.is_empty() {
         return frames.into();
     }
@@ -577,6 +580,10 @@ enum Filter {
         #[serde(default = "sqrt_half")]
         q: Number,
     },
+    Band {
+        low: Value,
+        high: Value,
+    },
 }
 
 impl SoundFile {
@@ -612,8 +619,8 @@ impl SoundFile {
             let level = (common.level).line(draws, layer_seconds, false, &what("level"))?;
             let pan = (common.pan).line(draws, layer_seconds, false, &what("pan"))?;
             let filter = match common.filter {
-                Some(filter) => Some(Svf::new(filter, draws, layer_seconds, &what("filter"))?),
-                None => None,
+                Some(filter) => Svf::chain(filter, draws, layer_seconds, &what("filter"))?,
+                None => Vec::new(),
             };
             let mut source = match layer {
                 Layer::Tone { hz, wave, fm, .. } => {
@@ -928,20 +935,18 @@ impl Color {
     }
 }
 
-/// A layer's level, pan and filter as it renders.
+/// A layer's level, pan and filter as it renders: its filter's stages in order.
 struct Rendering {
     level: Line,
     pan: Line,
-    filter: Option<Svf>,
+    filter: Vec<Svf>,
 }
 
 impl Rendering {
     /// `frame` filtered, leveled and panned at `time`, from the layer's start.
     fn shaped(&mut self, frame: Frame, time: f32) -> Frame {
-        let filtered = match &mut self.filter {
-            Some(filter) => filter.filtered(frame, time),
-            None => frame,
-        };
+        let filtered =
+            (self.filter.iter_mut()).fold(frame, |frame, stage| stage.filtered(frame, time));
         let level = self.level.at(time);
         let pan = self.pan.at(time).clamp(-1.0, 1.0);
         Frame {
@@ -969,20 +974,40 @@ enum Pass {
 }
 
 impl Svf {
-    fn new(filter: &Filter, draws: &mut Draws, seconds: f32, what: &str) -> Result<Self, String> {
-        let (kind, hz, q) = match filter {
-            Filter::LowPass { hz, q } => (Pass::Low, hz, q),
-            Filter::HighPass { hz, q } => (Pass::High, hz, q),
-            Filter::BandPass { hz, q } => (Pass::Band, hz, q),
+    /// `filter`'s stages, in order, for a layer `seconds` long, drawing its ranges in the file's
+    /// order.
+    fn chain(
+        filter: &Filter,
+        draws: &mut Draws,
+        seconds: f32,
+        what: &str,
+    ) -> Result<Vec<Self>, String> {
+        let mut one = |kind, hz: &Value, q: &Number, field: &str| {
+            let hz = hz.line(draws, seconds, true, &format!("{what}'s {field}"))?;
+            let q = q.within(draws, &format!("{what}'s q"), [0.1, 40.0])?;
+            Ok::<_, String>(Self::new(kind, hz, q))
         };
-        let hz = hz.line(draws, seconds, true, &format!("{what}'s hz"))?;
-        let q = q.within(draws, &format!("{what}'s q"), [0.1, 40.0])?;
-        Ok(Self {
+        Ok(match filter {
+            Filter::LowPass { hz, q } => vec![one(Pass::Low, hz, q, "hz")?],
+            Filter::HighPass { hz, q } => vec![one(Pass::High, hz, q, "hz")?],
+            Filter::BandPass { hz, q } => vec![one(Pass::Band, hz, q, "hz")?],
+            Filter::Band { low, high } => {
+                let flat = sqrt_half();
+                vec![
+                    one(Pass::High, low, &flat, "low")?,
+                    one(Pass::Low, high, &flat, "high")?,
+                ]
+            }
+        })
+    }
+
+    fn new(kind: Pass, hz: Line, q: f32) -> Self {
+        Self {
             kind,
             hz,
             damping: 1.0 / q,
             states: [[0.0; 2]; 2],
-        })
+        }
     }
 
     fn filtered(&mut self, frame: Frame, time: f32) -> Frame {

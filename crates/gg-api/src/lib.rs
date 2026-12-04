@@ -90,6 +90,7 @@
 //! | `world_to_screen` | [`WorldToScreen`] | [`ScreenPoint`] | `view` |
 //! | `images` | - | [`ImageList`] | `view` |
 //! | `spectrogram` | [`Spectrogram`] | [`Heard`] | `read` |
+//! | `fit_sound` | [`FitSound`] | [`Fitted`] | `read`, `files` |
 //! | `entities` | [`Entities`] | [`EntityList`] | `read` |
 //! | `entity` | [`Entity`] | see notes | `read` |
 //! | `get` | [`Field`] | a value | `read` |
@@ -180,6 +181,14 @@
 //!   - `engine.bad_sound`: a file that can't be read, is past 64 MiB, or doesn't decode as WAV,
 //!     Ogg Vorbis, FLAC or MP3 of at most some 6 minutes at 48 kHz;
 //!   - `api.capture_file`: a PNG it can't write.
+//! - `fit_sound`: decodes a recording whole, fits it with a sound file of tones and noise, and
+//!   writes the file, off the main thread. It answers how near the fit comes ([`Compared`]). Fails
+//!   with:
+//!   - `api.bad_params`: a `path` that doesn't end `.sound`, or `tones` and `bands` past
+//!     [`MOST_FIT_LAYERS`] together;
+//!   - `engine.bad_sound`: a recording that `spectrogram` couldn't read, or one longer than 30 s,
+//!     a sound file's longest;
+//!   - `api.sound_file`: a sound file it can't write.
 //! - `frames`: captures frames of the view in a row, none skipped. A `frames` asked while another
 //!   captures waits. So does a `capture` that shows otherwise. Fails with:
 //!   - `api.bad_params`: what `capture` and `viewport` would refuse for its `view_mode` and
@@ -509,7 +518,7 @@ pub const MAX_HELLO: usize = 4 << 10;
 /// The methods a game serves, as the [table](crate#methods) lists them.
 ///
 /// `api.unknown_method` lists them. gg's commands and MCP tools check theirs against it.
-pub const METHODS: [&str; 42] = [
+pub const METHODS: [&str; 43] = [
     "hello",
     "prove",
     "ping",
@@ -533,6 +542,7 @@ pub const METHODS: [&str; 42] = [
     "world_to_screen",
     "images",
     "spectrogram",
+    "fit_sound",
     "entities",
     "entity",
     "get",
@@ -1263,6 +1273,45 @@ pub struct Spectrogram {
     /// Rows: 256 unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+}
+
+/// The most tones and bands of noise a `fit_sound` makes together: as many layers as a sound file
+/// holds.
+pub const MOST_FIT_LAYERS: u32 = 32;
+
+/// What `fit_sound` takes: the recording, where its fit goes, and how many tones and bands of
+/// noise the fit may have.
+///
+/// The fit is a sound file of sine tones, the recording's partials, and white noise through
+/// band-passes, what's left of it. Each tone's pitch and level, and each band's level, are curves
+/// over time. gg-engine's `audio/synth.rs` holds the format, and `audio/fit.rs` says how it fits.
+///
+/// `path` is from the asset root, as `sounds/zap.sound`, or absolute, in a directory that exists.
+/// A file there is replaced. A game whose sounds folder holds it adds the sound as it appears.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitSound {
+    /// The recording's file, named as [`Spectrogram::sound`] is.
+    pub sound: PathBuf,
+    pub path: PathBuf,
+    /// The most tones: 16 unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tones: Option<u32>,
+    /// The most bands of noise: 6 unless given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<u32>,
+}
+
+/// What `fit_sound` answers: the sound file's `path`, how many tones and bands of noise it holds,
+/// and how its sound differs from the recording's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fitted {
+    pub path: PathBuf,
+    pub tones: u32,
+    pub bands: u32,
+    /// The fit compared with the recording, `against`, as `spectrogram` compares them over the
+    /// whole of both at its size.
+    pub compared: Compared,
 }
 
 /// What `spectrogram` answers: the PNG's `path` and size, what it measured of the sound, and how

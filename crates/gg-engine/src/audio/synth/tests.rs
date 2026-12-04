@@ -1,5 +1,7 @@
 use std::fs;
 
+use gg_core::math::libm::log10f;
+
 use super::*;
 use crate::audio::decode::MAX_SOUND_FRAMES;
 use crate::audio::tests::wav;
@@ -222,6 +224,18 @@ fn filters_pass_their_side() {
     let band =
         level("Sound(seconds: 0.5, layers: [Tone(hz: 1000, filter: BandPass(hz: 1000, q: 5))])");
     assert!((band - open).abs() < 0.02, "{band}");
+    // A band passes what's well inside it, each edge 3 dB down, and falls 12 dB an octave
+    // outside: 24 dB two octaves away, where a band-pass falls 12.
+    let band = |hz: f32| {
+        let tone = format!("Tone(hz: {hz}, filter: Band(low: 250, high: 2000))");
+        level(&format!("Sound(seconds: 0.5, layers: [{tone}])"))
+    };
+    let decibels = |level: f32| 20.0 * log10f(level / open);
+    assert!(decibels(band(1000.0)) > -0.5, "{}", band(1000.0));
+    for hz in [62.5, 8_000.0] {
+        let fallen = decibels(band(hz));
+        assert!((-27.0..-21.0).contains(&fallen), "{hz} Hz: {fallen} dB");
+    }
 }
 
 /// Pans and levels: a layer panned left is silent on the right, and halved at 0.5.

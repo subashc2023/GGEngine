@@ -2156,6 +2156,17 @@ thread: what plays follows from the world, and never feeds it.
   - Regions name where it differs, by time, octave, level and pitch, so an agent knows what to
     change. Pitch is each sound's loudest frequency in a region, as fine as the window: a region
     drawn again over fewer octaves sees it finer.
+- **A recording fits as a sound file**, so an agent starts from text near the target and edits
+  it ([fit.rs](crates/gg-engine/src/audio/fit.rs) says how).
+  - Tones are the recording's partials, tracked through its spectrum; noise is what's left, in
+    bands split evenly in octaves. Both are curves over time, simplified to a few points.
+  - Rendered and measured again, each tone's and band's levels are corrected toward the
+    recording's. A layer stays only if the fit is nearer with it, so a fit holds what matters.
+- **A spectrogram's lines edit its sound file, not its pixels.**
+  - The editor draws a sound file's tones' frequencies and its noise's bands over its spectrogram.
+    A drag rewrites only the number it moves, so the file stays readable text.
+  - Painted pixels would need their phase made up, and come out smeared; lines and bands stay
+    clean and editable.
 - **Windowed and embedded runs play sound**, the editor's game among them.
   - They open the system's default output when their first sound or music loads.
   - Headless runs, replays and tests play none.

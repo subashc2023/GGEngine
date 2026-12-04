@@ -257,6 +257,42 @@ impl DecodedSound {
     }
 }
 
+/// A sound drawn once to compare others of one length with, as [`DecodedSound::compare`] does
+/// with it as `against`.
+pub(super) struct Drawn {
+    pub(super) image: SoundImage,
+    window: usize,
+}
+
+impl DecodedSound {
+    /// This sound drawn `size` pixels across and down, to compare with sounds as long as `like`.
+    pub(super) fn drawn(&self, like: &Self, size: [u32; 2]) -> Drawn {
+        let span = like.within_shared(self, like.shared(self));
+        let window = window(like.shared(self), size, span);
+        Drawn {
+            image: draw(&self.data.frames, self.rate(), size, span, window),
+            window,
+        }
+    }
+
+    /// This sound compared with `against`, as [`compare`](Self::compare) would over the whole of
+    /// both: its own image and what it measures.
+    pub(super) fn compared(&self, against: &Drawn) -> (SoundImage, Compared) {
+        let image = &against.image;
+        let ours = draw(
+            &self.data.frames,
+            self.rate(),
+            image.size,
+            image.span,
+            against.window,
+        );
+        let images = [ours, image.clone()];
+        let (_, compared) = differ(&images);
+        let [ours, _] = images;
+        (ours, compared)
+    }
+}
+
 /// `span`, kept within `whole`: at least a frame at `rate` long and a cent high.
 fn kept(span: SoundSpan, whole: SoundSpan, rate: u32) -> SoundSpan {
     let frame = 1.0 / f64::from(rate);
@@ -686,23 +722,30 @@ fn colormap(t: f32) -> [u8; 3] {
 }
 
 /// A radix-2 fast Fourier transform of one size, with its Hann window.
-struct Fft {
+pub(super) struct Fft {
     /// `e^(-2πik/n)` for `k` below `n / 2`.
     twiddles: Vec<(f32, f32)>,
-    hann: Vec<f32>,
+    /// The window: Hann's, unless made [`windowed`](Self::windowed).
+    pub(super) hann: Vec<f32>,
     /// The window's sum.
-    sum: f32,
+    pub(super) sum: f32,
 }
 
 impl Fft {
     /// For `n` samples, a power of 2.
-    fn new(n: usize) -> Self {
+    pub(super) fn new(n: usize) -> Self {
+        Self::windowed(n, |turn| 0.5 - 0.5 * cosf(turn))
+    }
+
+    /// For `n` samples, a power of 2, its window `window` of each sample's turn, from 0 to 2π
+    /// over the window, in place of Hann's.
+    pub(super) fn windowed(n: usize, window: impl Fn(f32) -> f32) -> Self {
         debug_assert!(n.is_power_of_two());
         let turn = |k: usize| core::f32::consts::TAU * k as f32 / n as f32;
         let twiddles = (0..n / 2)
             .map(|k| (cosf(turn(k)), -sinf(turn(k))))
             .collect();
-        let hann: Vec<f32> = (0..n).map(|k| 0.5 - 0.5 * cosf(turn(k))).collect();
+        let hann: Vec<f32> = (0..n).map(|k| window(turn(k))).collect();
         let sum = hann.iter().sum();
         Self {
             twiddles,
@@ -712,7 +755,7 @@ impl Fft {
     }
 
     /// Transforms `values`, complex as `(re, im)`, in place.
-    fn transform(&self, values: &mut [(f32, f32)]) {
+    pub(super) fn transform(&self, values: &mut [(f32, f32)]) {
         let n = values.len();
         // Bit-reversed order.
         let bits = n.trailing_zeros();

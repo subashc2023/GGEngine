@@ -977,6 +977,24 @@ the game like a capture.
 ",
             },
             Help {
+                name: "fit-sound",
+                usage: "fit-sound <RECORDING> <PATH> [--tones <N>] [--bands <N>]",
+                summary: "Fit a recording with a sound file of tones and noise, and print how near it comes",
+                details: "\
+To make a sound like a recording as a sound file, short text to read and edit. RECORDING is named
+as `spectrogram`'s SOUND is. PATH is the sound file to write, ending `.sound`, from the asset root
+as `sounds/zap.sound`, or absolute; a file there is replaced, and a sounds folder's game adds it.
+- Tones are the recording's partials, at most `--tones` (16): sines whose pitch and level follow
+  them as curves. Noise is what's left, in at most `--bands` (6) bands split evenly in octaves:
+  white noise through a band-pass each, its level a curve. 32 together at most.
+- A tone or band stays only if the fit is nearer the recording with it, so a fit may hold fewer.
+- What it prints: the `path`, the `tones` and `bands` it holds, and `compared`, as `spectrogram
+  PATH --against RECORDING` prints it: `distance_db`, smaller nearer, and the regions that differ
+  most. Draw one with `spectrogram` to see it, edit the file, and compare again.
+- The fit is mono, and the window it hears through blurs time by some 20 ms either way.
+",
+            },
+            Help {
                 name: "ui",
                 usage: "ui",
                 summary: "Each UI its layers added from a `.ui` file, laid out: nodes' rectangles and state",
@@ -1423,7 +1441,7 @@ fn absolute(path: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The flags that take a value: `--name value` or `--name=value`.
-const VALUED: [&str; 39] = [
+const VALUED: [&str; 41] = [
     "--parent",
     "--name",
     "--children",
@@ -1463,6 +1481,8 @@ const VALUED: [&str; 39] = [
     "--against",
     "--seconds",
     "--hz",
+    "--tones",
+    "--bands",
 ];
 
 /// The arguments after a command's name. What follows `--` is for the game.
@@ -1691,9 +1711,8 @@ fn parse(args: &[String]) -> Result<Command, Failure> {
         }
         "input" | "press" | "capture" | "frames" | "viewport" | "overlays" | "pick" | "cast"
         | "world-to-screen" | "pixel" => view_args(name, &mut parsed)?,
-        "sessions" | "logs" | "entities" | "assets" | "entity" | "get" | "spectrogram" => {
-            read_args(name, &mut parsed)?
-        }
+        "sessions" | "logs" | "entities" | "assets" | "entity" | "get" | "spectrogram"
+        | "fit-sound" => read_args(name, &mut parsed)?,
         "apply" | "save-prefab" | "set" | "undo" | "redo" | "edits" => {
             edit_args(name, &mut parsed)?
         }
@@ -2377,6 +2396,21 @@ fn read_args(name: &str, parsed: &mut Parsed) -> Result<Command, Failure> {
                 }
             }
             call(parsed, "spectrogram", params)?
+        }
+        "fit-sound" => {
+            let usage = "fit-sound <RECORDING> <PATH> [--tones <N>] [--bands <N>]";
+            let given = parsed.positional(2, 2, usage)?;
+            let mut params = json!({"sound": given[0], "path": given[1]});
+            for count in ["tones", "bands"] {
+                if let Some(given) = parsed.value(&format!("--{count}")) {
+                    let most = gg_api::MOST_FIT_LAYERS;
+                    let number = given.parse::<u32>().ok().filter(|&n| n <= most);
+                    params[count] = json!(number.ok_or_else(|| {
+                        bad(format!("`--{count}` takes a whole number from 0 to {most}"))
+                    })?);
+                }
+            }
+            call(parsed, "fit_sound", params)?
         }
         "entity" => {
             let id = parsed
@@ -3145,6 +3179,15 @@ mod tests {
             ),
             (
                 &[
+                    "fit-sound",
+                    "sounds/hit.wav",
+                    "sounds/hit-fit.sound",
+                    "--bands=2",
+                ],
+                json!({"sound": "sounds/hit.wav", "path": "sounds/hit-fit.sound", "bands": 2}),
+            ),
+            (
+                &[
                     "input",
                     r#"[{"key":{"key":"KeyW","pressed":true}},"cursor_left"]"#,
                 ],
@@ -3398,6 +3441,9 @@ mod tests {
             &["spectrogram", "a.wav", "--height", "tall"],
             &["spectrogram", "a.wav", "--seconds", "1"],
             &["spectrogram", "a.wav", "--hz", "low,high"],
+            &["fit-sound", "a.wav"],
+            &["fit-sound", "a.wav", "a.sound", "--tones", "many"],
+            &["fit-sound", "a.wav", "a.sound", "--bands", "33"],
             // JSON with a typo isn't sent as a string.
             &["set", "Player", "Transform", "translation", "[0, 2 0]"],
             &["set", "Player", "Health", "1e"],

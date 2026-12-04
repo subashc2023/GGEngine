@@ -7,8 +7,8 @@ use std::time::{Instant, SystemTime};
 
 use gg_api::asset::AssetKind;
 use gg_api::{
-    Applied, AssetList, Captured, Client, EntityList, Framed, Heard, ListedOrphan, LogEvents,
-    Picked, Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
+    Applied, AssetList, Captured, Client, EntityList, Fitted, Framed, Heard, ListedOrphan,
+    LogEvents, Picked, Pulse, Request, SavedPrefab, Session, Side, Snapshotted,
 };
 use gg_core::math::{DVec3, Mat4, Vec3, Vec4};
 use gg_renderer::{Streaming, Viewpoint};
@@ -974,6 +974,11 @@ fn a_request_needs_what_its_method_and_the_types_it_names_need() {
         ("capture", Value::Null, None),
         ("capture", json!({ "path": path }), Some("files")),
         ("spectrogram", json!({"sound": "a.wav"}), Some("read")),
+        (
+            "fit_sound",
+            json!({"sound": "a.wav", "path": "a.sound"}),
+            Some("read"),
+        ),
         ("viewport", Value::Null, None),
         ("apply", set("Sprite"), None),
         ("apply", set("Transform"), Some("write:Transform")),
@@ -2859,6 +2864,56 @@ fn a_client_sees_a_sounds_spectrogram() {
     assert_eq!(same.against, compared.facts);
     let decoded = crate::decode_rgba8(fs::read(&compared.path).expect("the PNG")).expect("a PNG");
     assert_eq!(decoded.0, [16, 8]);
+}
+
+/// A recording under the root fits as a sound file written where asked, from the root, which
+/// renders near it. A recording that isn't there fails as a sound would.
+#[test]
+fn a_client_fits_a_recording() {
+    let (mut api, session) = started("Api Fit");
+    let dir = Scratch::new("api-fit");
+    fs::create_dir_all(dir.0.join("sounds")).expect("a directory");
+    // A 440 Hz sine, faded in and out over a quarter of a second at 48 kHz.
+    let samples: Vec<i16> = (0..12_000)
+        .map(|at| {
+            let fade = (at.min(12_000 - at) as f32 / 960.0).min(1.0);
+            let turn = core::f32::consts::TAU * 440.0 * at as f32 / 48_000.0;
+            (fade * 12_000.0 * gg_core::math::libm::sinf(turn)) as i16
+        })
+        .collect();
+    fs::write(
+        dir.0.join("sounds/hum.wav"),
+        crate::audio::tests::wav(&samples),
+    )
+    .expect("written");
+    let mut cx = Context::seeded(2).root(dir.0.clone());
+    let asked = json!({"sound": "sounds/hum.wav", "path": "sounds/hum-fit.sound", "bands": 2});
+    let ask = |mut client: Client| {
+        let fitted = client.call_as::<Fitted>("fit_sound", asked);
+        let missing = json!({"sound": "sounds/gone.wav", "path": "gone.sound"});
+        let missing = client.call_as::<Fitted>("fit_sound", missing);
+        (fitted.expect("a fit"), missing.expect_err("no recording"))
+    };
+    let (fitted, missing) = serving(
+        &mut api,
+        &mut cx,
+        &mut Stack::default(),
+        &mut Stepper::default(),
+        session,
+        ask,
+        |_, _, _| {},
+    );
+    let path = dir.0.join("sounds/hum-fit.sound");
+    assert_eq!((&fitted.path, fitted.tones), (&path, 1));
+    let text = fs::read_to_string(&path).expect("the sound file");
+    assert!(
+        text.starts_with("// Fitted from sounds/hum.wav: 1 tone"),
+        "{text}"
+    );
+    assert!(fitted.compared.distance_db < 4.0, "{fitted:?}\n{text}");
+    assert_eq!(fitted.compared.against.seconds, 0.25);
+    assert_eq!(missing.code, "engine.bad_sound", "{missing:?}");
+    assert!(!dir.0.join("gone.sound").exists());
 }
 
 /// An `assets` waiting for a look at the root is answered as frames pause, from the database as is.
@@ -5530,6 +5585,17 @@ fn requests_parse_into_calls_or_are_refused_with_a_code() {
         (
             "spectrogram",
             json!({"sound": "a.wav", "hz": [0.0, 1000.0]}),
+            "api.bad_params",
+        ),
+        ("fit_sound", json!({"sound": "a.wav"}), "api.bad_params"),
+        (
+            "fit_sound",
+            json!({"sound": "a.wav", "path": "a.wav"}),
+            "api.bad_params",
+        ),
+        (
+            "fit_sound",
+            json!({"sound": "a.wav", "path": "a.sound", "tones": 30, "bands": 3}),
             "api.bad_params",
         ),
         ("capture", json!({"bare": true}), "api.bad_params"),
