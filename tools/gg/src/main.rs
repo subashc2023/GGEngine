@@ -62,8 +62,9 @@ Options for talking to a game:
   --app <NAME>         The game whose app is NAME, when several run
   --timeout <SECONDS>  How long to wait for its answer (30)
   --grant <LIST>       Keep the connection to these capabilities, not all: as `read,view`, which
-                       the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`,
-                       and `quit` of a run without a game needs `quit` (else `api.ungranted`)
+                       the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`;
+                       `rebuild --discard` needs `scene` too; `quit` of a run without a game needs
+                       `quit` (else `api.ungranted`)
 Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
@@ -183,11 +184,11 @@ runs at a time in a target directory, as two of dx's links at once can fail: the
 `queued`, and their `build_ms` leaves that wait out, `queued_ms` beside it. After each, it removes
 dx's archives of libraries, about 1 GB each, that no package's last build links against
 (`pruned`). It watches PACKAGE's modules, the workspace's manifest and lock file, and the
-workspace's packages it builds with (`watching`). Once a build ends, it watches what
-the build read instead of those packages, as cargo's dep-info file beside the executable lists it
-(`watching` again, with `dep_info`): each path package's compiled modules, what they embed
-(`include_str!`), and what build scripts watch. So an edit to a package's docs, or to a module
-built only for its tests, rebuilds nothing. Nor does one to a module's doc comments or
+path packages it builds with: the workspace's, and an engine by path (`watching`). Once a build
+ends, it watches what the build read instead of those packages, as cargo's dep-info file beside
+the executable lists it (`watching` again, with `dep_info`): each path package's compiled modules,
+what they embed (`include_str!`), and what build scripts watch. So an edit to a package's docs, or
+to a module built only for its tests, rebuilds nothing. Nor does one to a module's doc comments or
 `#[cfg(test)]` items alone, since the build or a patch, nor a module's file saved before a `mod`
 line declares it. Then:
 - an edit inside function bodies of PACKAGE's modules is a patch, applied between ticks: `patched`
@@ -494,6 +495,7 @@ edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to
 So `--fresh` is refused while the open scene has unsaved edits (`scene.unsaved`), unless given
 `--discard`: `gg scene save` writes them first. Peers start afresh together. Fails with:
 - `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
+- `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--discard`;
 - `gg.build_failed` and rustc's errors, if the rebuild fails; the game runs on as it was;
 - `gg.crashed` or `gg.hung`, as `gg wait` does;
 - `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;

@@ -520,8 +520,8 @@ fn session_code() -> Result<String, Failure> {
 
 /// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
 ///
-/// One per package: a run that ends with edits unsaved replaces it. Only the tool removes it, as
-/// its user answers `recoverable`. [`remove_snapshots_left`] leaves it.
+/// One per package: a run whose game says edits are unsaved as it ends replaces it. Only the tool
+/// removes it, as its user answers `recoverable`. [`remove_snapshots_left`] leaves it.
 fn recovery_name(package: &str) -> String {
     format!("{package}.recovery")
 }
@@ -535,6 +535,7 @@ enum Recovery {
     /// Snapshot the game as it ends and keep that: it serves and says its scene is unsaved.
     Snapshot,
     /// Keep the latest snapshot taken, if any: no game serves to say whether edits are unsaved.
+    /// What an earlier run kept stays instead, because the tool hasn't answered its prompt.
     Latest,
     /// Keep nothing of this run: the tool `discarded` ([`DISCARDED`]), or the game says nothing is
     /// unsaved. What an earlier run kept stays, because the tool may not have answered its prompt.
@@ -1142,6 +1143,9 @@ impl Supervisor<'_> {
             // An earlier run's stays. A run that ends before the tool's user answers its prompt,
             // closed or crashed, discards nothing of it.
             (Recovery::Drop, _) | (_, None) => {}
+            // Without a game to ask, it stays too: its edits are known unsaved, unlike the latest
+            // snapshot's.
+            (Recovery::Latest, _) if kept.exists() => {}
             (_, Some(latest)) => match fs::copy(&latest.path, &kept) {
                 Ok(_) => {
                     let restore = format!("-- --restore {}", kept.display());
@@ -2193,9 +2197,10 @@ mod tests {
         assert_eq!(left, [false, false, true, true, true, true, true]);
     }
 
-    /// A tool that ends without a game to ask keeps the latest snapshot for recovery, and one
-    /// kept before stays when there is none. The kept snapshot outlives the peers' snapshots,
-    /// which the run's end removes.
+    /// A tool that ends without a game to ask keeps the latest snapshot for recovery, unless an
+    /// earlier run kept one, whose prompt is unanswered. A game that says its edits are unsaved
+    /// replaces that one. The kept snapshot outlives the peers' snapshots, which the run's end
+    /// removes.
     ///
     /// A run that keeps nothing leaves what an earlier run kept, whose prompt may be unanswered.
     /// Such a run's tool discarded, as the editor does when closed while its prompt shows, or its
@@ -2241,6 +2246,13 @@ mod tests {
             entities: 7,
             bytes: 19,
         });
+        // Ended with no game to ask, as during a rebuild, while the earlier run's prompt shows.
+        supervisor.recover(Recovery::Latest);
+        let rebuilding = fs::read_to_string(&kept).ok();
+        fs::remove_file(&kept).expect("removed");
+        supervisor.recover(Recovery::Latest);
+        let first = fs::read_to_string(&kept).ok();
+        fs::write(&kept, "an earlier run's").expect("written");
         supervisor.recover(Recovery::Snapshot);
         let latest = fs::read_to_string(&kept).ok();
         let _ = fs::remove_file(&snapshot);
@@ -2255,6 +2267,16 @@ mod tests {
         let crashed = fs::read_to_string(&kept).ok();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(earlier.as_deref(), Some("an earlier run's"));
+        assert_eq!(
+            rebuilding.as_deref(),
+            Some("an earlier run's"),
+            "rebuilding"
+        );
+        assert_eq!(
+            first.as_deref(),
+            Some("the world as edited"),
+            "none kept before"
+        );
         assert_eq!(latest.as_deref(), Some("the world as edited"));
         assert!(outlived);
         let unanswered = Some("an earlier run's");

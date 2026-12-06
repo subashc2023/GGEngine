@@ -448,10 +448,11 @@ pub(crate) struct Package {
     pub(crate) build_script: Option<PathBuf>,
     /// Whether it has a library beside its binary.
     pub(crate) library: bool,
-    /// The directories of the workspace packages its binary depends on, except through dev
-    /// dependencies.
+    /// The directories of the path packages its binary depends on, except through dev
+    /// dependencies: the workspace's, and an engine by path outside it.
     pub(crate) deps: Vec<PathBuf>,
-    /// The name and directory of each of those packages and itself that has a build script.
+    /// The name and directory of each workspace package among those, and itself, that has a build
+    /// script.
     pub(crate) scripts: Vec<(String, PathBuf)>,
     /// The release of subsecond its binary depends on, if any.
     pub(crate) subsecond: Option<String>,
@@ -582,8 +583,9 @@ fn package_in(metadata: &Value, name: &str) -> Result<Package, Failure> {
     let reached: Vec<&Value> = (reached.into_iter())
         .filter_map(|id| packages.get(id).copied())
         .collect();
+    // Path packages, whose `source` is null: the workspace's members, and an engine by path.
     let mut deps: Vec<PathBuf> = (reached.iter())
-        .filter(|dep| member(dep) && dep["id"] != id)
+        .filter(|dep| dep["source"].is_null() && dep["id"] != id)
         .map(|dep| dir(dep))
         .collect();
     deps.sort();
@@ -847,6 +849,7 @@ mod tests {
                     target("lib", "pair", "/w/pair/src/lib.rs"),
                 ])),
                 {"id": "subsecond 0.7.2", "name": "subsecond", "version": "0.7.2",
+                    "source": "registry+https://github.com/rust-lang/crates.io-index",
                     "manifest_path": "/r/subsecond/Cargo.toml", "targets": []},
             ],
             "resolve": {"nodes": [
@@ -899,7 +902,7 @@ mod tests {
             Some(Path::new("/w/game/build.rs"))
         );
         assert!(!game.library);
-        // Not the tool its tests use, and not subsecond, which isn't a member.
+        // Not the tool its tests use, and not subsecond, which comes from a registry.
         let deps = [Path::new("/w/engine"), Path::new("/w/macros")];
         assert_eq!(game.deps, deps);
         let scripts = [
@@ -927,6 +930,42 @@ mod tests {
             .err()
             .map(|error| error.code);
         assert_eq!(none.as_deref(), Some("gg.build"));
+    }
+
+    /// A game in a workspace of its own builds with the engine's crates by path, which a run
+    /// watches like members. Crates from a registry or a git repository don't change.
+    #[test]
+    fn a_game_of_its_own_watches_the_engine_it_builds_with_by_path() {
+        let package = |id: &str, manifest: &str, source: Value, targets: Value| {
+            json!({"id": id, "name": id, "version": "0.1.0", "manifest_path": manifest,
+                "source": source, "targets": targets})
+        };
+        let dep = |pkg: &str| json!({"pkg": pkg, "dep_kinds": [{"kind": null}]});
+        let bin = json!([{"kind": ["bin"], "name": "gg-game", "src_path": "/g/src/main.rs"}]);
+        let registry = json!("registry+https://github.com/rust-lang/crates.io-index");
+        let git = json!("git+https://github.com/rust-windowing/winit?rev=48f0cd0#48f0cd0");
+        let metadata = json!({
+            "workspace_root": "/g",
+            "target_directory": "/g/target",
+            "workspace_members": ["game"],
+            "packages": [
+                package("game", "/g/Cargo.toml", Value::Null, bin),
+                package("gg-engine", "/e/crates/gg-engine/Cargo.toml", Value::Null, json!([])),
+                package("gg-core", "/e/crates/gg-core/Cargo.toml", Value::Null, json!([])),
+                package("glam", "/r/glam/Cargo.toml", registry, json!([])),
+                package("winit", "/c/git/checkouts/winit-1a2b/48f0cd0/Cargo.toml", git, json!([])),
+            ],
+            "resolve": {"nodes": [
+                {"id": "game", "deps": [dep("gg-engine")]},
+                {"id": "gg-engine", "deps": [dep("gg-core"), dep("glam"), dep("winit")]},
+                {"id": "gg-core", "deps": []},
+                {"id": "glam", "deps": []},
+                {"id": "winit", "deps": []},
+            ]},
+        });
+        let game = package_in(&metadata, "game").expect("the game");
+        let deps = ["/e/crates/gg-core", "/e/crates/gg-engine"].map(PathBuf::from);
+        assert_eq!(game.deps, deps);
     }
 
     /// A binary's engine is the gg-engine checkout it builds with, inside or outside the

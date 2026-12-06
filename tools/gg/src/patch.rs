@@ -1993,7 +1993,7 @@ fn tests_only(path: &Path, baseline: &Baseline) -> bool {
 ///   carry edits of these.
 /// - What rebuilds the game: the workspace's manifest and lock file, the game's manifest and build
 ///   script, and what the last build read, as its [`Inputs`] list. Before that build, the
-///   directories of the workspace packages the game depends on.
+///   directories of the path packages the game depends on: the workspace's, and an engine by path.
 ///
 /// [`walk`] says what's skipped.
 #[derive(Clone)]
@@ -2289,8 +2289,9 @@ struct Known {
 impl Baseline {
     /// Takes every file a build might read, before it says what it read.
     ///
-    /// These are the files watched before a build, and what the last build `read`. Only the
-    /// latter hold a path package outside the workspace, such as the engine by path.
+    /// These are the files watched before a build, the path packages' directories among them, and
+    /// what the last build `read`. Only the latter hold the other files a build reads, such as
+    /// what the game's modules embed.
     fn new(sources: &Sources, read: Option<&Inputs>) -> Self {
         let since = SystemTime::now();
         let (mut files, mut modules) = (BTreeMap::new(), Hashes::new());
@@ -2750,9 +2751,9 @@ mod tests {
     /// A file the build read that the scan before it missed is taken as built only if it wasn't
     /// saved since the build started, because rustc may have read it before the save.
     ///
-    /// An engine outside the game's workspace is such a file: no member's directory holds it. A
-    /// rebuild also stamps what the build before it read, so a save as it runs rebuilds whatever
-    /// time its stamp has.
+    /// The engine's files stand for such files here, its directory left out of `dirs`. A rebuild
+    /// also stamps what the build before it read, so a save as it runs rebuilds whatever time its
+    /// stamp has.
     #[test]
     fn a_file_saved_as_the_build_ran_rebuilds() {
         let root = std::env::temp_dir().join(format!("gg-saved-building-{}", std::process::id()));
@@ -2769,7 +2770,7 @@ mod tests {
         ] {
             write(path, text);
         }
-        // The game's own workspace, with the engine by path, which isn't a member.
+        // The game's own workspace, the engine's directory unwatched before the build.
         let files = ["game/Cargo.toml", "game/Cargo.lock"];
         let sources = Sources {
             modules: root.join("game/src"),
