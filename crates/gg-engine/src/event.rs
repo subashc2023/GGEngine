@@ -37,8 +37,9 @@ pub enum Event<'a> {
         pressed: bool,
         repeat: bool,
     },
-    /// Text a key press typed, after its [`Event::Key`]. Backspace, Enter and Tab type none. IME
-    /// composition isn't carried.
+    /// Text a key press typed, after its [`Event::Key`]. Backspace, Enter and Tab type none, nor
+    /// does a shortcut: Ctrl and a key, or Cmd and a key on macOS. Ctrl+Alt types outside macOS,
+    /// as AltGr. IME composition isn't carried.
     Text(&'a str),
     /// Clipboard text pasted by Ctrl+V (Cmd+V on macOS), after the key's [`Event::Key`].
     ///
@@ -247,9 +248,11 @@ pub(crate) fn modifier_bits(modifiers: &Modifiers) -> u8 {
 
 /// Turns a winit event into the engine's events, calling `emit` for each.
 ///
-/// A key press that types text gives two events. Unused events and unidentified keys give none.
-/// The caller handles minimizing and restoring, because it tracks the window's area.
-pub(crate) fn convert<'a>(event: &'a WindowEvent, mut emit: impl FnMut(Event<'a>)) {
+/// A key press that types text gives two events. `modifiers` are those the window holds, a bit
+/// each as [`modifier_bits`] gives, which keep a shortcut's text out. Unused events and
+/// unidentified keys give none. The caller handles minimizing and restoring, because it tracks
+/// the window's area.
+pub(crate) fn convert<'a>(event: &'a WindowEvent, modifiers: u8, mut emit: impl FnMut(Event<'a>)) {
     match event {
         WindowEvent::CloseRequested => emit(Event::CloseRequested),
         WindowEvent::Focused(focused) => emit(Event::Focused(*focused)),
@@ -279,10 +282,9 @@ pub(crate) fn convert<'a>(event: &'a WindowEvent, mut emit: impl FnMut(Event<'a>
                 pressed,
                 repeat: event.repeat,
             });
-            // winit gives Backspace, Enter, Escape and Tab control characters as text.
             if pressed
-                && let Some(text) = &event.text
-                && !text.chars().any(char::is_control)
+                && let Some(text) =
+                    typed(event.text.as_deref(), modifiers, cfg!(target_os = "macos"))
             {
                 emit(Event::Text(text));
             }
@@ -317,6 +319,31 @@ pub(crate) fn convert<'a>(event: &'a WindowEvent, mut emit: impl FnMut(Event<'a>
         })),
         _ => {}
     }
+}
+
+/// The text a key press types, of winit's `text` for the press, while the window holds
+/// `modifiers`, a bit each as [`modifier_bits`] gives.
+///
+/// A shortcut types none: Ctrl's, and Cmd's on macOS. winit's text leaves those out, so Ctrl+A's
+/// is `a`, as egui-winit filters too. Outside macOS, Ctrl with Alt still types, because Windows
+/// and some Linux layouts take it as AltGr. macOS has no AltGr.
+pub(crate) fn typed(text: Option<&str>, modifiers: u8, macos: bool) -> Option<&str> {
+    let held = |keys: [Key; 2]| {
+        (keys.into_iter())
+            .filter_map(crate::input::modifier_bit)
+            .any(|bit| modifiers & bit != 0)
+    };
+    let control = held([Key::ControlLeft, Key::ControlRight]);
+    let shortcut = if macos {
+        control || held([Key::SuperLeft, Key::SuperRight])
+    } else {
+        control && !held([Key::AltLeft, Key::AltRight])
+    };
+    if shortcut {
+        return None;
+    }
+    // winit gives Backspace, Enter, Escape and Tab control characters as text.
+    text.filter(|text| !text.chars().any(char::is_control))
 }
 
 /// The engine's event for a winit device event: the mouse's raw motion. The rest come as window
@@ -402,4 +429,56 @@ keys! {
     Hiragana Katakana
     F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 F13 F14 F15 F16 F17 F18 F19 F20
     F21 F22 F23 F24 F25 F26 F27 F28 F29 F30 F31 F32 F33 F34 F35
+}
+
+#[cfg(test)]
+mod tests {
+    use winit::keyboard::ModifiersState as Held;
+
+    use super::*;
+
+    /// Each press is as winit sends it: the modifiers of its last `ModifiersChanged`, and `text`
+    /// without Ctrl or Cmd, so Ctrl+A's text is `a`.
+    #[test]
+    fn a_shortcut_types_nothing_but_altgr_does() {
+        let presses = [
+            // Ctrl+A, C, X and V outside macOS, and Ctrl+Shift+A.
+            (Held::CONTROL, "a", false, None),
+            (Held::CONTROL, "c", false, None),
+            (Held::CONTROL, "x", false, None),
+            (Held::CONTROL, "v", false, None),
+            (Held::CONTROL | Held::SHIFT, "A", false, None),
+            // Cmd+A and Cmd+V on macOS, and Ctrl+C there. Ctrl+Option isn't AltGr there.
+            (Held::SUPER, "a", true, None),
+            (Held::SUPER, "v", true, None),
+            (Held::CONTROL, "c", true, None),
+            (Held::CONTROL | Held::ALT, "å", true, None),
+            // AltGr: Windows takes left Ctrl+Alt as it, and so do some Linux layouts. Windows
+            // leaves Ctrl out while right Alt is AltGr.
+            (Held::CONTROL | Held::ALT, "@", false, Some("@")),
+            (
+                Held::CONTROL | Held::ALT | Held::SHIFT,
+                "|",
+                false,
+                Some("|"),
+            ),
+            (Held::ALT, "€", false, Some("€")),
+            // Option types on macOS, and Super isn't Cmd elsewhere.
+            (Held::ALT, "å", true, Some("å")),
+            (Held::SUPER, "a", false, Some("a")),
+            (Held::SHIFT, "A", false, Some("A")),
+            (Held::empty(), "a", true, Some("a")),
+            // Backspace and Enter type control characters.
+            (Held::empty(), "\u{8}", false, None),
+            (Held::CONTROL | Held::ALT, "\r", false, None),
+        ];
+        for (held, text, macos, types) in presses {
+            let modifiers = modifier_bits(&Modifiers::from(held));
+            assert_eq!(
+                typed(Some(text), modifiers, macos),
+                types,
+                "{held:?} {text:?}, macOS {macos}"
+            );
+        }
+    }
 }

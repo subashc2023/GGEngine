@@ -798,13 +798,15 @@ impl State {
     /// - Left and right arrows move the caret a character, past a selection. Home and End move it
     ///   to the start and end. Shift selects as far. Ctrl+A selects all.
     /// - Backspace and Delete cut the selection, or the character before or after the caret.
-    /// - Ctrl+C copies the selection and Ctrl+X cuts it too (Cmd on macOS). The copy is kept in
+    /// - Ctrl+C copies the selection and Ctrl+X cuts it too. The copy is kept in
     ///   [`copied`](Self::copied). Ctrl+V waits for the [`Event::Paste`] that follows.
     /// - Enter presses the field. Space types, because its text event follows.
+    ///
+    /// Shortcuts take Cmd for Ctrl on macOS. Elsewhere Ctrl+Alt makes none, because it types as
+    /// AltGr ([`Input::shortcut_down`]).
     fn edit(&mut self, i: usize, key: Key, repeat: bool, input: &Input) -> Option<Option<UiEvent>> {
         let shift = input.key_down(Key::ShiftLeft) || input.key_down(Key::ShiftRight);
-        let control = input.key_down(Key::ControlLeft) || input.key_down(Key::ControlRight);
-        let command = input.command_down();
+        let command = input.shortcut_down();
         let text = &self.nodes[i].text;
         let Caret { at, from, .. } = self.caret;
         let (low, high) = (at.min(from), at.max(from));
@@ -832,7 +834,7 @@ impl State {
                 }
                 Some(None)
             }
-            Key::KeyA if control => {
+            Key::KeyA if command => {
                 (self.caret.from, self.caret.at) = (0, text.len());
                 Some(None)
             }

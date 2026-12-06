@@ -62,7 +62,8 @@ Options for talking to a game:
   --app <NAME>         The game whose app is NAME, when several run
   --timeout <SECONDS>  How long to wait for its answer (30)
   --grant <LIST>       Keep the connection to these capabilities, not all: as `read,view`, which
-                       the API's `hello` takes
+                       the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`,
+                       and `quit` of a run without a game needs `quit` (else `api.ungranted`)
 Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
@@ -1264,8 +1265,9 @@ A tool for each command that talks to a game but `quit`, `call`, `logs --follow`
 and `snapshot`'s PATHs; and `help`, which answers a tool's command's help, as tools' descriptions
 are kept short. Its `capture` answers the PNG's path, and with `inline` the PNG; `scene`'s
 and `save-prefab`'s paths are from the game's asset root. Each call reaches the game the options
-choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits. Calls
-run side by side, so a long `wait` holds up no other; one the client cancels goes unanswered.
+choose, kept to what `--grant` grants, as the agent: its MCP client's name authors its edits.
+`art` runs Python as the user, so `--grant` refuses it (`api.ungranted`). Calls run side by side,
+so a long `wait` holds up no other; one the client cancels goes unanswered.
 `wait` and `rebuild` wait 50 s unless given `timeout_s`, under the minute clients give a call.
 ",
         }],

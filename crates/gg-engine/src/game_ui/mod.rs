@@ -937,8 +937,8 @@ impl GameUi {
     /// - Toggle: Enter, Space, South or a click flip it.
     /// - Text field: a click focuses it and puts the caret, and a drag selects. It takes typing at
     ///   the caret, replacing the selection, up to the characters it holds. The arrows move the
-    ///   caret and Shift selects. Home, End, Ctrl+A, Backspace and Delete work. Enter or South
-    ///   presses it.
+    ///   caret and Shift selects. Home, End, Ctrl+A (Cmd+A on macOS), Backspace and Delete work.
+    ///   Enter or South presses it.
     /// - The mouse's wheel scrolls the list under the cursor.
     ///
     /// A UI that takes input and drew in the last frame takes some events from the layers below

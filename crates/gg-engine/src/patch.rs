@@ -87,12 +87,17 @@ pub(crate) fn apply(mut table: JumpTable, ticks: u64, restarts: bool) -> Result<
         // memory. `gg run` asks only with a patch that `dx tools hotpatch` or gg built against this
         // process's executable and the `main` address the session file gives. gg's patches also
         // map the last restart's functions where this process said it loaded them. No value laid
-        // out by code other than the patch's reaches the patch's code. A patch whose types are laid
-        // out unlike the code the process runs comes with a restart in place. That restart ends the
-        // layers, drops all the run held before this applies, and builds anew with the patch's code
-        // (`restart::Restart`). Any other patch carries edits only inside function bodies (except
-        // items in them, and macros that may declare some). So its code lays out each type like the
-        // code the process runs. It applies between ticks on the main thread, the only caller of
+        // out by code other than the patch's may reach the patch's code. A patch that lays out a
+        // declared type unlike the code the process runs comes with a restart in place. That
+        // restart ends the layers, drops all the run held before this applies, and builds anew
+        // with the patch's code (`restart::Restart`). Any other patch carries edits only inside
+        // function bodies (except items in them, and macros that may declare some). Those leave
+        // each declared type laid out as before. They can still lay out anew a type a body makes,
+        // and any type holding one. A closure's type follows its captures, and an `async` body's
+        // the locals it keeps across an `await`. The type behind a returned `impl Trait` follows
+        // the function's body. This assumes no value of such a type outlives the patch and reaches
+        // the patch's code, as one a layer generic over it holds would. gg doesn't check that
+        // (docs/DEFECTS.md, Tools). It applies between ticks on the main thread, the only caller of
         // `HotFn`, so no call reads the jump table as it changes.
         unsafe { subsecond::apply_patch(table) }
     };

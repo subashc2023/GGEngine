@@ -34,6 +34,31 @@ pub(crate) struct Pick {
     pub(crate) project: Option<PathBuf>,
 }
 
+/// Refuses `tool`, which gg does itself rather than call a game, unless `pick`'s grant has `need`.
+///
+/// A game refuses a method beyond its connection's grant alike, by the same code. `need` `None`
+/// is every capability, which only a call without `--grant` has. Grants restrain a sandboxed
+/// agent, which reaches gg's own tools through `gg mcp`.
+///
+/// Fails with `api.ungranted`.
+pub(crate) fn granted(pick: &Pick, tool: &str, need: Option<&str>) -> Result<(), Failure> {
+    let Some(grant) = &pick.grant else {
+        return Ok(());
+    };
+    if need.is_some_and(|need| grant.iter().any(|given| given == need)) {
+        return Ok(());
+    }
+    let need = match need {
+        Some(need) => format!("`{need}`"),
+        None => "every capability, which only a call without `--grant` has".to_owned(),
+    };
+    let message = format!(
+        "`{tool}` needs {need}: `--grant` grants `{}`",
+        grant.join(",")
+    );
+    Err(Failure::new("api.ungranted", message))
+}
+
 fn session_files(project: Option<&Path>) -> Result<Vec<(PathBuf, Session)>, Failure> {
     let targets = targets(project)?;
     let sessions = targets
@@ -781,6 +806,35 @@ mod tests {
     use gg_api::{Challenge, Request};
 
     use super::*;
+
+    /// A tool gg does itself needs its capability granted, or no grant for every capability.
+    #[test]
+    fn ggs_own_tools_need_what_they_name() {
+        let pick = |grant: Option<&[&str]>| Pick {
+            pid: None,
+            app: None,
+            timeout: Duration::from_secs(1),
+            client: "gg".to_owned(),
+            grant: grant.map(|grant| grant.iter().map(|&given| given.to_owned()).collect()),
+            project: None,
+        };
+        let code = |pick: &Pick, need| granted(pick, "rebuild", need).err().map(|f| f.code);
+        let ungranted = Some("api.ungranted".to_owned());
+        assert_eq!(code(&pick(Some(&["read", "patch"])), Some("patch")), None);
+        assert_eq!(
+            code(&pick(Some(&["read", "view"])), Some("patch")),
+            ungranted
+        );
+        assert_eq!(code(&pick(None), Some("patch")), None);
+        assert_eq!(code(&pick(None), None), None);
+        assert_eq!(code(&pick(Some(&["patch"])), None), ungranted);
+        let refused = granted(&pick(Some(&["read", "view"])), "hold", Some("patch"));
+        let message = refused.expect_err("refused").message;
+        assert_eq!(
+            message,
+            "`hold` needs `patch`: `--grant` grants `read,view`"
+        );
+    }
 
     /// An unanswered call kept for `gg retry` reads back whole, in a separate file for each game.
     /// A file that isn't one reads as none.

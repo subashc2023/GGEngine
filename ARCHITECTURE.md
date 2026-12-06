@@ -456,6 +456,9 @@ port the OS picks. Clients can:
     `api.ungranted`.
   - The limit restrains only a client that can't read the session file, such as a sandboxed agent.
     Any process that can read the file can do everything.
+  - gg's `--grant` also limits the tools gg answers itself that change a run, with
+    `api.ungranted`. `rebuild`, `hold` and `release` need `patch`. `quit` of a run without a game
+    needs `quit`. `art` runs Python as the user, so `gg mcp --grant` refuses it.
 - **Revisions.** The session file names the protocol's revision, gg-api's `PROTOCOL`.
   - `PROTOCOL` is bumped by hand at each change an older `gg` would misread.
   - `gg` warns of a game whose revision isn't its own (`gg.protocol`). A game built against another

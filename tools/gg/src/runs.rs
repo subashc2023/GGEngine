@@ -499,11 +499,13 @@ pub(crate) fn down(pick: &Pick) -> Option<Failure> {
 ///
 /// # Errors
 ///
+/// - `api.ungranted` if `pick`'s grant lacks `quit`, as a game would refuse it
 /// - `down`, why no game answers, if no run waits, or several do
 /// - `gg.timeout` if the run doesn't end within the pick's timeout, such as when it began a build
 ///   first
 /// - `gg.run` if the request can't be written
 pub(crate) fn quit(pick: &Pick, down: Failure) -> Result<Value, Failure> {
+    game::granted(pick, "quit", Some("quit"))?;
     let Ok(Some((target, told))) = picked(pick) else {
         return Err(down);
     };
@@ -683,6 +685,7 @@ fn found(
 ///
 /// # Errors
 ///
+/// - `api.ungranted`: `pick`'s grant lacks `patch`.
 /// - `gg.no_rebuild`: the run doesn't build the game itself, with `--no-patch` or restarts off.
 /// - `gg.build_failed`: the rebuild failed, with rustc's errors. The game runs on as it was.
 /// - `gg.timeout`: the run didn't rebuild, or the game didn't serve again, within `timeout`.
@@ -696,6 +699,7 @@ pub(crate) fn rebuild(
     fresh: bool,
     discard: bool,
 ) -> Result<Value, Failure> {
+    game::granted(pick, "rebuild", Some("patch"))?;
     let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
     let (target, told) = found(&targets, pick, start, timeout)?;
@@ -766,11 +770,14 @@ pub(crate) fn rebuild(
 ///
 /// # Errors
 ///
+/// - `api.ungranted`: `pick`'s grant lacks `patch`.
 /// - `gg.no_rebuild`: the run doesn't build the game itself, with `--no-patch` or restarts off.
 /// - `gg.run`: the request can't be written or removed.
 /// - `gg.timeout`: the run didn't take the request within `timeout`.
 /// - After a release, like [`wait`]. Before, like it: `gg.no_run`, `gg.which_run`, `gg.cargo`.
 pub(crate) fn hold(pick: &Pick, release: bool, timeout: Duration) -> Result<Value, Failure> {
+    let tool = if release { "release" } else { "hold" };
+    game::granted(pick, tool, Some("patch"))?;
     let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
     let (target, told) = found(&targets, pick, start, timeout)?;
@@ -1711,7 +1718,8 @@ mod tests {
     }
 
     /// `quit` ends a run that waits without a game, through a request the run takes only if it's
-    /// the run's own. A run doing anything else is left to say why no game answers.
+    /// the run's own. A run doing anything else is left to say why no game answers. A grant
+    /// without `quit` asks nothing.
     #[test]
     fn quit_ends_a_run_that_waits_without_a_game() {
         // gg's directory is in the workspace, so cargo names its target directory. No project there
@@ -1737,6 +1745,13 @@ mod tests {
         let running = quit(&pick(Some(project.clone())), down()).map_err(|failure| failure.code);
         told.tell(&waiting, now_ms());
         until_told(&target, &project, "waiting");
+        let granted = |grant: &[&str]| Pick {
+            grant: Some(grant.iter().map(|&given| given.to_owned()).collect()),
+            ..pick(Some(project.clone()))
+        };
+        // Refused before it writes: the other run's request stays as it was.
+        let refused = quit(&granted(&["read", "patch"]), down()).map_err(|failure| failure.code);
+        let request = fs::read_to_string(quit_path(&at)).ok();
         // The run's side: its wait polls for the request, then ends.
         let run = thread::spawn(move || {
             let start = Instant::now();
@@ -1744,11 +1759,13 @@ mod tests {
                 thread::sleep(Duration::from_millis(100));
             }
         });
-        let ended = quit(&pick(Some(project)), down()).map_err(|failure| failure.code);
+        let ended = quit(&granted(&["read", "quit"]), down()).map_err(|failure| failure.code);
         run.join().expect("no panic");
         let left = (at.exists(), quit_path(&at).exists());
         assert!(!others, "a request for another run");
         assert_eq!(running, Err("gg.build_failed".to_owned()));
+        assert_eq!(refused, Err("api.ungranted".to_owned()));
+        assert_eq!(request.as_deref(), Some("4243"), "nothing asked");
         assert_eq!(ended, Ok(json!({"run": 4242})));
         assert_eq!(
             left,

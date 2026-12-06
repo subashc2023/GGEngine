@@ -1450,7 +1450,9 @@ fn run(pick: &Pick, name: &str, mut arguments: Map<String, Value>) -> Result<Ran
         "sessions" => {
             game::sessions(pick.project.as_deref()).map(|sessions| Ran::Json(sessions.to_string()))
         }
+        // Its `run` runs Python as the user, which can read the session file and do all the rest.
         "art" => {
+            game::granted(pick, name, None)?;
             let timeout = Duration::from_secs(TIMEOUT_S);
             let asked = crate::art::from_arguments(arguments, pick.project.as_deref(), timeout)?;
             crate::art::art(&asked).map(|done| Ran::Json(done.to_string()))
@@ -1750,6 +1752,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The tools gg does itself keep to `--grant` too. A game of no process stands for one, and
+    /// each call is refused before it would run Python or reach a `gg run`.
+    #[test]
+    fn ggs_own_tools_keep_to_the_grant() {
+        let granted = |grant: &[&str]| Pick {
+            pid: Some(u32::MAX),
+            grant: Some(
+                grant
+                    .iter()
+                    .map(|&capability| capability.to_owned())
+                    .collect(),
+            ),
+            ..pick()
+        };
+        let arguments = |tool: &str| match tool {
+            "art" => json!({"action": "run"}),
+            _ => json!({"timeout_s": 1}),
+        };
+        let code = |pick: &Pick, tool: &str| {
+            let Value::Object(arguments) = arguments(tool) else {
+                unreachable!("arguments are an object");
+            };
+            run(pick, tool, arguments).err().map(|failure| failure.code)
+        };
+        let ungranted = Some("api.ungranted".to_owned());
+        let tools = ["art", "rebuild", "hold", "release"];
+        let codes = tools.map(|tool| code(&granted(&["read", "view", "play"]), tool));
+        assert_eq!(codes, [(); 4].map(|()| ungranted.clone()), "{tools:?}");
+        // `art` runs Python as the user, which could do all the rest.
+        assert_eq!(code(&granted(&["patch", "files"]), "art"), ungranted);
+        // Without a grant, `art` reads its arguments: `run` takes `file` or `code`.
+        assert_eq!(code(&pick(), "art"), Some("gg.args".to_owned()));
     }
 
     #[test]

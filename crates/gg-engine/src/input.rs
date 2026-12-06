@@ -39,6 +39,24 @@ impl Input {
         self.key_down(left) || self.key_down(right)
     }
 
+    /// Whether the keys held make a text field's shortcut, such as select-all or copy, rather than
+    /// a character.
+    ///
+    /// It is [`command_down`](Self::command_down), except Ctrl with Alt outside macOS. Windows and
+    /// some Linux layouts take that as AltGr, which types.
+    pub(crate) fn shortcut_down(&self) -> bool {
+        self.shortcut(cfg!(target_os = "macos"))
+    }
+
+    fn shortcut(&self, macos: bool) -> bool {
+        let held = |keys: [Key; 2]| keys.into_iter().any(|key| self.key_down(key));
+        if macos {
+            held([Key::SuperLeft, Key::SuperRight])
+        } else {
+            held([Key::ControlLeft, Key::ControlRight]) && !held([Key::AltLeft, Key::AltRight])
+        }
+    }
+
     /// Whether `button` is held.
     pub fn button_down(&self, button: MouseButton) -> bool {
         self.buttons.contains(&button)
@@ -116,6 +134,11 @@ impl Modifiers {
     /// gives.
     pub(crate) fn set(&mut self, held: u8) {
         self.held = held;
+    }
+
+    /// The window's word on which modifier keys are held, a bit each as [`modifier_bit`] gives.
+    pub(crate) fn held(&self) -> u8 {
+        self.held
     }
 
     /// The events that bring the layers' `input` in line with the window.
@@ -220,6 +243,30 @@ mod tests {
         assert!(!input.button_down(MouseButton::Left));
         assert!(!input.button_down(MouseButton::Other(9)));
         assert_eq!(input.cursor(), Some([3.0, 4.0]));
+    }
+
+    /// Ctrl makes a shortcut outside macOS, unless Alt makes it AltGr. Cmd makes one on macOS, and
+    /// Option with it doesn't stop it.
+    #[test]
+    fn a_shortcut_is_cmd_on_macos_and_ctrl_without_alt_elsewhere() {
+        let held = [
+            (&[Key::ControlLeft][..], [true, false]),
+            (&[Key::ControlRight, Key::ShiftLeft], [true, false]),
+            (&[Key::ControlLeft, Key::AltLeft], [false, false]),
+            (&[Key::ControlLeft, Key::AltRight], [false, false]),
+            (&[Key::AltRight], [false, false]),
+            (&[Key::SuperLeft], [false, true]),
+            (&[Key::SuperRight, Key::AltLeft], [false, true]),
+            (&[Key::ShiftLeft], [false, false]),
+        ];
+        for (keys, shortcut) in held {
+            let mut input = Input::default();
+            for &key in keys {
+                input.record(&Event::key(key, true, false));
+            }
+            let made = [false, true].map(|macos| input.shortcut(macos));
+            assert_eq!(made, shortcut, "{keys:?}: outside macOS, then on it");
+        }
     }
 
     /// The layers are given a held modifier once, on its side, if they hold neither key of its

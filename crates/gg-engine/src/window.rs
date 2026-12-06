@@ -1124,7 +1124,7 @@ impl ApplicationHandler for Handler<'_> {
             #[cfg(feature = "dev")]
             _ if kept => trace!(?event, "Event kept by the UI"),
             WindowEvent::CloseRequested => self.close(event_loop),
-            other => event::convert(&other, |event| {
+            other => event::convert(&other, self.modifiers.held(), |event| {
                 match event {
                     Event::Key { key, pressed, .. } if !self.modifiers.takes(key, pressed) => {
                         return;
@@ -1175,13 +1175,13 @@ impl ApplicationHandler for Handler<'_> {
                 {
                     window.toggle_mode();
                 }
-                // What's on the clipboard, after the key that pasted it.
+                // What's on the clipboard, after the key that pasted it. AltGr+V types instead.
                 if let Event::Key {
                     key: crate::Key::KeyV,
                     pressed: true,
                     ..
                 } = event
-                    && self.cx.input().command_down()
+                    && self.cx.input().shortcut_down()
                     && let Some(pasted) = self.clipboard.paste()
                 {
                     let _ = self.dispatch(&Event::Paste(&pasted));

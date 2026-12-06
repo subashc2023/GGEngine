@@ -1066,9 +1066,9 @@ fn an_open_dropdown_closes_as_its_hidden_disabled_or_read_again() {
 /// A text field takes the focus by a click (not hover), with the caret where clicked.
 ///
 /// It takes typed text at the caret, up to its limit, with no control characters. Arrows, Home and
-/// End move the caret. Shift selects and Ctrl+A selects all. Typing or Backspace replaces the
-/// selection. Backspace and Delete cut a character either side. Space types without pressing.
-/// Enter presses. The down arrow moves the focus on.
+/// End move the caret. Shift selects and Ctrl+A (Cmd+A on macOS) selects all. Typing or Backspace
+/// replaces the selection. Backspace and Delete cut a character either side. Space types without
+/// pressing. Enter presses. The down arrow moves the focus on.
 #[test]
 fn a_text_field_takes_typed_text_at_its_caret() {
     let mut state = laid(WIDGETS, 1920.0);
@@ -1132,9 +1132,13 @@ fn a_text_field_takes_typed_text_at_its_caret() {
     input.record(&Event::key(Key::ShiftLeft, false, false));
     assert_eq!(state.send(&Event::Text("é"), None, &input), typed("é"));
     assert_eq!(state.caret.at, 2, "after its two bytes");
-    // Ctrl+A selects all, and Backspace cuts it.
+    // Ctrl+A (Cmd+A on macOS) selects all, and Backspace cuts it.
     state.send(&Event::Text("xy"), None, &input);
-    input.record(&press(Key::ControlLeft));
+    input.record(&press(if cfg!(target_os = "macos") {
+        Key::SuperLeft
+    } else {
+        Key::ControlLeft
+    }));
     state.send(&press(Key::KeyA), None, &input);
     assert_eq!(state.send(&press(Key::Backspace), None, &input), typed(""));
     assert_eq!(text(&state), "");
@@ -1209,6 +1213,78 @@ fn a_text_field_pastes_at_its_caret_and_copies_its_selection() {
         state.nodes[state.named("player").expect("a node")].text,
         "01567"
     );
+}
+
+/// A shortcut in a text field acts once, sent as a windowed run sends it: the key, the clipboard's
+/// text after V, then winit's text for the key unless [`crate::event::typed`] keeps it out.
+///
+/// Outside macOS, Ctrl+Alt is AltGr and types, as Polish's ą and ć: Windows takes left Ctrl+Alt as
+/// it, and gives right Alt without Ctrl, as German's @. macOS has no AltGr, and Ctrl types nothing
+/// there.
+#[test]
+fn a_shortcut_in_a_text_field_types_nothing() {
+    let macos = cfg!(target_os = "macos");
+    let mut state = laid(WIDGETS, 1920.0);
+    let over = on(&state, "player", 0.9);
+    state.send(&click(true), over, &Input::default());
+    state.send(&click(false), over, &Input::default());
+    let field = state.named("player").expect("a node");
+    let mut clipboard = String::new();
+    // A press of `key` while `held` are, for which winit gives `text`: the field's text and its
+    // selection after.
+    let mut press_with = |state: &mut State, held: &[Key], key: Key, text: &str| {
+        let mut input = Input::default();
+        for &held in held {
+            input.record(&press(held));
+        }
+        let modifiers = (held.iter())
+            .filter_map(|&held| crate::input::modifier_bit(held))
+            .fold(0, |bits, bit| bits | bit);
+        state.send(&press(key), None, &input);
+        if let Some(copied) = state.copied.take() {
+            clipboard = copied;
+        }
+        if key == Key::KeyV && input.shortcut_down() {
+            state.send(&Event::Paste(&clipboard), None, &input);
+        }
+        if let Some(text) = crate::event::typed(Some(text), modifiers, macos) {
+            state.send(&Event::Text(text), None, &input);
+        }
+        let selected = (state.caret.from, state.caret.at);
+        (state.nodes[field].text.clone(), selected)
+    };
+    let command = if macos {
+        Key::SuperLeft
+    } else {
+        Key::ControlLeft
+    };
+    state.send(&Event::Text("abc"), None, &Input::default());
+    let after = |text: &str, selected| (text.to_owned(), selected);
+    let all = press_with(&mut state, &[command], Key::KeyA, "a");
+    assert_eq!(all, after("abc", (0, 3)), "selected all");
+    let copied = press_with(&mut state, &[command], Key::KeyC, "c");
+    assert_eq!(copied, after("abc", (0, 3)), "copied");
+    let cut = press_with(&mut state, &[command], Key::KeyX, "x");
+    assert_eq!(cut, after("", (0, 0)), "cut");
+    let pasted = press_with(&mut state, &[command], Key::KeyV, "v");
+    assert_eq!(pasted, after("abc", (3, 3)), "pasted");
+    let typing: [(&[Key], Key, &str, &str); 3] = if macos {
+        [
+            (&[Key::ControlLeft], Key::KeyA, "a", "abc"),
+            (&[Key::ControlLeft, Key::AltLeft], Key::KeyA, "å", "abc"),
+            (&[Key::AltLeft], Key::KeyA, "å", "abcå"),
+        ]
+    } else {
+        [
+            (&[Key::ControlLeft, Key::AltLeft], Key::KeyA, "ą", "abcą"),
+            (&[Key::ControlLeft, Key::AltLeft], Key::KeyC, "ć", "abcąć"),
+            (&[Key::AltRight], Key::KeyQ, "@", "abcąć@"),
+        ]
+    };
+    for (held, key, text, typed) in typing {
+        let (field, _) = press_with(&mut state, held, key, text);
+        assert_eq!(field, typed, "{held:?} {key:?} typing {text:?}");
+    }
 }
 
 /// A copy from a layer's UI goes to the context, for the window to put on the OS clipboard. A paste
