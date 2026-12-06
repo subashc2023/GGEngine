@@ -51,6 +51,9 @@
 //! A file of version 2 holds each world as text lines in place of its bytes, as
 //! [`World::save_whole`] writes them, and still loads. Every other line is as version 3's.
 //!
+//! A lockstep host or a server sends its world as a file of version 3, playing. Its joiner or
+//! client refuses any other, and loads its world within a budget ([`Snapshot::sent`]).
+//!
 //! ```text
 //! gg-snapshot 3
 //! app Sandbox
@@ -72,7 +75,7 @@
 //! end
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -83,9 +86,9 @@ use tracing::{info, warn};
 
 use crate::assets::Asset;
 use crate::cells::Seen;
-use crate::ecs::WorldHash;
+use crate::ecs::{Budget, WorldHash};
 use crate::luau::ModText;
-use crate::recording::text::{Text, read_mod, read_named};
+use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};
 use crate::reflect::{Field, Shape, Type, Types, Value};
 use crate::scene_files::{Open, SceneFile};
 use crate::{EntityId, World};
@@ -98,6 +101,16 @@ const FORMAT: &str = "gg-snapshot 3";
 
 /// The first line of a file whose worlds are text lines ([`World::save_whole`]), which loads still.
 const TEXT_FORMAT: &str = "gg-snapshot 2";
+
+/// The most lines a snapshot from a host or server may have, its world's bytes counting as one.
+///
+/// A snapshot's lines are indexed before they're read, 32 bytes a line. A run writes a line for
+/// each type, asset, script, mod and scene file it keeps: far fewer.
+const MOST_LINES: usize = 1 << 20;
+
+/// The most bytes of a scene file's text that a snapshot from a host or server may hold: the most
+/// a run reads of its own ([`Context::read_scene_text`](crate::Context::read_scene_text)).
+const MOST_SCENE: usize = 16 << 20;
 
 /// What a snapshot's run is doing. A restored run goes on doing it.
 pub(crate) enum Run {
@@ -342,38 +355,38 @@ fn write_scenes(out: &mut String, scenes: &[SceneFile], open: &Open, world: &Wor
     out.push('\n');
 }
 
-/// The open scene that an `open` line's text `line` gives ([`write_scenes`]).
+/// The open scene that an `open` line's text `line` gives ([`write_scenes`]), read by its shape
+/// like [`read_strings`].
 ///
 /// It is the file's author or none, and the IDs made.
 fn read_open(line: &str) -> Option<Open> {
-    let text = Text::parse(line, "open ".len() + 1).ok()?;
-    let Value::List(parts) = text.value(&World::default()) else {
-        return None;
-    };
-    // Whether it was edited comes last. Older snapshots omit it.
-    let (author, made, edited) = match <[Value; 3]>::try_from(parts) {
-        Ok([author, made, Value::Bool(edited)]) => (author, made, edited),
-        Ok(_) => return None,
-        Err(parts) => {
-            let [author, made] = <[Value; 2]>::try_from(parts).ok()?;
-            (author, made, false)
+    let rest = line.strip_prefix("List([")?;
+    let (author, rest) = match rest.strip_prefix("None") {
+        Some(rest) => (None, rest),
+        None => {
+            let (author, rest) = read_quoted(rest.strip_prefix("Some(")?)?;
+            (Some(author), rest.strip_prefix(')')?)
         }
     };
-    let (Value::Option(author), Value::List(made)) = (author, made) else {
-        return None;
+    let mut rest = rest.strip_prefix(", List([")?;
+    let mut made = Vec::new();
+    while !rest.starts_with("])") {
+        if !made.is_empty() {
+            rest = rest.strip_prefix(", ")?;
+        }
+        let (id, after) = read_quoted(rest)?;
+        made.push(id.parse().ok()?);
+        rest = after;
+    }
+    // Whether it was edited comes last. Older snapshots omit it.
+    let edited = match &rest["])".len()..] {
+        "])" | ", Bool(false)])" => false,
+        ", Bool(true)])" => true,
+        _ => return None,
     };
-    let author = match author.map(|author| *author) {
-        Some(Value::String(author)) => Some(author),
-        Some(_) => return None,
-        None => None,
-    };
-    let made = made.into_iter().map(|id| match id {
-        Value::String(id) => id.parse().ok(),
-        _ => None,
-    });
     Some(Open {
         author,
-        made: made.collect::<Option<_>>()?,
+        made,
         edited,
     })
 }
@@ -466,7 +479,7 @@ pub(crate) fn follow_file(file: Vec<u8>, catalog: &crate::assets::Catalog) -> Ve
         .map(std::str::from_utf8);
     let named = lines.filter_map(|line| {
         let named = line.ok()?.strip_prefix("named ")?;
-        read_named(named, "named ".len() + 1)
+        read_named(named)
     });
     let names: Vec<(Arc<str>, Arc<str>)> = named.collect();
     let moved = moved(names.iter().map(|(name, path)| (path, name)), catalog);
@@ -492,9 +505,7 @@ pub(crate) fn follow_file(file: Vec<u8>, catalog: &crate::assets::Catalog) -> Ve
             && let Some(repointed) = repointed(added, &moved)
         {
             followed.extend_from_slice(format!("asset {repointed}\n").as_bytes());
-        } else if let Some((name, path)) = words
-            .strip_prefix("named ")
-            .and_then(|named| read_named(named, "named ".len() + 1))
+        } else if let Some((name, path)) = words.strip_prefix("named ").and_then(read_named)
             && let Some(now) = moved.get(&path)
         {
             let mut text = "named ".to_owned();
@@ -640,7 +651,11 @@ pub(crate) struct Snapshot {
     pub(crate) from: String,
     /// The file's bytes.
     file: Vec<u8>,
-    layers: Vec<String>,
+    /// Whether a lockstep host or a server sent it. Its world then loads within
+    /// [`Budget::another_run`].
+    sent: bool,
+    /// The layers' names from the bottom up, as its `layers` line gives them.
+    layers: String,
     ticks: u64,
     hash: WorldHash,
     /// Each named type's shape digest as its run had it, by name ([`shapes`]).
@@ -691,11 +706,14 @@ pub(crate) struct Snapshot {
         )
     )]
     queued: Vec<(String, Text)>,
-    /// The type changes `snapshot.changed` warned of.
+    /// The type changes `snapshot.changed` warned of, kept only for a world as edited still to
+    /// load. Only looked up; never iterated.
     ///
     /// The world as edited is restored after the world, with the same types. Keeping these means it
-    /// warns only of its own changes.
-    warned: Mutex<Vec<String>>,
+    /// warns only of its own changes. Without one, nothing loads after the world, so nothing is
+    /// kept. So a sent snapshot holds no copy of another run's notes, which may be millions,
+    /// outside its load's budget.
+    warned: Mutex<HashSet<String>>,
 }
 
 /// The world as edited that a snapshot holds.
@@ -724,45 +742,63 @@ enum WorldAt {
     Lines(usize, Range<usize>),
 }
 
-/// The lines of `file`, a snapshot file, each with where it is.
-///
-/// In a file of [`FORMAT`], a `world` line takes the bytes its byte count gives and the line break
-/// after them. Its place is theirs. Each line ends at a line break, one before it dropped.
+/// The lines of `file`, a snapshot file, each with where it is ([`each_line`]).
 ///
 /// Fails, saying why, for a line that isn't UTF-8 or a world cut short.
 fn split(file: &[u8]) -> std::result::Result<(Vec<&str>, Vec<Range<usize>>), String> {
     let (mut lines, mut places) = (Vec::new(), Vec::new());
-    let mut at = 0;
-    while at < file.len() {
+    for line in each_line(file) {
+        let (line, place) = line?;
+        lines.push(line);
+        places.push(place);
+    }
+    Ok((lines, places))
+}
+
+/// Each line of `file`, a snapshot file, with where it is.
+///
+/// In a file of [`FORMAT`], a `world` line takes the bytes its byte count gives and the line break
+/// after them. Its place is theirs. Each line ends at a line break, one before it dropped.
+///
+/// It ends after a line that fails, saying why: one that isn't UTF-8, or a world cut short.
+fn each_line(
+    file: &[u8],
+) -> impl Iterator<Item = std::result::Result<(&str, Range<usize>), String>> {
+    let (mut at, mut number, mut packed) = (0, 0, false);
+    std::iter::from_fn(move || {
+        if at >= file.len() {
+            return None;
+        }
+        number += 1;
         let start = at;
         let end =
             (file[at..].iter().position(|&byte| byte == b'\n')).map_or(file.len(), |n| at + n);
         let bytes = &file[at..end];
         let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-        let line = std::str::from_utf8(bytes)
-            .map_err(|_| format!("line {}: it isn't UTF-8", lines.len() + 1))?;
-        let count = (lines.first() == Some(&FORMAT))
-            .then(|| world_line(line))
-            .flatten();
+        let Ok(line) = std::str::from_utf8(bytes) else {
+            at = file.len();
+            return Some(Err(format!("line {number}: it isn't UTF-8")));
+        };
+        if number == 1 {
+            packed = line == FORMAT;
+        }
         let next = end + 1;
-        match count {
+        match packed.then(|| world_line(line)).flatten() {
             Some(count) => {
                 let bytes = next..next.saturating_add(count);
                 if file.get(bytes.end) != Some(&b'\n') {
-                    let what = format!("line {}: its world is cut short", lines.len() + 1);
-                    return Err(what);
+                    at = file.len();
+                    return Some(Err(format!("line {number}: its world is cut short")));
                 }
                 at = bytes.end + 1;
-                places.push(bytes);
+                Some(Ok((line, bytes)))
             }
             None => {
                 at = next;
-                places.push(start..end);
+                Some(Ok((line, start..end)))
             }
         }
-        lines.push(line);
-    }
-    Ok((lines, places))
+    })
 }
 
 /// The byte count of `line` if it's a `world` line: `world`, the byte count and the entity count.
@@ -799,7 +835,9 @@ impl Snapshot {
     ///   lines, with no `stopped` or other `edited` after;
     /// - `end`, for a run playing from its start.
     ///
-    /// Any of them takes `paused` before `end` if the run was paused.
+    /// Any of them takes `paused` before `end` if the run was paused. The lines before the world
+    /// are read by their shapes, as written, so a line of another shape builds nothing of the rest
+    /// ([`read_strings`]).
     ///
     /// Fails with `snapshot.format` like [`read`](Self::read). It also fails for a bad scene file
     /// or open scene line, a line that isn't UTF-8, or anything else after the world.
@@ -849,7 +887,7 @@ impl Snapshot {
         if theirs != app {
             return Err(refused(format!("it's app `{theirs}`'s, not `{app}`'s")));
         }
-        let layers = field(3, "layers")?.split_whitespace().map(str::to_owned);
+        let layers = field(3, "layers")?.to_owned();
         let ticks = field(4, "ticks")?;
         let ticks = ticks
             .parse()
@@ -887,7 +925,7 @@ impl Snapshot {
             .get(world)
             .and_then(|line| line.strip_prefix("named "))
         {
-            let (name, path) = read_named(named, "named ".len() + 1).ok_or_else(|| {
+            let (name, path) = read_named(named).ok_or_else(|| {
                 refused(format!(
                     "line {}: a texture's name is a list of it and the path it names",
                     world + 1
@@ -901,19 +939,7 @@ impl Snapshot {
             .get(world)
             .and_then(|line| line.strip_prefix("script "))
         {
-            let read = Text::parse(script, "script ".len() + 1)
-                .ok()
-                .and_then(|text| {
-                    let Value::List(strings) = text.value(&World::default()) else {
-                        return None;
-                    };
-                    let [Value::String(path), Value::String(text)] =
-                        <[Value; 2]>::try_from(strings).ok()?
-                    else {
-                        return None;
-                    };
-                    Some((path, text))
-                });
+            let read = read_strings::<2>(script).map(|[path, text]| (path, text));
             scripts.push(read.ok_or_else(|| {
                 refused(format!(
                     "line {}: a script is a list of its path and its text",
@@ -924,7 +950,7 @@ impl Snapshot {
         }
         let mut mods = Vec::new();
         while let Some(text) = lines.get(world).and_then(|line| line.strip_prefix("mod ")) {
-            mods.push(read_mod(text, "mod ".len() + 1).ok_or_else(|| {
+            mods.push(read_mod(text).ok_or_else(|| {
                 refused(format!(
                     "line {}: a mod is a list of its manifest's text, then each of its scripts' \
                      path and text",
@@ -942,20 +968,8 @@ impl Snapshot {
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
             while let Some(scene) = lines.get(at).and_then(|line| line.strip_prefix(kind)) {
-                let read = Text::parse(scene, kind.len() + 1).ok().and_then(|text| {
-                    let Value::List(strings) = text.value(&World::default()) else {
-                        return None;
-                    };
-                    let [
-                        Value::String(path),
-                        Value::String(author),
-                        Value::String(text),
-                    ] = <[Value; 3]>::try_from(strings).ok()?
-                    else {
-                        return None;
-                    };
-                    Some(SceneFile::new(path.into(), author, text))
-                });
+                let read = read_strings::<3>(scene)
+                    .map(|[path, author, text]| SceneFile::new(path.into(), author, text));
                 let scene = read.ok_or_else(|| {
                     refused(format!(
                         "line {}: a scene file is a list of its path, its author and its text",
@@ -1060,7 +1074,7 @@ impl Snapshot {
         let world = world_at(world, end)?;
         Ok(Self {
             from,
-            layers: layers.collect(),
+            layers,
             ticks,
             hash,
             shapes,
@@ -1078,8 +1092,60 @@ impl Snapshot {
             held,
             queued,
             file,
+            sent: false,
             warned: Mutex::default(),
         })
+    }
+
+    /// Reads snapshot file `file`, the world a lockstep host or a server sent from `from`, for app
+    /// `app`, like [`parse`](Self::parse).
+    ///
+    /// Its world loads within [`Budget::another_run`]. Before it indexes the lines, it refuses
+    /// what this build never sends, and more lines than one sends:
+    ///
+    /// - `snapshot.format` for version 2, and for a `queued`, `stopped`, `edited` or `paused`
+    ///   line;
+    /// - `snapshot.too_large` for more than [`MOST_LINES`] lines, before they're indexed.
+    ///
+    /// Fails like `parse`, and with `snapshot.too_large` for a scene file's text over
+    /// [`MOST_SCENE`] bytes, kept for scene changes or applied.
+    pub(crate) fn sent(file: Vec<u8>, from: String, app: &str) -> Result<Self> {
+        let refused =
+            |code: &'static str, what: String| Error::new(code, format!("{from}: {what}"));
+        for (number, line) in (1..).zip(each_line(&file)) {
+            let (line, _) = line.map_err(|what| refused("snapshot.format", what))?;
+            if number == 1 && line != FORMAT {
+                let what = format!("a world from another run comes as `{FORMAT}`, as bytes");
+                return Err(refused("snapshot.format", what));
+            }
+            if number > MOST_LINES {
+                let what = format!(
+                    "line {number}: a snapshot from another run holds at most {MOST_LINES} lines"
+                );
+                return Err(refused("snapshot.too_large", what));
+            }
+            let word = line.split_once(' ').map_or(line, |(word, _)| word);
+            if matches!(word, "queued" | "stopped" | "edited" | "paused") {
+                let what = format!("line {number}: no run sends another a `{word}` line");
+                return Err(refused("snapshot.format", what));
+            }
+        }
+        let mut snapshot = Self::parse(file, from, app)?;
+        let mut texts = snapshot.scenes.iter().chain(&snapshot.cached);
+        if let Some(scene) = texts.find(|scene| scene.text.len() > MOST_SCENE) {
+            return Err(Error::new(
+                "snapshot.too_large",
+                format!(
+                    "{}: the scene file {}'s text is {} bytes, past the {MOST_SCENE} a run reads \
+                     of its own",
+                    snapshot.from,
+                    scene.author,
+                    scene.text.len()
+                ),
+            ));
+        }
+        snapshot.sent = true;
+        Ok(snapshot)
     }
 
     /// The `asset` lines, in order.
@@ -1146,7 +1212,8 @@ impl Snapshot {
         reshaped.map(|(name, _)| name.as_str()).collect()
     }
 
-    /// Loads the snapshot's world into `world`, replacing its entities ([`World::load_whole`]).
+    /// Loads the snapshot's world into `world`, replacing its entities
+    /// ([`World::load_packed_within`]).
     ///
     /// The layers (`layers`, bottom up) have registered its component types and added its assets.
     ///
@@ -1159,18 +1226,14 @@ impl Snapshot {
     ///
     /// Returns the ticks the simulation had run. The run goes on from them.
     ///
-    /// Fails like `load_whole`.
+    /// Fails like `load_packed_within`, past [`Budget::another_run`] for a snapshot sent
+    /// ([`sent`](Self::sent)).
     pub(crate) fn restore(&self, world: &mut World, layers: &[&str]) -> Result<u64> {
         let path = &self.from;
-        if !self
-            .layers
-            .iter()
-            .map(String::as_str)
-            .eq(layers.iter().copied())
-        {
+        if !self.layers.split_whitespace().eq(layers.iter().copied()) {
             // A layer the snapshot lacks, like one an edit added, picks up without attaching.
             let added: Vec<_> = (layers.iter())
-                .filter(|layer| !self.layers.iter().any(|had| had == *layer))
+                .filter(|layer| !self.layers.split_whitespace().any(|had| had == **layer))
                 .collect();
             let (layer, picks, its) = match added.len() {
                 1 => ("Layer", "picks", "its"),
@@ -1190,7 +1253,7 @@ impl Snapshot {
                 path = %path,
                 "The snapshot is of layers `{}`, from the bottom up, but the app's are `{}`: its \
                  world is restored all the same{unattached}",
-                self.layers.join(" "),
+                self.layers,
                 layers.join(" ")
             );
         }
@@ -1225,7 +1288,8 @@ impl Snapshot {
     /// Loads the world `at` like [`restore`](Self::restore), checking its saved `hash` and calling
     /// it `what` in warnings.
     ///
-    /// Fails like [`World::load_packed`], or [`World::load_whole`] for text.
+    /// Fails like [`World::load_packed_within`], or [`World::load_whole_within`] for text. A
+    /// snapshot sent loads within [`Budget::another_run`], and the run's own unbounded.
     fn load(&self, world: &mut World, at: &WorldAt, hash: WorldHash, what: &str) -> Result<()> {
         let path = &self.from;
         let added = world.assets().added();
@@ -1250,12 +1314,19 @@ impl Snapshot {
             }
             own
         };
+        // A world from another run loads within a budget of its own.
+        let budget = match self.sent {
+            true => Budget::another_run(),
+            false => Budget::default(),
+        };
         let loaded = match at {
-            WorldAt::Packed(bytes) => world.load_packed(&self.file[bytes.clone()], same),
+            WorldAt::Packed(bytes) => {
+                world.load_packed_within(&self.file[bytes.clone()], same, &budget)
+            }
             WorldAt::Lines(first, bytes) => {
                 let text = std::str::from_utf8(&self.file[bytes.clone()]);
                 let text = text.expect("a version 2 file's lines are UTF-8, as it was read");
-                world.load_whole((*first..).zip(text.lines()), same)
+                world.load_whole_within((*first..).zip(text.lines()), same, &budget)
             }
         };
         let restored = loaded.as_ref().ok().map(|_| world.hash());
@@ -1265,10 +1336,10 @@ impl Snapshot {
             let message = format!("{path}: {error:#}");
             Error::new(error.code(), message)
         })?;
+        // Each note is short, however long the text it quotes: the load shortened it.
         let mut warned = self.warned.lock().expect("no thread panics holding it");
         for (change, count) in changes.iter() {
-            let change = change.to_string();
-            if warned.contains(&change) {
+            if warned.contains(change) {
                 continue;
             }
             warn!(
@@ -1278,7 +1349,9 @@ impl Snapshot {
                 "The {what} is restored otherwise than it was saved, to match its types as they \
                  are: {change}"
             );
-            warned.push(change);
+            if self.held.is_some() {
+                warned.insert(change.to_owned());
+            }
         }
         drop(warned);
         if changes.redrawn() > 0 {
@@ -1917,6 +1990,279 @@ mod tests {
             let refused = refused.err().map(|error| error.code().to_owned());
             assert_eq!(refused.as_deref(), Some("snapshot.format"));
         }
+    }
+
+    /// A snapshot from a host or server holds only what another run sends: version 3, playing, in
+    /// at most [`MOST_LINES`] lines, its scene files' texts at most [`MOST_SCENE`] bytes. Its world
+    /// loads within a world from another run's budget.
+    #[test]
+    fn a_sent_snapshot_holds_only_what_another_run_sends() {
+        let mut world = World::seeded(1);
+        world.spawn(Transform::IDENTITY);
+        let none = Open::default();
+        let of = Of {
+            world: &world,
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+        };
+        let sent = |file: Vec<u8>| Snapshot::sent(file, "the host".to_owned(), "Tested");
+        let playing = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
+        let snapshot = sent(playing.clone()).expect("read");
+        let mut restored = Context::seeded(2);
+        (snapshot.restore(restored.world_mut(), &[])).expect("restored");
+        assert_eq!(restored.world().hash(), world.hash());
+        let held = Run::Held {
+            world: Box::new(world.clone()),
+            scenes: Vec::new(),
+            open: Open::default(),
+            ticks: 3,
+        };
+        let queued = [("Keeper", vec![Value::UInt(7)])];
+        for file in [
+            as_text(&playing, &world, &Run::Playing).into_bytes(),
+            super::write(&of, &Run::Stopped, "Tested", &[], 5).expect("written"),
+            super::write(&of, &held, "Tested", &[], 5).expect("written"),
+            super::write_paused(&of, &Run::Playing, true, &[], "Tested", &[], 5).expect("written"),
+            super::write_paused(&of, &Run::Playing, false, &queued, "Tested", &[], 5)
+                .expect("written"),
+        ] {
+            let text = String::from_utf8_lossy(&file).into_owned();
+            Snapshot::parse(file.clone(), "a file".to_owned(), "Tested").expect("read");
+            let refused = sent(file).err().map(|error| error.code().to_owned());
+            assert_eq!(refused.as_deref(), Some("snapshot.format"), "{text}");
+        }
+        // Lines past the most are refused before they're indexed, 32 bytes a line.
+        let mut file = format!("{FORMAT}\n").into_bytes();
+        file.resize(file.len() + MOST_LINES, b'\n');
+        let (allocated, refused) = crate::allocations::bytes(|| sent(file));
+        let error = refused.err().expect("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(allocated < 1 << 20, "{allocated} bytes");
+        // A scene file's text past the most, kept for scene changes or applied.
+        let long = [SceneFile::new(
+            "scenes/a.ron".into(),
+            "scenes/a.ron".to_owned(),
+            "x".repeat(MOST_SCENE + 1),
+        )];
+        for (cached, scenes) in [(&long[..], &[][..]), (&[][..], &long[..])] {
+            let of = Of {
+                cached,
+                scenes,
+                ..of
+            };
+            let file = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
+            let refused = sent(file).err().map(|error| error.code().to_owned());
+            assert_eq!(refused.as_deref(), Some("snapshot.too_large"));
+        }
+    }
+
+    /// A component that takes 512 KiB in place.
+    #[derive(Clone, crate::Component)]
+    struct Big {
+        data: [u64; 1 << 16],
+    }
+
+    /// A sent snapshot's world loads within 4 GiB past its bytes.
+    ///
+    /// Rows of [`Big`] whose room would take more are refused before any row is made. Fewer rows go
+    /// on to be read, and are refused for their empty chunk. So is a file's world, which loads
+    /// unbounded.
+    #[test]
+    fn a_sent_world_loads_within_4_gib() {
+        let world = World::seeded(1);
+        let none = Open::default();
+        let of = Of {
+            world: &world,
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+        };
+        let written = super::write(&of, &Run::Playing, "Tested", &[], 0).expect("written");
+        let at = (written.windows(7).position(|line| line == b"\nworld ")).expect("a world line");
+        let varint = |bytes: &mut Vec<u8>, mut n: u64| {
+            while n >= 0x80 {
+                bytes.push(n as u8 | 0x80);
+                n >>= 7;
+            }
+            bytes.push(n as u8);
+        };
+        // The file, its world `rows` rows of `Big` whose chunk is empty.
+        let file = |rows: u64| {
+            let mut bytes = vec![1];
+            bytes.extend_from_slice(&1u64.to_le_bytes());
+            varint(&mut bytes, rows);
+            bytes.extend_from_slice(&[0, 0, 0, 1, 3]);
+            bytes.extend_from_slice(b"Big");
+            bytes.extend_from_slice(&[0, 1, 4]);
+            bytes.extend_from_slice(b"data");
+            bytes.extend_from_slice(&[17, 1, 64, 0]);
+            varint(&mut bytes, 1 << 16);
+            bytes.extend_from_slice(&[1, 1, 3]);
+            bytes.extend_from_slice(b"Big");
+            bytes.extend_from_slice(&[18, 0]);
+            varint(&mut bytes, rows);
+            for slot in 0..rows {
+                varint(&mut bytes, slot);
+            }
+            for id in 1..=rows {
+                bytes.extend_from_slice(&id.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[1, 0, 0, 0, 0]);
+            let mut file = written[..=at].to_vec();
+            file.extend_from_slice(format!("world {} {rows}\n", bytes.len()).as_bytes());
+            file.extend_from_slice(&bytes);
+            file.extend_from_slice(b"\nend\n");
+            file
+        };
+        let restored = |snapshot: Result<Snapshot>| {
+            let mut restored = Context::seeded(2);
+            restored.world_mut().register::<Big>().expect("registered");
+            let before = (restored.world().serial(), restored.world().hash());
+            let error = snapshot.and_then(|snapshot| snapshot.restore(restored.world_mut(), &[]));
+            let after = (restored.world().serial(), restored.world().hash());
+            assert!(after == before, "unchanged");
+            error.err().map(|error| error.code().to_owned())
+        };
+        // Each row is charged 1.5 MiB: its room, its chunk's, and room to double. So 3,000 rows
+        // pass 4 GiB, and 2,000 don't.
+        let sent = |rows| Snapshot::sent(file(rows), "the host".to_owned(), "Tested");
+        assert_eq!(restored(sent(3000)).as_deref(), Some("snapshot.too_large"));
+        assert_eq!(restored(sent(2000)).as_deref(), Some("snapshot.syntax"));
+        let read = Snapshot::parse(file(3000), "a file".to_owned(), "Tested");
+        assert_eq!(restored(read).as_deref(), Some("snapshot.syntax"));
+    }
+
+    /// A component the restoring runs don't register, so their loads note it left out.
+    #[derive(Clone, crate::Component)]
+    struct Unknown(u32);
+
+    /// A snapshot keeps the changes it warned of only for a world as edited still to load. So a
+    /// sent snapshot, which holds none, keeps no copy of another run's notes, which its load's
+    /// budget held and which may be millions.
+    #[test]
+    fn only_a_world_as_edited_still_to_load_keeps_what_was_warned_of() {
+        let mut world = World::seeded(1);
+        world.spawn(Unknown(7));
+        let none = Open::default();
+        let of = Of {
+            world: &world,
+            scenes: &[],
+            cached: &[],
+            open: &none,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+        };
+        let held = Run::Held {
+            world: Box::new(world.clone()),
+            scenes: Vec::new(),
+            open: Open::default(),
+            ticks: 3,
+        };
+        let playing = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
+        let edited = super::write(&of, &held, "Tested", &[], 5).expect("written");
+        let sent = |file| Snapshot::sent(file, "the host".to_owned(), "Tested");
+        let read = |file| Snapshot::parse(file, "a file".to_owned(), "Tested");
+        for (snapshot, kept) in [
+            (sent(playing.clone()), 0),
+            (read(playing), 0),
+            (read(edited), 1),
+        ] {
+            let snapshot = snapshot.expect("read");
+            let mut restored = Context::seeded(2);
+            (snapshot.restore(restored.world_mut(), &[])).expect("restored");
+            let warned = snapshot.warned.lock().expect("unpoisoned");
+            assert_eq!(warned.len(), kept, "{warned:?}");
+        }
+    }
+
+    /// A snapshot's header lines are read by their shapes.
+    ///
+    /// A line of another shape is refused at its first part out of shape, before it's read whole.
+    /// The layers line is kept as its text.
+    #[test]
+    fn a_snapshot_s_header_lines_are_read_by_their_shapes() {
+        let mut world = World::seeded(1);
+        world.spawn(Transform::IDENTITY);
+        let scene = SceneFile::new(
+            "scenes/a.ron".into(),
+            "scenes/a.ron".to_owned(),
+            "(entities: {\n})\n".to_owned(),
+        );
+        let open = Open {
+            author: Some("scenes/a.ron".to_owned()),
+            made: vec![EntityId::new(7).expect("an ID")],
+            edited: false,
+        };
+        let scripts = [("scripts/a.luau".to_owned(), "return 1\n".to_owned())];
+        let mods = [ModText {
+            manifest: "(name: \"a\")\n".to_owned(),
+            files: vec![("a.luau".to_owned(), "return 2\n".to_owned())],
+        }];
+        let of = Of {
+            world: &world,
+            scenes: std::slice::from_ref(&scene),
+            cached: std::slice::from_ref(&scene),
+            open: &open,
+            scripts: &scripts,
+            mods: &mods,
+            seen: None,
+            took: false,
+        };
+        let file = super::write(&of, &Run::Playing, "Tested", &["Tester"], 5).expect("written");
+        let text = as_text(&file, &world, &Run::Playing);
+        let named = "named List([String(\"5f3c9a1e07b2d846\"), String(\"assets/a b.png\")])\n";
+        let text = text.replacen("script ", &format!("{named}script "), 1);
+        let snapshot = Snapshot::parse(text.clone(), "a file".to_owned(), "Tested").expect("read");
+        assert_eq!(
+            (&snapshot.scripts[..], &snapshot.mods[..], &snapshot.open),
+            (&scripts[..], &mods[..], &Some(open))
+        );
+        assert_eq!(
+            (&snapshot.scenes[..], &snapshot.cached[..]),
+            (&[scene.clone()][..], &[scene][..])
+        );
+        let names: Vec<_> = snapshot.names.iter().collect();
+        assert_eq!(names.len(), 1);
+        assert_eq!(
+            (&**names[0].0, &**names[0].1),
+            ("assets/a b.png", "5f3c9a1e07b2d846")
+        );
+        // 100,000 values out of shape would take 4.8 MB as trees.
+        let nones = format!("List([{}])", vec!["None"; 100_000].join(", "));
+        for kind in ["named", "script", "mod", "cached", "scene", "open"] {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&format!("{kind} ")));
+            let line = line.expect("a line of the kind");
+            let broken = text.replace(line, &format!("{kind} {nones}"));
+            let (allocated, refused) = crate::allocations::bytes(|| {
+                Snapshot::parse(broken.into_bytes(), "broken".to_owned(), "Tested")
+            });
+            let refused = refused.err().map(|error| error.code().to_owned());
+            assert_eq!(refused.as_deref(), Some("snapshot.format"), "{kind}");
+            assert!(allocated < 1 << 20, "{kind}: {allocated} bytes");
+        }
+        // 100,000 layers would take 4 MB as strings of their own.
+        let layers = text.lines().find(|line| line.starts_with("layers "));
+        let many = format!("layers {}", vec!["Tester"; 100_000].join(" "));
+        let file = text
+            .replace(layers.expect("the layers"), &many)
+            .into_bytes();
+        let (allocated, read) =
+            crate::allocations::bytes(|| Snapshot::parse(file, "many layers".to_owned(), "Tested"));
+        read.expect("read");
+        assert!(allocated < 1 << 20, "{allocated} bytes");
     }
 
     /// An enum as it was before its variants were reordered.

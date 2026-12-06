@@ -34,6 +34,17 @@ pub trait Saved: Resource {
     /// Its name in snapshot files, unique among saved resource types.
     const NAME: &'static str;
 
+    /// The most bytes [`load`](Self::load) takes for each byte of its text: what it builds as it
+    /// reads, and the resource it makes.
+    ///
+    /// A load of a world from another run charges its budget that much before `load` runs, so a
+    /// resource past the budget is refused unread (`snapshot.too_large`). The world keeps the
+    /// resource, so the load keeps the charge, and resources' charges add up.
+    ///
+    /// The default, 64, covers text read as a recording's values
+    /// ([`Reflect::from_value`](crate::Reflect::from_value)), those values, and what they make.
+    const GROWTH: usize = 64;
+
     /// Writes it as one line of text, naming entities by their [`World::id`]s.
     ///
     /// Fails for what it can't write, as the type says.
@@ -52,7 +63,9 @@ pub trait Saved: Resource {
 
     /// Makes it again in `world` from `text`, which [`save`](Self::save) wrote.
     ///
-    /// The entities of `world` are back under their IDs.
+    /// The entities of `world` are back under their IDs. The text may come from another run, such
+    /// as a lockstep host's or a server's world: keep what this builds within
+    /// [`GROWTH`](Self::GROWTH).
     ///
     /// Fails for text it doesn't take, as the type says.
     fn load(text: &str, world: &World) -> Result<Self>;
@@ -96,6 +109,8 @@ pub(super) struct SavedType {
     pub(super) name: &'static str,
     save: SaveSeen,
     pub(super) load: fn(&str, &World) -> Result<Box<dyn AnyResource>>,
+    /// [`Saved::GROWTH`].
+    pub(super) growth: usize,
 }
 
 /// [`Saved::save_seen`], without the type.
@@ -329,6 +344,7 @@ impl World {
             name: T::NAME,
             save: save_as::<T>,
             load: load_as::<T>,
+            growth: T::GROWTH,
         });
         Ok(())
     }

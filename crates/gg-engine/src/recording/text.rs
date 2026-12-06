@@ -195,15 +195,73 @@ pub(crate) fn write_named(out: &mut String, name: &str, path: &str) {
     out.push_str(")])");
 }
 
-/// Reads what [`write_named`] wrote, `text` starting at column `from`.
-pub(crate) fn read_named(text: &str, from: usize) -> Option<(Arc<str>, Arc<str>)> {
-    let Text::List(parts) = Text::parse(text, from).ok()? else {
-        return None;
-    };
-    match <[Text; 2]>::try_from(parts).ok()? {
-        [Text::String(name), Text::String(path)] => Some((name.into(), path.into())),
-        _ => None,
+/// Reads what [`write_named`] wrote, by its shape ([`read_strings`]).
+pub(crate) fn read_named(text: &str) -> Option<(Arc<str>, Arc<str>)> {
+    let [name, path] = read_strings::<2>(text)?;
+    Some((name.into(), path.into()))
+}
+
+/// Reads a list of `N` strings, as [`write`] writes one: `List([String("a"), String("b")])`.
+///
+/// It reads by the list's shape, as written: text of another shape is refused where it parts from
+/// it, before anything is made of the rest. So a line of another shape takes no more memory than
+/// its strings.
+pub(crate) fn read_strings<const N: usize>(text: &str) -> Option<[String; N]> {
+    let mut rest = text.strip_prefix("List([")?;
+    let mut strings = Vec::with_capacity(N);
+    while strings.len() < N {
+        if !strings.is_empty() {
+            rest = rest.strip_prefix(", ")?;
+        }
+        let (string, after) = read_quoted(rest)?;
+        strings.push(string);
+        rest = after;
     }
+    (rest == "])").then_some(())?;
+    strings.try_into().ok()
+}
+
+/// Reads `String("..")`, a string as [`write`] writes one, from the start of `text`. Returns the
+/// string and the text after it.
+///
+/// It reads the escapes a scene's quotes write: `\\`, `\"`, `\n`, `\r`, `\t` and `\u{..}`.
+pub(crate) fn read_quoted(text: &str) -> Option<(String, &str)> {
+    let quoted = text.strip_prefix("String(\"")?;
+    // The string ends at the first quote not escaped, no longer than its quoted text.
+    let bytes = quoted.as_bytes();
+    let mut end = 0;
+    while *bytes.get(end)? != b'"' {
+        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    let mut string = String::with_capacity(end);
+    let mut rest = &quoted[..end];
+    while let Some(at) = rest.find('\\') {
+        string.push_str(&rest[..at]);
+        let escaped = &rest[at + 1..];
+        let (unescaped, length) = match escaped.as_bytes().first()? {
+            b'\\' => ('\\', 1),
+            b'"' => ('"', 1),
+            b'n' => ('\n', 1),
+            b'r' => ('\r', 1),
+            b't' => ('\t', 1),
+            b'u' => {
+                let hex = escaped.strip_prefix("u{")?;
+                let close = hex.find('}')?;
+                // Hex digits only, as RON reads them: `from_str_radix` would take a sign too.
+                let digits = &hex[..close];
+                let hexed = (1..=6).contains(&digits.len())
+                    && digits.bytes().all(|digit| digit.is_ascii_hexdigit());
+                let code = u32::from_str_radix(digits, 16).ok().filter(|_| hexed)?;
+                (char::from_u32(code)?, close + 3)
+            }
+            _ => return None,
+        };
+        string.push(unescaped);
+        rest = &escaped[length..];
+    }
+    string.push_str(rest);
+    let after = quoted[end + 1..].strip_prefix(')')?;
+    Some((string, after))
 }
 
 /// Writes `string` the way a `patch` line holds its library and a `refused` line its name.
@@ -237,21 +295,17 @@ pub(crate) fn write_mod(out: &mut String, text: &ModText) {
     out.push_str("])");
 }
 
-/// Reads what [`write_mod`] wrote, `text` starting at column `from`.
-pub(crate) fn read_mod(text: &str, from: usize) -> Option<ModText> {
-    let Text::List(parts) = Text::parse(text, from).ok()? else {
-        return None;
-    };
-    let mut strings = parts.into_iter().map(|part| match part {
-        Text::String(string) => Some(string),
-        _ => None,
-    });
-    let manifest = strings.next()??;
+/// Reads what [`write_mod`] wrote, by its shape, like [`read_strings`].
+pub(crate) fn read_mod(text: &str) -> Option<ModText> {
+    let (manifest, mut rest) = read_quoted(text.strip_prefix("List([")?)?;
     let mut files = Vec::new();
-    while let Some(path) = strings.next() {
-        files.push((path?, strings.next()??));
+    while let Some(next) = rest.strip_prefix(", ") {
+        let (path, after) = read_quoted(next)?;
+        let (script, after) = read_quoted(after.strip_prefix(", ")?)?;
+        files.push((path, script));
+        rest = after;
     }
-    Some(ModText { manifest, files })
+    (rest == "])").then_some(ModText { manifest, files })
 }
 
 /// A value as the text gives it: a [`Value`] whose entities are held by ID.
@@ -576,6 +630,48 @@ mod tests {
             .join()
             .expect("read without overflowing");
         assert_eq!(deeper, Err("replay.syntax"));
+    }
+
+    /// Lists of strings, a mod's and a texture's name read back by their shapes, every escape
+    /// included. Text of another shape is refused.
+    #[test]
+    fn lists_of_strings_read_back_by_their_shapes() {
+        let world = World::default();
+        let strings = [
+            "a \"quote\", a \\, a\nnew line, a\r, a\ttab, \u{0}, \u{202e} and é",
+            "",
+            "\\\"",
+        ];
+        let mut text = String::new();
+        let values = strings.map(|string| Value::String(string.to_owned()));
+        write(&mut text, &Value::List(values.into()), &world);
+        assert_eq!(read_strings::<3>(&text), Some(strings.map(str::to_owned)));
+        for broken in [
+            r#"List([String("a"), String("b")])"#,
+            r#"List([String("a"), String("b"), String("c"), String("d")])"#,
+            r#"List([String("a"), String("b"), None])"#,
+            r#"List([String("a"),String("b"), String("c")])"#,
+            r#"List([String("a"), String("b"), String("c")]) "#,
+            r#"List([String("a"), String("b"), String("\q")])"#,
+            r#"List([String("a"), String("b"), String("\u{d800}")])"#,
+            r#"List([String("a"), String("b"), String("\u{+41}")])"#,
+            r#"List([String("a"), String("b"), String("\u{}")])"#,
+            r#"List([String("a"), String("b"), String("c\")])"#,
+        ] {
+            assert_eq!(read_strings::<3>(broken), None, "{broken}");
+        }
+        let text = ModText {
+            manifest: "(name: \"a\")\n".to_owned(),
+            files: vec![("a b.luau".to_owned(), "return \"a\"\n".to_owned())],
+        };
+        let mut written = String::new();
+        write_mod(&mut written, &text);
+        assert_eq!(read_mod(&written), Some(text));
+        assert_eq!(read_mod(r#"List([String("m"), String("a.luau")])"#), None);
+        let mut written = String::new();
+        write_named(&mut written, "5f3c9a1e07b2d846", "assets/a b.png");
+        let (name, path) = read_named(&written).expect("a name");
+        assert_eq!((&*name, &*path), ("5f3c9a1e07b2d846", "assets/a b.png"));
     }
 
     #[test]

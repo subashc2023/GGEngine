@@ -597,6 +597,10 @@ impl<'a> RapierRef<'a> {
 impl Saved for Physics2D {
     const NAME: &'static str = "Physics2D";
 
+    /// A pile of 2,000 touching boxes reads in 2.4 bytes a byte of its 19 MB of text. Text made to
+    /// take more can, through rapier's free slots (DEFECTS.md's Physics).
+    const GROWTH: usize = 8;
+
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);
         let value = |component: &dyn Reflect| {

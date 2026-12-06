@@ -1317,8 +1317,16 @@ impl Component for MeshDraw {
             let message = format!("`{text}` isn't a mesh draw's parts");
             Error::new("snapshot.opaque", message)
         };
-        let parts: Vec<&str> = text.split(' ').collect();
-        let [mesh, shader, opaque, culls, params] = parts[..] else {
+        // Five parts, taken in place: text of more parts makes nothing of them.
+        let mut parts = text.split(' ');
+        let (Some(mesh), Some(shader), Some(opaque), Some(culls), Some(params), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
             return Err(bad());
         };
         let hex = params.strip_prefix('x').filter(|hex| hex.len() % 2 == 0);
@@ -1509,4 +1517,24 @@ impl Reflect for EmitterShape {
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use gg_renderer::MeshDraw;
+
+    use crate::Component;
+
+    /// A mesh draw's state of many parts is refused without making anything of them, so text from
+    /// another run takes about its own size to refuse.
+    #[test]
+    fn a_draw_s_state_of_many_parts_is_refused_in_place() {
+        let spaces = " ".repeat(4 << 20);
+        let (allocated, read) = crate::allocations::bytes(|| MeshDraw::load_opaque(&spaces));
+        let error = read.expect_err("refused");
+        assert_eq!(error.code(), "snapshot.opaque", "{error}");
+        // The refusal quotes the text, in a message that grows as it's written and is kept. Its
+        // parts as a list would take 16 bytes for each space, and more as the list grew.
+        assert!(allocated < 4 * spaces.len() as u64, "{allocated} bytes");
+    }
 }

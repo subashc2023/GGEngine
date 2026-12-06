@@ -857,7 +857,7 @@ impl Lockstep {
                 }
             }
             #[cfg(feature = "dev")]
-            "n" if !self.hosts() => match text::read_named(rest, "n ".len() + 1) {
+            "n" if !self.hosts() => match text::read_named(rest) {
                 Some(named) => self.names.push(named),
                 None => self.bad_line(line),
             },

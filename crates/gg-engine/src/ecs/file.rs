@@ -19,7 +19,7 @@
 //!   order. Otherwise it's left out.
 //!
 //! A component whose type changed since is matched to the new type by field names
-//! ([`World::load_whole`]).
+//! ([`World::load_whole_within`]).
 
 use std::any::{TypeId, type_name};
 use std::collections::{BTreeMap, HashMap};
@@ -30,6 +30,7 @@ use gg_core::math::Quat;
 use gg_core::{Error, Result};
 
 use super::MAX_DEPTH;
+use super::budget::{Budget, OPAQUE_LOAD, Tally, most_inline};
 use super::hierarchy::Links;
 use super::id::IdStream;
 use super::packed::{Columns, Schema};
@@ -49,11 +50,61 @@ pub(crate) struct Changes {
     /// Models' nodes whose draws named other assets, given their parts' draws again. They draw as
     /// before, so they aren't warned of. Where the world holds them can differ.
     redrawn: u64,
+    /// What each new note is charged to: the load's budget. A note may name what the load read.
+    budget: Budget,
+    /// Where the load is, which a refusal names: the unit places are counted in, and the place.
+    unit: &'static str,
+    at: usize,
 }
 
+/// The bytes a note takes beside its text: its place among the notes.
+const NOTE: usize = 2 * size_of::<(String, u64)>();
+
+/// The most bytes of a note's text kept. A note longer than this quotes what the load read, such
+/// as a name another run gave. It keeps its start and end around an ellipsis, so what's kept, and
+/// what's logged of it, stays short.
+const MOST_NOTE: usize = 1 << 10;
+
 impl Changes {
+    /// No changes yet, each new note charged to `budget`, its places counted in `unit`: `line` or
+    /// `byte`.
+    pub(super) fn within(budget: &Budget, unit: &'static str) -> Self {
+        Self {
+            budget: budget.clone(),
+            unit,
+            ..Self::default()
+        }
+    }
+
+    /// Names `at` as where its notes are, until it's given another place.
+    pub(super) fn at(&mut self, at: usize) {
+        self.at = at;
+    }
+
+    /// Notes `change` once more, like [`note_times`](Self::note_times).
     pub(crate) fn note(&mut self, change: String) {
-        *self.noted.entry(change).or_default() += 1;
+        self.note_times(change, 1);
+    }
+
+    /// Notes `change` `times` more times, as for each of that many rows, with one note.
+    ///
+    /// A note past [`MOST_NOTE`] bytes is shortened. A new note past the budget is left out, and
+    /// the budget fails the load at the note's place.
+    pub(super) fn note_times(&mut self, change: String, times: u64) {
+        if times == 0 {
+            return;
+        }
+        let change = shortened(change);
+        if let Some(count) = self.noted.get_mut(&change) {
+            *count += times;
+            return;
+        }
+        let bytes = (change.len() + NOTE) as u64;
+        let (unit, at) = (self.unit, self.at);
+        let charged = self.budget.charge(bytes, || format!("{unit} {at}"));
+        if charged.is_ok() {
+            self.noted.insert(change, times);
+        }
     }
 
     /// Whether the load changed nothing, so the world hashes as it was saved.
@@ -81,6 +132,46 @@ impl Changes {
         self.redrawn += other.redrawn;
     }
 }
+
+/// `change` within [`MOST_NOTE`] bytes: its start and end around an ellipsis, cut at characters.
+fn shortened(change: String) -> String {
+    if change.len() <= MOST_NOTE {
+        return change;
+    }
+    let head = change.floor_char_boundary(MOST_NOTE / 2);
+    let tail = change.ceil_char_boundary(change.len() - MOST_NOTE / 4);
+    format!("{}…{}", &change[..head], &change[tail..])
+}
+
+/// The bytes a load builds for each slot: its `Meta`, ID and place among the free or vacant slots,
+/// and the marks and walk that check it.
+const SLOT: usize = size_of::<Meta>()
+    + size_of::<Option<EntityId>>()
+    + 2 * size_of::<u32>()
+    + 2
+    + size_of::<Entity>();
+
+/// The bytes the world's index of IDs takes for each row, with room to grow.
+const BY_ID: usize = 3 * (size_of::<(EntityId, Entity)>() + 1);
+
+/// The bytes a table takes beside its rows, and for each of its columns.
+const TABLE: usize = 512;
+const TABLE_COLUMN: usize = 256;
+
+/// The bytes a row takes in its table beside its values: its entity, its ticks and its hash's
+/// state, with room to double.
+const ROW: usize = 2 * (size_of::<Entity>() + 4 * size_of::<u64>());
+
+/// The bytes each of a row's values takes beside its room: its tick and its hash's term, with room
+/// to double, and a place among the opaque state left out.
+const COLUMN: usize = 4 * size_of::<u64>() + size_of::<(Entity, ComponentId, &'static str)>();
+
+/// The most bytes the trees of a row's values take for each byte of their text, room for their
+/// lists included.
+///
+/// A list of `None,` takes 48 bytes for every 5. As its room doubles and moves, it holds up to
+/// three times that.
+const TEXT: usize = 32;
 
 /// A world as a load reads it from text or bytes, before it's built ([`World::build_world`]).
 pub(super) struct Read<'t> {
@@ -125,18 +216,27 @@ impl ReadTable<'_> {
     }
 }
 
-/// What a load's rows changed to match the types, and the opaque state they left out.
+/// What a load's rows changed to match the types, the opaque state they left out, and how they're
+/// built.
 pub(super) struct Built<'c, 't> {
     pub(super) changes: &'c mut Changes,
     pub(super) unnamed: &'c mut Vec<(Entity, ComponentId, &'t str)>,
+    /// Whether what's opaque comes back ([`World::load_whole_within`]).
+    pub(super) opaque: bool,
+    pub(super) budget: &'c Budget,
 }
 
-/// A row as a load reads it: values in table order, and opaque state by column place.
+/// A row as a load reads it: its values' text, and opaque state by column place.
 pub(super) struct ReadRow<'t> {
+    /// Where it is: its line, or the byte where its first value starts.
     pub(super) line: usize,
     pub(super) slot: u32,
     pub(super) id: EntityId,
-    pub(super) values: Vec<Text>,
+    /// Its values in table order, as a list's text, read as the row is built. It's empty for a row
+    /// read from bytes, whose values come with it.
+    pub(super) values: &'t str,
+    /// The column of its line where `values` starts, for errors.
+    pub(super) from: usize,
     pub(super) opaque: Vec<(usize, &'t str)>,
 }
 
@@ -325,16 +425,26 @@ impl World {
     /// and left out if there's none. A held resource whose type the file lacks stays as the layers
     /// made it.
     ///
+    /// Rows are built as read, so only one row's values are held as trees at once. The load charges
+    /// `budget` before each allocation that grows with the lines, as a world from another run
+    /// loads ([`Budget`]). The run's own worlds load unbounded. The charges include what a loader
+    /// takes for a resource's text ([`Saved::GROWTH`](super::Saved::GROWTH)) or an opaque state's
+    /// ([`OPAQUE_LOAD`]), before it reads.
+    ///
     /// Fails, changing nothing, with:
     ///
     /// - `snapshot.syntax` for a line that isn't one;
     /// - `snapshot.bad` for lines that don't make a world: a slot count other than the slots
-    ///   named, a slot past the count or given twice, an ID given twice, a child with two parents,
-    ///   a parent its child doesn't name, or an entity among its own ancestors.
-    pub(crate) fn load_whole<'t>(
+    ///   named, a slot past the count or given twice, an ID given twice, a row of more or fewer
+    ///   values than its table's types, a child with two parents, a parent its child doesn't name,
+    ///   or an entity among its own ancestors;
+    /// - `snapshot.too_large` past the budget, or past what it may build and drop on the way,
+    ///   naming the line where the load passed it.
+    pub(crate) fn load_whole_within<'t>(
         &mut self,
         lines: impl IntoIterator<Item = (usize, &'t str)>,
         opaque: bool,
+        budget: &Budget,
     ) -> Result<Changes> {
         let _zone = gg_core::zone!();
         let bad =
@@ -348,7 +458,12 @@ impl World {
         let mut tables: Vec<ReadTable<'t>> = Vec::new();
         let mut children = Vec::new();
         let mut resources = Vec::new();
+        let mut tally = Tally::new(budget, "line");
+        // The lines' bytes with their line breaks: the load may build and drop a multiple of them.
+        let mut length = 0;
         for (line, text) in lines {
+            tally.at(line);
+            length += text.len() + 1;
             let (word, rest) = text.split_once(' ').unwrap_or((text, ""));
             let number = |text: &str| {
                 text.parse::<u32>()
@@ -370,24 +485,31 @@ impl World {
                         .ok_or_else(|| syntax(line, "not a slot and its generation"))?;
                     let generation = NonZeroU32::new(number(generation)?);
                     let generation = generation.ok_or_else(|| syntax(line, "generation 0"))?;
-                    generations.push((line, number(index)?, generation));
+                    tally.push(&mut generations, (line, number(index)?, generation))?;
                 }
                 "free" => {
                     for index in rest.split_whitespace() {
-                        free.push((line, number(index)?));
+                        tally.push(&mut free, (line, number(index)?))?;
                     }
                 }
                 "vacant" => {
                     for index in rest.split_whitespace() {
-                        vacant.push((line, number(index)?));
+                        tally.push(&mut vacant, (line, number(index)?))?;
                     }
                 }
-                "table" => tables.push(ReadTable {
-                    line,
-                    types: rest.split_whitespace().collect(),
-                    rows: Vec::new(),
-                    packed: None,
-                }),
+                "table" => {
+                    let mut types = Vec::new();
+                    for name in rest.split_whitespace() {
+                        tally.push(&mut types, name)?;
+                    }
+                    let table = ReadTable {
+                        line,
+                        types,
+                        rows: Vec::new(),
+                        packed: None,
+                    };
+                    tally.push(&mut tables, table)?;
+                }
                 "row" => {
                     let mut parts = rest.splitn(3, ' ');
                     let (Some(slot), Some(entity), Some(values)) =
@@ -398,25 +520,15 @@ impl World {
                     let table = tables
                         .last_mut()
                         .ok_or_else(|| syntax(line, "a row before a table"))?;
-                    let from = text.len() - values.len() + 1;
-                    let values = Text::parse(values, from)
-                        .map_err(|error| syntax(line, &format!("{error:#}")))?;
-                    let Text::List(values) = values else {
-                        return Err(syntax(line, "a row's values are a list"));
-                    };
-                    if values.len() != table.types.len() {
-                        return Err(bad(
-                            line,
-                            format!("{} values for {} types", values.len(), table.types.len()),
-                        ));
-                    }
-                    table.rows.push(ReadRow {
+                    let row = ReadRow {
                         line,
                         slot: number(slot)?,
                         id: id(entity)?,
                         values,
+                        from: text.len() - values.len() + 1,
                         opaque: Vec::new(),
-                    });
+                    };
+                    tally.push(&mut table.rows, row)?;
                 }
                 "opaque" => {
                     let (at, state) = rest
@@ -424,19 +536,22 @@ impl World {
                         .ok_or_else(|| syntax(line, "not a column and its state"))?;
                     let row = tables.last_mut().and_then(|table| table.rows.last_mut());
                     let row = row.ok_or_else(|| syntax(line, "opaque state before a row"))?;
-                    row.opaque.push((number(at)? as usize, state));
+                    tally.push(&mut row.opaque, (number(at)? as usize, state))?;
                 }
                 "children" => {
                     let mut ids = rest.split_whitespace();
                     let parent = id(ids.next().ok_or_else(|| syntax(line, "no parent"))?)?;
-                    let kids: Result<Vec<EntityId>> = ids.map(id).collect();
-                    children.push((line, parent, kids?));
+                    let mut kids = Vec::new();
+                    for kid in ids {
+                        tally.push(&mut kids, id(kid)?)?;
+                    }
+                    tally.push(&mut children, (line, parent, kids))?;
                 }
                 "resource" => {
                     let (name, state) = rest
                         .split_once(' ')
                         .ok_or_else(|| syntax(line, "not a name and its state"))?;
-                    resources.push((line, name, state));
+                    tally.push(&mut resources, (line, name, state))?;
                 }
                 _ => return Err(syntax(line, &format!("`{word}` isn't a line of a world's"))),
             }
@@ -447,6 +562,7 @@ impl World {
                 "it has no `stream` or no `slots`",
             ));
         };
+        budget.read(length);
         let read = Read {
             stream,
             slots,
@@ -459,14 +575,33 @@ impl World {
             unit: "line",
             schema: Schema::default(),
         };
-        self.build_world(read, opaque)
+        drop(tally);
+        self.build_world(read, opaque, budget)
+    }
+
+    /// [`load_whole_within`](Self::load_whole_within) unbounded, as tests and probes load.
+    #[cfg(test)]
+    pub(crate) fn load_whole<'t>(
+        &mut self,
+        lines: impl IntoIterator<Item = (usize, &'t str)>,
+        opaque: bool,
+    ) -> Result<Changes> {
+        self.load_whole_within(lines, opaque, &Budget::default())
     }
 
     /// Replaces this world's entities, resources and ID stream with the world `read` gives, like
-    /// [`load_whole`](Self::load_whole).
+    /// [`load_whole_within`](Self::load_whole_within).
     ///
-    /// Fails, changing nothing, like `load_whole`.
-    pub(super) fn build_world(&mut self, read: Read<'_>, opaque: bool) -> Result<Changes> {
+    /// It checks the slots and IDs before it builds a row. It charges `budget` before each slot,
+    /// table and row is made, and for what each row's values build.
+    ///
+    /// Fails, changing nothing, like `load_whole_within`.
+    pub(super) fn build_world(
+        &mut self,
+        read: Read<'_>,
+        opaque: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
         let Read {
             stream,
             slots,
@@ -491,6 +626,9 @@ impl World {
                 format!("it has {slots} slots, but names {named}: each is free, vacant or a row's"),
             ));
         }
+        let mut tally = Tally::new(budget, unit);
+        let ids = rows.saturating_mul(BY_ID);
+        tally.keep(slots.saturating_mul(SLOT).saturating_add(ids))?;
         let mut world = World {
             meta: vec![
                 Meta {
@@ -567,12 +705,15 @@ impl World {
         }
         // Makes each table in place, empty ones too, so tables made later (of rows that lost a
         // component) come after.
-        let mut changes = Changes::default();
+        let mut changes = Changes::within(budget, unit);
         // Opaque state left out, because its indices would name other assets, or its bytes would
         // be misread.
         let mut unnamed: Vec<(Entity, ComponentId, &str)> = Vec::new();
         let mut mapped = Vec::with_capacity(tables.len());
         for table in &tables {
+            tally.at(table.line);
+            let columns = table.types.len().saturating_mul(TABLE_COLUMN);
+            tally.keep(TABLE.saturating_add(columns))?;
             let ids: Vec<Option<ComponentId>> = (table.types.iter())
                 .map(|&name| world.components.named(name))
                 .collect();
@@ -584,16 +725,41 @@ impl World {
             world.table(&signature);
             mapped.push(ids);
         }
+        let mut built = Built {
+            changes: &mut changes,
+            unnamed: &mut unnamed,
+            opaque,
+            budget,
+        };
         for (table, ids) in tables.iter().zip(&mapped) {
+            // What its rows take in their table before any is placed: their values' room in their
+            // chunks too, and room for the table's vectors to double.
+            tally.at(table.line);
+            let columns = ids.iter().flatten();
+            let room: usize = columns
+                .map(|&id| COLUMN + 3 * world.components.room(id))
+                .sum();
+            tally.keep(table.len().saturating_mul(room + ROW))?;
+            // A column no type has the name of is left out of every row: noted once, with their
+            // count, so the notes take a column's work and not a row's.
+            built.changes.at(table.line);
+            let unknown = (table.types.iter().zip(ids)).filter(|(_, id)| id.is_none());
+            for (name, _) in unknown {
+                let note = format!("`{name}`: left out, since no type has its name");
+                built.changes.note_times(note, table.len() as u64);
+            }
             for row in &table.rows {
-                world.build_row(table, ids, row, opaque, &mut changes, &mut unnamed);
+                // Its values' trees, before they're parsed.
+                tally.at(row.line);
+                built.changes.at(row.line);
+                tally.charge(row.values.len().saturating_mul(TEXT))?;
+                let values = row_values(row, table.types.len())?;
+                world.build_row(table, ids, row, &values, &mut built, &mut tally)?;
+                drop(values);
+                tally.built()?;
             }
             if let Some(packed) = &table.packed {
-                let mut built = Built {
-                    changes: &mut changes,
-                    unnamed: &mut unnamed,
-                };
-                world.build_packed(table, ids, packed, &schema, opaque, &mut built)?;
+                world.build_packed(table, ids, packed, &schema, &mut built)?;
             }
         }
         for (line, parent, kids) in children {
@@ -656,12 +822,18 @@ impl World {
             world.free_slot(index);
         }
         for (line, name, state) in resources {
+            tally.at(line);
+            changes.at(line);
             let Some(saved) = world.resources.saved(name) else {
                 let why = "left out, since no resource saves under that name";
                 changes.note(format!("resource `{name}`: {why}"));
                 continue;
             };
-            match (saved.load)(state, &world) {
+            // What its load builds as it reads, and in the resource, before it reads. The charge
+            // stays while the resource does: to the load's end.
+            tally.keep(state.len().saturating_mul(saved.growth))?;
+            let loaded = (saved.load)(state, &world);
+            match loaded {
                 Ok(resource) => world.resources.restore(saved.type_id, resource),
                 Err(error) => {
                     let why = format!("line {line}: {error:#}, so it's left out");
@@ -669,49 +841,67 @@ impl World {
                 }
             }
         }
-        world.resources.keep(std::mem::take(&mut self.resources));
         // Models' nodes stay as kept, code's changes included, except their draws. A run of other
         // assets leaves the draws out, like other opaque state, and the nodes take their parts'
         // draws again.
         if !opaque {
             world.redraw_nodes();
         }
+        // Noted once for each type, with its count, so the notes take a type's work, not a row's.
+        let mut left_out: BTreeMap<ComponentId, (&str, u64)> = BTreeMap::new();
         for (entity, id, name) in unnamed {
             if world.has(entity, id) {
                 changes.redrawn += 1;
             } else {
-                changes.note(format!(
-                    "`{name}`: the layers added other assets than the snapshot's run did, or in \
-                     another order, so it's left out: its entities lack it until code adds it \
-                     again, as `gg rebuild --fresh` does"
-                ));
+                left_out.entry(id).or_insert((name, 0)).1 += 1;
             }
         }
+        for (name, count) in left_out.into_values() {
+            let note = format!(
+                "`{name}`: the layers added other assets than the snapshot's run did, or in \
+                 another order, so it's left out: its entities lack it until code adds it again, \
+                 as `gg rebuild --fresh` does"
+            );
+            changes.note_times(note, count);
+        }
+        // A note past the budget, or what the tally drops last, fails the load here. Nothing after
+        // fails, so a refused load leaves this world whole, its resources and the types that save
+        // them included.
+        drop(tally);
+        budget.check()?;
+        world.resources.keep(std::mem::take(&mut self.resources));
         *self = world;
         Ok(changes)
     }
 
-    /// Places `row`, a row of `table` read from text, whose component types are `ids`.
+    /// Places `row`, a row of `table` whose values are `values`, and whose component types are
+    /// `ids`.
     ///
-    /// A component whose value can't be given, or whose type is gone, is left out and noted in
-    /// `changes`. Opaque state left out goes in `unnamed`.
+    /// A component whose value can't be given is left out and noted in `built`'s changes. One
+    /// whose type is gone is left out too, which [`build_world`](Self::build_world) notes once for
+    /// the table's rows. Opaque state left out goes in its `unnamed`. What the values build is
+    /// charged to `tally`.
+    ///
+    /// Fails with `snapshot.too_large` once the load is past its budget.
     pub(super) fn build_row<'t>(
         &mut self,
         table: &ReadTable<'t>,
         ids: &[Option<ComponentId>],
         row: &ReadRow<'t>,
-        opaque: bool,
-        changes: &mut Changes,
-        unnamed: &mut Vec<(Entity, ComponentId, &'t str)>,
-    ) {
+        values: &[Text],
+        built: &mut Built<'_, 't>,
+        tally: &mut Tally<'_>,
+    ) -> Result<()> {
         let entity = Entity {
             index: row.slot,
             generation: self.meta[row.slot as usize].generation,
         };
-        let mut built = Vec::with_capacity(ids.len());
+        // Room for the types it has, which the run registered: no more than the run's types.
+        let registered = ids.iter().flatten().count();
+        let mut columns = Vec::with_capacity(registered);
         for (at, (&name, id)) in table.types.iter().zip(ids).enumerate() {
+            // Left out, as its table's notes say.
             let Some(id) = *id else {
-                changes.note(format!("`{name}`: left out, since no type has its name"));
                 continue;
             };
             let mut column = self.components.new_column(id);
@@ -719,37 +909,47 @@ impl World {
             let made = if ty.is_opaque(self.components.types()) {
                 let state = row.opaque.iter().find(|&&(column, _)| column == at);
                 match state {
-                    Some((_, state)) if opaque => column
-                        .push_opaque(state)
-                        .map_err(|error| format!("{error:#}")),
+                    Some((_, state)) if built.opaque => {
+                        charge_opaque(state, tally)?;
+                        (column.push_opaque(state)).map_err(|error| format!("{error:#}"))
+                    }
                     Some(_) => {
-                        unnamed.push((entity, id, name));
+                        built.unnamed.push((entity, id, name));
                         continue;
                     }
                     None => Err("it's opaque, and keeps nothing".to_owned()),
                 }
             } else {
-                let value = &row.values[at];
-                migrate(self, &ty, &NO_HINTS, value, name, changes).and_then(|value| {
+                let (value, changes) = (&values[at], &mut *built.changes);
+                let value = migrate(self, &ty, &NO_HINTS, value, name, changes, tally);
+                value.and_then(|value| {
                     column
                         .push_value(&value)
                         .map_err(|error| format!("{error:#}"))
                 })
             };
             match made {
-                Ok(()) => built.push((id, column)),
-                Err(why) => changes.note(format!("`{name}`: {why}, so it's left out")),
+                Ok(()) => columns.push((id, column)),
+                Err(why) => (built.changes).note(format!("`{name}`: {why}, so it's left out")),
             }
         }
-        built.sort_unstable_by_key(|&(id, _)| id);
-        self.place(entity, row.id, built);
+        columns.sort_unstable_by_key(|&(id, _)| id);
+        // A row that lost a component may make a table of its own, which no read table paid for.
+        if columns.len() < registered {
+            let signature: Vec<ComponentId> = columns.iter().map(|&(id, _)| id).collect();
+            if !self.by_signature.contains_key(&signature[..]) {
+                tally.keep(TABLE + signature.len() * TABLE_COLUMN)?;
+            }
+        }
+        self.place(entity, row.id, columns);
+        tally.check()
     }
 
     /// The `T` that `text` gives.
     ///
     /// `text` is a recording-style value written for `T` as it was. It is matched to `T` as it is,
-    /// like [`load_whole`](Self::load_whole). This is for a resource that keeps components, like
-    /// physics keeps what its last step left in them.
+    /// like [`load_whole_within`](Self::load_whole_within). This is for a resource that keeps
+    /// components, like physics keeps what its last step left in them.
     ///
     /// Fails with `snapshot.syntax` for text that isn't a value, and `snapshot.changed` if it no
     /// longer makes a `T` or `T` isn't registered.
@@ -761,7 +961,10 @@ impl World {
         let id = id.ok_or_else(|| changed(format!("`{}` isn't registered", type_name::<T>())))?;
         let name = self.components.name(id);
         let ty = self.components.ty(id);
-        let value = migrate(self, &ty, &NO_HINTS, &parsed, name, &mut Changes::default());
+        let unbounded = Budget::default();
+        let mut tally = Tally::new(&unbounded, "column");
+        let changes = &mut Changes::default();
+        let value = migrate(self, &ty, &NO_HINTS, &parsed, name, changes, &mut tally);
         let value = value.map_err(changed)?;
         let made = T::base().map_or_else(|| T::from_value(&value), |base| base.with_value(&value));
         made.map_err(|error| changed(format!("{error:#}")))
@@ -770,12 +973,16 @@ impl World {
 
 /// The value of type `ty` (under its field's `hints`) that `text` gives as the type is now.
 ///
-/// `text` was written for the type as it was. It is matched like [`World::load_whole`] does, in
-/// `world`, whose entities are all there. Each change is noted in `changes` at `path`. A note
-/// names the value's kind, never the value, and list or array elements share `[..]`. So one change
-/// to a type is noted once, however many values it changed.
+/// `text` was written for the type as it was. It is matched like [`World::load_whole_within`]
+/// does, in `world`, whose entities are all there. Each change is noted in `changes` at `path`. A
+/// note names the value's kind, never the value, and list or array elements share `[..]`. So one
+/// change to a type is noted once, however many values it changed.
+///
+/// It charges `tally` for the value's tree, given back once its row is built, and keeps a charge
+/// for the strings and list elements a component built from it holds.
 ///
 /// Fails, saying why, where `text` gives no value, such as for a variant the type no longer has.
+/// It also fails past the budget, which then fails the load.
 pub(super) fn migrate(
     world: &World,
     ty: &Type,
@@ -783,9 +990,14 @@ pub(super) fn migrate(
     text: &Text,
     path: &str,
     changes: &mut Changes,
+    tally: &mut Tally<'_>,
 ) -> Result<Value, String> {
+    if tally.over() {
+        return Err(OVER.to_owned());
+    }
     let types = world.components.types();
     let unheld = || "it's no longer a number its type holds".to_owned();
+    let over = |_: Error| OVER.to_owned();
     // A number taken as another kind hashes differently, so it's noted. Then a restore that is
     // otherwise equal isn't mistaken for a lossy one.
     let mut converted = |to: &str| {
@@ -850,7 +1062,11 @@ pub(super) fn migrate(
             converted("an `F64`");
             Value::F64(x)
         }
-        (Type::String, Text::String(text)) => Value::String(text.clone()),
+        (Type::String, Text::String(text)) => {
+            tally.charge(text.len()).map_err(over)?;
+            tally.keep(text.len()).map_err(over)?;
+            Value::String(text.clone())
+        }
         (Type::Vec2, &Text::Vec2(x, y)) => Value::Vec2([x, y].into()),
         (Type::Vec3, &Text::Vec3(x, y, z)) => Value::Vec3([x, y, z].into()),
         (Type::Vec4, &Text::Vec4(x, y, z, w)) => Value::Vec4([x, y, z, w].into()),
@@ -898,7 +1114,8 @@ pub(super) fn migrate(
         },
         (Type::Option(_), Text::None) => Value::Option(None),
         (Type::Option(inner), Text::Some(text)) => {
-            match migrate(world, inner, hints, text, path, changes) {
+            tally.charge(size_of::<Value>()).map_err(over)?;
+            match migrate(world, inner, hints, text, path, changes, tally) {
                 Ok(value) => Value::Option(Some(Box::new(value))),
                 Err(why) => {
                     changes.note(format!("`{path}`: {why}, so it's none"));
@@ -907,10 +1124,16 @@ pub(super) fn migrate(
             }
         }
         (Type::List(inner), Text::List(items)) => {
+            let count = items.len();
+            tally
+                .charge(count.saturating_mul(size_of::<Value>()))
+                .map_err(over)?;
+            let room = count.saturating_mul(most_inline(inner, types));
+            tally.keep(room).map_err(over)?;
             let at = format!("{path}[..]");
-            let mut values = Vec::with_capacity(items.len());
+            let mut values = Vec::with_capacity(count);
             for item in items {
-                match migrate(world, inner, hints, item, &at, changes) {
+                match migrate(world, inner, hints, item, &at, changes, tally) {
                     Ok(value) => values.push(value),
                     Err(why) => changes.note(format!("`{at}`: {why}, so it's dropped")),
                 }
@@ -925,20 +1148,22 @@ pub(super) fn migrate(
                     items.len()
                 ));
             }
+            let room = (len as usize).saturating_mul(size_of::<Value>());
+            tally.charge(room).map_err(over)?;
             let at = format!("{path}[..]");
             let mut values = Vec::with_capacity(len as usize);
             for i in 0..len as usize {
                 let value = items
                     .get(i)
-                    .map(|item| migrate(world, inner, hints, item, &at, changes));
+                    .map(|item| migrate(world, inner, hints, item, &at, changes, tally));
                 // Defaults are under the field's bounds, like a new component's elements.
                 let value = match value {
                     Some(Ok(value)) => value,
                     Some(Err(why)) => {
                         changes.note(format!("`{at}`: {why}, so it takes its default"));
-                        default(types.default_value(inner, hints))?
+                        default(types.default_value(inner, hints), tally)?
                     }
-                    None => default(types.default_value(inner, hints))?,
+                    None => default(types.default_value(inner, hints), tally)?,
                 };
                 values.push(value);
             }
@@ -946,7 +1171,7 @@ pub(super) fn migrate(
         }
         (&Type::Named(index), Text::Struct(given)) => match &types.info(index).shape {
             Shape::Struct { fields, .. } => {
-                Value::Struct(fields_of(world, fields, given, path, changes)?)
+                Value::Struct(fields_of(world, fields, given, path, changes, tally)?)
             }
             _ => return Err("it's no longer a struct".to_owned()),
         },
@@ -956,7 +1181,7 @@ pub(super) fn migrate(
                     return Err(format!("its type no longer has a variant `{name}`"));
                 };
                 let path = format!("{path}.{name}");
-                let fields = fields_of(world, &variant.fields, given, &path, changes)?;
+                let fields = fields_of(world, &variant.fields, given, &path, changes, tally)?;
                 Value::Variant(variant.name.clone(), fields)
             }
             _ => return Err("it's no longer an enum".to_owned()),
@@ -971,35 +1196,40 @@ pub(super) fn migrate(
     Ok(value)
 }
 
-/// The values of `fields` that `given` gives, matched by name like [`migrate`] does.
+/// The values of `fields` that `given` gives, matched by name like [`migrate`] does, which charges
+/// `tally` alike.
 ///
 /// Each field `given` lacks, or whose value gives none, takes its default.
 ///
-/// Fails, saying why, if such a field has no default.
+/// Fails, saying why, if such a field has no default, or past the budget.
 fn fields_of(
     world: &World,
     fields: &[Field],
     given: &[(String, Text)],
     path: &str,
     changes: &mut Changes,
+    tally: &mut Tally<'_>,
 ) -> Result<Vec<(Ident, Value)>, String> {
     let types = world.components.types();
+    let room = fields.len().saturating_mul(size_of::<(Ident, Value)>());
+    tally.charge(room).map_err(|_| OVER.to_owned())?;
     let mut values = Vec::with_capacity(fields.len());
     for field in fields {
         let at = format!("{path}.{}", field.name);
         let found = given.iter().find(|(name, _)| *name == field.name);
+        let (ty, meta) = (&field.ty, &field.meta);
         let value = match found {
             _ if field.ty.is_opaque(types) => Value::Opaque,
-            Some((_, text)) => match migrate(world, &field.ty, &field.meta, text, &at, changes) {
+            Some((_, text)) => match migrate(world, ty, meta, text, &at, changes, tally) {
                 Ok(value) => value,
                 Err(why) => {
                     changes.note(format!("`{at}`: {why}, so it takes its default"));
-                    default(types.field_default(field))?
+                    default(types.field_default(field), tally)?
                 }
             },
             None => {
                 changes.note(format!("`{at}`: added, at its default"));
-                default(types.field_default(field))?
+                default(types.field_default(field), tally)?
             }
         };
         values.push((field.name.clone(), value));
@@ -1026,8 +1256,64 @@ fn fields_of(
     Ok(values)
 }
 
-fn default(made: Result<Value>) -> Result<Value, String> {
-    made.map_err(|error| format!("{error:#}"))
+/// The default `made`, whose tree, and what a component built from it keeps, `tally` is charged
+/// for.
+fn default(made: Result<Value>, tally: &mut Tally<'_>) -> Result<Value, String> {
+    let value = made.map_err(|error| format!("{error:#}"))?;
+    let held = heap(&value);
+    let charged = tally.charge(held).and_then(|()| tally.keep(held));
+    charged.map_err(|_| OVER.to_owned())?;
+    Ok(value)
+}
+
+/// Why [`migrate`] gives no value past the budget, which fails the load.
+const OVER: &str = "the load is past its budget";
+
+/// The bytes `value` holds on the heap: its strings, and the room of its lists, options, structs
+/// and variants, theirs included.
+fn heap(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Option(Some(value)) => size_of::<Value>() + heap(value),
+        Value::List(items) => (items.iter())
+            .map(|item| size_of::<Value>() + heap(item))
+            .sum(),
+        Value::Struct(fields) | Value::Variant(_, fields) => (fields.iter())
+            .map(|(_, value)| size_of::<(Ident, Value)>() + heap(value))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// The values of `row`, a row of text of a table of `types` types.
+///
+/// Fails with `snapshot.syntax` for values that aren't a list, and `snapshot.bad` for a list of
+/// another length.
+fn row_values(row: &ReadRow<'_>, types: usize) -> Result<Vec<Text>> {
+    let line = row.line;
+    let syntax = |what: &str| Error::new("snapshot.syntax", format!("line {line}: {what}"));
+    let values = Text::parse(row.values, row.from);
+    let values = values.map_err(|error| syntax(&format!("{error:#}")))?;
+    let Text::List(values) = values else {
+        return Err(syntax("a row's values are a list"));
+    };
+    if values.len() != types {
+        let what = format!("line {line}: {} values for {types} types", values.len());
+        return Err(Error::new("snapshot.bad", what));
+    }
+    Ok(values)
+}
+
+/// Charges `tally`, before an opaque component's load reads `state`, for what the load takes.
+///
+/// That is what it builds on the way, given back once the row is built, and the state's length,
+/// the most the component holds on the heap ([`Component::load_opaque`]). Its room in its column is
+/// the row's charge.
+///
+/// Fails with `snapshot.too_large` past the budget.
+pub(super) fn charge_opaque(state: &str, tally: &mut Tally<'_>) -> Result<()> {
+    tally.charge(state.len().saturating_mul(OPAQUE_LOAD))?;
+    tally.keep(state.len())
 }
 
 /// `x` as an integer, if it's exactly one. A cast that rounds or saturates gives another integer.
@@ -1078,6 +1364,7 @@ mod tests {
     use gg_core::math::{DVec3, Vec2, Vec3};
 
     use super::*;
+    use crate::ecs::WorldHash;
     use crate::ecs::hierarchy::tests::check_links;
     use crate::ecs::id::tests::{check_ids, vacated};
     use crate::ecs::ops::tests::{Sealed, fixture};
@@ -1087,6 +1374,14 @@ mod tests {
 
     fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         (1..).zip(text.lines())
+    }
+
+    /// What a world holds that a refused load leaves as it was: its serial, its text with its saved
+    /// resources, and its hash.
+    fn held(world: &World) -> (u64, String, WorldHash) {
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        (world.serial, text, world.hash())
     }
 
     /// The fixture's types in its registration order, `from`'s assets, and saved [`Count`].
@@ -1137,6 +1432,21 @@ mod tests {
         assert_eq!(from_bytes.hash_afresh(None), from_text.hash());
         check_ids(&from_bytes);
         check_links(&from_bytes);
+        // Within a world from another run's budget, each loads as unbounded.
+        let mut within = [into(), into()];
+        let budgets = [Budget::another_run(), Budget::another_run()];
+        let within_changes = [
+            within[0].load_whole_within(lines(&text), opaque, &budgets[0]),
+            within[1].load_packed_within(&bytes, opaque, &budgets[1]),
+        ]
+        .map(|changes| notes(&changes.expect("loaded within")));
+        assert_eq!(within_changes, [notes(&text_changes), notes(&text_changes)]);
+        for world in &within {
+            let mut text = String::new();
+            world.save_whole(&mut text).expect("saved");
+            assert_eq!(text, from_text_text);
+            assert_eq!(world.hash(), from_text.hash());
+        }
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -1525,6 +1835,613 @@ mod tests {
         let mut world = fixture_types(3, &x.world);
         world.load_packed(&bytes, true).expect("loaded");
         assert_eq!(world.hash(), x.world.hash());
+    }
+
+    /// Bytes whose counts of empty values would build far more than they hold are refused past the
+    /// budget, changing nothing. Unbounded, as the run's own files load, they load.
+    ///
+    /// A table names `Transform`, typed as lists of lists of an empty struct. Its row's 31 bytes
+    /// count ten lists of 65,536: 655,360 values.
+    #[test]
+    fn bytes_that_build_past_the_budget_are_refused() {
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        // One slot; no generations, free slots or vacant ones.
+        bytes.extend_from_slice(&[1, 0, 0, 0]);
+        // A schema of one type: `Empty`, a struct of no fields.
+        bytes.extend_from_slice(&[1, 5]);
+        bytes.extend_from_slice(b"Empty");
+        bytes.extend_from_slice(&[0, 0]);
+        // One table of one type, `Transform`, typed `List(List(Named(0)))`, and one row: slot 0.
+        bytes.extend_from_slice(&[1, 1, 9]);
+        bytes.extend_from_slice(b"Transform");
+        bytes.extend_from_slice(&[16, 16, 18, 0, 1, 0]);
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        // One chunk of 31 bytes.
+        bytes.extend_from_slice(&[1, 31, 10]);
+        for _ in 0..10 {
+            bytes.extend_from_slice(&[0x80, 0x80, 0x04]);
+        }
+        // No opaque state, children or resources.
+        bytes.extend_from_slice(&[0, 0, 0]);
+        let mut world = World::seeded(3);
+        world.register::<Transform>().expect("registered");
+        let before = held(&world);
+        let budget = Budget::new(1 << 20);
+        let error = (world.load_packed_within(&bytes, true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(error.to_string().starts_with("byte "), "{error}");
+        assert!(held(&world) == before, "unchanged");
+        let changes = world.load_packed(&bytes, true).expect("loaded");
+        let notes: Vec<_> = changes.iter().collect();
+        assert!(
+            notes
+                .iter()
+                .all(|(note, _)| note.starts_with("`Transform`")),
+            "{notes:?}"
+        );
+    }
+
+    /// Bytes whose rows each rebuild large trees, row after row, are refused once what the load
+    /// builds and drops on the way passes its bound, changing nothing. Each row alone fits the
+    /// budget.
+    ///
+    /// A table names `Transform`, typed as lists of lists of an empty struct, so its rows load one
+    /// at a time. Each row's 31 bytes count ten lists of 65,536: 30 MiB of trees.
+    #[test]
+    fn bytes_that_rebuild_trees_row_after_row_are_refused() {
+        let rows = 8u8;
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        // Eight slots; no generations, free slots or vacant ones.
+        bytes.extend_from_slice(&[rows, 0, 0, 0]);
+        // A schema of one type: `Empty`, a struct of no fields.
+        bytes.extend_from_slice(&[1, 5]);
+        bytes.extend_from_slice(b"Empty");
+        bytes.extend_from_slice(&[0, 0]);
+        // One table of one type, `Transform`, typed `List(List(Named(0)))`, and its rows' slots
+        // and IDs.
+        bytes.extend_from_slice(&[1, 1, 9]);
+        bytes.extend_from_slice(b"Transform");
+        bytes.extend_from_slice(&[16, 16, 18, 0, rows]);
+        bytes.extend(0..rows);
+        for id in 1..=u64::from(rows) {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        // One chunk of 248 bytes, 31 a row.
+        bytes.extend_from_slice(&[1, 248, 1]);
+        let chunk = bytes.len();
+        let row: Vec<u8> = std::iter::once(10)
+            .chain([0x80, 0x80, 0x04].repeat(10))
+            .collect();
+        bytes.extend(row.repeat(usize::from(rows)));
+        // No opaque state, children or resources.
+        bytes.extend_from_slice(&[0, 0, 0]);
+        let mut world = World::seeded(3);
+        world.register::<Transform>().expect("registered");
+        let before = held(&world);
+        let budget = Budget::new(64 << 20);
+        let error = (world.load_packed_within(&bytes, true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(error.to_string().contains("builds and drops"), "{error}");
+        // The columns' pass builds the first row, and the rows read one at a time pass the bound at
+        // the second.
+        let place = format!("byte {}: ", chunk + 31);
+        assert!(error.to_string().starts_with(&place), "{error}");
+        assert!(held(&world) == before, "unchanged");
+        let changes = world.load_packed(&bytes, true).expect("loaded");
+        let left_out: u64 = changes.iter().map(|(_, count)| count).sum();
+        assert_eq!(left_out, u64::from(rows), "{changes:?}");
+    }
+
+    /// A row whose values would build far more than its text is refused past the budget before
+    /// it's parsed, changing nothing.
+    #[test]
+    fn a_row_that_builds_past_the_budget_is_refused() {
+        let mut saved = World::seeded(8);
+        saved.spawn(Transform::IDENTITY);
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let (at, row) = (lines(&text).find(|(_, line)| line.starts_with("row "))).expect("a row");
+        let values = row.find("List(").expect("its values");
+        let nones = vec!["None"; 1_000_000].join(", ");
+        let text = text.replace(row, &format!("{}List([List([{nones}])])", &row[..values]));
+        let mut world = World::seeded(9);
+        world.register::<Transform>().expect("registered");
+        let before = held(&world);
+        let budget = Budget::new(1 << 20);
+        let error = (world.load_whole_within(lines(&text), true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        let place = format!("line {at}: ");
+        assert!(error.to_string().starts_with(&place), "{error}");
+        assert!(held(&world) == before, "unchanged");
+    }
+
+    /// A refused load leaves the world whole: its entities, its resources, and the types that save
+    /// themselves. Here notes pass the budget, after the load read the resources. They're of 2,048
+    /// names of 1 KiB that no resource saves under.
+    #[test]
+    fn a_refused_load_leaves_the_world_whole() {
+        use std::fmt::Write as _;
+
+        let mut world = World::seeded(5);
+        world.spawn(Transform::IDENTITY);
+        world.register_saved::<Count>().expect("saved");
+        world.insert_resource(Count(7));
+        world.insert_resource("the layers'");
+        let before = held(&world);
+        let mut text = "stream 0000000000000001\nslots 0\nfree\nvacant\n".to_owned();
+        for name in 0..2048 {
+            let name = format!("{name:04}{}", "n".repeat(1 << 10));
+            writeln!(text, "resource {name} 0").expect("written");
+        }
+        let budget = Budget::new(1 << 20);
+        let error = (world.load_whole_within(lines(&text), true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(error.to_string().starts_with("line "), "{error}");
+        assert!(held(&world) == before, "unchanged");
+        assert_eq!(world.resource::<Count>(), Some(&Count(7)));
+        assert_eq!(world.resource::<&str>(), Some(&"the layers'"));
+    }
+
+    /// A note that quotes what the load read keeps only its start and end, so a long name another
+    /// run gave takes a short note, kept and logged.
+    #[test]
+    fn a_note_quoting_what_the_load_read_is_kept_short() {
+        let name = "n".repeat(2 << 20);
+        let text = format!("stream 0000000000000001\nslots 0\nfree\nvacant\nresource {name} 0\n");
+        let mut world = World::seeded(5);
+        let budget = Budget::new(1 << 20);
+        let changes = world.load_whole_within(lines(&text), true, &budget);
+        let changes = changes.expect("loaded");
+        let notes: Vec<_> = changes.iter().collect();
+        let [(note, 1)] = notes[..] else {
+            panic!("{notes:?}");
+        };
+        assert!(note.len() <= MOST_NOTE, "{} bytes", note.len());
+        assert!(note.starts_with("resource `nnn"), "{note}");
+        assert!(note.contains("n…n"), "{note}");
+        assert!(note.ends_with("nn`: left out, since no resource saves under that name"));
+    }
+
+    /// A saved resource read as a recording's values, like the engine's own.
+    #[derive(Clone, Debug, PartialEq)]
+    struct Values(Value);
+
+    impl Saved for Values {
+        const NAME: &'static str = "Values";
+
+        fn save(&self, world: &World) -> Result<String> {
+            let mut out = String::new();
+            crate::recording::text::write(&mut out, &self.0, world);
+            Ok(out)
+        }
+
+        fn load(text: &str, world: &World) -> Result<Self> {
+            let read = Text::parse(text, 1);
+            let read = read.map_err(|error| Error::new("test.values", format!("{error:#}")));
+            Ok(Self(read?.value(world)))
+        }
+    }
+
+    /// A saved resource's text is charged before its load reads it, at its type's growth. Past the
+    /// budget, the load is refused unread, changing nothing.
+    #[test]
+    fn a_resource_is_charged_before_its_load_reads_it() {
+        let registered = || {
+            let mut world = World::seeded(6);
+            world.register_saved::<Values>().expect("saved");
+            world
+        };
+        let nones = vec!["None"; 100_000].join(", ");
+        let text = format!(
+            "stream 0000000000000001\nslots 0\nfree\nvacant\nresource Values List([{nones}])\n"
+        );
+        let mut world = registered();
+        let before = held(&world);
+        let budget = Budget::new(16 << 20);
+        let (allocated, refused) =
+            crate::allocations::bytes(|| world.load_whole_within(lines(&text), true, &budget));
+        let error = refused.expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(error.to_string().starts_with("line 5: "), "{error}");
+        assert!(allocated < 1 << 20, "{allocated} bytes");
+        assert!(held(&world) == before, "unchanged");
+        // Within a world from another run's budget, it loads.
+        let mut world = registered();
+        let budget = Budget::another_run();
+        (world.load_whole_within(lines(&text), true, &budget)).expect("loaded");
+        let loaded = world.resource::<Values>();
+        assert!(matches!(loaded, Some(Values(Value::List(nones))) if nones.len() == 100_000));
+    }
+
+    /// The bytes each type [`keepers!`] makes keeps for each byte of its text: within its type's
+    /// growth, 64.
+    const KEEPS: usize = 60;
+
+    macro_rules! keepers {
+        ($($keeper:ident)*) => {
+            $(
+                /// A saved resource that keeps [`KEEPS`] bytes for each byte of its text.
+                #[derive(Clone)]
+                struct $keeper(Vec<u8>);
+
+                impl Saved for $keeper {
+                    const NAME: &'static str = stringify!($keeper);
+
+                    fn save(&self, _: &World) -> Result<String> {
+                        Ok("x".repeat(self.0.len() / KEEPS))
+                    }
+
+                    fn load(text: &str, _: &World) -> Result<Self> {
+                        Ok(Self(vec![1; text.len() * KEEPS]))
+                    }
+                }
+            )*
+
+            /// A world with each keeper's type registered.
+            fn with_keepers() -> World {
+                let mut world = World::seeded(15);
+                $(world.register_saved::<$keeper>().expect("saved");)*
+                world
+            }
+        };
+    }
+
+    keepers!(K0 K1 K2 K3 K4 K5 K6 K7);
+
+    /// What a saved resource's load is charged stays charged while the resource is in the world.
+    /// So resources that each load within the budget alone are refused together.
+    ///
+    /// Each of eight types keeps 60 bytes for each byte of its 16 KiB of text, which is charged
+    /// 1 MiB. The budget is 4 MiB.
+    #[test]
+    fn what_saved_resources_keep_stays_charged() {
+        use std::fmt::Write as _;
+
+        let state = "x".repeat(16 << 10);
+        let head = "stream 0000000000000001\nslots 0\nfree\nvacant\n";
+        let one = format!("{head}resource K0 {state}\n");
+        let mut all = head.to_owned();
+        for keeper in 0..8 {
+            writeln!(all, "resource K{keeper} {state}").expect("written");
+        }
+        let mut world = with_keepers();
+        let budget = Budget::new(4 << 20);
+        (world.load_whole_within(lines(&one), true, &budget)).expect("one loads");
+        let kept = world.resource::<K0>().map(|keeper| keeper.0.len());
+        assert_eq!(kept, Some(state.len() * KEEPS));
+        let mut world = with_keepers();
+        let before = held(&world);
+        let budget = Budget::new(4 << 20);
+        let error = (world.load_whole_within(lines(&all), true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        assert!(held(&world) == before, "unchanged");
+        // Unbounded, as the run's own files load, they load.
+        let mut world = with_keepers();
+        world.load_whole(lines(&all), true).expect("loaded");
+    }
+
+    /// A table's columns that no type has the name of are noted once each, with their rows'
+    /// count, from text and from bytes alike. So the notes take a column's work, not a row's: here
+    /// counted by the allocations the load makes.
+    ///
+    /// The table has 1,000 such columns, typed as an empty struct, and 1,000 rows.
+    #[test]
+    fn columns_no_type_has_are_noted_once_each() {
+        use std::fmt::Write as _;
+
+        let (columns, rows) = (1000_u32, 1000_u32);
+        let names: Vec<String> = (0..columns).map(|at| format!("Gone{at}")).collect();
+        let mut text = format!(
+            "stream 0000000000000001\nslots {rows}\nfree\nvacant\ntable {}\n",
+            names.join(" ")
+        );
+        let values = vec!["None"; columns as usize].join(", ");
+        for row in 0..rows {
+            writeln!(text, "row {row} {:016x} List([{values}])", row + 1).expect("written");
+        }
+        let varint = |bytes: &mut Vec<u8>, mut n: u32| {
+            while n >= 0x80 {
+                bytes.push(n as u8 | 0x80);
+                n >>= 7;
+            }
+            bytes.push(n as u8);
+        };
+        let mut bytes = vec![1];
+        bytes.extend_from_slice(&1u64.to_le_bytes());
+        varint(&mut bytes, rows);
+        // No generations, free slots or vacant ones. A schema of one type: `Empty`, a struct of no
+        // fields.
+        bytes.extend_from_slice(&[0, 0, 0, 1, 5]);
+        bytes.extend_from_slice(b"Empty");
+        bytes.extend_from_slice(&[0, 0]);
+        // One table of the columns, each typed `Named(0)`, its rows' slots and IDs, and each
+        // column's chunk, empty.
+        bytes.push(1);
+        varint(&mut bytes, columns);
+        for name in &names {
+            bytes.push(name.len() as u8);
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(&[18, 0]);
+        }
+        varint(&mut bytes, rows);
+        for slot in 0..rows {
+            varint(&mut bytes, slot);
+        }
+        for id in 1..=u64::from(rows) {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        for _ in 0..columns {
+            bytes.extend_from_slice(&[1, 0]);
+        }
+        // No opaque state, children or resources.
+        bytes.extend_from_slice(&[0, 0, 0]);
+        let notes = |changes: &Changes| -> Vec<(String, u64)> {
+            let notes = changes.iter();
+            notes
+                .map(|(change, count)| (change.to_owned(), count))
+                .collect()
+        };
+        let mut want: Vec<(String, u64)> = (names.iter())
+            .map(|name| {
+                let note = format!("`{name}`: left out, since no type has its name");
+                (note, u64::from(rows))
+            })
+            .collect();
+        want.sort();
+        let mut world = World::seeded(16);
+        let (from_text, changes) =
+            crate::allocations::counted(|| world.load_whole(lines(&text), true));
+        assert_eq!(notes(&changes.expect("loaded")), want);
+        assert_eq!(
+            world.entities(None).map_or(0, |entities| entities.len()),
+            1000
+        );
+        let mut world = World::seeded(16);
+        let (from_bytes, changes) = crate::allocations::counted(|| world.load_packed(&bytes, true));
+        assert_eq!(notes(&changes.expect("loaded")), want);
+        assert_eq!(
+            world.entities(None).map_or(0, |entities| entities.len()),
+            1000
+        );
+        // A note a row would make a million.
+        for allocations in [from_text, from_bytes] {
+            assert!(allocations < 100_000, "{allocations} allocations");
+        }
+    }
+
+    /// Opaque columns left out, because the assets differ, are noted once each from bytes, with
+    /// their rows' count, as text notes them. So the notes take a column's work, not a row's: here
+    /// counted by the allocations the load makes.
+    ///
+    /// Each of 10,000 rows has `Kept`, whose state is left out, and `Sealed`, which keeps nothing.
+    #[test]
+    fn opaque_columns_left_out_are_noted_once_each() {
+        let mut saved = World::seeded(18);
+        for n in 0..10_000 {
+            saved.spawn((Kept(n), Sealed(n)));
+        }
+        let registered = || {
+            let mut world = World::seeded(19);
+            world.register::<Kept>().expect("registered");
+            world.register::<Sealed>().expect("registered");
+            world
+        };
+        packed_alike(&saved, registered, false);
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None).expect("saved");
+        let mut world = registered();
+        let (allocations, changes) =
+            crate::allocations::counted(|| world.load_packed(&bytes, false));
+        let changes = changes.expect("loaded");
+        let notes: Vec<_> = changes
+            .iter()
+            .map(|(note, count)| (&note[..9], count))
+            .collect();
+        assert_eq!(notes, [("`Kept`: t", 10_000), ("`Sealed`:", 10_000)]);
+        // A note a row would make 20,000.
+        assert!(allocations < 1_000, "{allocations} allocations");
+    }
+
+    /// A count that its bytes can't hold reserves no more than they allow, at a byte an element.
+    ///
+    /// Each count is the most a reader takes, the bytes left plus 65,536, as lists of values that
+    /// take no bytes may hold. One is a world's generations, and two a `Bag`'s items: as its type
+    /// is, and saved signed, so they're matched to its type as text is.
+    #[test]
+    fn a_count_its_bytes_cant_hold_reserves_no_more_than_they_allow() {
+        // A world's head: one slot, and 65,538 generations in 2 bytes.
+        let mut generations = vec![1];
+        generations.extend_from_slice(&1u64.to_le_bytes());
+        generations.extend_from_slice(&[1, 0x82, 0x80, 0x04, 1, 1]);
+        // A world of one `Bag`, whose items are 65,540 in 4 bytes, `signed` or not.
+        let items = |signed: u8| {
+            let mut items = vec![1];
+            items.extend_from_slice(&1u64.to_le_bytes());
+            items.extend_from_slice(&[1, 0, 0, 0]);
+            // A schema of one type: `Bag`, a struct of `items`, a list of 32-bit integers.
+            items.extend_from_slice(&[1, 3]);
+            items.extend_from_slice(b"Bag");
+            items.extend_from_slice(&[0, 1, 5]);
+            items.extend_from_slice(b"items");
+            items.extend_from_slice(&[16, 1, 32, signed]);
+            // One table of `Bag`, one row: slot 0. Its chunk of 7 bytes holds the count and an
+            // item.
+            items.extend_from_slice(&[1, 1, 3]);
+            items.extend_from_slice(b"Bag");
+            items.extend_from_slice(&[18, 0, 1, 0]);
+            items.extend_from_slice(&1u64.to_le_bytes());
+            items.extend_from_slice(&[1, 7, 0x84, 0x80, 0x04, 7, 0, 0, 0]);
+            // No opaque state, children or resources.
+            items.extend_from_slice(&[0, 0, 0]);
+            items
+        };
+        for bytes in [generations, items(0), items(1)] {
+            let mut world = World::seeded(17);
+            world.register::<Bag>().expect("registered");
+            let budget = Budget::another_run();
+            let (allocated, loaded) =
+                crate::allocations::bytes(|| world.load_packed_within(&bytes, true, &budget));
+            let error = loaded.expect_err("refused");
+            assert_eq!(error.code(), "snapshot.syntax", "{error}");
+            assert!(error.to_string().contains("end early"), "{error}");
+            // Room for the whole count would take 1 MiB of generations, or 3 MiB of items.
+            assert!(allocated < 64 << 10, "{allocated} bytes");
+        }
+    }
+
+    /// An opaque component's state is charged before its load reads it. Past the budget, the load
+    /// is refused unread, changing nothing.
+    #[test]
+    fn an_opaque_state_is_charged_before_its_load_reads_it() {
+        let mut saved = World::seeded(6);
+        saved.spawn((Transform::IDENTITY, Kept(42)));
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let found = lines(&text).find(|(_, line)| line.starts_with("opaque "));
+        let (at, line) = found.expect("its state");
+        let column = &line[..line.rfind(' ').expect("a column and its state")];
+        let text = text.replace(line, &format!("{column} {}", "7".repeat(64 << 10)));
+        let registered = || {
+            let mut world = World::seeded(7);
+            world.register::<Transform>().expect("registered");
+            world.register::<Kept>().expect("registered");
+            world
+        };
+        let mut world = registered();
+        let before = held(&world);
+        let budget = Budget::new(1 << 20);
+        let error = (world.load_whole_within(lines(&text), true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+        // Named by its row's line, which comes before it.
+        let place = format!("line {}: ", at - 1);
+        assert!(error.to_string().starts_with(&place), "{error}");
+        assert!(held(&world) == before, "unchanged");
+        // Within a world from another run's budget, its load reads it, and refuses it.
+        let mut world = registered();
+        let budget = Budget::another_run();
+        let changes = (world.load_whole_within(lines(&text), true, &budget)).expect("loaded");
+        let notes: Vec<_> = changes.iter().collect();
+        assert!(
+            notes.iter().any(|(note, _)| note.starts_with("`Kept`: ")),
+            "{notes:?}"
+        );
+    }
+
+    macro_rules! parts {
+        ($($part:ident)*) => {
+            $(
+                /// A component of one number.
+                #[derive(Clone, crate::Component)]
+                struct $part(f32);
+            )*
+
+            /// A world with each part registered.
+            fn with_parts() -> World {
+                let mut world = World::seeded(12);
+                $(world.register::<$part>().expect("registered");)*
+                world
+            }
+        };
+    }
+
+    parts!(P0 P1 P2 P3 P4 P5 P6 P7 P8 P9 P10 P11);
+
+    /// The tables rows make as they lose components are charged to the budget.
+    ///
+    /// Each of 4,096 rows leaves out another set of its 12 parts, so each makes a table of its own.
+    #[test]
+    fn tables_that_rows_make_as_they_lose_components_are_charged() {
+        use std::fmt::Write as _;
+
+        let names: Vec<String> = (0..12).map(|part| format!("P{part}")).collect();
+        let mut text = format!(
+            "stream 0000000000000001\nslots 4096\nfree\nvacant\ntable {}\n",
+            names.join(" ")
+        );
+        for row in 0..4096_u32 {
+            let values: Vec<&str> = (0..12)
+                .map(|part| match row & (1 << part) {
+                    0 => "None",
+                    _ => r#"Struct([("0", F32(1.0))])"#,
+                })
+                .collect();
+            let values = values.join(", ");
+            writeln!(text, "row {row} {:016x} List([{values}])", row + 1).expect("written");
+        }
+        let mut world = with_parts();
+        world.load_whole(lines(&text), true).expect("loaded");
+        assert_eq!(world.tables.len(), 4096, "a table for each set of parts");
+        let mut world = with_parts();
+        let budget = Budget::new(8 << 20);
+        let error = (world.load_whole_within(lines(&text), true, &budget)).expect_err("refused");
+        assert_eq!(error.code(), "snapshot.too_large", "{error}");
+    }
+
+    /// A component holding a list.
+    #[derive(Clone, Debug, PartialEq, crate::Component)]
+    struct Bag {
+        items: Vec<u32>,
+    }
+
+    /// A component holding a list loads from bytes through its values, so no row starts as a copy
+    /// of the first row's list.
+    #[test]
+    fn a_list_holding_component_loads_without_copies_of_the_first_row() {
+        let mut saved = World::seeded(10);
+        saved.spawn(Bag {
+            items: vec![7; 16 << 10],
+        });
+        for _ in 1..4096 {
+            saved.spawn(Bag { items: Vec::new() });
+        }
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None).expect("saved");
+        let mut world = World::seeded(11);
+        world.register::<Bag>().expect("registered");
+        let (allocated, loaded) = crate::allocations::bytes(|| world.load_packed(&bytes, true));
+        loaded.expect("loaded");
+        assert_eq!(world.hash(), saved.hash());
+        // The first row's list holds 64 KiB, so a copy of it for each row would take 256 MiB.
+        assert!(allocated < 32 << 20, "{allocated} bytes");
+    }
+
+    /// A component holding a name.
+    #[derive(Clone, crate::Component)]
+    struct Named(String);
+
+    /// A component holding a rotation.
+    #[derive(Clone, crate::Component)]
+    struct Turn(Quat);
+
+    /// A table whose columns' pass gives way to rows read one at a time gives back what the pass
+    /// kept, so what its rows keep is charged once.
+    ///
+    /// The third row's rotation is off unit length, which only text's matching takes, so the table
+    /// loads a row at a time. Its four names take 1 MiB each.
+    #[test]
+    fn a_table_read_again_a_row_at_a_time_is_charged_once() {
+        let mut saved = World::seeded(13);
+        for row in 0..4 {
+            let turn = match row {
+                2 => Quat::from_xyzw(0.0, 0.0, 0.0, 2.0),
+                _ => Quat::IDENTITY,
+            };
+            saved.spawn((Named("n".repeat(1 << 20)), Turn(turn)));
+        }
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None).expect("saved");
+        let mut world = World::seeded(14);
+        world.register::<Named>().expect("registered");
+        world.register::<Turn>().expect("registered");
+        let budget = Budget::new(8 << 20);
+        let changes = (world.load_packed_within(&bytes, true, &budget)).expect("loaded");
+        let notes: Vec<_> = changes.iter().collect();
+        assert!(
+            matches!(&notes[..], [(note, 1)] if note.contains("unit quaternion")),
+            "{notes:?}"
+        );
     }
 
     /// Lines that don't make a world are refused, changing nothing.

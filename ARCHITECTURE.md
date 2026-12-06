@@ -1101,8 +1101,9 @@ A snapshot is the world copied (`World` is `Clone`).
     million entities write in about 20 ms and read in about 60, against about 1 s and 8 s as
     text, which spends its time formatting and parsing numbers and field names.
   - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
-    system's threads. A column whose type changed goes through the text path's matching by name,
-    so a load from bytes makes the world a load from text makes, changes and warnings alike.
+    system's threads. Rows start as copies of the first, so a type holding lists or strings reads
+    each row's value whole. A column whose type changed goes through the text path's matching by
+    name, so a load from bytes makes the world a load from text makes, changes and warnings alike.
   - The bytes carry the types they were written by, so a load needs nothing of the run that wrote
     them to match.
   - Text stays where people and diffs read it: scenes, a server's states and a desync's parted
@@ -1363,6 +1364,25 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 
 - An allocation past its VM's memory limit fails as a script error. The limit bounds only the VM's
   own heap, not what scripts add to the world.
+- A world from another run loads within 4 GiB past its bytes
+  ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
+  - That holds a joiner's load of its host's world or parted world, and a client's of its server's
+    first world and of each state after.
+  - What the load builds and drops on the way to its values is bounded too: 4 GiB plus 64 bytes
+    for each byte read. It notes each change at most once for each part it reads, a column left
+    out once for all its rows, and each note keeps at most 1 KiB of text. So its time grows with
+    what it reads, at the rates [DEFECTS.md](docs/DEFECTS.md)'s Networking gives.
+  - A count read from the bytes makes room for no more elements than the bytes left hold, a byte
+    each, because a large reservation commits memory on Windows.
+  - A loader's charge comes before it reads. A saved resource's text is charged at its type's
+    `Saved::GROWTH` bytes a byte, never given back, because the world keeps the resource. An
+    opaque component's state is charged 64 bytes a byte for what its load builds on the way, and
+    its length for what the component keeps. A loader that builds or keeps more passes the bound
+    unseen, as physics' can ([DEFECTS.md](docs/DEFECTS.md)'s Physics).
+  - Past it the load fails (`snapshot.too_large`), changing nothing. A joiner leaves, and so does
+    a client refused its first world. A client refused a later state drops it.
+  - A host's or server's snapshot holds only what a run sends, in at most 2^20 lines, its scene
+    files' texts at most 16 MiB ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
 - A run's log file stops at 1 GiB. A run's start keeps 1 GiB of its app's earlier files, removing
   the oldest ([Diagnostics](#diagnostics)).
 - A run finds the scene files that come with another run's world by their authors, under its own

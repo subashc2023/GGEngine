@@ -253,6 +253,15 @@ const MAX_LINE: usize = 16 << 20;
 /// The joiner drops the connection past it.
 const MAX_WORLD: usize = 1 << 30;
 
+/// The most a load of a world from another run may allocate past its text or bytes: four times
+/// [`MAX_WORLD`].
+///
+/// It holds a lockstep joiner's load of its host's world, a client's of its server's first world
+/// and states, and a joiner's of its host's parted world
+/// ([`Budget::another_run`](crate::ecs::Budget::another_run)). Past it the load fails
+/// (`snapshot.too_large`), as for any world refused.
+pub(crate) const MOST_LOADED: u64 = 4 * MAX_WORLD as u64;
+
 /// The bound below every tick a line or packet names.
 ///
 /// It is some 70,000 years of ticks, past any run. It is far enough from `u64::MAX` that ticks

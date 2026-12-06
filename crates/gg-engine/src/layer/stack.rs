@@ -506,7 +506,7 @@ impl Stack {
             }
             Turn::Restore((tick, text)) => {
                 let from = format!("the host's or the server's world at tick {tick}");
-                let snapshot = Snapshot::parse(text, from, net.app());
+                let snapshot = Snapshot::sent(text, from, net.app());
                 // The server chooses a client's player. Its layers pick it up as it restores.
                 cx.player = net.player();
                 let client = matches!(net, Session::Client(_));

@@ -1,7 +1,7 @@
 //! The world saved whole as bytes, column by column, and loaded back: a snapshot file's world.
 //!
-//! It holds what [`World::save_seen`]'s text holds, and loads like [`World::load_whole`]: the
-//! same world, the same changes to match types that changed, the same errors. Text stays for
+//! It holds what [`World::save_seen`]'s text holds, and loads like [`World::load_whole_within`]:
+//! the same world, the same changes to match types that changed, the same errors. Text stays for
 //! what people and diffs read: scenes, a server's states, and a desync's parted world.
 //!
 //! In order, with counts and lengths as LEB128 varints, IDs and floats little-endian:
@@ -35,9 +35,10 @@
 //!   types write nothing: their state, if they keep one, is the table's opaque state.
 //!
 //! A load reads a column whose type is as saved straight into its rows, chunks on the job
-//! system's threads. A column whose type changed goes through text's matching by name
-//! ([`migrate`]). If any of a table's rows would lose a component, the table loads a row at a time
-//! like text, so a load from bytes makes the world a load from text makes.
+//! system's threads. Each row starts as a copy of the first, so a type holding lists or strings
+//! reads each row's value whole instead. A column whose type changed goes through text's matching
+//! by name ([`migrate`]). If any of a table's rows would lose a component, the table loads a row at
+//! a time like text, so a load from bytes makes the world a load from text makes.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
@@ -45,7 +46,8 @@ use std::num::NonZeroU32;
 use gg_core::math::{DVec3, Quat, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result};
 
-use super::file::{Built, Changes, Read, ReadRow, ReadTable, migrate};
+use super::budget::{Budget, Tally, most_inline};
+use super::file::{Built, Changes, Read, ReadRow, ReadTable, charge_opaque, migrate};
 use super::scene::NO_HINTS;
 use super::table::{AnyColumn, ComponentId};
 use super::{Entity, EntityId, Location, MAX_DEPTH, World};
@@ -220,30 +222,44 @@ impl World {
     /// Replaces this world's entities, resources and ID stream with the world `bytes` give, as
     /// [`save_packed`](Self::save_packed) wrote them.
     ///
-    /// It loads like [`load_whole`](Self::load_whole), with what's opaque as `opaque` says.
+    /// It loads like [`load_whole_within`](Self::load_whole_within), with what's opaque as
+    /// `opaque` says, charging `budget`.
     ///
-    /// Fails, changing nothing, like `load_whole`, places named by byte: `snapshot.syntax` for
-    /// bytes that aren't a world's, and `snapshot.bad` for a world that doesn't hold together.
-    pub(crate) fn load_packed(&mut self, bytes: &[u8], opaque: bool) -> Result<Changes> {
+    /// Fails, changing nothing, like `load_whole_within`, places named by byte: `snapshot.syntax`
+    /// for bytes that aren't a world's, `snapshot.bad` for a world that doesn't hold together, and
+    /// `snapshot.too_large` past the budget.
+    pub(crate) fn load_packed_within(
+        &mut self,
+        bytes: &[u8],
+        opaque: bool,
+        budget: &Budget,
+    ) -> Result<Changes> {
         let _zone = gg_core::zone!();
-        let read = read(bytes)?;
-        self.build_world(read, opaque)
+        budget.read(bytes.len());
+        let read = read(bytes, budget)?;
+        self.build_world(read, opaque, budget)
+    }
+
+    /// [`load_packed_within`](Self::load_packed_within) unbounded, as tests and probes load.
+    #[cfg(test)]
+    pub(crate) fn load_packed(&mut self, bytes: &[u8], opaque: bool) -> Result<Changes> {
+        self.load_packed_within(bytes, opaque, &Budget::default())
     }
 
     /// Places the rows `packed` holds of `table`, whose component types are `ids`, like
     /// [`build_row`](Self::build_row) places a row of text.
     ///
     /// Columns load on the job system's threads, straight into their rows where their types are as
-    /// saved. If a row would lose a component, every row loads like text instead.
+    /// saved. If a row would lose a component, every row loads like text instead, a row at a time.
     ///
-    /// Fails with `snapshot.syntax` for bytes that aren't values of their types.
+    /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
+    /// `snapshot.too_large` past `built`'s budget.
     pub(super) fn build_packed<'t>(
         &mut self,
         table: &ReadTable<'t>,
         ids: &[Option<ComponentId>],
         packed: &Columns<'t>,
         schema: &Schema,
-        opaque: bool,
         built: &mut Built<'_, 't>,
     ) -> Result<()> {
         let types = self.components.types();
@@ -254,50 +270,70 @@ impl World {
                 };
                 let ty = self.components.ty(id);
                 if ty.is_opaque(types) {
-                    return if opaque { Mode::Opaque } else { Mode::LeftOut };
+                    return if built.opaque {
+                        Mode::Opaque
+                    } else {
+                        Mode::LeftOut
+                    };
                 }
                 if !same(&column.ty, schema, &ty, types, &mut Vec::new()) {
                     Mode::Migrate
-                } else if holds_opaque(&ty, types, &mut Vec::new()) {
+                } else if holds_opaque(&ty, types, &mut Vec::new())
+                    || !fixed(&ty, types, &mut Vec::new())
+                {
                     Mode::Values
                 } else {
                     Mode::Fast
                 }
             })
             .collect();
-        let Some((columns, changes)) = self.decode(table, ids, packed, schema, &modes)? else {
-            for row in packed.rows(table, schema)? {
-                self.build_row(table, ids, &row, opaque, built.changes, built.unnamed);
+        let decoded = self.decode(table, ids, packed, schema, &modes, built.budget)?;
+        let Some((columns, changes)) = decoded else {
+            let mut tally = Tally::new(built.budget, "byte");
+            let mut rows = packed.rows();
+            for _ in 0..packed.slots.len() {
+                let (row, values) = rows.next(table, schema, &mut tally)?;
+                tally.at(row.line);
+                built.changes.at(row.line);
+                self.build_row(table, ids, &row, &values, built, &mut tally)?;
+                drop(values);
+                tally.built()?;
             }
-            return Ok(());
+            return rows.done();
         };
         built.changes.merge(changes);
+        built.changes.at(table.line);
         let entities: Vec<Entity> = (packed.slots.iter())
             .map(|&index| Entity {
                 index,
                 generation: self.meta[index as usize].generation,
             })
             .collect();
+        // Like text, a column left out is noted by what each row keeps: its state goes in
+        // `unnamed`, and the rows that keep nothing are noted. The opaque state is in row and
+        // column order, so one pass finds each row's, and a row's state given twice counts once.
+        let mut keeping = vec![0u64; modes.len()];
+        let mut last = None;
+        for &(row, at, _) in &packed.opaque {
+            let (row, at) = (row as usize, at as usize);
+            if let (Mode::LeftOut, Some(id)) = (modes[at], ids[at])
+                && last != Some((row, at))
+            {
+                built.unnamed.push((entities[row], id, table.types[at]));
+                keeping[at] += 1;
+            }
+            last = Some((row, at));
+        }
         let mut signature = Vec::new();
         for (at, ((&name, id), mode)) in table.types.iter().zip(ids).zip(&modes).enumerate() {
             match (mode, id) {
-                (Mode::Unknown, _) => {
-                    for _ in 0..entities.len() {
-                        built
-                            .changes
-                            .note(format!("`{name}`: left out, since no type has its name"));
-                    }
-                }
-                // Like text, it's noted as left out by what it keeps, or for keeping nothing.
-                (Mode::LeftOut, &Some(id)) => {
-                    for (row, &entity) in entities.iter().enumerate() {
-                        match packed.opaque(row, at) {
-                            Some(_) => built.unnamed.push((entity, id, name)),
-                            None => built.changes.note(format!(
-                                "`{name}`: it's opaque, and keeps nothing, so it's left out"
-                            )),
-                        }
-                    }
+                // Noted once for the table's rows ([`World::build_world`]).
+                (Mode::Unknown, _) => {}
+                (Mode::LeftOut, _) => {
+                    let note =
+                        format!("`{name}`: it's opaque, and keeps nothing, so it's left out");
+                    let rows = entities.len() as u64 - keeping[at];
+                    built.changes.note_times(note, rows);
                 }
                 (_, &Some(id)) => signature.push(id),
                 (_, None) => unreachable!("a column without a type is unknown"),
@@ -333,7 +369,11 @@ impl World {
     /// The columns of `packed` that `modes` keep, each in chunks, and what matching their types
     /// changed; `None` if a row would lose a component.
     ///
-    /// Fails with `snapshot.syntax` for bytes that aren't values of their types.
+    /// What each row's values build is charged to `budget`. With `None`, what the columns kept is
+    /// given back, because the rows load again one at a time.
+    ///
+    /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
+    /// `snapshot.too_large` past the budget.
     fn decode(
         &self,
         table: &ReadTable<'_>,
@@ -341,6 +381,7 @@ impl World {
         packed: &Columns<'_>,
         schema: &Schema,
         modes: &[Mode],
+        budget: &Budget,
     ) -> Result<Option<Decoded>> {
         let rows = packed.slots.len();
         let decoder = Decoder {
@@ -349,22 +390,26 @@ impl World {
         };
         // A row of each column read straight into rows, which each row starts as a copy of.
         let mut templates: Vec<Option<Box<dyn AnyColumn>>> = Vec::with_capacity(modes.len());
+        let mut tally = Tally::new(budget, "byte");
         for ((mode, id), column) in modes.iter().zip(ids).zip(&packed.columns) {
             let (Mode::Fast, Some(id), Some(&(base, bytes))) = (mode, id, column.chunks.first())
             else {
                 templates.push(None);
                 continue;
             };
+            tally.at(base);
             let mut template = self.components.new_column(*id);
             let ty = self.components.ty(*id);
-            let made = (decoder.value(&mut Reader::new(bytes, base), &ty, 1))
+            let made = (decoder.value(&mut Reader::new(bytes, base), &ty, 1, &mut tally))
                 .and_then(|value| template.push_value(&value).map_err(|_| Fail::Value));
+            tally.built()?;
             match made {
                 Ok(()) => templates.push(Some(template)),
                 Err(Fail::Value) => return Ok(None),
                 Err(Fail::Bytes(error)) => return Err(error),
             }
         }
+        drop(tally);
         let kept = |at: usize| {
             matches!(
                 modes[at],
@@ -375,61 +420,100 @@ impl World {
             .filter(|&at| kept(at))
             .flat_map(|at| (0..rows.div_ceil(CHUNK)).map(move |chunk| (at, chunk)))
             .collect();
-        let chunk = |(at, chunk): (usize, usize)| -> Got<(Box<dyn AnyColumn>, Changes)> {
+        // Each chunk's column, what matching its types changed, and what it charged that the
+        // column keeps.
+        let chunk = |(at, chunk): (usize, usize)| -> Got<(Box<dyn AnyColumn>, Changes, u64)> {
             let id = ids[at].expect("a kept column has a type");
             let ty = self.components.ty(id);
             let mut column = self.components.new_column(id);
-            let mut changes = Changes::default();
+            let mut changes = Changes::within(budget, "byte");
+            let mut tally = Tally::new(budget, "byte");
             let (base, bytes) = packed.columns[at].chunks[chunk];
             let mut r = Reader::new(bytes, base);
             let first = chunk * CHUNK;
-            for row in first..rows.min(first + CHUNK) {
-                match modes[at] {
-                    Mode::Fast => {
-                        let template = templates[at].as_deref().expect("a fast column's template");
-                        column.push_copy(template, 0);
-                        decoder.row(&mut r, &ty, &mut *column, row - first)?;
+            let mut read = || -> Got<()> {
+                for row in first..rows.min(first + CHUNK) {
+                    tally.at(base + r.at);
+                    changes.at(base + r.at);
+                    match modes[at] {
+                        Mode::Fast => {
+                            let template = templates[at].as_deref();
+                            column.push_copy(template.expect("a fast column's template"), 0);
+                            decoder.row(&mut r, &ty, &mut *column, row - first, &mut tally)?;
+                        }
+                        Mode::Values => {
+                            let value = decoder.value(&mut r, &ty, 1, &mut tally)?;
+                            column.push_value(&value).map_err(|_| Fail::Value)?;
+                        }
+                        Mode::Migrate => {
+                            let saved = &packed.columns[at].ty;
+                            let text = schema.text(&mut r, saved, 1, &mut tally)?;
+                            let name = table.types[at];
+                            let value = migrate(
+                                self,
+                                &ty,
+                                &NO_HINTS,
+                                &text,
+                                name,
+                                &mut changes,
+                                &mut tally,
+                            );
+                            // A value past the budget fails the load, not only its row.
+                            tally.check()?;
+                            let value = value.map_err(|_| Fail::Value)?;
+                            column.push_value(&value).map_err(|_| Fail::Value)?;
+                        }
+                        Mode::Opaque => {
+                            let state = packed.opaque(row, at).ok_or(Fail::Value)?;
+                            charge_opaque(state, &mut tally)?;
+                            column.push_opaque(state).map_err(|_| Fail::Value)?;
+                        }
+                        Mode::Unknown | Mode::LeftOut => unreachable!("only kept columns are read"),
                     }
-                    Mode::Values => {
-                        let value = decoder.value(&mut r, &ty, 1)?;
-                        column.push_value(&value).map_err(|_| Fail::Value)?;
-                    }
-                    Mode::Migrate => {
-                        let text = schema.text(&mut r, &packed.columns[at].ty, 1)?;
-                        let name = table.types[at];
-                        let value = migrate(self, &ty, &NO_HINTS, &text, name, &mut changes);
-                        let value = value.map_err(|_| Fail::Value)?;
-                        column.push_value(&value).map_err(|_| Fail::Value)?;
-                    }
-                    Mode::Opaque => {
-                        let state = packed.opaque(row, at).ok_or(Fail::Value)?;
-                        column.push_opaque(state).map_err(|_| Fail::Value)?;
-                    }
-                    Mode::Unknown | Mode::LeftOut => unreachable!("only kept columns are read"),
+                    tally.built()?;
+                }
+                // An opaque type's values were never read, even if its type wrote some.
+                if !matches!(modes[at], Mode::Opaque) && !r.done() {
+                    return Err(r.fail("a chunk holds more than its rows").into());
+                }
+                Ok(())
+            };
+            match read() {
+                Ok(()) => {
+                    let kept = tally.kept();
+                    Ok((column, changes, kept))
+                }
+                Err(fail) => {
+                    // Its column goes, with what it kept.
+                    tally.drop_kept();
+                    Err(fail)
                 }
             }
-            // An opaque type's values were never read, even if its type wrote some.
-            if !matches!(modes[at], Mode::Opaque) && !r.done() {
-                return Err(r.fail("a chunk holds more than its rows").into());
-            }
-            Ok((column, changes))
         };
         let decoded = jobs::in_order(jobs.clone(), &chunk);
         let mut columns: Vec<Option<Vec<Box<dyn AnyColumn>>>> =
             (0..modes.len()).map(|at| kept(at).then(Vec::new)).collect();
-        let mut changes = Changes::default();
-        let mut lost = false;
+        let mut changes = Changes::within(budget, "byte");
+        let (mut lost, mut held) = (false, 0);
         for ((at, _), decoded) in jobs.into_iter().zip(decoded) {
             match decoded {
-                Ok((column, more)) => {
+                Ok((column, more, kept)) => {
                     columns[at].as_mut().expect("kept").push(column);
                     changes.merge(more);
+                    held += kept;
                 }
                 Err(Fail::Value) => lost = true,
                 Err(Fail::Bytes(error)) => return Err(error),
             }
         }
-        Ok((!lost).then_some((columns, changes)))
+        // A note past the budget fails the load, which no job did.
+        budget.check()?;
+        if lost {
+            // The columns go, and the rows load one at a time, charging what they keep again.
+            budget.give_back(held);
+            return Ok(None);
+        }
+        Ok(Some((columns, changes)))
     }
 }
 
@@ -448,9 +532,10 @@ enum Mode {
     LeftOut,
     /// Opaque: each row from its opaque state.
     Opaque,
-    /// Its type is as saved and holds nothing opaque: straight into rows copied from the first.
+    /// Its type is as saved and holds nothing opaque, nor any list or string: straight into rows
+    /// copied from the first.
     Fast,
-    /// Its type is as saved, opaque parts and all: each row from its value.
+    /// Its type is as saved, opaque parts, lists and strings and all: each row from its value.
     Values,
     /// Its type changed: each value matched to the type as it is, by name.
     Migrate,
@@ -475,44 +560,92 @@ impl<'b> Columns<'b> {
         found.ok().map(|found| self.opaque[found].2)
     }
 
-    /// The rows as text reads them, each with its values and opaque state, for
-    /// [`World::build_row`].
+    /// Its rows as text reads them, a row at a time, for [`World::build_row`].
+    fn rows(&self) -> Rows<'_, 'b> {
+        let readers = (self.columns.iter())
+            .map(|column| {
+                let (base, bytes) = column.chunks.first().copied().unwrap_or((0, &[]));
+                (0, Reader::new(bytes, base))
+            })
+            .collect();
+        Rows {
+            columns: self,
+            readers,
+            row: 0,
+            opaque: 0,
+        }
+    }
+}
+
+/// A table's rows read from their columns' bytes a row at a time, as text reads them.
+///
+/// So a load that builds its rows as text does holds one row's values as trees at once.
+struct Rows<'c, 'b> {
+    columns: &'c Columns<'b>,
+    /// Each column's reader, and the chunk it reads.
+    readers: Vec<(usize, Reader<'b>)>,
+    /// The next row.
+    row: usize,
+    /// The next row's first opaque state among the table's.
+    opaque: usize,
+}
+
+impl<'b> Rows<'_, 'b> {
+    /// The next row of `table`, with its values, whose trees `tally` is charged for.
     ///
-    /// Fails with `snapshot.syntax` for bytes that aren't values of their types.
-    fn rows(&self, table: &ReadTable<'b>, schema: &Schema) -> Result<Vec<ReadRow<'b>>> {
-        let mut columns = Vec::with_capacity(self.columns.len());
-        for column in &self.columns {
-            let mut texts = Vec::with_capacity(self.slots.len());
-            for (chunk, &(base, bytes)) in column.chunks.iter().enumerate() {
-                let mut r = Reader::new(bytes, base);
-                let first = chunk * CHUNK;
-                for _ in first..self.slots.len().min(first + CHUNK) {
-                    texts.push(schema.text(&mut r, &column.ty, 1)?);
-                }
+    /// Fails with `snapshot.syntax` for bytes that aren't values of their types, and with
+    /// `snapshot.too_large` past the budget.
+    fn next(
+        &mut self,
+        table: &ReadTable<'b>,
+        schema: &Schema,
+        tally: &mut Tally<'_>,
+    ) -> Result<(ReadRow<'b>, Vec<Text>)> {
+        let (row, columns) = (self.row, self.columns);
+        tally.charge(columns.columns.len().saturating_mul(size_of::<Text>()))?;
+        let mut values = Vec::with_capacity(columns.columns.len());
+        // Where its first value starts, which names the row; the table's byte without values.
+        let mut place = None;
+        for (column, (chunk, r)) in columns.columns.iter().zip(&mut self.readers) {
+            if row > 0 && row.is_multiple_of(CHUNK) {
                 if !r.done() {
                     return Err(r.fail("a chunk holds more than its rows"));
                 }
+                *chunk += 1;
+                let (base, bytes) = column.chunks[*chunk];
+                *r = Reader::new(bytes, base);
             }
-            columns.push(texts.into_iter());
+            tally.at(r.base + r.at);
+            place.get_or_insert(r.base + r.at);
+            values.push(schema.text(r, &column.ty, 1, tally)?);
         }
-        let mut states = self.opaque.iter().peekable();
-        let rows = (self.slots.iter().zip(&self.ids).enumerate()).map(|(row, (&slot, &id))| {
-            let mut opaque = Vec::new();
-            while let Some(&(_, at, text)) = states.next_if(|&&(at_row, ..)| at_row as usize == row)
-            {
-                opaque.push((at as usize, text));
-            }
-            ReadRow {
-                line: table.line,
-                slot,
-                id,
-                values: (columns.iter_mut())
-                    .map(|column| column.next().expect("a value per row"))
-                    .collect(),
-                opaque,
-            }
-        });
-        Ok(rows.collect())
+        let mut opaque = Vec::new();
+        while let Some(&(at_row, at, text)) = columns.opaque.get(self.opaque)
+            && at_row as usize == row
+        {
+            // As its room doubles and moves, it holds up to three times its states.
+            tally.charge(3 * size_of::<(usize, &str)>())?;
+            opaque.push((at as usize, text));
+            self.opaque += 1;
+        }
+        self.row += 1;
+        let read = ReadRow {
+            line: place.unwrap_or(table.line),
+            slot: columns.slots[row],
+            id: columns.ids[row],
+            values: "",
+            from: 0,
+            opaque,
+        };
+        Ok((read, values))
+    }
+
+    /// Fails with `snapshot.syntax` if a column's last chunk holds more than its rows.
+    fn done(&self) -> Result<()> {
+        match self.readers.iter().find(|(_, r)| !r.done()) {
+            Some((_, r)) => Err(r.fail("a chunk holds more than its rows")),
+            None => Ok(()),
+        }
     }
 }
 
@@ -522,12 +655,14 @@ struct Column<'b> {
     chunks: Vec<(usize, &'b [u8])>,
 }
 
-/// The world `bytes` give, read but not built.
+/// The world `bytes` give, read but not built, each count charged to `budget` before the room it
+/// makes.
 ///
-/// Fails with `snapshot.syntax` for bytes that aren't a world's, and `snapshot.bad` for an ID that
-/// isn't one.
-fn read(bytes: &[u8]) -> Result<Read<'_>> {
+/// Fails with `snapshot.syntax` for bytes that aren't a world's, `snapshot.bad` for an ID that
+/// isn't one, and `snapshot.too_large` past the budget.
+fn read<'b>(bytes: &'b [u8], budget: &Budget) -> Result<Read<'b>> {
     let mut r = Reader::new(bytes, 0);
+    let mut tally = Tally::new(budget, "byte");
     let version = r.u8()?;
     if version != VERSION {
         return Err(r.fail(format!(
@@ -536,22 +671,25 @@ fn read(bytes: &[u8]) -> Result<Read<'_>> {
     }
     let stream = r.u64()?;
     let slots = r.count()?;
-    let mut generations = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut generations = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         let at = r.at;
         let index = r.u32()?;
         let generation = NonZeroU32::new(r.u32()?).ok_or_else(|| r.fail("generation 0"))?;
         generations.push((at, index, generation));
     }
-    let mut free = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut free = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         free.push((r.at, r.u32()?));
     }
-    let mut vacant = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut vacant = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         vacant.push((r.at, r.u32()?));
     }
-    let schema = Schema::read(&mut r)?;
+    let schema = Schema::read(&mut r, &mut tally)?;
     let id = |r: &Reader<'_>, number: u64| {
         EntityId::new(number).ok_or_else(|| {
             Error::new(
@@ -560,41 +698,48 @@ fn read(bytes: &[u8]) -> Result<Read<'_>> {
             )
         })
     };
-    let mut tables = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut tables = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         let line = r.at;
-        let mut types = Vec::new();
-        let mut saved = Vec::new();
-        for _ in 0..r.count()? {
+        let count = r.count()?;
+        let mut types = room(&mut tally, &r, count)?;
+        let mut saved = room(&mut tally, &r, count)?;
+        for _ in 0..count {
             types.push(r.str()?);
-            saved.push(schema.read_type(&mut r)?);
+            saved.push(schema.read_type(&mut r, &mut tally)?);
         }
         let rows = r.count()?;
-        let mut slots = Vec::with_capacity(rows);
+        let mut slots = room(&mut tally, &r, rows)?;
         for _ in 0..rows {
             slots.push(r.u32()?);
         }
-        let mut ids = Vec::with_capacity(rows);
+        let mut ids = room(&mut tally, &r, rows)?;
         for _ in 0..rows {
             let number = r.u64()?;
             ids.push(id(&r, number)?);
         }
-        let mut columns = Vec::with_capacity(saved.len());
+        let mut columns = room(&mut tally, &r, saved.len())?;
         for ty in saved {
             let count = r.count()?;
             if count != rows.div_ceil(CHUNK) {
                 return Err(r.fail(format!("{count} chunks for {rows} rows")));
             }
-            let lengths: Vec<usize> = (0..count).map(|_| r.count()).collect::<Result<_>>()?;
-            let mut chunks = Vec::with_capacity(count);
+            let mut lengths = room(&mut tally, &r, count)?;
+            for _ in 0..count {
+                lengths.push(r.count()?);
+            }
+            // A chunk may take no bytes, as a chunk of empty structs does.
+            let mut chunks = room(&mut tally, &r, count)?;
             for length in lengths {
                 let base = r.at;
-                chunks.push((base, r.take(length)?));
+                push_within(&mut chunks, count, (base, r.take(length)?));
             }
             columns.push(Column { ty, chunks });
         }
-        let mut opaque = Vec::new();
-        for _ in 0..r.count()? {
+        let count = r.count()?;
+        let mut opaque = room(&mut tally, &r, count)?;
+        for _ in 0..count {
             let (row, at) = (r.u32()?, r.u32()?);
             if row as usize >= rows || at as usize >= types.len() {
                 return Err(r.fail("opaque state of a row or column the table hasn't"));
@@ -616,20 +761,23 @@ fn read(bytes: &[u8]) -> Result<Read<'_>> {
             }),
         });
     }
-    let mut children = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut children = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         let line = r.at;
         let number = r.u64()?;
         let parent = id(&r, number)?;
-        let mut kids = Vec::new();
-        for _ in 0..r.count()? {
+        let count = r.count()?;
+        let mut kids = room(&mut tally, &r, count)?;
+        for _ in 0..count {
             let number = r.u64()?;
             kids.push(id(&r, number)?);
         }
         children.push((line, parent, kids));
     }
-    let mut resources = Vec::new();
-    for _ in 0..r.count()? {
+    let count = r.count()?;
+    let mut resources = room(&mut tally, &r, count)?;
+    for _ in 0..count {
         let line = r.at;
         resources.push((line, r.str()?, r.str()?));
     }
@@ -648,6 +796,37 @@ fn read(bytes: &[u8]) -> Result<Read<'_>> {
         unit: "byte",
         schema,
     })
+}
+
+/// Room for `count` elements that `r` reads next, which the world's read keeps, charged to `tally`
+/// at `r`'s place first.
+///
+/// It makes room for as many as `r`'s bytes left hold, at a byte each ([`room_in`]).
+///
+/// Fails with `snapshot.too_large` past the budget.
+fn room<T>(tally: &mut Tally<'_>, r: &Reader<'_>, count: usize) -> Result<Vec<T>> {
+    tally.at(r.base + r.at);
+    tally.keep(count.saturating_mul(size_of::<T>()))?;
+    Ok(room_in(r, count))
+}
+
+/// Room for `count` elements that `r` reads next: as many as its bytes left hold, at a byte each.
+///
+/// So a count that its bytes can't hold reserves no more than they allow. Only values that take no
+/// bytes, such as empty structs, pass it: a list of them grows as it's read ([`push_within`]).
+fn room_in<T>(r: &Reader<'_>, count: usize) -> Vec<T> {
+    Vec::with_capacity(count.min(r.left()))
+}
+
+/// Pushes `item` onto `items`, a list of `count` elements made by [`room_in`].
+///
+/// Once its room is full, it makes room for the rest at once, so it never holds more than
+/// `count`, which a bounded load charged before.
+fn push_within<T>(items: &mut Vec<T>, count: usize, item: T) {
+    if items.len() == items.capacity() {
+        items.reserve_exact(count.saturating_sub(items.len()));
+    }
+    items.push(item);
 }
 
 /// A type as bytes saved it. Each variant's tag is its place, from 0.
@@ -692,31 +871,39 @@ enum SavedShape {
 }
 
 impl Schema {
-    /// Reads the schema's named types.
+    /// Reads the schema's named types, charging `tally` for what it keeps of them.
     ///
     /// Fails with `snapshot.syntax` for bytes that aren't one, such as a type naming a place past
-    /// the schema's.
-    fn read(r: &mut Reader<'_>) -> Result<Self> {
+    /// the schema's, and with `snapshot.too_large` past the budget.
+    fn read(r: &mut Reader<'_>, tally: &mut Tally<'_>) -> Result<Self> {
         let count = r.count()?;
+        // A name, kept and charged.
+        let read_name = |r: &mut Reader<'_>, tally: &mut Tally<'_>| {
+            let name = r.str()?;
+            tally.keep(name.len())?;
+            Ok::<_, Error>(name.to_owned())
+        };
         // Fields' types name places among all the schema's types, read or not yet.
-        let fields = |r: &mut Reader<'_>| {
-            let mut fields = Vec::new();
-            for _ in 0..r.count()? {
-                let name = r.str()?.to_owned();
-                fields.push((name, read_type(r, count, 0)?));
+        let fields = |r: &mut Reader<'_>, tally: &mut Tally<'_>| {
+            let fields_count = r.count()?;
+            let mut fields = room(tally, r, fields_count)?;
+            for _ in 0..fields_count {
+                let name = read_name(r, tally)?;
+                fields.push((name, read_type(r, count, 0, tally)?));
             }
             Ok::<_, Error>(fields)
         };
-        let mut named = Vec::with_capacity(count.min(1024));
+        let mut named = room(tally, r, count)?;
         for _ in 0..count {
-            let name = r.str()?.to_owned();
+            let name = read_name(r, tally)?;
             let shape = match r.u8()? {
-                0 => SavedShape::Struct(fields(r)?),
+                0 => SavedShape::Struct(fields(r, tally)?),
                 1 => {
-                    let mut variants = Vec::new();
-                    for _ in 0..r.count()? {
-                        let variant = r.str()?.to_owned();
-                        variants.push((variant, fields(r)?));
+                    let variants_count = r.count()?;
+                    let mut variants = room(tally, r, variants_count)?;
+                    for _ in 0..variants_count {
+                        let variant = read_name(r, tally)?;
+                        variants.push((variant, fields(r, tally)?));
                     }
                     SavedShape::Enum(variants)
                 }
@@ -728,18 +915,33 @@ impl Schema {
         Ok(Self { named })
     }
 
-    /// Reads a type, whose named types are among the schema's.
-    fn read_type(&self, r: &mut Reader<'_>) -> Result<Saved> {
-        read_type(r, self.named.len(), 0)
+    /// Reads a type, whose named types are among the schema's, charging `tally` for what it keeps
+    /// of it.
+    fn read_type(&self, r: &mut Reader<'_>, tally: &mut Tally<'_>) -> Result<Saved> {
+        read_type(r, self.named.len(), 0, tally)
     }
 
     /// The text a value of type `ty` gives, for [`migrate`], at nesting `depth`.
     ///
-    /// Fails with `snapshot.syntax` for bytes that aren't a value of `ty`.
-    fn text(&self, r: &mut Reader<'_>, ty: &Saved, depth: u32) -> Result<Text> {
+    /// Its tree is charged to `tally`, before each part that grows with what's read.
+    ///
+    /// Fails with `snapshot.syntax` for bytes that aren't a value of `ty`, and with
+    /// `snapshot.too_large` past the budget.
+    fn text(
+        &self,
+        r: &mut Reader<'_>,
+        ty: &Saved,
+        depth: u32,
+        tally: &mut Tally<'_>,
+    ) -> Result<Text> {
         if depth > MAX_DEPTH {
             return Err(r.fail(format!("a value nests deeper than {MAX_DEPTH}")));
         }
+        // Text of the tree's own, charged.
+        let owned = |text: &str, tally: &mut Tally<'_>| {
+            tally.charge(text.len())?;
+            Ok::<_, Error>(text.to_owned())
+        };
         Ok(match ty {
             Saved::Bool => Text::Bool(r.bool()?),
             &Saved::Int { bits, signed } => match r.int(bits, signed)? {
@@ -749,7 +951,7 @@ impl Schema {
             },
             Saved::F32 => Text::F32(r.f32()?),
             Saved::F64 => Text::F64(r.f64()?),
-            Saved::String => Text::String(r.str()?.to_owned()),
+            Saved::String => Text::String(owned(r.str()?, tally)?),
             Saved::Vec2 => Text::Vec2(r.f32()?, r.f32()?),
             Saved::Vec3 => Text::Vec3(r.f32()?, r.f32()?, r.f32()?),
             Saved::Vec4 => Text::Vec4(r.f32()?, r.f32()?, r.f32()?, r.f32()?),
@@ -761,33 +963,39 @@ impl Schema {
                     .ok_or_else(|| r.fail(format!("{number:016x} isn't an entity's ID")))?)),
             },
             Saved::Texture => match r.texture()? {
-                Some(name) => Text::Texture(name.to_owned()),
+                Some(name) => Text::Texture(owned(name, tally)?),
                 None => Text::Opaque,
             },
-            Saved::Model => Text::Model(r.str()?.to_owned()),
-            Saved::Font => Text::Font(r.str()?.to_owned()),
-            Saved::Prefab => Text::Prefab(r.str()?.to_owned()),
+            Saved::Model => Text::Model(owned(r.str()?, tally)?),
+            Saved::Font => Text::Font(owned(r.str()?, tally)?),
+            Saved::Prefab => Text::Prefab(owned(r.str()?, tally)?),
             Saved::Option(inner) => match r.u8()? {
                 0 => Text::None,
-                1 => Text::Some(Box::new(self.text(r, inner, depth + 1)?)),
+                1 => {
+                    tally.charge(size_of::<Text>())?;
+                    Text::Some(Box::new(self.text(r, inner, depth + 1, tally)?))
+                }
                 tag => return Err(r.fail(format!("`{tag}` isn't an option's tag"))),
             },
             Saved::List(inner) | Saved::Array(inner, _) => {
                 let count = r.count()?;
-                let mut items = Vec::with_capacity(count.min(1024));
+                tally.charge(count.saturating_mul(size_of::<Text>()))?;
+                let mut items = room_in(r, count);
                 for _ in 0..count {
-                    items.push(self.text(r, inner, depth + 1)?);
+                    let item = self.text(r, inner, depth + 1, tally)?;
+                    push_within(&mut items, count, item);
                 }
                 Text::List(items)
             }
             &Saved::Named(at) => match &self.named[at as usize].1 {
-                SavedShape::Struct(fields) => Text::Struct(self.fields(r, fields, depth)?),
+                SavedShape::Struct(fields) => Text::Struct(self.fields(r, fields, depth, tally)?),
                 SavedShape::Enum(variants) => {
                     let index = r.count()?;
                     let (name, fields) = variants
                         .get(index)
                         .ok_or_else(|| r.fail(format!("variant {index} of {}", variants.len())))?;
-                    Text::Variant(name.clone(), self.fields(r, fields, depth)?)
+                    let name = owned(name, tally)?;
+                    Text::Variant(name, self.fields(r, fields, depth, tally)?)
                 }
                 SavedShape::Opaque => Text::Opaque,
             },
@@ -800,22 +1008,32 @@ impl Schema {
         r: &mut Reader<'_>,
         fields: &[(String, Saved)],
         depth: u32,
+        tally: &mut Tally<'_>,
     ) -> Result<Vec<(String, Text)>> {
-        let read = fields
-            .iter()
-            .map(|(name, ty)| Ok((name.clone(), self.text(r, ty, depth + 1)?)));
-        read.collect()
+        let names: usize = fields.iter().map(|(name, _)| name.len()).sum();
+        let room = fields.len().saturating_mul(size_of::<(String, Text)>());
+        tally.charge(room.saturating_add(names))?;
+        let mut read = Vec::with_capacity(fields.len());
+        for (name, ty) in fields {
+            read.push((name.clone(), self.text(r, ty, depth + 1, tally)?));
+        }
+        Ok(read)
     }
 }
 
-/// Reads a type at nesting `depth`, whose named types are among `named` places.
+/// Reads a type at nesting `depth`, whose named types are among `named` places, charging `tally`
+/// for what it keeps of it.
 ///
-/// Fails with `snapshot.syntax` for bytes that aren't a type's.
-fn read_type(r: &mut Reader<'_>, named: usize, depth: u32) -> Result<Saved> {
+/// Fails with `snapshot.syntax` for bytes that aren't a type's, and with `snapshot.too_large` past
+/// the budget.
+fn read_type(r: &mut Reader<'_>, named: usize, depth: u32, tally: &mut Tally<'_>) -> Result<Saved> {
     if depth > TYPE_DEPTH {
         return Err(r.fail(format!("a type nests deeper than {TYPE_DEPTH}")));
     }
-    let inner = |r: &mut Reader<'_>| read_type(r, named, depth + 1).map(Box::new);
+    let inner = |r: &mut Reader<'_>, tally: &mut Tally<'_>| {
+        tally.keep(size_of::<Saved>())?;
+        read_type(r, named, depth + 1, tally).map(Box::new)
+    };
     Ok(match r.u8()? {
         0 => Saved::Bool,
         1 => {
@@ -841,10 +1059,10 @@ fn read_type(r: &mut Reader<'_>, named: usize, depth: u32) -> Result<Saved> {
         12 => Saved::Model,
         13 => Saved::Font,
         14 => Saved::Prefab,
-        15 => Saved::Option(inner(r)?),
-        16 => Saved::List(inner(r)?),
+        15 => Saved::Option(inner(r, tally)?),
+        16 => Saved::List(inner(r, tally)?),
         17 => {
-            let element = inner(r)?;
+            let element = inner(r, tally)?;
             Saved::Array(element, r.u32()?)
         }
         18 => {
@@ -949,6 +1167,32 @@ fn holds_opaque(ty: &Type, types: &Types, seen: &mut Vec<TypeIndex>) -> bool {
             }
         }
         _ => false,
+    }
+}
+
+/// Whether a value of `ty` holds no list or string, so a copy of one takes only its room.
+///
+/// Named types `seen` are taken as holding none, so a type that holds itself ends.
+fn fixed(ty: &Type, types: &Types, seen: &mut Vec<TypeIndex>) -> bool {
+    match ty {
+        Type::String | Type::List(_) => false,
+        Type::Option(inner) | Type::Array(inner, _) => fixed(inner, types, seen),
+        &Type::Named(index) => {
+            if seen.contains(&index) {
+                return true;
+            }
+            seen.push(index);
+            match &types.info(index).shape {
+                Shape::Struct { fields, .. } => {
+                    fields.iter().all(|field| fixed(&field.ty, types, seen))
+                }
+                Shape::Enum(variants) => (variants.iter())
+                    .flat_map(|variant| &variant.fields)
+                    .all(|field| fixed(&field.ty, types, seen)),
+                Shape::Opaque => true,
+            }
+        }
+        _ => true,
     }
 }
 
@@ -1276,6 +1520,9 @@ impl From<Error> for Fail {
 type Got<T> = std::result::Result<T, Fail>;
 
 /// Reads values of the types as they are, which are the types as saved.
+///
+/// It charges a tally for the trees of the values it reads, given back once their row is built,
+/// and keeps a charge for the strings and list elements a component built from them holds.
 struct Decoder<'w> {
     world: &'w World,
     types: &'w Types,
@@ -1289,6 +1536,7 @@ impl Decoder<'_> {
         ty: &Type,
         column: &mut dyn AnyColumn,
         row: usize,
+        tally: &mut Tally<'_>,
     ) -> Got<()> {
         if let Some(fields) = self.fields_of(ty) {
             for (index, field) in (0..).zip(fields) {
@@ -1296,27 +1544,34 @@ impl Decoder<'_> {
                     continue;
                 }
                 let part = column.part_mut(row, index).ok_or(Fail::Value)?;
-                self.into(r, &field.ty, part, 2)?;
+                self.into(r, &field.ty, part, 2, tally)?;
             }
             return Ok(());
         }
-        let value = self.value(r, ty, 1)?;
+        let value = self.value(r, ty, 1, tally)?;
         column.set_value(row, &value).map_err(|_| Fail::Value)
     }
 
     /// Reads a value of type `ty` at nesting `depth` into `target`: a struct field by field.
-    fn into(&self, r: &mut Reader<'_>, ty: &Type, target: &mut dyn Reflect, depth: u32) -> Got<()> {
+    fn into(
+        &self,
+        r: &mut Reader<'_>,
+        ty: &Type,
+        target: &mut dyn Reflect,
+        depth: u32,
+        tally: &mut Tally<'_>,
+    ) -> Got<()> {
         if let Some(fields) = self.fields_of(ty) {
             for (index, field) in (0..).zip(fields) {
                 if field.ty.is_opaque(self.types) {
                     continue;
                 }
                 let part = target.part_mut(index).ok_or(Fail::Value)?;
-                self.into(r, &field.ty, part, depth + 1)?;
+                self.into(r, &field.ty, part, depth + 1, tally)?;
             }
             return Ok(());
         }
-        let value = self.value(r, ty, depth)?;
+        let value = self.value(r, ty, depth, tally)?;
         target.set_value(&value).map_err(|_| Fail::Value)
     }
 
@@ -1330,11 +1585,17 @@ impl Decoder<'_> {
         }
     }
 
-    /// The value of type `ty` at nesting `depth` that `r` gives.
+    /// The value of type `ty` at nesting `depth` that `r` gives, charging `tally` for it.
     ///
     /// It fails with [`Fail::Value`] where text's matching would change the value: a rotation off
     /// unit length, an asset not found, or an array of another length.
-    fn value(&self, r: &mut Reader<'_>, ty: &Type, depth: u32) -> Got<Value> {
+    fn value(
+        &self,
+        r: &mut Reader<'_>,
+        ty: &Type,
+        depth: u32,
+        tally: &mut Tally<'_>,
+    ) -> Got<Value> {
         if depth > MAX_DEPTH {
             return Err(r
                 .fail(format!("a value nests deeper than {MAX_DEPTH}"))
@@ -1350,7 +1611,12 @@ impl Decoder<'_> {
             &Type::Int { bits, signed } => r.int(bits, signed)?,
             Type::F32 => Value::F32(r.f32()?),
             Type::F64 => Value::F64(r.f64()?),
-            Type::String => Value::String(r.str()?.to_owned()),
+            Type::String => {
+                let text = r.str()?;
+                tally.charge(text.len())?;
+                tally.keep(text.len())?;
+                Value::String(text.to_owned())
+            }
             Type::Vec2 => Value::Vec2(Vec2::new(r.f32()?, r.f32()?)),
             Type::Vec3 => Value::Vec3(Vec3::new(r.f32()?, r.f32()?, r.f32()?)),
             Type::Vec4 => Value::Vec4(Vec4::new(r.f32()?, r.f32()?, r.f32()?, r.f32()?)),
@@ -1379,7 +1645,10 @@ impl Decoder<'_> {
             Type::Prefab => Value::Prefab(assets.prefab(r.str()?).ok_or(Fail::Value)?),
             Type::Option(inner) => match r.u8()? {
                 0 => Value::Option(None),
-                1 => Value::Option(Some(Box::new(self.value(r, inner, depth + 1)?))),
+                1 => {
+                    tally.charge(size_of::<Value>())?;
+                    Value::Option(Some(Box::new(self.value(r, inner, depth + 1, tally)?)))
+                }
                 tag => return Err(r.fail(format!("`{tag}` isn't an option's tag")).into()),
             },
             Type::List(inner) | Type::Array(inner, _) => {
@@ -1389,14 +1658,22 @@ impl Decoder<'_> {
                 {
                     return Err(Fail::Value);
                 }
-                let mut items = Vec::with_capacity(count.min(1024));
+                tally.charge(count.saturating_mul(size_of::<Value>()))?;
+                // An array's elements are in its component's room; a list's are on the heap.
+                if let Type::List(_) = ty {
+                    tally.keep(count.saturating_mul(most_inline(inner, self.types)))?;
+                }
+                let mut items = room_in(r, count);
                 for _ in 0..count {
-                    items.push(self.value(r, inner, depth + 1)?);
+                    let item = self.value(r, inner, depth + 1, tally)?;
+                    push_within(&mut items, count, item);
                 }
                 Value::List(items)
             }
             &Type::Named(index) => match &self.types.info(index).shape {
-                Shape::Struct { fields, .. } => Value::Struct(self.fields(r, fields, depth)?),
+                Shape::Struct { fields, .. } => {
+                    Value::Struct(self.fields(r, fields, depth, tally)?)
+                }
                 Shape::Enum(variants) => {
                     let at = r.count()?;
                     let variant = variants
@@ -1404,7 +1681,7 @@ impl Decoder<'_> {
                         .ok_or_else(|| r.fail(format!("variant {at} of {}", variants.len())))?;
                     Value::Variant(
                         variant.name.clone(),
-                        self.fields(r, &variant.fields, depth)?,
+                        self.fields(r, &variant.fields, depth, tally)?,
                     )
                 }
                 Shape::Opaque => unreachable!("an opaque type reads as opaque"),
@@ -1417,12 +1694,15 @@ impl Decoder<'_> {
         r: &mut Reader<'_>,
         fields: &[Field],
         depth: u32,
+        tally: &mut Tally<'_>,
     ) -> Got<Vec<(crate::reflect::Ident, Value)>> {
+        let room = size_of::<(crate::reflect::Ident, Value)>();
+        tally.charge(fields.len().saturating_mul(room))?;
         let mut values = Vec::with_capacity(fields.len());
         for field in fields {
             let value = match field.ty.is_opaque(self.types) {
                 true => Value::Opaque,
-                false => self.value(r, &field.ty, depth + 1)?,
+                false => self.value(r, &field.ty, depth + 1, tally)?,
             };
             values.push((field.name.clone(), value));
         }
@@ -1452,6 +1732,11 @@ impl<'b> Reader<'b> {
 
     fn done(&self) -> bool {
         self.at == self.bytes.len()
+    }
+
+    /// The bytes not yet read.
+    fn left(&self) -> usize {
+        self.bytes.len() - self.at
     }
 
     fn take(&mut self, count: usize) -> Result<&'b [u8]> {
@@ -1527,7 +1812,7 @@ impl<'b> Reader<'b> {
     /// A count of what follows, which can't be much more than the bytes left.
     fn count(&mut self) -> Result<usize> {
         let n = self.varint()?;
-        let room = self.bytes.len() - self.at + EMPTY;
+        let room = self.left() + EMPTY;
         let n = usize::try_from(n).ok().filter(|&n| n <= room);
         n.ok_or_else(|| self.fail("a count past what's left"))
     }

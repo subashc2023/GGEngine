@@ -5,6 +5,7 @@ use tracing::{error, warn};
 use super::lockstep::Lockstep;
 use super::{AHEAD, REFUSED};
 use crate::World;
+use crate::ecs::Budget;
 
 /// The most copies of the world a peer keeps for ticks not yet compared.
 ///
@@ -146,10 +147,11 @@ impl Lockstep {
     /// Joiner: names where the worlds parted, once the host's world after `tick` has come as
     /// `text`.
     ///
-    /// `tick` is where the hashes parted. Logs the first entity, component and field where ours
-    /// differs ([`World::difference`], `net.desync_field`). If a cell's file differs from the
-    /// host's ([`World::cell_file_parted`]), names it (`net.cell_file`) and leaves the session to
-    /// try again later, like after a refusal.
+    /// `tick` is where the hashes parted. The host's world loads within [`Budget::another_run`].
+    /// Logs the first entity, component and field where ours differs ([`World::difference`],
+    /// `net.desync_field`). If a cell's file differs from the host's
+    /// ([`World::cell_file_parted`]), names it (`net.cell_file`) and leaves the session to try
+    /// again later, like after a refusal.
     pub(super) fn name_parting(&mut self, tick: u64, text: &str) {
         // None after a tick it kept no world after, such as one it didn't part at.
         let Some(ours) = self.worlds.remove(&tick) else {
@@ -160,7 +162,7 @@ impl Lockstep {
         let mut theirs = ours.clone();
         // Numbered like the message's lines, after its `parted`.
         let lines = (2..).zip(text.lines().take_while(|line| *line != "end"));
-        match theirs.load_whole(lines, true) {
+        match theirs.load_whole_within(lines, true, &Budget::another_run()) {
             Ok(_) => {
                 log_parting(tick, &ours, &theirs);
                 if let Some((file, joiner, host)) = ours.cell_file_parted(&theirs) {

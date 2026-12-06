@@ -5,6 +5,7 @@
 //! - The lock that keeps core-hungry tests from running beside clock-paced ones.
 //! - Model draws.
 //! - Transforms along x.
+//! - A world whose rows' room a load from another run refuses.
 
 use std::fmt;
 use std::sync::mpsc::Sender;
@@ -150,4 +151,26 @@ pub(crate) fn at(x: f32) -> Transform {
         translation: DVec3::new(f64::from(x), 0.0, 0.0),
         ..Transform::IDENTITY
     }
+}
+
+/// A component that takes 512 KiB in place.
+#[derive(Clone, crate::Component)]
+pub(crate) struct Huge {
+    data: [u64; 1 << 16],
+}
+
+/// A world's text of 3,000 rows of [`Huge`], whose values aren't values.
+///
+/// A load of a world from another run refuses it before it reads a row, because the rows' room
+/// takes more than its 4 GiB (`snapshot.too_large`). An unbounded load refuses the first row's
+/// values (`snapshot.syntax`).
+pub(crate) fn huge_rows() -> String {
+    use std::fmt::Write as _;
+
+    let rows = 3000;
+    let mut text = format!("stream 0000000000000001\nslots {rows}\nfree\nvacant\ntable Huge\n");
+    for row in 0..rows {
+        writeln!(text, "row {row} {:016x} x", row + 1).expect("a string takes any text");
+    }
+    text
 }

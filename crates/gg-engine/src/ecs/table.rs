@@ -59,10 +59,11 @@ struct Info {
     new_column: NewColumn,
 }
 
-/// How an empty column is made: a Rust type's `Vec`, or a declared type's slots.
+/// How an empty column is made: a Rust type's `Vec`, with the type's size, or a declared type's
+/// slots.
 #[derive(Clone)]
 enum NewColumn {
-    Rust(fn() -> Box<dyn AnyColumn>),
+    Rust(fn() -> Box<dyn AnyColumn>, usize),
     Declared(Arc<Declared>),
 }
 
@@ -109,7 +110,7 @@ impl Components {
             index,
             exclusive: T::exclusive(),
             cleared: T::cleared(),
-            new_column: NewColumn::Rust(|| Box::new(Vec::<T>::new())),
+            new_column: NewColumn::Rust(|| Box::new(Vec::<T>::new()), size_of::<T>()),
         });
         self.ids.insert(TypeId::of::<T>(), id);
         self.by_name.insert(name, id);
@@ -250,7 +251,7 @@ impl Components {
         fields: Vec<(Ident, Kind, Value)>,
     ) -> Result<Arc<Declared>> {
         let info = &self.infos[id.0 as usize];
-        if let NewColumn::Rust(_) = info.new_column {
+        if let NewColumn::Rust(..) = info.new_column {
             let (_, rust) = self.types.rust_type(info.index);
             return Err(Error::new(
                 "reflect.name_taken",
@@ -269,7 +270,7 @@ impl Components {
     pub fn declared(&self, id: ComponentId) -> Option<&Arc<Declared>> {
         match &self.infos[id.0 as usize].new_column {
             NewColumn::Declared(declared) => Some(declared),
-            NewColumn::Rust(_) => None,
+            NewColumn::Rust(..) => None,
         }
     }
 
@@ -331,8 +332,17 @@ impl Components {
     /// An empty column of its type.
     pub fn new_column(&self, id: ComponentId) -> Box<dyn AnyColumn> {
         match &self.infos[id.0 as usize].new_column {
-            NewColumn::Rust(new) => new(),
+            NewColumn::Rust(new, _) => new(),
             NewColumn::Declared(declared) => Box::new(declared::Column::new(declared)),
+        }
+    }
+
+    /// The bytes a row of its type takes in its column, beside what the row's value holds on the
+    /// heap.
+    pub(super) fn room(&self, id: ComponentId) -> usize {
+        match &self.infos[id.0 as usize].new_column {
+            &NewColumn::Rust(_, room) => room,
+            NewColumn::Declared(declared) => declared.fields.len() * size_of::<Slot>(),
         }
     }
 

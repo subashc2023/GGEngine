@@ -35,7 +35,7 @@ use super::{
     PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, unpack_world, write_inputs,
 };
 use crate::args::{Conditions, Endpoint};
-use crate::ecs::WorldHash;
+use crate::ecs::{Budget, WorldHash};
 use crate::layer::Commands;
 use crate::recording::text;
 use crate::{Entity, EntityId, Owner, Sound, Tick, Transform, World, interpolation};
@@ -181,6 +181,8 @@ pub(crate) struct Client {
     stalls: Stalls,
     /// Whether the latest state's world, read from its text, didn't hash as the server's did.
     desynced: bool,
+    /// Whether the latest state taken couldn't be read, so a run of such states warns once.
+    unread: bool,
     sent: Option<Instant>,
     buffer: Vec<u8>,
 }
@@ -269,6 +271,7 @@ impl Client {
             corrected: [0; 4],
             stalls: Stalls::default(),
             desynced: false,
+            unread: false,
             sent: None,
             buffer: vec![0; 1 << 16],
         }
@@ -772,9 +775,12 @@ impl Client {
     /// Takes the latest whole state between ticks. `next` is the next tick to run.
     ///
     /// Reads the server's world after the state's tick into the client's copy (of `world`'s
-    /// assets). Logs `net.desync` if the copy doesn't hash as the server's did. Such a mismatch
-    /// means the state's text leaves out what the hash reads. Keeps the other players' transforms
-    /// in that state.
+    /// assets), within [`Budget::another_run`]. Logs `net.desync` if the copy doesn't hash as the
+    /// server's did. Such a mismatch means the state's text leaves out what the hash reads. Keeps
+    /// the other players' transforms in that state.
+    ///
+    /// A state that can't be read is dropped. The first of a run of them warns, with the load's
+    /// code.
     ///
     /// Returns the tick after the state's, unless the prediction after the state's tick hashes as
     /// the server's. At the returned tick, the client's world is taken back to the server's
@@ -785,15 +791,19 @@ impl Client {
         // The client's layers have added assets since, and the text may name them.
         self.world.share_assets(world.shared_assets());
         let lines = (1..).zip(self.texts.get(&tick)?.lines());
-        if let Err(error) = self.world.load_whole(lines, true) {
-            warn!(
-                code = error.code(),
-                tick,
-                "Can't read the server's world after tick {tick}, which the client doesn't \
-                 correct to: {error:#}"
-            );
+        let budget = Budget::another_run();
+        if let Err(error) = self.world.load_whole_within(lines, true, &budget) {
+            if !mem::replace(&mut self.unread, true) {
+                warn!(
+                    code = error.code(),
+                    tick,
+                    "Can't read the server's world after tick {tick}, which the client doesn't \
+                     correct to, nor to those after until one reads: {error:#}"
+                );
+            }
             return None;
         }
+        self.unread = false;
         // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds
         // the resources the client's world does. A world taken back to the copy copies them all,
         // and a dropped navmesh would be baked again at the next tick.
@@ -1635,6 +1645,73 @@ mod tests {
         assert_eq!(kept, navmesh_of(&client.world), "shared with the copy");
         step_navigation(&mut ours);
         assert_eq!(navmesh_of(&ours), kept, "not baked again");
+    }
+
+    /// A run of states the client can't read warns once. A state read ends the run.
+    #[test]
+    fn a_run_of_states_the_client_cant_read_warns_once() {
+        let logged = crate::testing::logged();
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        let ours = World::seeded(4);
+        client.restored(0, &ours);
+        let mut read = String::new();
+        ours.save_whole(&mut read).expect("saved");
+        for (tick, text) in [(1, "x\n"), (2, "x\n"), (3, &read[..]), (4, "x\n")] {
+            client.texts.insert(tick, text.to_owned());
+            client.state = Some(Header {
+                tick,
+                base: None,
+                next: tick + 1,
+                lead: 0,
+                hash: ours.hash(),
+                part: 0,
+                parts: 1,
+                size: text.len(),
+            });
+            client.settle(tick + 1, &ours);
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let unread = codes.iter().filter(|&code| code == "snapshot.syntax");
+        assert_eq!(unread.count(), 2, "{codes:?}");
+    }
+
+    /// The client reads each state within a world from another run's budget. A state whose rows'
+    /// room passes it is refused before a row is read.
+    #[test]
+    fn a_client_reads_its_server_s_states_within_the_budget() {
+        let logged = crate::testing::logged();
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        let mut ours = World::seeded(4);
+        ours.register::<crate::testing::Huge>().expect("registered");
+        client.restored(0, &ours);
+        let text = crate::testing::huge_rows();
+        client.texts.insert(1, text.clone());
+        client.state = Some(Header {
+            tick: 1,
+            base: None,
+            next: 2,
+            lead: 0,
+            hash: ours.hash(),
+            part: 0,
+            parts: 1,
+            size: text.len(),
+        });
+        assert_eq!(client.settle(2, &ours), None, "not corrected to");
+        let codes = logged.codes.try_iter();
+        let refused: Vec<String> = codes.filter(|code| code.starts_with("snapshot.")).collect();
+        assert_eq!(refused, ["snapshot.too_large"]);
     }
 
     /// The client's copy of the server's world, which never ticks, shares none of the ring of the

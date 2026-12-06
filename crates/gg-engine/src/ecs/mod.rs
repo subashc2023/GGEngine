@@ -12,6 +12,7 @@
 //! - resources, what a world holds beside its entities.
 
 mod authored;
+mod budget;
 mod by_name;
 mod copies;
 mod declared;
@@ -51,6 +52,7 @@ use std::sync::{Arc, Mutex};
 
 use gg_core::{Error, Result};
 
+pub(crate) use budget::Budget;
 pub use by_name::Entities;
 pub(crate) use copies::PrefabCopies;
 pub(crate) use declared::{Declared, Kind, Slot};
@@ -150,6 +152,14 @@ pub trait Component: Reflect + Clone {
     }
 
     /// Makes a component from `text`, which [`save_opaque`](Self::save_opaque) gave.
+    ///
+    /// The text may come from another run, such as a lockstep host's or a server's world. A load
+    /// of such a world charges its budget before this runs, and keeps only part of the charge:
+    ///
+    /// - 64 bytes for each byte of `text`, for what this builds on the way, given back once its
+    ///   row is built. Build no more.
+    /// - `text`'s length, for what the component holds on the heap, kept while it's in the world.
+    ///   Hold no more.
     ///
     /// Fails with `snapshot.opaque` by default, for a type that keeps nothing. Otherwise fails as
     /// the type says for text it doesn't take.

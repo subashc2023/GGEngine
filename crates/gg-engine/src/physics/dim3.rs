@@ -692,6 +692,10 @@ struct SavedCharacter {
 impl Saved for Physics3D {
     const NAME: &'static str = "Physics3D";
 
+    /// A pile of 1,000 touching boxes and spheres reads in 1.7 bytes a byte of its 16 MB of text.
+    /// Text made to take more can, through rapier's free slots (DEFECTS.md's Physics).
+    const GROWTH: usize = 8;
+
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);
         let value = |component: &dyn Reflect| {

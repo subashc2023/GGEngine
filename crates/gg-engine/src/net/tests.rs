@@ -4629,6 +4629,79 @@ fn a_run_restored_alone_from_a_joiner_s_snapshot_writes_no_saves_file() {
     assert_eq!(unsaved, 2, "the joiner's and this run's: {codes:?}");
 }
 
+/// A joiner refuses a host's world that no run sends, and loses the session, as for any world
+/// refused. One is a file of version 2, whose world is text, and one has a `paused` line. Both read
+/// as a run's own file.
+#[test]
+fn a_joiner_refuses_a_world_no_host_sends() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    for paused in [false, true] {
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 10);
+        let mut joiner = Peer::joiner(&mut host);
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10), "never owed");
+            let next = host.next;
+            if matches!(host.net().turn(next), Turn::Send) {
+                break;
+            }
+            joiner.turn();
+            pause(&mut host);
+        }
+        let (app, names) = (host.net().app(), host.stack.names().to_vec());
+        let of = crate::snapshot::Of {
+            world: host.cx.world(),
+            scenes: &host.cx.scenes.files,
+            cached: &host.cx.scenes.cached,
+            open: &host.cx.scenes.open,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+        };
+        let playing = crate::snapshot::Run::Playing;
+        let next = host.next;
+        let file = crate::snapshot::write_paused(&of, &playing, paused, &[], app, &names, next);
+        let mut file = file.expect("written");
+        if !paused {
+            // As version 2: the world's text lines in place of its `world` line and bytes.
+            let at = file.windows(7).position(|w| w == b"\nworld ");
+            let at = at.expect("a world line") + 1;
+            let line = file[at..].split(|&b| b == b'\n').next().expect("its line");
+            let line = std::str::from_utf8(line).expect("text");
+            let count = line
+                .split(' ')
+                .nth(1)
+                .and_then(|count| count.parse::<usize>().ok());
+            let after = at + line.len() + 1 + count.expect("a byte count") + 1;
+            let head = std::str::from_utf8(&file[..at]).expect("text");
+            let mut text = head.replacen("gg-snapshot 3", "gg-snapshot 2", 1);
+            host.cx.world().save_whole(&mut text).expect("saved");
+            text.push_str(std::str::from_utf8(&file[after..]).expect("text"));
+            file = text.into_bytes();
+        }
+        let own = crate::snapshot::Snapshot::parse(file.clone(), "a file".to_owned(), app);
+        own.expect("read as a run's own");
+        host.net().send_world(&file, (0, 0, 0, 0), next);
+        let start = Instant::now();
+        while joiner.phase() != Some(SessionPhase::Lost) {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{:?}",
+                joiner.phase()
+            );
+            joiner.turn();
+            let next = host.next;
+            let _ = host.net().turn(next);
+            pause(&mut host);
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let refused = codes.iter().filter(|&code| code == "snapshot.format");
+        assert_eq!(refused.count(), 1, "{codes:?}");
+    }
+}
+
 /// `gg run` gives patches to both peers alike.
 ///
 /// - The host's patch, while it plays alone, applies before the tick its delay on from its next.
@@ -5256,6 +5329,23 @@ fn a_peer_keeps_the_other_s_inputs_to_a_second() {
     }
     let kept: Vec<u64> = peer.theirs.keys().copied().collect();
     assert_eq!(kept, [0, 2, 63]);
+}
+
+/// A joiner reads its host's world where theirs parted within a world from another run's budget.
+/// A world whose rows' room passes it is refused before a row is read.
+#[test]
+fn a_joiner_reads_a_parted_world_within_the_budget() {
+    let logged = crate::testing::logged();
+    let net = Net::Join(crate::args::Endpoint::Address("127.0.0.1:1".to_owned()));
+    let mut peer = Lockstep::start(&net, TESTED, "Tested", BUILD, &[]).expect("started");
+    let mut ours = World::seeded(4);
+    ours.register::<crate::testing::Huge>().expect("registered");
+    peer.worlds.insert(7, ours);
+    peer.name_parting(7, &crate::testing::huge_rows());
+    let codes = logged.codes.try_iter();
+    let refused: Vec<String> = codes.filter(|code| code.starts_with("snapshot.")).collect();
+    assert_eq!(refused, ["snapshot.too_large"]);
+    assert_eq!(peer.spares.len(), 1, "its world kept for reuse");
 }
 
 /// Shows a texture.

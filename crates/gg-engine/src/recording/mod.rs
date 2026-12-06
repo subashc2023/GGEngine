@@ -475,13 +475,13 @@ impl Recording {
         let seed = hex16(seed).ok_or_else(|| syntax(number, "a seed is 16 hex digits"))?;
         let mut mods = Vec::new();
         while let Some((number, line)) = lines.next_if(|(_, line)| line.starts_with("mod ")) {
-            let read = text::read_mod(&line["mod ".len()..], "mod ".len() + 1);
+            let read = text::read_mod(&line["mod ".len()..]);
             let what = "a mod is a list of its manifest's text, then each of its scripts' path and \
                         text";
             mods.push(read.ok_or_else(|| syntax(number, what))?);
         }
         let named = |number: usize, named: &str| {
-            let read = text::read_named(named, "named ".len() + 1);
+            let read = text::read_named(named);
             let what = "a texture's name is a list of it and the path it names";
             read.ok_or_else(|| syntax(number, what))
         };
