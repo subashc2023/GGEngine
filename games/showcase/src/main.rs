@@ -288,9 +288,9 @@ enum Command {
     Aim { at: Vec2 },
 }
 
-/// The scripts' types whose `aim` follows the mouse: `scripts/digger.luau`'s and
-/// `scripts/painter.luau`'s.
-const AIMED: [&str; 2] = ["Digger", "Painter"];
+/// The scripts' types whose `aim` follows the mouse: `scripts/digger.luau`'s,
+/// `scripts/painter.luau`'s and `scripts/builder.luau`'s.
+const AIMED: [&str; 3] = ["Digger", "Painter", "Builder"];
 
 /// A corner of the plasma's square, laid out as `shaders/plasma.slang` reads it.
 #[repr(C)]

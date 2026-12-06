@@ -1,7 +1,7 @@
 {
   "inputs": {
-    "art/terrain.art": "59ef6c33f952b7f70ff2e60f179378f590d357f146080e3713b5e3d7df7db940",
-    "art/terrain.py": "22d8b0ee802660be5a804afef944b4744989fc21350e4794573732ea8bb552da"
+    "art/terrain.art": "f370736cac2f6d97567d31d6526da2e040c16ac67d479f1167f8adde1effba33",
+    "art/terrain.py": "7792f4ab9ac253ea8d21f5019613c39e2878f4fed6b4adf33a0fc3585fec2ae4"
   },
   "outputs": {
     "art/.terrain/cave_00.glb": "46e067694394523a5006776fb1fb20d8d5bbb68f69102b5e1571612c8c8404ee",
@@ -121,6 +121,8 @@
     "art/.terrain/dirt_13.glb": "0834267ab8939b95bc8331787307b1bf417f98fb54d6fa3dbdf3f4f1aaeea209",
     "art/.terrain/dirt_14.glb": "9ff8feb742f918ae067e747aeb65e17664061659dc526cc0ccf7df67d4c5d96c",
     "art/.terrain/dirt_15.glb": "ba248d87269b5da1045665cba450a851300c83e62c1a3d3e586e76ee7e902c73",
+    "art/.terrain/door_x.glb": "a11c4a2b98c628ee7e3dea48d8e6f17ad15e251ec24be96e998a2defdfcb7f74",
+    "art/.terrain/door_y.glb": "bb026ce7b074ee4b8d9f78153d897cf4cd932a785ee626854c52472adfbe14e3",
     "art/.terrain/grass_00.glb": "48729f52b8fa51d4d63698bdc8e777bf193c1402ea4646c89314ae5dd4400fa5",
     "art/.terrain/grass_01.glb": "a0cd39d5c7c72e84ffebbd564e6fb4d90f888dace9de8561a28fb6f92a0c19e0",
     "art/.terrain/grass_02.glb": "8ca7dcddefde965d8fb9e64945c92727979b88266d24f0245c4a41724b3c7906",
@@ -155,6 +157,22 @@
     "art/.terrain/paving_13.glb": "14982e6b2164634f453e319ea551c425181959b4b743bd5c23da90eae6915901",
     "art/.terrain/paving_14.glb": "e93775fdc4dd7edf56e7ed1102ed864b37309cf2374f216a882a53c35788d1a0",
     "art/.terrain/paving_15.glb": "379cbfbeb5fc7dfe3449260df0e80abb5a5e2b5d776837eecbb81feb4d99958a",
+    "art/.terrain/planks_00.glb": "35ab8a1b45b0cbe7dbb5f64422ca81a7ff2db7901b6dc011140b13397b195211",
+    "art/.terrain/planks_01.glb": "2ff4aedfdc87ff01196ce42470193d2a40d705a47b2643a816c158c428b9b854",
+    "art/.terrain/planks_02.glb": "a484df5275e8af7650cd2ee614a2f099d6ae284b18fb2a9a68cfc720b2a48c02",
+    "art/.terrain/planks_03.glb": "3a447515a3cb7b062b8727a5548bb7d958edb40388c4dfd3557ba84060d4eba2",
+    "art/.terrain/planks_04.glb": "27964ebb6be0dca76d4ddc064782a05b9915e237b711afc226b8e65134f476f5",
+    "art/.terrain/planks_05.glb": "464a37911ad533fb9918dc7f2c65a508e00b864324437489bbb698a8d99cc26f",
+    "art/.terrain/planks_06.glb": "772f5d00d661e0e96cd3414f72391564560f5c2313722efc90fecb5965824828",
+    "art/.terrain/planks_07.glb": "3ea7c95144f2c929b2d04a01487b99d71e7ace37337dbbac605c9fcc0e26e792",
+    "art/.terrain/planks_08.glb": "d592c9ece020e7142ab5411c644cefc0b80d839c6dfe248113d3047acd7751c3",
+    "art/.terrain/planks_09.glb": "6f7d3c7f1d39a5ea02cf125196c40c412119bea64efc1247051a3656bca76c94",
+    "art/.terrain/planks_10.glb": "6b5a78ca15a923632ea57df846940f2c58bd622f6a58bda24f1327c6019dfaf4",
+    "art/.terrain/planks_11.glb": "1433bb51a895cce2cc3498b3cff33891876dc1874bc3529ecc69c3abad39c1c8",
+    "art/.terrain/planks_12.glb": "15a090a6e67989fbdc195bac5899b76fcd17fe6de54eca6c22555de4d7e5489e",
+    "art/.terrain/planks_13.glb": "6918240730eb3bd49fad5eecb6cf2c6bacc5f3cbc651a5eadbfd1a807599a7ec",
+    "art/.terrain/planks_14.glb": "292d9639a08affba7b3fab1958a089b3e8ed2a40c7608419ae1f591209d423db",
+    "art/.terrain/planks_15.glb": "bf7e606d9886ead1c6e845546678ccc53daf1e0f4bfc35e785f3e881b7cd55f6",
     "art/.terrain/ramp0.glb": "f318f3803b5d1e543a37c618402b854df467480c8d089bdea716eeed52fe45d9",
     "art/.terrain/ramp1.glb": "869ff70bb67bb98f1bbf4d1db85c19a8657a8522ef64ec0bed0302ed03f7c59d",
     "art/.terrain/ramp2.glb": "28ea785d22f6519aa9761ebce13aa5f531640e77798d51143aff84fde0928c9f",
@@ -260,9 +278,9 @@
     "art/.terrain/wall_13.glb": "910206475a509f2dcbaec0001226b1c77aa01677e2a91787ca5ed030524f6d09",
     "art/.terrain/wall_14.glb": "9ac185e35fd970510165a19d3f40930c6c0ae18d1d222e78f6a76be7635bb1cc",
     "art/.terrain/wall_15.glb": "95ea3c89abced6c743c051d18c71ca78a814e2e99f1f574635b940e883f116b3",
-    "textures/terrain_baked.normal.png": "8d6eb3441148c4bf8344f1e4e5c4bb8fbe630d5aea454b341333a6ba990ed45e",
-    "textures/terrain_baked.png": "8708a717cd7ff1fdb28c8ece7da3d79497ec312c62382315be66deb6d268285e",
-    "textures/terrain_baked.sheet": "7e479e306c9dc5a302b86227f7fc2c1d81aff995c5bb650a5332ad92afe21dc6",
-    "textures/terrain_baked.surface.png": "d5cfcb89ba562c32b12764f3953faf8ac3b478d2ec94a44c1578d7e5c03e3ce1"
+    "textures/terrain_baked.normal.png": "e3a9c63e2ce3e05d134bf44520930aa790d2d9e8fd4c0a396ba392f59f30ce65",
+    "textures/terrain_baked.png": "029d9e632ec2f3d33361abdd1af51a27c30028fcedf10381cab87ccdbb4cf690",
+    "textures/terrain_baked.sheet": "430d170c37c8d21c63e96a2d378c35a176e7b9f056abc1e47b9fd46748109e74",
+    "textures/terrain_baked.surface.png": "784b0bf66b0134eb10267e64e6e9bb88cd74d095cea0f4bf7280f6575096c388"
   }
 }

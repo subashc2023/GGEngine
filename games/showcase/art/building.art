@@ -1,0 +1,26 @@
+// The building scene's sheet: furniture and buildings that stand over several tiles, each drawn
+// in the oblique look round its origin, the middle of its front-left tile (building.py says
+// which is where).
+(
+    blender: Some((
+        script: "building.py",
+        writes: [
+            "art/.building/bed.glb",
+            "art/.building/furnace.glb",
+            "art/.building/storehouse.glb",
+        ],
+    )),
+    bake: Some((
+        models: [
+            "art/.building/bed.glb",
+            "art/.building/furnace.glb",
+            "art/.building/storehouse.glb",
+        ],
+        sheet: "textures/building_baked",
+        look: "oblique",
+        frame: Pivot,
+        directions: Some(1),
+        gutter: 2,
+        shadow: true,
+    )),
+)

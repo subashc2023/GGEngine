@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Procedural materials for terrain: grounds and roofs that repeat every tile, stone, bark, wood
-and leaves.
+"""Procedural materials for terrain: grounds, floors and roofs that repeat every tile, stone, bark,
+wood, boards and leaves.
 
 Each is one Principled BSDF fed by noise, which `gg.bake` turns into images. Colors are linear
 RGB. A `seed` moves the noise, so two seeds of one kind differ while keeping their look.
@@ -31,16 +31,30 @@ ROOFS = {
     "roof": ((0.2, 0.045, 0.02), (0.42, 0.11, 0.045), (0.03, 0.008, 0.004), 0.7, 1.0, 8, 4),
 }
 
+# Floor kinds, boards laid along x (`boards`): their color, roughness, how strong their bump is,
+# and how many boards a period.
+FLOORS = {
+    "planks": ((0.2, 0.1, 0.042), 0.7, 0.8, 5),
+}
+
 
 def ground(name, kind="grass", period=1.0, seed=0, scale=1.0):
-    """A ground that repeats every `period` metres in x and y: one of `GROUNDS`' or `ROOFS`' kinds.
+    """A ground that repeats every `period` metres in x and y: one of `GROUNDS`', `ROOFS`' or
+    `FLOORS`' kinds.
 
     Two noises make a `GROUNDS` kind: a broad one for patches between dark and light, and fine
     Voronoi cells for specks, both 4D on a torus. `scale` sizes both: 2 halves their features.
-    A `ROOFS` kind is shingles in courses along x (`_shingles`), which `scale` doesn't size.
+    A `ROOFS` kind is shingles in courses along x (`_shingles`), and a `FLOORS` kind boards along
+    x (`boards`), a period long; `scale` sizes neither.
     """
     if kind in ROOFS:
         return _shingles(name, ROOFS[kind], period, seed)
+    if kind in FLOORS:
+        color, roughness, bump, count = FLOORS[kind]
+        return boards(
+            name, color, width=period / count, length=period, repeat=count, seed=seed,
+            roughness=roughness, bump=bump,
+        )
     dark, light, speck, roughness, bump = GROUNDS[kind]
     material, tree, surface = _new(name)
     vector, w = torus(tree, period)
@@ -186,6 +200,71 @@ def wood(name, color=(0.16, 0.08, 0.03), seed=0):
     surface.inputs["Roughness"].default_value = 0.8
     height = _add(tree, grain.outputs["Fac"], seam, -0.5)
     _bump(tree, surface, height, 0.6, 0.02)
+    return material
+
+
+def boards(
+    name, color=(0.16, 0.08, 0.03), width=0.2, length=1.0, along="X", across="Y", repeat=5,
+    seed=0, roughness=0.75, bump=0.8,
+):
+    """Boards `width` metres wide laid side by side, each running along the object's axis `along`
+    and butted end to end every `length` metres, seams dark between them.
+
+    Board edges fall on multiples of `width` along `across`. Each board takes a shade, and its
+    butt joint a place, from white noise of its index modulo `repeat`; its grain is 4D noise whose
+    `along` wraps every `length`. So the pattern repeats every `length` along and `repeat` boards
+    across: a floor `period` metres square takes `length = period` and `width × repeat = period`.
+    For walls and doors, `along` and `across` name the axes their faces span, such as `"X"` and
+    `"Z"` for horizontal boards on a wall facing -Y. Colors are `color`'s shades, as `wood`'s.
+    """
+    material, tree, surface = _new(name)
+    coords = tree.nodes.new("ShaderNodeTexCoord")
+    split = tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(coords.outputs["Object"], split.inputs["Vector"])
+    lengthwise, crosswise = split.outputs[along], split.outputs[across]
+    rows = _math(tree, "DIVIDE", crosswise, width)
+    index = _math(tree, "FLOORED_MODULO", _math(tree, "FLOOR", rows), float(repeat))
+
+    def chance(slot):
+        """White noise of the board's index, one value a board, different for each `slot`."""
+        which = tree.nodes.new("ShaderNodeCombineXYZ")
+        tree.links.new(index, which.inputs["X"])
+        which.inputs["Y"].default_value = seed * 3.19
+        which.inputs["Z"].default_value = float(slot)
+        noise = tree.nodes.new("ShaderNodeTexWhiteNoise")
+        noise.noise_dimensions = "3D"
+        tree.links.new(which.outputs["Vector"], noise.inputs["Vector"])
+        return noise.outputs["Value"]
+
+    # Grain: along wraps onto a circle `length` round, across is metres into the board, and each
+    # board reads its own slice of W, so boards differ and the pattern still repeats.
+    turn = _math(tree, "MULTIPLY", lengthwise, 2.0 * 3.141592653589793 / length)
+    radius = length / (2.0 * 3.141592653589793)
+    grain_at = tree.nodes.new("ShaderNodeCombineXYZ")
+    tree.links.new(_math(tree, "MULTIPLY", _math(tree, "COSINE", turn), radius), grain_at.inputs["X"])
+    tree.links.new(_math(tree, "MULTIPLY", _math(tree, "SINE", turn), radius), grain_at.inputs["Y"])
+    into = _math(tree, "MULTIPLY", _math(tree, "FRACT", rows), width * 10.0)
+    tree.links.new(into, grain_at.inputs["Z"])
+    w = _math(tree, "ADD", _math(tree, "MULTIPLY", index, 1.73), seed * 5.3)
+    grain = _noise4(tree, grain_at.outputs["Vector"], w, 5.0, detail=6.0, roughness=0.6)
+    # Distances to the nearest seam across and butt joint along, in metres.
+    seam = _math(tree, "PINGPONG", crosswise, width / 2.0)
+    shifted = _math(tree, "SUBTRACT", _math(tree, "DIVIDE", lengthwise, length), chance(1))
+    joint = _math(tree, "MULTIPLY", _math(tree, "PINGPONG", shifted, 0.5), length)
+    gap = _math(tree, "MINIMUM", seam, joint)
+    dark = tuple(c * 0.5 for c in color)
+    light = tuple(min(1.0, c * 1.5) for c in color)
+    tone = _add(tree, grain.outputs["Fac"], chance(0), 0.45)
+    base = _ramp(tree, tone, [(0.45, dark), (1.05, light)])
+    # Boards darken toward their edges, worn and dirty there.
+    worn = _smoothstep(tree, gap, 0.004, 0.02)
+    base = _mix(tree, base, tuple(c * 0.6 for c in color), _math(tree, "SUBTRACT", 1.0, worn))
+    parted = _step(tree, gap, 0.005)
+    base = _mix(tree, base, tuple(c * 0.15 for c in color), parted)
+    tree.links.new(base, surface.inputs["Base Color"])
+    surface.inputs["Roughness"].default_value = roughness
+    height = _add(tree, _math(tree, "MULTIPLY", worn, 0.3), grain.outputs["Fac"], 0.3)
+    _bump(tree, surface, height, bump, 0.02)
     return material
 
 

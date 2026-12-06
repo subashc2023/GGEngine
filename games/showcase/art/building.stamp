@@ -1,0 +1,17 @@
+{
+  "inputs": {
+    "art/building.art": "29070919af1de044d44b070f51b444e4ee99a62cef143c346a78f310101fe30d",
+    "art/building.py": "e860f177c1cc57c76e7f41ba1fb46c1bc9b799af8aa4a16a6d9a6b032e38fddf"
+  },
+  "outputs": {
+    "art/.building/bed.glb": "e743a0378e87f1a596362fbeacf89634f41bc88d95e268123644b27f2d6ed221",
+    "art/.building/furnace.glb": "4036be0757fc90eaeb52a8ee29b6d09e349bc885f7b1498a488738ab8c855a64",
+    "art/.building/storehouse.glb": "26cc617d9663c323a25efec1e7fded7677f1b24c47bde73b63fdde166fbca716",
+    "textures/building_baked.glow.png": "f06e3d446eb9e163dd9a93fcb2dff2b2eedcd2dfc35580642ce9a8422ee92309",
+    "textures/building_baked.normal.png": "e234aa3bf12cf1f9d9a89e0948022f3b770c80160f71d1ff5aa0d81c9c1921f1",
+    "textures/building_baked.png": "64ee03e349fe9931c827a082113a67523505902014a2f81e9411cb3abfc3f720",
+    "textures/building_baked.shadow.png": "993940519537e96e2e8de83993461d30da0ef137ff458e846914aa9a4aaa80d1",
+    "textures/building_baked.sheet": "8ee142f551ec1053ad538ed57b793c7be67290a2646dc43e82649d9030f466ff",
+    "textures/building_baked.surface.png": "2049015a7b8ccaab2a83b538e6e83cad4ce754b905b9e8cb545c19e555c2777e"
+  }
+}

@@ -1,0 +1,27 @@
+(
+    look: Some("oblique"),
+    models: [
+        "bed",
+        "furnace",
+        "storehouse",
+    ],
+    maps: [
+        "color",
+        "normal",
+        "surface",
+        "shadow",
+        "glow",
+    ],
+    size: (1578, 302),
+    cell: (522, 298),
+    gutter: 2,
+    columns: 3,
+    directions: 1,
+    tile: None,
+    pixels_per_metre: 64.0,
+    y_scale: 1.4142135,
+    span: 8.15625,
+    pivot: (0.0, -0.34228188),
+    camera: (0.38268346, 0.0, 0.0, 0.9238795),
+    glow: 6.0,
+)
