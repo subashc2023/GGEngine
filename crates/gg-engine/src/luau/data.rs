@@ -86,7 +86,7 @@ pub(super) fn stage(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Er
 
 /// Runs the data script `text` at `path`, with `data` in its globals.
 fn run(host: &mut Host, world: &mut World, data: &Table, path: &str, text: &str) -> Result<()> {
-    let bytecode = compiled(path, text)?;
+    let bytecode = compiled(path, text)?.bytecode;
     let env = environment(&host.lua).map_err(|error| bad(path, &error))?;
     env.raw_set("data", data.clone())
         .map_err(|error| bad(path, &error))?;

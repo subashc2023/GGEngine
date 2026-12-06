@@ -15,7 +15,8 @@ use mlua::{Function, Lua, LuaString, Value as Lua_};
 
 #[cfg(doc)]
 use super::Scripts;
-use super::compile::compiled;
+use super::bytecode::Assigned;
+use super::compile::{Compiled, compiled};
 use super::host::{environment, settle};
 use super::{BUDGET, Loading, Shared, shared};
 
@@ -34,6 +35,9 @@ pub(super) struct Module {
     value: Lua_,
     /// The modules it reached through `require`, directly or not.
     pub(super) requires: Vec<String>,
+    /// By each of its functions' index in its bytecode: where a closure of it keeps state, if it
+    /// does. A chunk that keeps a closure of it made by a call is refused ([`settle`]).
+    pub(super) held: Vec<Option<Assigned>>,
     /// Its chunk's function, which the VM holds as long as the module, in every build.
     _function: Function,
 }
@@ -174,7 +178,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
         reached(shared, path, requires);
         return Ok(value);
     }
-    let bytecode = compiled(path, &text).map_err(|error| {
+    let Compiled { bytecode, held } = compiled(path, &text).map_err(|error| {
         let code = error.code();
         refuse(shared, code, format!("{error:#}"))
     })?;
@@ -203,7 +207,8 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
         requires
     };
     let (function, value) = ran?;
-    settle(lua, path, [Lua_::Table(env), value.clone()]).map_err(|error| {
+    let kept = [Lua_::Table(env), value.clone()];
+    settle(lua, shared, path, &held, kept).map_err(|error| {
         let code = error.code();
         refuse(shared, code, format!("{error:#}"))
     })?;
@@ -216,6 +221,7 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
         text,
         value: value.clone(),
         requires: requires.clone(),
+        held,
         _function: function,
     });
     drop(modules);

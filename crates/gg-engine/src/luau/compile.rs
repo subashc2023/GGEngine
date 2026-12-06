@@ -38,12 +38,19 @@ pub(crate) fn compiles(path: &str, text: &str) -> Result<()> {
     compiled(path, text).map(drop)
 }
 
+/// A script's bytecode, and what [`settle`](super::host::settle) checks of what its chunk keeps.
+pub(super) struct Compiled {
+    pub(super) bytecode: Vec<u8>,
+    /// By each function's index in the bytecode: where a closure of it keeps state, if it does.
+    pub(super) held: Vec<Option<bytecode::Assigned>>,
+}
+
 /// The bytecode of `text`, the script at `path`'s, unless it's refused:
 ///
 /// - like [`check`] refuses it;
 /// - `script.bad`, with the compiler's message, if it doesn't compile;
 /// - `script.state` if a function assigns a local of its chunk ([`Scripts`]).
-pub(super) fn compiled(path: &str, text: &str) -> Result<Vec<u8>> {
+pub(super) fn compiled(path: &str, text: &str) -> Result<Compiled> {
     check(text).map_err(|error| {
         let message = format!("{path}:{error}");
         error.with_message(message)
@@ -51,7 +58,7 @@ pub(super) fn compiled(path: &str, text: &str) -> Result<Vec<u8>> {
     let bytecode = compiler()
         .compile(text)
         .map_err(|error| bad(path, &error))?;
-    let assigned = bytecode::assigned(&bytecode).map_err(|why| {
+    let bytecode::Scan { assigned, held } = bytecode::scan(&bytecode).map_err(|why| {
         let what = format!("{path}: the engine can't read Luau's bytecode: {why}");
         Error::new("script.vm", what)
     })?;
@@ -64,7 +71,7 @@ pub(super) fn compiled(path: &str, text: &str) -> Result<Vec<u8>> {
             ),
         ));
     }
-    Ok(bytecode)
+    Ok(Compiled { bytecode, held })
 }
 
 /// Checks what the compiler doesn't check of the script `text`, and returns the paths it requires.

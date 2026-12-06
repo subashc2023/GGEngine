@@ -135,7 +135,10 @@ const BUDGET: u32 = 1_000_000;
 /// A script keeps state in its components, because no snapshot, reload or joining peer keeps a
 /// chunk's locals. Once the chunk has run, every table it keeps is frozen, globals included.
 /// `script.state` refuses a script whose functions assign a local of its chunk, as its bytecode
-/// shows. It also refuses a script whose chunk keeps a coroutine or a buffer.
+/// shows. It also refuses a script whose chunk keeps a coroutine, a buffer, a `string.gmatch`
+/// iterator, or a function that assigns a local it holds, or makes a function that does. A counter
+/// that a function the chunk called made is such a function. A counter a tick makes and drops is
+/// not, because its local lives only for that call.
 ///
 /// ```lua
 /// local Shard = gg.component("Shard")

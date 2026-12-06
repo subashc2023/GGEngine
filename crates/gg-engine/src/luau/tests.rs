@@ -898,22 +898,58 @@ fn keeper(name: &str, chunk: &str, tick: &str) -> String {
     )
 }
 
+/// A chunk's `sequence`, which makes a counter: each call of the counter counts one more.
+const SEQUENCE: &str = "local function sequence()\n\
+        local n = 0\n\
+        return function() n += 1 return n end\n\
+    end";
+
 /// A chunk keeps nothing that changes.
 ///
 /// `script.state` refuses a function assigning a chunk local (directly or through another
-/// function), or a chunk keeping a coroutine or buffer, saying where. Once a chunk has run, its
-/// tables and globals are frozen, so a tick writing them fails. The metatable entities share is
-/// frozen too. A function may assign its own and its enclosing function's locals.
+/// function), a chunk keeping a function that assigns a local it holds (made by a function the
+/// chunk called, kept in a table or not), or a chunk keeping a coroutine, buffer or `gmatch`
+/// iterator, saying where. Once a chunk has run, its tables and globals are frozen, so a tick
+/// writing them fails. The metatable entities share is frozen too. A function may assign its own
+/// and its enclosing function's locals, and the chunk may keep a function that makes such a one.
 #[test]
 fn a_script_keeps_its_state_in_its_components() {
     let between = "local count = 0\n\
             local function add() return function() count += 1 end end";
+    let maker = "local function maker()\n\
+            local n = 0\n\
+            return function() return function() n += 1 end end\n\
+        end\n\
+        local make = maker()";
+    let factory = keeper(
+        "K",
+        &format!("{SEQUENCE}\nlocal next_wave = sequence()"),
+        "entity[Mover.angle] = next_wave()",
+    );
     let refusals = [
         (
             "assigned",
             keeper("K", "local count = 0", "count = count + 1"),
         ),
         ("between", keeper("K", between, "add()()")),
+        ("factory", factory.clone()),
+        (
+            "kept-table",
+            keeper(
+                "K",
+                &format!("{SEQUENCE}\nlocal waves = {{ next = sequence() }}"),
+                "entity[Mover.angle] = waves.next()",
+            ),
+        ),
+        ("maker", keeper("K", maker, "make()()")),
+        (
+            "iterator",
+            keeper(
+                "K",
+                "local words = string.gmatch(\"a b c\", \"%a\")",
+                "local _ = words()",
+            ),
+        ),
         (
             "coroutine",
             keeper(
@@ -942,6 +978,11 @@ fn a_script_keeps_its_state_in_its_components() {
         message.starts_with("scripts/refused.luau:5: a function assigns `count`"),
         "{message}"
     );
+    let message = refused("factory-line", &factory).to_string();
+    assert!(
+        message.starts_with("scripts/refused.luau:4: a function assigns `n`"),
+        "{message}"
+    );
     let hijack = "getmetatable(gg.entity).__tostring = nil\nreturn gg.declare(\"H\", {})";
     let hijack = refused("hijack", hijack);
     assert!(hijack.to_string().contains("readonly"), "{hijack}");
@@ -953,23 +994,67 @@ fn a_script_keeps_its_state_in_its_components() {
     );
     let table = keeper("Table", "local cache = { n = 0 }", "cache.n = 1");
     let global = keeper("Global", "Total = 0", "Total = 1");
+    // A counter made in the tick counts within that call only.
+    let fresh = keeper(
+        "Fresh",
+        SEQUENCE,
+        "local next = sequence()\nnext()\nentity[Mover.angle] = next()",
+    );
+    // A kept function that only reads what its maker assigned.
+    let reads = keeper(
+        "Reads",
+        "local function made()\nlocal n = 1\nlocal f = function() return n end\nn = 3\n\
+             return f\nend\nlocal three = made()",
+        "entity[Mover.angle] = three()",
+    );
     let scripts = [
         ("scripts/own.luau", &*own),
         ("scripts/table.luau", &*table),
         ("scripts/global.luau", &*global),
+        ("scripts/fresh.luau", &*fresh),
+        ("scripts/reads.luau", &*reads),
     ];
     let (mut cx, mut host) = loaded(&dir, &scripts);
     let world = cx.world_mut();
-    let movers = ["Own", "Table", "Global"].map(|component| {
+    let movers = ["Own", "Table", "Global", "Fresh", "Reads"].map(|component| {
         let mover = world.spawn(Mover::new());
         world.add_default(mover, component).expect("added");
         mover
     });
-    host.run(cx.world_mut());
-    let steps = movers.map(|mover| cx.world().get::<Mover>(mover).expect("a mover").steps);
-    assert_eq!(steps, [7, 0, 0]);
-    let angle = cx.world().get::<Mover>(movers[0]).expect("a mover").angle;
-    assert_eq!(angle, 1.0);
+    for _ in 0..2 {
+        host.run(cx.world_mut());
+    }
+    let mover = |mover| cx.world().get::<Mover>(mover).expect("a mover");
+    let steps = movers.map(|at| mover(at).steps);
+    assert_eq!(steps, [7, 0, 0, 7, 7]);
+    let angles = movers.map(|at| mover(at).angle);
+    assert_eq!(angles, [1.0, 0.25, 0.25, 2.0, 3.0]);
+}
+
+/// A chunk that keeps a counter a module's function made is refused, naming the module's line.
+#[test]
+fn a_script_keeps_no_state_a_module_s_function_made() {
+    let dir = Scratch::new("luau-state-module");
+    fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
+    let sequence = "return { make = function()\nlocal n = 0\n\
+            return function() n += 1 return n end\nend }\n";
+    fs::write(dir.0.join("scripts/sequence.luau"), sequence).expect("written");
+    let text = keeper(
+        "Waves",
+        "local next_wave = require(\"./sequence\").make()",
+        "entity[Mover.angle] = next_wave()",
+    );
+    fs::write(dir.0.join("scripts/waves.luau"), text).expect("written");
+    let mut cx = Context::seeded(1).root(&dir.0);
+    cx.world_mut().register::<Mover>().expect("described");
+    let mut host = Scripts::new().expect("Luau starts");
+    let refused = (host.load(&mut cx, "scripts/waves.luau")).expect_err("refused");
+    assert_eq!(refused.code(), "script.state", "{refused}");
+    let message = refused.to_string();
+    assert!(
+        message.starts_with("scripts/sequence.luau:3: a function assigns `n`"),
+        "{message}"
+    );
 }
 
 /// A component riding on another is given to each entity with that one, at its defaults, as the

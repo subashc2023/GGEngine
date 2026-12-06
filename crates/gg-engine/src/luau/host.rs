@@ -18,13 +18,15 @@ use super::api::{
     set_param, set_tile, set_time_scale, set_volume, srgb, strike, tile, time_scale, tween,
     unit_axis, written,
 };
+use super::bytecode::Assigned;
 use super::clock;
-use super::compile::{compiled, compiler};
+use super::compile::{Compiled, compiled, compiler};
 #[cfg(feature = "dev")]
 use super::debugger;
 use super::fields::{
     component, declare, describe, handle, quat_of, read, vec3_of, vector_of, vector3_of, write,
 };
+use super::hooks::Code;
 use super::{
     BUDGET, Chunk, Declaring, Field, Heard, Held, Host, Loaded, Loading, SHARED, Shared, action,
     contacts, data, entities, events, factory, finding, hooks, modules, random, saves, ui,
@@ -709,7 +711,7 @@ impl Host {
         before: Option<&str>,
     ) -> Result<Option<Chunk>> {
         let _zone = gg_core::zone!();
-        let bytecode = compiled(path, text)?;
+        let Compiled { bytecode, held } = compiled(path, text)?;
         let env = environment(&self.lua).map_err(|error| bad(path, &error))?;
         *self.shared.loading.borrow_mut() = Some(Loading::new(path, before));
         // Names given before, such as those a reload renamed, go, so they don't fill the VM's.
@@ -792,7 +794,9 @@ impl Host {
         };
         settle(
             &self.lua,
+            &self.shared,
             path,
+            &held,
             [Lua_::Table(env), Lua_::Table(table.clone())],
         )?;
         if changed {
@@ -957,8 +961,19 @@ fn last(
 /// component's table, or a module's globals and what its chunk returned. Tables are reached
 /// through keys, values, metatables and function upvalues.
 ///
-/// Fails with `script.state` if they reach a coroutine or a buffer.
-pub(super) fn settle<const N: usize>(lua: &Lua, path: &str, kept: [Lua_; N]) -> Result<()> {
+/// `path` is the chunk's. `held` says where a closure of each of the chunk's functions keeps state,
+/// as [`Compiled`] has it. For a module's function, the module that `shared` ran says.
+///
+/// Fails with `script.state` if they reach a coroutine, a buffer, a `string.gmatch` iterator, or a
+/// Lua function that assigns a local it holds, or makes a function that does. Such a local outlives
+/// the call that made it.
+pub(super) fn settle<const N: usize>(
+    lua: &Lua,
+    shared: &Shared,
+    path: &str,
+    held: &[Option<Assigned>],
+    kept: [Lua_; N],
+) -> Result<()> {
     let state = |kept: &str| {
         Error::new(
             "script.state",
@@ -968,6 +983,15 @@ pub(super) fn settle<const N: usize>(lua: &Lua, path: &str, kept: [Lua_; N]) -> 
             ),
         )
     };
+    // Of Luau's libraries' closures, only `string.gmatch`'s iterator changes what it holds: the
+    // place it has matched to. Every one of them is of the same C function. `coroutine.wrap`'s
+    // holds a coroutine. The sandbox's globals reach the libraries through `__index`, a table.
+    let iterator = (|| {
+        let string: Table = lua.globals().get("string")?;
+        let gmatch: Function = string.raw_get("gmatch")?;
+        hooks::code(lua, &gmatch.call::<Function>(("", ""))?)
+    })();
+    let iterator = iterator.map_err(|error| bad(path, &error))?;
     let mut seen = HashSet::new();
     let mut left = Vec::from(kept);
     while let Some(value) = left.pop() {
@@ -985,10 +1009,42 @@ pub(super) fn settle<const N: usize>(lua: &Lua, path: &str, kept: [Lua_; N]) -> 
                 table.set_readonly(true);
             }
             Lua_::Function(function) => {
-                if seen.insert(function.to_pointer()) {
-                    let upvalues = hooks::upvalues(lua, &function);
-                    left.extend(upvalues.map_err(|error| bad(path, &error))?);
+                if !seen.insert(function.to_pointer()) {
+                    continue;
                 }
+                let code = hooks::code(lua, &function).map_err(|error| bad(path, &error))?;
+                if code == iterator {
+                    return Err(state("`string.gmatch` iterator"));
+                }
+                if let Code::Lua { chunk, at } = code {
+                    let assigned = match chunk == path {
+                        true => held.get(at).cloned().flatten(),
+                        false => {
+                            let modules = shared.modules.borrow();
+                            let module = modules.iter().find(|module| module.path == chunk);
+                            let Some(module) = module else {
+                                let what = format!(
+                                    "{path}: its chunk keeps a function of {chunk}, a chunk the \
+                                     engine didn't run in this VM"
+                                );
+                                return Err(Error::new("script.vm", what));
+                            };
+                            module.held.get(at).cloned().flatten()
+                        }
+                    };
+                    if let Some(Assigned { line, local }) = assigned {
+                        return Err(Error::new(
+                            "script.state",
+                            format!(
+                                "{chunk}:{line}: a function assigns `{local}`, a local held by a \
+                                 function that {path}'s chunk keeps, whose value no snapshot, \
+                                 reload or peer joining keeps: keep it in a component's fields"
+                            ),
+                        ));
+                    }
+                }
+                let upvalues = hooks::upvalues(lua, &function);
+                left.extend(upvalues.map_err(|error| bad(path, &error))?);
             }
             Lua_::Thread(_) => return Err(state("coroutine")),
             Lua_::Buffer(_) => return Err(state("buffer")),

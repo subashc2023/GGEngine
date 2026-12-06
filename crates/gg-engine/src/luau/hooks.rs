@@ -6,8 +6,8 @@
 //!
 //! [`super`] decides what to do at each.
 //!
-//! This module also reads function upvalues for [`super`]'s check of what a chunk keeps. It checks
-//! the integers Luau's libraries read ([`CHECKED`]).
+//! This module also reads function upvalues, and where a function's code is, for [`super`]'s
+//! check of what a chunk keeps. It checks the integers Luau's libraries read ([`CHECKED`]).
 
 use std::ffi::{CStr, c_int};
 #[cfg(feature = "dev")]
@@ -789,6 +789,44 @@ pub(super) fn upvalues(lua: &Lua, function: &Function) -> mlua::Result<Variadic<
             ffi::lua_remove(state, 1);
         })
     }
+}
+
+/// Where a function's code is.
+#[derive(Debug, PartialEq)]
+pub(super) enum Code {
+    /// A Lua function: the path of the chunk it's of, and its function's index in the chunk's
+    /// bytecode.
+    Lua { chunk: String, at: usize },
+    /// A C function, by its address.
+    C(usize),
+}
+
+/// Where `function`'s code is, read without calling into Luau.
+///
+/// A chunk's path is its name as loaded, without the `=` that marks it as a name.
+pub(super) fn code(lua: &Lua, function: &Function) -> mlua::Result<Code> {
+    let mut code = None;
+    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack, where
+    // `lua_tocfunction` and `lua_getinfo` read it. The source `lua_getinfo` points to is the
+    // function's, which the stack holds while it's copied.
+    unsafe {
+        lua.exec_raw::<()>(function, |state| {
+            if let Some(c) = ffi::lua_tocfunction(state, 1) {
+                code = Some(Code::C(c as usize));
+                return;
+            }
+            let mut ar = std::mem::zeroed::<ffi::lua_Debug>();
+            if ffi::lua_getinfo(state, -1, c"sp".as_ptr(), &mut ar) == 0 || ar.source.is_null() {
+                return;
+            }
+            let source = CStr::from_ptr(ar.source).to_string_lossy();
+            code = usize::try_from(ar.bytecodeid).ok().map(|at| Code::Lua {
+                chunk: source.strip_prefix('=').unwrap_or(&source).to_owned(),
+                at,
+            });
+        })?;
+    }
+    code.ok_or_else(|| mlua::Error::runtime("Luau doesn't say where a function's code is"))
 }
 
 /// Sets whether the VM's main thread, which runs the scripts, enters calls into them stepping.

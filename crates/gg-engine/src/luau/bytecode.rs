@@ -1,10 +1,11 @@
-//! Whether a script's compiled bytecode has a function assign a local of its chunk.
+//! Whether a script's compiled bytecode has a function assign a local of its chunk, and which of
+//! its functions assign a local their closures hold.
 //!
-//! [`Scripts`](super::Scripts) refuses such a script. This module reads the bytecode like Luau's
-//! loader does (`luau_load` in luau0-src's `VM/src/lvmload.cpp`). It uses the opcodes, their
-//! lengths and the capture types of `Common/include/Luau/Bytecode.h` and `BytecodeUtils.h`. A Luau
-//! upgrade that changes them fails the script tests, because every script's load reads through
-//! here.
+//! [`Scripts`](super::Scripts) refuses such a script, or a chunk that keeps such a closure. This
+//! module reads the bytecode like Luau's loader does (`luau_load` in luau0-src's
+//! `VM/src/lvmload.cpp`). It uses the opcodes, their lengths and the capture types of
+//! `Common/include/Luau/Bytecode.h` and `BytecodeUtils.h`. A Luau upgrade that changes them fails
+//! the script tests, because every script's load reads through here.
 
 /// Opcodes, by their values in `LuauOpcode`.
 const SETUPVAL: u8 = 10;
@@ -47,11 +48,21 @@ mod constant {
 /// The bytecode versions the loader takes, `LBC_VERSION_MIN` to `LBC_VERSION_MAX`.
 const VERSIONS: std::ops::RangeInclusive<u8> = 3..=14;
 
-/// Where a function of a chunk assigns a local of the chunk: the line, and the local's name.
-#[derive(Debug, PartialEq)]
+/// Where a function of a chunk assigns a local of the chunk, or a local a closure holds: the line,
+/// and the local's name.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Assigned {
     pub(super) line: u32,
     pub(super) local: String,
+}
+
+/// What [`scan`] finds in a chunk's bytecode.
+pub(super) struct Scan {
+    /// The first place a function assigns a local of the chunk.
+    pub(super) assigned: Option<Assigned>,
+    /// By each function's index in the bytecode: a place where it, or a function it makes, assigns
+    /// an upvalue it holds. A closure of it that outlives the call that made it keeps state there.
+    pub(super) held: Vec<Option<Assigned>>,
 }
 
 /// A function of the bytecode, as much as the scan reads of it.
@@ -68,6 +79,10 @@ struct Proto {
     lines: Option<(u8, Vec<u8>, Vec<i32>)>,
 }
 
+/// A closure a function makes: its function's index, and what each of its upvalues captures, as a
+/// capture type and a register or upvalue of the maker.
+type Made = (usize, Vec<(u8, usize)>);
+
 impl Proto {
     /// The line of instruction `pc`, read like `luaG_getline` reads it.
     fn line(&self, pc: usize) -> u32 {
@@ -76,20 +91,88 @@ impl Proto {
             u32::try_from(line).unwrap_or(0)
         })
     }
+
+    /// Its instructions with their places, each auxiliary word skipped.
+    fn instructions(&self) -> impl Iterator<Item = (usize, u32)> + '_ {
+        let mut pc = 0;
+        std::iter::from_fn(move || {
+            let (at, &insn) = (pc, self.code.get(pc)?);
+            pc += if WITH_AUX.contains(&(insn as u8)) {
+                2
+            } else {
+                1
+            };
+            Some((at, insn))
+        })
+    }
+
+    /// Each upvalue a SETUPVAL assigns, with the SETUPVAL's place.
+    fn assigns(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let set = self
+            .instructions()
+            .filter(|&(_, insn)| insn as u8 == SETUPVAL);
+        set.map(|(pc, insn)| (pc, (insn >> 16) as u8 as usize))
+    }
+
+    /// Where it assigns its upvalue `upvalue` at `pc`, the upvalue named from the chunk's `names`.
+    fn assigned(&self, pc: usize, upvalue: usize, names: &[String]) -> Assigned {
+        let name = self.names.get(upvalue).copied().unwrap_or(0) as usize;
+        let local = name.checked_sub(1).and_then(|name| names.get(name));
+        Assigned {
+            line: self.line(pc),
+            local: local.cloned().unwrap_or_else(|| "(a local)".to_owned()),
+        }
+    }
+
+    /// The closures it makes, of `protos`' functions.
+    fn made(&self, protos: &[Proto]) -> Result<Vec<Made>, String> {
+        let mut made = Vec::new();
+        for (pc, insn) in self.instructions() {
+            let op = insn as u8;
+            if op != NEWCLOSURE && op != DUPCLOSURE {
+                continue;
+            }
+            let d = (insn as i32 >> 16) as usize;
+            let child = if op == NEWCLOSURE {
+                self.children.get(d).copied()
+            } else {
+                (self.closures.iter())
+                    .find(|(k, _)| *k == d)
+                    .map(|&(_, f)| f)
+            };
+            let child = child.filter(|&child| child < protos.len());
+            let child = child.ok_or("a closure of a function there's none of")?;
+            let mut captures = Vec::new();
+            for at in 0..protos[child].upvalues {
+                let capture = self.code.get(pc + 1 + at).copied().unwrap_or(0);
+                if capture as u8 != CAPTURE {
+                    return Err("a closure without its captures".to_owned());
+                }
+                captures.push(((capture >> 8) as u8, (capture >> 16) as u8 as usize));
+            }
+            made.push((child, captures));
+        }
+        Ok(made)
+    }
 }
 
-/// The first place a function in `bytecode` assigns a local of the chunk, or `None` if none does.
+/// What a chunk's functions assign, from its `bytecode`.
 ///
-/// `bytecode` is Luau's compiler's. The function assigns the local through an upvalue that is the
-/// local, or that a function between them took from it. The chunk's own code may assign its locals,
-/// because it runs once. A function may assign its own locals and its enclosing functions', but not
-/// the chunk's.
+/// - `assigned`: the first place a function assigns a local of the chunk. The function assigns the
+///   local through an upvalue that is the local, or that a function between them took from it. The
+///   chunk's own code may assign its locals, because it runs once. A function may assign its own
+///   locals and its enclosing functions', but not the chunk's.
+/// - `held`: for each function, a place where it assigns one of its upvalues, or where a function
+///   it makes assigns what it took from one. A function that assigns only what it captured from its
+///   maker's registers changes a local of that call alone, which isn't held.
+///
+/// `bytecode` is Luau's compiler's.
 ///
 /// # Errors
 ///
 /// - Why it can't read the bytecode. No compiler of the Luau the engine builds writes such
 ///   bytecode.
-pub(super) fn assigned(bytecode: &[u8]) -> Result<Option<Assigned>, String> {
+pub(super) fn scan(bytecode: &[u8]) -> Result<Scan, String> {
     let mut read = Reader {
         bytes: bytecode,
         at: 0,
@@ -132,68 +215,69 @@ pub(super) fn assigned(bytecode: &[u8]) -> Result<Option<Assigned>, String> {
     let mut chunk_locals: Vec<Option<Vec<bool>>> = (0..protos.len()).map(|_| None).collect();
     let main_proto = protos.get(main).ok_or("no chunk's function")?;
     chunk_locals[main] = Some(vec![false; main_proto.upvalues]);
+    let made = (protos.iter())
+        .map(|proto| proto.made(&protos))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut scan = vec![main];
     while let Some(parent) = scan.pop() {
-        let proto = &protos[parent];
-        let mut pc = 0;
-        while let Some(&insn) = proto.code.get(pc) {
-            let op = insn as u8;
-            if op == NEWCLOSURE || op == DUPCLOSURE {
-                let d = (insn as i32 >> 16) as usize;
-                let child = if op == NEWCLOSURE {
-                    proto.children.get(d).copied()
-                } else {
-                    proto
-                        .closures
-                        .iter()
-                        .find(|(k, _)| *k == d)
-                        .map(|&(_, f)| f)
-                };
-                let child = child.filter(|&child| child < protos.len());
-                let child = child.ok_or("a closure of a function there's none of")?;
-                let mut locals = Vec::new();
-                for at in 0..protos[child].upvalues {
-                    let capture = proto.code.get(pc + 1 + at).copied().unwrap_or(0);
-                    if capture as u8 != CAPTURE {
-                        return Err("a closure without its captures".to_owned());
-                    }
-                    let (kind, index) = ((capture >> 8) as u8, (capture >> 16) as u8 as usize);
-                    let upvalue = (chunk_locals[parent].as_ref())
+        for (child, captures) in &made[parent] {
+            let locals = (captures.iter())
+                .map(|&(kind, index)| match kind {
+                    CAPTURE_UPVAL => (chunk_locals[parent].as_ref())
                         .and_then(|locals| locals.get(index).copied())
-                        .unwrap_or(false);
-                    locals.push(if kind == CAPTURE_UPVAL {
-                        upvalue
-                    } else {
-                        parent == main
-                    });
-                }
-                if chunk_locals[child].replace(locals).is_none() {
-                    scan.push(child);
-                }
+                        .unwrap_or(false),
+                    _ => parent == main,
+                })
+                .collect();
+            if chunk_locals[*child].replace(locals).is_none() {
+                scan.push(*child);
             }
-            pc += if WITH_AUX.contains(&op) { 2 } else { 1 };
         }
     }
-    for (at, proto) in protos.iter().enumerate().filter(|&(at, _)| at != main) {
-        let Some(locals) = &chunk_locals[at] else {
-            continue;
-        };
-        let mut pc = 0;
-        while let Some(&insn) = proto.code.get(pc) {
-            let op = insn as u8;
-            let upvalue = (insn >> 16) as u8 as usize;
-            if op == SETUPVAL && locals.get(upvalue) == Some(&true) {
-                let name = proto.names.get(upvalue).copied().unwrap_or(0) as usize;
-                let local = name.checked_sub(1).and_then(|name| names.get(name));
-                return Ok(Some(Assigned {
-                    line: proto.line(pc),
-                    local: local.cloned().unwrap_or_else(|| "(a local)".to_owned()),
-                }));
+    let assigned = (protos.iter().enumerate())
+        .filter(|&(at, _)| at != main)
+        .find_map(|(at, proto)| {
+            let locals = chunk_locals[at].as_ref()?;
+            let (pc, upvalue) = (proto.assigns()).find(|&(_, up)| locals.get(up) == Some(&true))?;
+            Some(proto.assigned(pc, upvalue, &names))
+        });
+    // Each function's upvalues that it assigns, then those that a function it makes assigns what
+    // it took from, until no more are found.
+    let mut held: Vec<Vec<Option<Assigned>>> = (protos.iter())
+        .map(|proto| {
+            let mut held = vec![None; proto.upvalues];
+            for (pc, upvalue) in proto.assigns() {
+                if let Some(slot @ None) = held.get_mut(upvalue) {
+                    *slot = Some(proto.assigned(pc, upvalue, &names));
+                }
             }
-            pc += if WITH_AUX.contains(&op) { 2 } else { 1 };
+            held
+        })
+        .collect();
+    let mut more = true;
+    while more {
+        more = false;
+        for (parent, made) in made.iter().enumerate() {
+            for (child, captures) in made {
+                for (at, &(kind, index)) in captures.iter().enumerate() {
+                    let assigned = held[*child].get(at).cloned().flatten();
+                    if let (CAPTURE_UPVAL, Some(slot @ None), Some(assigned)) =
+                        (kind, held[parent].get_mut(index), assigned)
+                    {
+                        *slot = Some(assigned);
+                        more = true;
+                    }
+                }
+            }
         }
     }
-    Ok(None)
+    let held = held
+        .into_iter()
+        .map(|held| held.into_iter().flatten().next());
+    Ok(Scan {
+        assigned,
+        held: held.collect(),
+    })
 }
 
 /// Reads bytecode from where it's at, like the loader's `read` and `readVarInt` do.
