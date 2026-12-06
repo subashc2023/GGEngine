@@ -2,6 +2,7 @@
 //! and `gg.data`, `gg.item_kind` and `gg.item_name`, which read what it froze.
 
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 
 use gg_core::math::Vec3;
 use gg_core::{Error, Result};
@@ -20,6 +21,13 @@ const MEMORY: usize = 64 << 20;
 
 /// The deepest a prototype's tables nest. Deeper is `data.bad`, as a table holding itself is.
 const DEPTH: usize = 16;
+
+/// The most values reading `data.raw` makes, a table reached twice counted twice.
+const MOST_VALUES: usize = 1_000_000;
+
+/// The most bytes of strings, keys included, that reading `data.raw` copies, a string reached twice
+/// counted twice.
+const MOST_TEXT: usize = 64 << 20;
 
 /// A mod's part in the data stage: its name and its data scripts (path in its folder, text).
 pub(super) struct Staged<'m> {
@@ -41,8 +49,8 @@ pub(super) struct Staged<'m> {
 ///
 /// Fails with the index of the mod that failed and why:
 ///
-/// - `data.bad`: a chunk failed, declared a component, or left a value that isn't data, or a
-///   prototype of the engine's kinds that doesn't read ([`check`]).
+/// - `data.bad`: a chunk failed, declared a component, or left a value that isn't data, more than
+///   [`read`] makes, or a prototype of the engine's kinds that doesn't read ([`check`]).
 /// - The chunk's own refusal, such as `script.pow` or `script.loading`.
 pub(super) fn stage(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Error)> {
     let _zone = gg_core::zone!();
@@ -147,122 +155,356 @@ fn data_bad(what: String) -> Error {
 ///
 /// Fails with `data.bad`, naming the mod and the key, where a key isn't a string, a value isn't a
 /// bool, a finite number, a string, a vector or a table of them, a table is both list and keyed,
-/// tables nest past [`DEPTH`], or a prototype's `type` or `name` isn't where it is.
+/// tables nest past [`DEPTH`], the values pass [`MOST_VALUES`] or their strings [`MOST_TEXT`]
+/// bytes, or a prototype's `type` or `name` isn't where it is.
 fn read(name: &str, raw: &Table) -> Result<BTreeMap<String, BTreeMap<String, Prototype>>> {
     let bad = |what: String| data_bad(format!("mod `{name}`: {what}"));
+    let mut reader = Reader {
+        left: Left {
+            values: MOST_VALUES,
+            text: MOST_TEXT,
+        },
+        tables: BTreeMap::new(),
+        kinds: BTreeMap::new(),
+        nodes: Vec::new(),
+    };
     let mut kinds = BTreeMap::new();
     for pair in raw.pairs::<Lua_, Lua_>() {
         let (kind, prototypes) = pair.map_err(|error| bad(error.to_string()))?;
-        let kind =
-            key_of(&kind).ok_or_else(|| bad("`data.raw` has a key that isn't a string".into()))?;
+        let kind = key_of(&kind, &At::Raw, &mut reader.left)
+            .map_err(bad)?
+            .ok_or_else(|| bad("`data.raw` has a key that isn't a string".into()))?;
+        let at = At::Key(&At::Raw, &kind);
         let Lua_::Table(prototypes) = prototypes else {
-            return Err(bad(format!(
-                "`data.raw.{kind}` isn't a table of prototypes"
-            )));
+            return Err(bad(format!("`{at}` isn't a table of prototypes")));
         };
-        let mut named = BTreeMap::new();
-        for pair in prototypes.pairs::<Lua_, Lua_>() {
-            let (key, prototype) = pair.map_err(|error| bad(error.to_string()))?;
-            let at = format!("data.raw.{kind}");
-            let key =
-                key_of(&key).ok_or_else(|| bad(format!("`{at}` has a key that isn't a string")))?;
-            let at = format!("{at}[\"{key}\"]");
-            let Lua_::Table(prototype) = prototype else {
-                return Err(bad(format!("`{at}` isn't a prototype's table")));
-            };
-            let DataValue::Table(mut values) =
-                value_of(&Lua_::Table(prototype), &at, 0).map_err(bad)?
-            else {
-                return Err(bad(format!("`{at}` is a list, not a prototype's table")));
-            };
-            for (field, wanted) in [("type", &kind), ("name", &key)] {
-                match values.remove(field) {
-                    None => {}
-                    Some(DataValue::Text(text)) if text == *wanted => {}
-                    Some(_) => {
-                        return Err(bad(format!(
-                            "`{at}.{field}` isn't `{wanted}`, where it's kept"
-                        )));
-                    }
-                }
-            }
-            named.insert(key, values);
-        }
+        let named = reader.prototypes(&prototypes, &kind, &at).map_err(bad)?;
         kinds.insert(kind, named);
     }
     Ok(kinds)
 }
 
-/// The text of `key`, if it's a UTF-8 string.
-fn key_of(key: &Lua_) -> Option<String> {
-    match key {
-        Lua_::String(text) => text.to_str().ok().map(|text| text.to_owned()),
-        _ => None,
+/// Reads `data.raw`: walks each of its tables once, and copies a table reached again from what the
+/// walk made.
+///
+/// - A table's walk costs its capacity, which its values don't show. So walking it once for each
+///   place that holds it could hang the load.
+/// - A node holds the tables in it by place, not as copies. Keeping a copy of each table would
+///   cost up to [`DEPTH`] times what `left` counts.
+/// - A pointer names one table for a whole read, because every table read is reachable from
+///   `data.raw` and no Luau runs while reading.
+struct Reader {
+    left: Left,
+    /// Each table walked as data, by its pointer, as its place in `nodes`.
+    tables: BTreeMap<*const c_void, usize>,
+    /// Each table of prototypes walked, by its pointer: its prototypes' names and places in `nodes`.
+    kinds: BTreeMap<*const c_void, Vec<(String, usize)>>,
+    nodes: Vec<Node>,
+}
+
+/// A table walked once, and what a copy of it costs.
+struct Node {
+    held: Holds,
+    /// Values in a copy, itself included.
+    values: usize,
+    /// Bytes of strings in a copy, keys included.
+    text: usize,
+    /// Levels of tables in it, itself included: 1 if it holds no table.
+    height: usize,
+}
+
+/// What a walked table holds.
+enum Holds {
+    /// Its values for keys 1 to its length.
+    List(Vec<Item>),
+    /// Its values by string key, in the order the walk met them.
+    Keyed(Vec<(String, Item)>),
+}
+
+/// A value in a walked table.
+enum Item {
+    /// A value that isn't a table.
+    Value(DataValue),
+    /// A table, by its place in [`Reader::nodes`].
+    Table(usize),
+}
+
+impl Reader {
+    /// The prototypes of `kind` in `prototypes`, the table at `at`.
+    ///
+    /// Fails, saying what's wrong, where a key isn't a string, a prototype doesn't read
+    /// ([`Self::table`]), or its `type` or `name` isn't where it is.
+    fn prototypes(
+        &mut self,
+        prototypes: &Table,
+        kind: &str,
+        at: &At<'_>,
+    ) -> std::result::Result<BTreeMap<String, Prototype>, String> {
+        let pointer = prototypes.to_pointer();
+        let mut named = BTreeMap::new();
+        if let Some(walked) = self.kinds.get(&pointer) {
+            // Another kind holds this table too: count and copy what it held then.
+            for (key, node) in walked {
+                self.left.copy(0, key.len(), at)?;
+                let at = At::Named(at, key);
+                let Node { values, text, .. } = self.nodes[*node];
+                self.left.copy(values, text, &at)?;
+                named.insert(key.clone(), self.prototype(*node, kind, key, &at)?);
+            }
+            return Ok(named);
+        }
+        let mut walked = Vec::new();
+        for pair in prototypes.pairs::<Lua_, Lua_>() {
+            let (key, prototype) = pair.map_err(|error| error.to_string())?;
+            let key = key_of(&key, at, &mut self.left)?
+                .ok_or_else(|| format!("`{at}` has a key that isn't a string"))?;
+            let at = At::Named(at, &key);
+            let Lua_::Table(prototype) = prototype else {
+                return Err(format!("`{at}` isn't a prototype's table"));
+            };
+            let node = self.table(&prototype, &at, 0)?;
+            named.insert(key.clone(), self.prototype(node, kind, &key, &at)?);
+            walked.push((key, node));
+        }
+        self.kinds.insert(pointer, walked);
+        Ok(named)
+    }
+
+    /// A copy of the prototype `node`, named `name` of `kind` at `at`, without its `type` and
+    /// `name`.
+    ///
+    /// Fails where it's a list, or its `type` or `name` isn't where it is.
+    fn prototype(
+        &self,
+        node: usize,
+        kind: &str,
+        name: &str,
+        at: &At<'_>,
+    ) -> std::result::Result<Prototype, String> {
+        let DataValue::Table(mut values) = self.copy(node) else {
+            return Err(format!("`{at}` is a list, not a prototype's table"));
+        };
+        for (field, wanted) in [("type", kind), ("name", name)] {
+            match values.remove(field) {
+                None => {}
+                Some(DataValue::Text(text)) if text == wanted => {}
+                Some(_) => return Err(format!("`{at}.{field}` isn't `{wanted}`, where it's kept")),
+            }
+        }
+        Ok(values)
+    }
+
+    /// `value`, at `at`, `depth` tables in, counted in `left`. Returns what's wrong otherwise.
+    fn value(
+        &mut self,
+        value: &Lua_,
+        at: &At<'_>,
+        depth: usize,
+    ) -> std::result::Result<Item, String> {
+        if let Lua_::Table(table) = value {
+            return self.table(table, at, depth).map(Item::Table);
+        }
+        self.left.value(at)?;
+        Ok(Item::Value(match value {
+            Lua_::Boolean(b) => DataValue::Bool(*b),
+            Lua_::Integer(n) => DataValue::Number(*n as f64),
+            Lua_::Number(x) if x.is_finite() => DataValue::Number(*x),
+            Lua_::Number(_) => return Err(format!("`{at}` isn't a finite number")),
+            Lua_::Vector(v) => DataValue::Vector(Vec3::new(v.x(), v.y(), v.z())),
+            Lua_::String(text) => match self.left.text(text, at)? {
+                Some(text) => DataValue::Text(text),
+                None => return Err(format!("`{at}` isn't UTF-8")),
+            },
+            other => {
+                return Err(format!(
+                    "`{at}` is a {}, where data is a bool, a number, a string, a vector or a table",
+                    other.type_name()
+                ));
+            }
+        }))
+    }
+
+    /// The node of `table`, at `at`, `depth` tables in, counted in `left` as a copy. Returns what's
+    /// wrong otherwise.
+    ///
+    /// A table walked before isn't walked again, unless it nests too deep here. Then walking it
+    /// fails where its tables pass [`DEPTH`], as it would at its first reach.
+    fn table(
+        &mut self,
+        table: &Table,
+        at: &At<'_>,
+        depth: usize,
+    ) -> std::result::Result<usize, String> {
+        let pointer = table.to_pointer();
+        if let Some(&node) = self.tables.get(&pointer) {
+            let Node {
+                values,
+                text,
+                height,
+                ..
+            } = self.nodes[node];
+            if depth + height <= DEPTH {
+                self.left.copy(values, text, at)?;
+                return Ok(node);
+            }
+        }
+        let before = (self.left.values, self.left.text);
+        self.left.value(at)?;
+        if depth >= DEPTH {
+            return Err(format!(
+                "`{at}` nests tables more than {DEPTH} deep, or holds itself"
+            ));
+        }
+        let len = table.raw_len();
+        let mut keyed = Vec::new();
+        let (mut count, mut below) = (0, 0);
+        for pair in table.pairs::<Lua_, Lua_>() {
+            let (key, value) = pair.map_err(|error| format!("`{at}`: {error}"))?;
+            count += 1;
+            match &key {
+                Lua_::String(_) => {
+                    let key = key_of(&key, at, &mut self.left)?
+                        .ok_or_else(|| format!("`{at}` has a key that isn't UTF-8"))?;
+                    let item = self.value(&value, &At::Key(at, &key), depth + 1)?;
+                    below = below.max(self.height(&item));
+                    keyed.push((key, item));
+                }
+                Lua_::Integer(_) | Lua_::Number(_) => {}
+                other => {
+                    return Err(format!("`{at}` has a key that's a {}", other.type_name()));
+                }
+            }
+        }
+        let held = if keyed.is_empty() {
+            if count != len {
+                return Err(format!(
+                    "`{at}` has number keys other than 1 to its length, as a list's are"
+                ));
+            }
+            let mut listed = Vec::with_capacity(len);
+            for index in 1..=len {
+                let value: Lua_ = table.raw_get(index).map_err(|error| error.to_string())?;
+                let item = self.value(&value, &At::Index(at, index), depth + 1)?;
+                below = below.max(self.height(&item));
+                listed.push(item);
+            }
+            Holds::List(listed)
+        } else if count != keyed.len() {
+            return Err(format!("`{at}` has both string and number keys"));
+        } else {
+            Holds::Keyed(keyed)
+        };
+        self.nodes.push(Node {
+            held,
+            values: before.0 - self.left.values,
+            text: before.1 - self.left.text,
+            height: 1 + below,
+        });
+        let node = self.nodes.len() - 1;
+        self.tables.insert(pointer, node);
+        Ok(node)
+    }
+
+    /// Levels of tables in `item`: 0 if it isn't one.
+    fn height(&self, item: &Item) -> usize {
+        match item {
+            Item::Value(_) => 0,
+            Item::Table(node) => self.nodes[*node].height,
+        }
+    }
+
+    /// A copy of `node` as data. Its cost was counted as it was reached.
+    fn copy(&self, node: usize) -> DataValue {
+        let item = |item: &Item| match item {
+            Item::Value(value) => value.clone(),
+            Item::Table(node) => self.copy(*node),
+        };
+        match &self.nodes[node].held {
+            Holds::List(items) => DataValue::List(items.iter().map(item).collect()),
+            Holds::Keyed(items) => DataValue::Table(
+                (items.iter())
+                    .map(|(key, value)| (key.clone(), item(value)))
+                    .collect(),
+            ),
+        }
     }
 }
 
-/// `value` as data, at `at`, `depth` tables in. Returns what's wrong otherwise.
-fn value_of(value: &Lua_, at: &str, depth: usize) -> std::result::Result<DataValue, String> {
-    Ok(match value {
-        Lua_::Boolean(b) => DataValue::Bool(*b),
-        Lua_::Integer(n) => DataValue::Number(*n as f64),
-        Lua_::Number(x) if x.is_finite() => DataValue::Number(*x),
-        Lua_::Number(_) => return Err(format!("`{at}` isn't a finite number")),
-        Lua_::Vector(v) => DataValue::Vector(Vec3::new(v.x(), v.y(), v.z())),
-        Lua_::String(text) => match text.to_str() {
-            Ok(text) => DataValue::Text(text.to_owned()),
-            Err(_) => return Err(format!("`{at}` isn't UTF-8")),
-        },
-        Lua_::Table(table) => {
-            if depth >= DEPTH {
-                return Err(format!(
-                    "`{at}` nests tables more than {DEPTH} deep, or holds itself"
-                ));
-            }
-            let len = table.raw_len();
-            let mut keyed = BTreeMap::new();
-            let mut listed = Vec::with_capacity(len);
-            let mut count = 0;
-            for pair in table.pairs::<Lua_, Lua_>() {
-                let (key, value) = pair.map_err(|error| format!("`{at}`: {error}"))?;
-                count += 1;
-                match &key {
-                    Lua_::String(_) => {
-                        let key = key_of(&key)
-                            .ok_or_else(|| format!("`{at}` has a key that isn't UTF-8"))?;
-                        let inner = format!("{at}.{key}");
-                        keyed.insert(key, value_of(&value, &inner, depth + 1)?);
-                    }
-                    Lua_::Integer(_) | Lua_::Number(_) => {}
-                    other => {
-                        return Err(format!("`{at}` has a key that's a {}", other.type_name()));
-                    }
-                }
-            }
-            if keyed.is_empty() {
-                if count != len {
-                    return Err(format!(
-                        "`{at}` has number keys other than 1 to its length, as a list's are"
-                    ));
-                }
-                for index in 1..=len {
-                    let value: Lua_ = table.raw_get(index).map_err(|error| error.to_string())?;
-                    listed.push(value_of(&value, &format!("{at}[{index}]"), depth + 1)?);
-                }
-                DataValue::List(listed)
-            } else if count != keyed.len() {
-                return Err(format!("`{at}` has both string and number keys"));
-            } else {
-                DataValue::Table(keyed)
-            }
+/// Where a value is in `data.raw`. It's written out only for an error, because a long key above
+/// many values would cost its length for each.
+enum At<'a> {
+    /// `data.raw`.
+    Raw,
+    /// A string key's value in a table: `{at}.{key}`.
+    Key(&'a At<'a>, &'a str),
+    /// A prototype in its kind: `{at}["{name}"]`.
+    Named(&'a At<'a>, &'a str),
+    /// A list's value, from 1: `{at}[{index}]`.
+    Index(&'a At<'a>, usize),
+}
+
+impl std::fmt::Display for At<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raw => f.write_str("data.raw"),
+            Self::Key(at, key) => write!(f, "{at}.{key}"),
+            Self::Named(at, name) => write!(f, "{at}[\"{name}\"]"),
+            Self::Index(at, index) => write!(f, "{at}[{index}]"),
         }
-        other => {
-            return Err(format!(
-                "`{at}` is a {}, where data is a bool, a number, a string, a vector or a table",
-                other.type_name()
-            ));
-        }
-    })
+    }
+}
+
+/// What reading `data.raw` may still make: values, and bytes of strings.
+///
+/// The VM's memory limit doesn't bound the read, because tables and strings may be reached from
+/// many places. 15 tables, each holding the next 10 times, reach the first 10^14 times.
+struct Left {
+    values: usize,
+    text: usize,
+}
+
+impl Left {
+    /// Counts the value at `at`. Fails past [`MOST_VALUES`].
+    fn value(&mut self, at: &At<'_>) -> std::result::Result<(), String> {
+        self.copy(1, 0, at)
+    }
+
+    /// `text` copied, or None if it isn't UTF-8, its bytes counted before. Fails past
+    /// [`MOST_TEXT`], naming `at`.
+    fn text(
+        &mut self,
+        text: &LuaString,
+        at: &At<'_>,
+    ) -> std::result::Result<Option<String>, String> {
+        self.copy(0, text.as_bytes().len(), at)?;
+        Ok(text.to_str().ok().map(|text| text.to_owned()))
+    }
+
+    /// Counts `values` values and `text` bytes of strings at `at`. Fails past [`MOST_VALUES`] or
+    /// [`MOST_TEXT`].
+    fn copy(&mut self, values: usize, text: usize, at: &At<'_>) -> std::result::Result<(), String> {
+        self.values = self.values.checked_sub(values).ok_or_else(|| {
+            format!(
+                "`{at}` is past the most values data may hold, {MOST_VALUES}; a table reached \
+                 twice counts twice"
+            )
+        })?;
+        self.text = self.text.checked_sub(text).ok_or_else(|| {
+            format!(
+                "`{at}` is past the most bytes of strings data may hold, {MOST_TEXT}, keys \
+                 included; a string reached twice counts twice"
+            )
+        })?;
+        Ok(())
+    }
+}
+
+/// The text of `key` in the table at `at`, if it's a UTF-8 string, counted in `left`.
+fn key_of(key: &Lua_, at: &At<'_>, left: &mut Left) -> std::result::Result<Option<String>, String> {
+    match key {
+        Lua_::String(text) => left.text(text, at),
+        _ => Ok(None),
+    }
 }
 
 /// Checks the prototypes of the kinds the engine reads, as docs/LUAU.md says,
@@ -495,6 +737,129 @@ mod tests {
         assert_eq!(staged(&[item]).expect("data").items(), 1);
         let (_, error) = staged(&["local a = 2 ^ 3"]).expect_err("a power");
         assert_eq!(error.code(), "script.pow");
+    }
+
+    /// Data is counted each time it's reached, so what many places hold can't make more than the
+    /// most values or bytes of strings. Past them, the mod fails with `data.bad`.
+    ///
+    /// Within the most, shared data reads as copies do, and a long key above many values costs
+    /// its length once.
+    #[test]
+    fn data_is_counted_each_time_it_s_reached() {
+        let extend = "\ndata.extend({{ type = \"item\", name = \"x\", v = v }})";
+        let refused = [
+            // 11 tables, each holding the next 4 times: 2,446,677 values.
+            (
+                "local v = { 1 }\nfor _ = 1, 10 do v = { v, v, v, v } end",
+                "most values",
+            ),
+            // A string of 1 MiB, 65 times.
+            (
+                "local v = table.create(65, string.rep(\"x\", 1048576))",
+                "most bytes of strings",
+            ),
+            // A key of 1 MiB, in 65 tables.
+            (
+                "local k = string.rep(\"k\", 1048576)\nlocal v = {}\n\
+                 for i = 1, 65 do v[i] = { [k] = 1 } end",
+                "most bytes of strings",
+            ),
+            // 15 tables, each holding the next 10 times: the first reached 10^14 times.
+            (
+                "local v = { 1 }\nfor _ = 1, 14 do v = { v, v, v, v, v, v, v, v, v, v } end",
+                "most values",
+            ),
+        ];
+        for (script, says) in refused {
+            let script = format!("{script}{extend}");
+            let (at, error) = staged(&[script.as_str()]).expect_err(&script);
+            let message = error.to_string();
+            assert_eq!((at, error.code()), (0, "data.bad"), "{script}: {message}");
+            assert!(message.contains(says), "{script}: {message}");
+        }
+        // The prototype, its `type`, `name` and `v`, and `v`'s numbers: a million values at most.
+        let listing = |count: usize| format!("local v = table.create({count}, 0){extend}");
+        assert!(staged(&[listing(999_996).as_str()]).is_ok());
+        let (_, error) = staged(&[listing(999_997).as_str()]).expect_err("past the most");
+        assert!(error.to_string().contains("most values"), "{error}");
+        // Recipes holding `inputs` as given, one with a key of 1 MiB above 100,000 numbers.
+        let recipes = |a: &str, b: &str| {
+            let long = "{ [string.rep(\"k\", 1048576)] = table.create(100000, 1) }";
+            format!(
+                "local inputs = {{ ore = 1 }}\n\
+                 data.extend({{\n\
+                     {{ type = \"item\", name = \"ore\" }},\n\
+                     {{ type = \"recipe\", name = \"a\", time = 1, inputs = {a}, long = {long} }},\n\
+                     {{ type = \"recipe\", name = \"b\", time = 1, inputs = {b} }},\n\
+                 }})"
+            )
+        };
+        let shared = staged(&[recipes("inputs", "inputs").as_str()]).expect("shared");
+        let copied = staged(&[recipes("{ ore = 1 }", "{ ore = 1 }").as_str()]).expect("copied");
+        assert_eq!(shared.digest(), copied.digest());
+        let inputs = |name: &str| (shared.get("recipe", name)?.get("inputs")).cloned();
+        assert_eq!(inputs("a"), inputs("b"));
+        assert!(inputs("a").is_some());
+    }
+
+    /// A table is walked once however many places hold it, so its capacity, which its values
+    /// don't show, can't hang the load. Shared tables still read as copies do, at any depth, and
+    /// fail where copies would.
+    #[test]
+    fn a_table_is_walked_once_however_many_places_hold_it() {
+        // Empty tables with room for millions of values, held 100,000 times. Walking them each
+        // time took about a minute.
+        let held = [
+            (
+                "local e = table.create(2500000)\nlocal v = table.create(100000, e)\n\
+                 data.extend({ { type = \"item\", name = \"x\", v = v } })",
+                1,
+            ),
+            (
+                "local e = table.create(2000000)\n\
+                 for i = 1, 100000 do data.raw[\"k\" .. i] = e end",
+                100_000,
+            ),
+        ];
+        for (script, kinds) in held {
+            let start = std::time::Instant::now();
+            let data = staged(&[script]).expect(script);
+            let took = start.elapsed();
+            assert_eq!(data.kinds().count(), kinds, "{script}");
+            assert!(
+                took < std::time::Duration::from_secs(10),
+                "{script}: {took:?}"
+            );
+        }
+        // `deep(n)` makes tables `n` deep, which a prototype's `v` holds 1 or 2 tables below.
+        let deep = "local function deep(n)\n\
+                        local d = { 1 }\n\
+                        for _ = 2, n do d = { d } end\n\
+                        return d\n\
+                    end\n";
+        let item = "data.extend({ { type = \"item\", name = \"x\", v = v } })";
+        let script = |v: &str| format!("{deep}{v}\n{item}");
+        // 14 deep fits 1 table below `v`, then fails 2 below, at its 16th table.
+        let v = "local d = deep(14)\nlocal v = { d, { d } }";
+        let (_, error) = staged(&[script(v).as_str()]).expect_err("too deep the second time");
+        let at = format!("data.raw.item[\"x\"].v[2]{}", "[1]".repeat(14));
+        let says = format!("`{at}` nests tables more than {DEPTH} deep, or holds itself");
+        assert!(error.to_string().ends_with(&says), "{error}");
+        let (_, error) = staged(&[script("local v = {}\nv[1] = v").as_str()]).expect_err("itself");
+        assert!(error.to_string().contains("holds itself"), "{error}");
+        // 13 deep fits 2 tables below `v`, then 1.
+        let digest = |v: &str| staged(&[script(v).as_str()]).expect(v).digest();
+        assert_eq!(
+            digest("local d = deep(13)\nlocal v = { { d }, d }"),
+            digest("local v = { { deep(13) }, deep(13) }")
+        );
+        // Two kinds holding one table of prototypes read as two kinds holding copies.
+        let kinds = |b: &str| format!("data.raw.a = {{ x = {{ n = 1 }} }}\ndata.raw.b = {b}");
+        let shared = staged(&[kinds("data.raw.a").as_str()]).expect("shared");
+        let copied = staged(&[kinds("{ x = { n = 1 } }").as_str()]).expect("copied");
+        assert_eq!(shared.digest(), copied.digest());
+        assert_eq!(shared.get("a", "x"), shared.get("b", "x"));
+        assert!(shared.get("b", "x").is_some());
     }
 
     /// A data script reaches no world: calls that change one fail as a loading chunk's do, and those

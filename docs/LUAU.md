@@ -888,6 +888,9 @@ data.raw.recipe.plate.time = 0.4
 
 - **Values.** A prototype's values are booleans, finite numbers, strings, vectors, and tables of
   those, nested at most 16 deep. A table is a list (keys 1 to its length) or keyed by strings.
+- **Size.** The data holds at most a million values, tables and prototypes included, and 64 MiB of
+  strings, keys included. A table or string held in two places counts twice. The mod whose data
+  passes either fails with `data.bad`.
 - **The engine's kinds.** These keys are checked; other keys are the game's.
 
   | Kind | Key | Holds |
@@ -933,10 +936,10 @@ A mod is refused with a warning, and the game runs without it, for:
 
 | Refused | Code |
 | :- | :- |
-| a manifest that doesn't read | `mod.bad` |
+| a manifest that doesn't read, or lists a file twice | `mod.bad` |
 | a dependency not installed, refused, or depending back on it | `mod.dependency` |
 | data that doesn't read | `data.bad` |
-| files that can't be read | `mod.unreadable` |
+| files that can't be read, or scripts past 16 MiB each or 64 MiB together | `mod.unreadable` |
 | a script path that isn't a `.luau` file's inside the folder | `mod.bad` |
 | a name another mod has | `mod.bad` |
 | a capability of the tool API's | `mod.bad` |

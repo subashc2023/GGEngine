@@ -166,9 +166,10 @@ impl Mods {
     /// Their scripts declare their components in that world. Each mod is granted what it asks for
     /// if `limits` allows. Warns of each mod it refuses:
     ///
-    /// - `mod.unreadable`: files that can't be read.
-    /// - `mod.bad`: a manifest that doesn't read, a file path that isn't a `.luau` file inside
-    ///   its folder, a capability of the tool API's, or a name another mod has.
+    /// - `mod.unreadable`: files that can't be read, or scripts past 16 MiB each or 64 MiB
+    ///   together.
+    /// - `mod.bad`: a manifest that doesn't read or lists a file twice, a file path that isn't a
+    ///   `.luau` file inside its folder, a capability of the tool API's, or a name another mod has.
     /// - `grant.unknown`: a capability that doesn't exist.
     /// - `mod.wrong_game`: another game's mod.
     /// - `mod.ungranted`: more than `limits`, or a chunk reaching past what it asked for.
@@ -497,14 +498,21 @@ impl RunMods {
 
 /// Reads the manifest in `text`, a `mod.ron`'s.
 ///
-/// Fails with `mod.bad` if it isn't one.
+/// Fails with `mod.bad` if it isn't one, or if it lists a file twice, which would be read and run
+/// again for each listing.
 fn manifest(text: &str) -> Result<Manifest> {
-    ron::from_str(text).map_err(|error| {
+    let manifest: Manifest = ron::from_str(text).map_err(|error| {
         Error::new(
             "mod.bad",
             format!("a mod's `mod.ron` doesn't read as one: {error}"),
         )
-    })
+    })?;
+    let mut listed = BTreeSet::new();
+    if let Some(path) = manifest.files().find(|path| !listed.insert(*path)) {
+        let what = format!("mod `{}` lists `{path}` twice", manifest.name);
+        return Err(Error::new("mod.bad", what));
+    }
+    Ok(manifest)
 }
 
 /// Whether `path`, a script's path in a manifest, is a `.luau` file inside the mod's folder.
@@ -528,6 +536,10 @@ const MOST_MANIFEST: u64 = 1 << 20;
 /// The most bytes of each of a mod's scripts.
 const MOST_SCRIPT: u64 = 16 << 20;
 
+/// The most bytes of a mod's scripts together. A file listed through several links, hard or not,
+/// counts once for each.
+const MOST_MOD: u64 = 64 << 20;
+
 /// The UTF-8 text of the regular file at `path`, of at most `most` bytes.
 ///
 /// A mod comes from a stranger, and its files are read before its VM's memory limit applies. So a
@@ -545,8 +557,9 @@ fn read_text(path: &Path, most: u64) -> std::io::Result<String> {
 /// The mods installed in `dir`, one folder each, in folder-name order. None if `dir` isn't there.
 ///
 /// Warns `mod.unreadable` of a mod whose files can't be read, aren't regular files, aren't UTF-8
-/// or are past [`MOST_MANIFEST`] or [`MOST_SCRIPT`] bytes. Warns `mod.bad` of one whose manifest
-/// doesn't read or names a script outside its folder, as a link out of it does.
+/// or are past [`MOST_MANIFEST`] or [`MOST_SCRIPT`] bytes, or [`MOST_MOD`] together. Warns
+/// `mod.bad` of one whose manifest doesn't read, lists a file twice, or names a script outside its
+/// folder, as a link out of it does.
 fn installed(dir: &Path) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -568,6 +581,7 @@ fn installed(dir: &Path) -> Vec<ModText> {
         })?;
         let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
         let mut files = Vec::new();
+        let mut total = 0;
         for path in listed.files().cloned().collect::<Vec<_>>() {
             let file = folder.join(&path);
             // A link may lead out of the folder, though the path stays inside.
@@ -581,6 +595,15 @@ fn installed(dir: &Path) -> Vec<ModText> {
                 return Err(Error::new("mod.bad", what));
             }
             let script = read_text(&file, MOST_SCRIPT).map_err(|error| unreadable(&file, error))?;
+            total += script.len() as u64;
+            if total > MOST_MOD {
+                let what = format!(
+                    "can't read {}: its scripts are past the most a mod's may have together, \
+                     {MOST_MOD} bytes",
+                    folder.display()
+                );
+                return Err(Error::new("mod.unreadable", what));
+            }
             files.push((path, script));
         }
         Ok(ModText {
@@ -1133,5 +1156,49 @@ mod tests {
             .filter(|code| code.starts_with("mod."))
             .collect();
         assert_eq!(codes, refused);
+    }
+
+    /// A mod's files are read once each, and within the most bytes they may hold together.
+    ///
+    /// A manifest listing a file twice is refused (`mod.bad`). So is a mod whose files, hard links
+    /// to one file, pass the most together (`mod.unreadable`).
+    #[test]
+    fn a_mod_s_files_are_read_once_each_and_within_the_most_together() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-listed");
+        // Writes mod `name`, listing `data` as its data scripts, with `first` in `data.luau`.
+        let staging = |name: &str, data: &[String], first: &[u8]| {
+            let folder = dir.0.join(name);
+            fs::create_dir_all(&folder).expect("a directory");
+            let data: Vec<String> = data.iter().map(|path| format!("{path:?}")).collect();
+            let manifest = format!(
+                "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+                 data: [{}])",
+                data.join(", ")
+            );
+            fs::write(folder.join("mod.ron"), manifest).expect("written");
+            fs::write(folder.join("data.luau"), first).expect("written");
+        };
+        install(&dir.0, "a-counting", "Modded", "\"read\"", COUNTING);
+        staging("b-twice", &vec!["data.luau".to_owned(); 2], b"local _ = 1");
+        let size = MOST_SCRIPT as usize - 1;
+        let mut linked = vec!["data.luau".to_owned()];
+        for at in 1..(MOST_MOD as usize).div_ceil(size) {
+            linked.push(format!("{at}.luau"));
+        }
+        staging("c-linked", &linked, &vec![b' '; size]);
+        let folder = dir.0.join("c-linked");
+        for path in &linked[1..] {
+            fs::hard_link(folder.join("data.luau"), folder.join(path)).expect("linked");
+        }
+        let (mut cx, _) = modded(&dir.0, 1);
+        let _mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["a-counting"]);
+        let codes: Vec<String> = logged
+            .codes
+            .try_iter()
+            .filter(|code| code.starts_with("mod."))
+            .collect();
+        assert_eq!(codes, ["mod.bad", "mod.unreadable"]);
     }
 }
