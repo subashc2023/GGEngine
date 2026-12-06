@@ -249,6 +249,31 @@ fn networks_no_piece_names_go_alike_in_copies() {
     assert_eq!(world.hash(), copy.hash());
 }
 
+/// Networks whose entities are parent and child, as a scene, a snapshot or a host's world can
+/// hold, go alike in a world and its copy. The parent, of the lesser ID, goes first and takes its
+/// child along: the world drops both as a change leaves them without pieces, and the copy, which
+/// looks afresh, as no piece names them.
+#[test]
+fn networks_one_the_others_child_go_alike_in_copies() {
+    let mut world = World::default();
+    let pipes = [0.0, 5.0].map(|x| pipe(&mut world, x, 0.0, 0));
+    step_networks(&mut world);
+    let named = |world: &World, pipe| world.get::<Pipe>(pipe).expect("a pipe").network;
+    let mut networks = pipes.map(|pipe| named(&world, pipe).expect("in a network"));
+    networks.sort_by_key(|&network| world.id(network));
+    let [parent, child] = networks;
+    world.set_parent(child, Some(parent)).expect("alive");
+    let mut copy = world.clone();
+    for world in [&mut world, &mut copy] {
+        for pipe in pipes {
+            world.despawn(pipe).expect("alive");
+        }
+        step_networks(world);
+        assert_eq!(count::<PipeNetwork>(world), 0);
+    }
+    assert_eq!(world.hash(), copy.hash());
+}
+
 /// A piece moving between tables, as one does that sleeps or wakes, keeps its network without a
 /// rebuild, and what it draws still counts. A piece gone as another comes in one tick floods its
 /// network again. A copy, which looks afresh, steps alike throughout.

@@ -1240,7 +1240,10 @@ impl<P: Piece> Networks<P> {
         }
         self.gone.sort_unstable_by_key(|&(id, _)| id);
         for &(_, entity) in &self.gone {
-            world.despawn(entity).expect("alive");
+            // A parent despawned first took its children along.
+            if world.contains(entity) {
+                world.despawn(entity).expect("alive");
+            }
         }
     }
 
