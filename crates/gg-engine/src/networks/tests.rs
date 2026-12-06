@@ -372,7 +372,70 @@ fn fluid_past_capacity_spills_alike_in_a_world_and_its_copy() {
     assert_eq!(world.hash(), copy.hash(), "capacity fell");
 }
 
+/// A piece past the index's chunks, which no look finds, still reaches back into it: a pipe new
+/// within its reach joins its network, as in a copy made afresh.
+#[test]
+fn a_piece_past_the_index_reaches_pieces_new_in_it() {
+    let mut world = World::default();
+    let far = Pipe {
+        reach: 1e12,
+        ..Pipe::default()
+    };
+    let far = world.spawn((at(1e11, 0.0), far));
+    pipe(&mut world, 0.0, 0.0, 0);
+    step_networks(&mut world);
+    let new = pipe(&mut world, 5.0, 5.0, 0);
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    let named = |piece| world.get::<Pipe>(piece).expect("a pipe").network;
+    assert_eq!(named(new), named(far));
+}
+
+/// A rebuild skips a piece only a wrong index holds, one it didn't find, after a debug assertion.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "the index holds only pieces found or kept")
+)]
+fn a_rebuild_skips_a_piece_only_a_wrong_index_holds() {
+    let mut world = World::default();
+    let kept = pipe(&mut world, 0.0, 0.0, 0);
+    let taken = pipe(&mut world, 1.0, 0.0, 0);
+    world.chunk_index::<Pipe>();
+    // Not brought up to date again, the index still holds the pipe taken.
+    world.remove::<Pipe>(taken).expect("alive");
+    world.insert_resource(Networks::<Pipe>::default());
+    world.resource_scope(|world, networks: &mut Networks<Pipe>| networks.update(world));
+    assert_eq!(network::<Pipe>(&world, kept).pieces, 1);
+}
+
+/// A change that meets a piece of its kind in a network it didn't reach, as only lost tracking
+/// leaves, makes every network whole instead, after a debug assertion. So it doesn't part from a
+/// copy.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    should_panic(expected = "a network out of a change's reach")
+)]
+fn a_change_that_misses_a_network_it_reaches_makes_every_network_whole() {
+    let mut world = World::default();
+    let missed = pipe(&mut world, 5.0, 0.0, 0);
+    step_networks(&mut world);
+    // Tracking lost: the pipe is kept as of another fluid, so the next change doesn't reach it.
+    let networks = world.resource_mut::<Networks<Pipe>>().expect("kept");
+    networks.pieces[missed.slot()].kind = 1;
+    pipe(&mut world, 4.0, 0.0, 0);
+    let mut afresh = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut afresh);
+    assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh));
+    assert_eq!(work::<Pipe>(&world)[0], 2, "made whole again");
+}
+
 /// A seeded xorshift, so a run's changes are the same each time.
+#[derive(Clone)]
 struct Random(u64);
 
 impl Random {
@@ -388,6 +451,17 @@ impl Random {
     fn at(&mut self) -> Transform {
         let off = if self.below(4) == 0 { 0.5 } else { 0.0 };
         at(self.below(14) as f32 + off, self.below(14) as f32)
+    }
+
+    /// A place the index doesn't hold: past `i32`'s chunks, or NaN.
+    fn far(&mut self) -> Transform {
+        let x = [1e11, -1e11, f32::NAN][self.below(3) as usize];
+        at(x, self.below(14) as f32)
+    }
+
+    /// A reach at the edges: NaN, negative, none, or past every place, from far too.
+    fn odd_reach(&mut self) -> f32 {
+        [f32::NAN, -1.0, 0.0, 1e12, f32::INFINITY][self.below(5) as usize]
     }
 
     fn pipe(&mut self) -> Pipe {
@@ -431,8 +505,14 @@ where
 
 /// One of the changes a game makes to pieces, picked at random: one added, taken away, moved,
 /// changed in reach, kind or flow, put to sleep or woken, parented or made a root again, or given
-/// a network's name; or fluid poured past a network's capacity.
-fn change(world: &mut World, random: &mut Random) {
+/// a network's name; its piece or transform taken away or given; a network's entity despawned,
+/// stripped of its component or edited, or another entity given one; or fluid poured past a
+/// network's capacity. Reaches may be NaN, negative or past every place, and places past the
+/// index's chunks.
+///
+/// Returns whether it may make every network whole again: a piece given to an entity, or a
+/// network's entity despawned, stripped or given to another.
+fn change(world: &mut World, random: &mut Random) -> bool {
     let id = |world: &World, entity| world.id(entity).expect("alive");
     let mut pieces: Vec<(EntityId, Entity)> = (world.query::<(Entity, &Pipe)>())
         .map(|(entity, _)| entity)
@@ -442,19 +522,22 @@ fn change(world: &mut World, random: &mut Random) {
     pieces.sort_unstable();
     if pieces.is_empty() {
         world.spawn((random.at(), random.pipe()));
-        return;
+        return false;
     }
     let picked = pieces[random.below(pieces.len() as u64) as usize].1;
-    match random.below(12) {
+    let other = pieces[random.below(pieces.len() as u64) as usize].1;
+    match random.below(18) {
         0 | 1 => _ = world.spawn((random.at(), random.pipe())),
         2 | 3 => _ = world.spawn((random.at(), random.power())),
-        4 | 5 => world.despawn(picked).expect("alive"),
-        6 => *world.get_mut::<Transform>(picked).expect("alive") = random.at(),
-        7 => {
-            let at = world.get_mut::<Transform>(picked).expect("alive");
-            at.translation.x += 1.0;
-        }
+        4..=6 => world.despawn(picked).expect("alive"),
+        // Given a transform, or one put in place of its own.
+        7 => world.insert(picked, random.at()).expect("alive"),
         8 => {
+            if let Some(at) = world.get_mut::<Transform>(picked) {
+                at.translation.x += 1.0;
+            }
+        }
+        9 => {
             if let Some(pipe) = world.get_mut::<Pipe>(picked) {
                 pipe.fluid = 1 - pipe.fluid;
             } else {
@@ -462,7 +545,7 @@ fn change(world: &mut World, random: &mut Random) {
                 power.reach = [0.5, 1.0, 1.5, 4.0][random.below(4) as usize];
             }
         }
-        9 => {
+        10 => {
             let flow = random.below(11) as i32 - 5;
             if let Some(pipe) = world.get_mut::<Pipe>(picked) {
                 pipe.flow = flow;
@@ -472,15 +555,14 @@ fn change(world: &mut World, random: &mut Random) {
                 power.consume = flow.unsigned_abs() * 10;
             }
         }
-        10 => match world.get::<crate::Asleep>(picked) {
+        11 => match world.get::<crate::Asleep>(picked) {
             Some(_) => _ = world.wake(picked).expect("alive"),
             None => world.sleep(picked, None).expect("alive"),
         },
-        _ => match random.below(3) {
+        12 => match random.below(3) {
             // A child isn't a piece: its place is its parent's.
             0 => {
                 let parent = world.get::<Parent>(picked).is_some();
-                let other = pieces[random.below(pieces.len() as u64) as usize].1;
                 let to = (!parent).then_some(other).filter(|&other| other != picked);
                 _ = world.set_parent(picked, to);
             }
@@ -502,43 +584,167 @@ fn change(world: &mut World, random: &mut Random) {
                 }
             }
         },
+        13 => {
+            let reach = random.odd_reach();
+            if let Some(pipe) = world.get_mut::<Pipe>(picked) {
+                pipe.reach = reach;
+            } else {
+                world.get_mut::<Power>(picked).expect("a piece").reach = reach;
+            }
+        }
+        // A piece the index doesn't hold, moved there or new, which may reach back into it.
+        14 => match random.below(3) {
+            0 => world.insert(picked, random.far()).expect("alive"),
+            1 => {
+                let reach = [1.0, 1e12][random.below(2) as usize];
+                world.spawn((
+                    random.far(),
+                    Pipe {
+                        reach,
+                        ..random.pipe()
+                    },
+                ));
+            }
+            _ => {
+                let reach = [1.0, 1e12][random.below(2) as usize];
+                world.spawn((
+                    random.far(),
+                    Power {
+                        reach,
+                        ..random.power()
+                    },
+                ));
+            }
+        },
+        15 => match random.below(4) {
+            0 => {
+                if world.remove::<Pipe>(picked).expect("alive").is_none() {
+                    world.remove::<Power>(picked).expect("alive");
+                }
+            }
+            1 => _ = world.remove::<Transform>(picked).expect("alive"),
+            // Given a piece of the other kind, or of its own anew: a copy of another's, which
+            // names that one's network, or a new one.
+            2 => {
+                let pipe = world.get::<Pipe>(other).cloned();
+                let pipe = pipe.unwrap_or_else(|| random.pipe());
+                world.insert(picked, pipe).expect("alive");
+                return true;
+            }
+            _ => {
+                let power = world.get::<Power>(other).cloned();
+                let power = power.unwrap_or_else(|| random.power());
+                world.insert(picked, power).expect("alive");
+                return true;
+            }
+        },
+        _ => {
+            let networks = (world.query::<(Entity, &PipeNetwork)>())
+                .map(|(entity, _)| entity)
+                .chain(
+                    world
+                        .query::<(Entity, &PowerNetwork)>()
+                        .map(|(entity, _)| entity),
+                );
+            let mut networks: Vec<(EntityId, Entity)> =
+                networks.map(|entity| (id(world, entity), entity)).collect();
+            networks.sort_unstable();
+            let at = random.below(networks.len().max(1) as u64) as usize;
+            let Some(&(_, network)) = networks.get(at) else {
+                return false;
+            };
+            match random.below(4) {
+                0 => world.despawn(network).expect("alive"),
+                1 => {
+                    if world
+                        .remove::<PipeNetwork>(network)
+                        .expect("alive")
+                        .is_none()
+                    {
+                        world.remove::<PowerNetwork>(network).expect("alive");
+                    }
+                }
+                // Edited: what it holds is poured, the rest set again at the next tick.
+                2 => {
+                    if let Some(pipes) = world.get_mut::<PipeNetwork>(network) {
+                        pipes.contents = random.below(400);
+                        pipes.pieces += 1;
+                    } else {
+                        let power = world.get_mut::<PowerNetwork>(network).expect("one");
+                        power.produce += 7;
+                        power.satisfied = 0.5;
+                    }
+                    return false;
+                }
+                // Another entity given one: a new one, without children. A rebuild despawns
+                // such entities by ID, and a parent despawned first takes its children along.
+                _ => match random.below(2) {
+                    0 => _ = world.spawn(PipeNetwork::default()),
+                    _ => _ = world.spawn(PowerNetwork::default()),
+                },
+            }
+            return true;
+        }
     }
+    false
 }
 
 /// Random changes to pipes and power keep their networks as a copy's made afresh, field for field
-/// and hash for hash, with no network made whole after the first step.
-fn changed_at_random(changes: u32) -> crate::ecs::WorldHash {
-    let mut random = Random(0x2545_f491_4f6c_dd1d);
-    let mut world = World::seeded(7);
+/// and hash for hash, and as a copy's made mid-run and changed alike. After the first step,
+/// networks are made whole again only after a change that may make them so.
+fn changed_at_random(seed: u64, changes: u32) -> crate::ecs::WorldHash {
+    let mut random = Random(seed);
+    let mut world = World::seeded(seed);
     for _ in 0..120 {
         world.spawn((random.at(), random.pipe()));
         world.spawn((random.at(), random.power()));
     }
     step_networks(&mut world);
+    let mut copy = world.clone();
     for at in 0..changes {
-        for _ in 0..1 + random.below(3) {
-            change(&mut world, &mut random);
+        if at % 50 == 25 {
+            copy = world.clone();
         }
+        let mut may = false;
+        for _ in 0..1 + random.below(3) {
+            change(&mut copy, &mut random.clone());
+            may |= change(&mut world, &mut random);
+        }
+        let before = [work::<Pipe>(&world)[0], work::<Power>(&world)[0]];
         let mut afresh = world.clone();
         step_networks(&mut world);
+        step_networks(&mut copy);
         step_networks(&mut afresh);
-        assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh), "change {at}");
-        assert_eq!(
-            state::<Power>(&world),
-            state::<Power>(&afresh),
-            "change {at}"
-        );
-        assert_eq!(world.hash(), afresh.hash(), "change {at}");
+        let seen = |world: &World| (state::<Pipe>(world), state::<Power>(world));
+        let kept = (seen(&world), world.hash());
+        for other in [&afresh, &copy] {
+            // A NaN reach differs from itself, so states that differ are compared as text too,
+            // which prints floats exactly.
+            let other = (seen(other), other.hash());
+            if kept.0 != other.0 {
+                assert_eq!(
+                    format!("{:?}", kept.0),
+                    format!("{:?}", other.0),
+                    "change {at}"
+                );
+            }
+            assert_eq!(kept.1, other.1, "change {at}");
+        }
+        let rebuilt = [work::<Pipe>(&world)[0], work::<Power>(&world)[0]];
+        assert!(may || rebuilt == before, "made whole at change {at}");
     }
-    let rebuilt = [work::<Pipe>(&world)[0], work::<Power>(&world)[0]];
-    assert_eq!(rebuilt, [1, 1], "made whole only at first");
     world.hash()
 }
 
 /// Networks kept up to date by changes equal networks made afresh after every change, on one
-/// thread and on four.
+/// thread and on four, and from more seeds on one. The first seed's change 172 caught a pipe new
+/// within reach of one past the index's chunks.
 #[test]
 fn networks_kept_by_changes_match_networks_made_afresh() {
-    let hashes = [1, 4].map(|threads| crate::jobs::on_threads(threads, || changed_at_random(300)));
+    let run = || changed_at_random(0x2545_f491_4f6c_dd1d, 200);
+    let hashes = [1, 4].map(|threads| crate::jobs::on_threads(threads, run));
     assert_eq!(hashes[0], hashes[1]);
+    for seed in [7, 0x9e37_79b9_7f4a_7c15] {
+        crate::jobs::on_threads(1, || changed_at_random(seed, 200));
+    }
 }

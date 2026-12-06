@@ -24,10 +24,10 @@ use crate::{Component, Entity, EntityId, Parent, Reflect, Transform, World};
 ///   capacities, as Factorio 2.0's fluid segments are. Each tick, its pumps' flow goes in, up to its
 ///   room, then its drains' flow comes out, up to what it holds. Drains short of fluid share what
 ///   there is in proportion to their flows: [`PipeNetwork::satisfied`] says what share.
-/// - **Rebuilding.** A network that splits shares its fluid among the parts in proportion to their
-///   capacities, rounded down, the rest going to the part with its least ID. Networks that join pool
-///   theirs. A pipe taken away leaves its fluid to the pipes left, and fluid past their capacity is
-///   lost.
+/// - **Splitting and joining.** A network that splits shares its fluid among the parts in
+///   proportion to their capacities, rounded down, the rest going to the part with its least ID.
+///   Networks that join pool theirs. A pipe taken away leaves its fluid to the pipes left, and
+///   fluid past their capacity is lost.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Pipe {
     /// Units of fluid it holds when full.
@@ -163,8 +163,9 @@ trait Piece: Writable {
     /// The state its network carries over a rebuild, such as fluid held.
     fn held(network: &Self::Network) -> u64;
 
-    /// Sets `network` from its pieces' `kind`, `count` and `sums`, and `held` carried over a
-    /// rebuild, if given, and solves a tick if `tick`.
+    /// Sets `network` from its pieces' `kind`, `count` and `sums`, and solves a tick of the flows
+    /// in `sums`. It starts from `held`, carried over from the networks before, if given, else
+    /// from what `network` holds.
     fn solve(network: &mut Self::Network, kind: u32, count: u32, sums: [u64; 3], held: Option<u64>);
 }
 
@@ -280,7 +281,8 @@ fn share(part: u64, whole: u64) -> f32 {
 ///
 /// A tick costs the networks, and what changed since the last:
 ///
-/// - A piece new or moved costs the pieces near it, and joins the networks it reaches whole.
+/// - A piece new or moved costs the pieces within the widest reach any piece has had since every
+///   network was last made afresh, and joins the networks it reaches whole.
 /// - A piece gone or moved floods again the network it left, which costs that network's pieces.
 /// - Networks joined into one cost the pieces of all but the one of least ID: each names the
 ///   network it's in now.
@@ -345,6 +347,9 @@ struct Networks<P> {
     /// The most reach of any piece since the last rebuild, or more: how far a piece new or moved
     /// looks for pieces that reach it.
     most: f64,
+    /// The pieces the index doesn't hold, past `i32`'s chunks or at a NaN, as of the last look. No
+    /// look finds them, but theirs can find pieces it holds, from beyond `most`.
+    outside: Vec<Entity>,
     /// Rebuilds of every network and the pieces changes flooded, for tests; and the changes, whose
     /// count stamps the networks each touched.
     rebuilt: u64,
@@ -493,6 +498,7 @@ impl<P> Default for Networks<P> {
             gone_pieces: Vec::new(),
             count: 0,
             most: 0.0,
+            outside: Vec::new(),
             rebuilt: 0,
             flooded: 0,
             changes: 0,
@@ -670,9 +676,12 @@ impl<P: Piece> Networks<P> {
             if count != expected {
                 rebuild = true;
             } else if !self.changed.is_empty() || !self.gone_pieces.is_empty() {
-                self.rejoin(world);
-                self.make(world, false);
-                self.count = count;
+                // A change that meets a piece out of its reach is made by a rebuild instead.
+                rebuild = !self.rejoin(world);
+                if !rebuild {
+                    self.make(world, false);
+                    self.count = count;
+                }
             }
         }
         if rebuild {
@@ -726,13 +735,22 @@ impl<P: Piece> Networks<P> {
             }
         }
         let index = world.resource::<crate::ChunkIndex<P>>();
-        self.join(index.expect("brought up to date"));
+        let index = index.expect("brought up to date");
+        self.outside.clear();
+        let outside = self.found.iter().map(|found| found.entity);
+        self.outside
+            .extend(outside.filter(|&entity| index.position(entity).is_none()));
+        // A rebuild skips a piece only a wrong index holds.
+        self.join(index);
     }
 
     /// Finds what a change touched, by ID, and joins those that reach each other into sets: the
     /// pieces of the networks pieces left, moved from or name, flooded again; the pieces new; and
     /// the networks those new or moved reach, or are reached by, whole. Other networks keep theirs.
-    fn rejoin(&mut self, world: &World) {
+    ///
+    /// Returns false if it met a piece neither found nor kept, or one of a network out of its
+    /// reach, which only lost tracking or a wrong index leaves: a rebuild makes the change then.
+    fn rejoin(&mut self, world: &World) -> bool {
         let _zone = gg_core::zone!("rejoin networks");
         self.changes += 1;
         self.touched.clear();
@@ -782,10 +800,22 @@ impl<P: Piece> Networks<P> {
                 self.most = self.most.max(reach);
             }
         }
-        // The networks the pieces new or moved reach, or are reached by, join whole: their own
-        // pieces still reach each other, and nothing else changed near them.
         let index = world.resource::<crate::ChunkIndex<P>>();
         let index = index.expect("brought up to date");
+        // The pieces the index doesn't hold: those kept still out of it, and those new or moved
+        // out of it.
+        let kept = &self.pieces;
+        self.outside.retain(|&entity| {
+            kept[entity.slot()].entity == entity && index.position(entity).is_none()
+        });
+        let changed = self.changed.iter().copied();
+        let out = changed.filter(|&entity| index.position(entity).is_none());
+        self.outside.extend(out);
+        self.outside.sort_unstable();
+        self.outside.dedup();
+        // The networks the pieces new or moved reach, or are reached by, join whole: their own
+        // pieces still reach each other, and nothing else changed near them.
+        let mut placed = true;
         let mut near = std::mem::take(&mut self.near);
         for a in 0..pieces {
             let found = self.found[a];
@@ -798,6 +828,14 @@ impl<P: Piece> Networks<P> {
                     continue;
                 }
                 let kept = self.pieces[other.slot()];
+                debug_assert_eq!(
+                    kept.entity, other,
+                    "the index holds only pieces found or kept"
+                );
+                if kept.entity != other {
+                    placed = false;
+                    continue;
+                }
                 let network = self.networks[kept.network as usize];
                 if kept.kind != found.kind || network.touched == self.changes {
                     continue;
@@ -826,7 +864,7 @@ impl<P: Piece> Networks<P> {
                 whole => self.networks[whole as usize].found = index as u32,
             }
         }
-        self.join(index);
+        self.join(index) && placed
     }
 
     /// Puts network `handle` among those the current change touched, once.
@@ -882,7 +920,7 @@ impl<P: Piece> Networks<P> {
     }
 
     /// Pushes onto `near` the pieces that reach found piece `a`: those whose own look, as a
-    /// rebuild's, finds it. They are within the most reach of any.
+    /// rebuild's, finds it. They are within the most reach of any, or outside the index.
     fn reaching(&self, index: &crate::ChunkIndex<P>, a: &Found, near: &mut Vec<Entity>) {
         // A look finds only pieces the index holds.
         if index.position(a.entity).is_none() {
@@ -899,15 +937,34 @@ impl<P: Piece> Networks<P> {
                 near.push(other);
             }
         }
+        for &other in &self.outside {
+            let (reach, at) = match self.index_of(other) {
+                Some(b) => (self.found[b as usize].reach, self.found[b as usize].at),
+                None => {
+                    let kept = &self.pieces[other.slot()];
+                    (f32::from_bits(kept.reach), kept.at)
+                }
+            };
+            let reach = f64::from(reach);
+            // As `in_radius` looks: a NaN corner, as infinity less infinity, overlaps nothing.
+            let corners = (at - reach).cmple(at + reach).all();
+            if reach >= 0.0 && corners && a.at.distance_squared(at) <= reach * reach {
+                near.push(other);
+            }
+        }
     }
 
     /// Joins the found pieces that reach each other, and the networks found whole they reach, into
     /// sets: each found's `parents` entry is its set's root, the set's least ID. Then lists each
     /// set's members by ID.
-    fn join(&mut self, index: &crate::ChunkIndex<P>) {
+    ///
+    /// Returns false if a found piece reached a piece it couldn't place, as
+    /// [`union_with`](Self::union_with) says, and skips that piece.
+    fn join(&mut self, index: &crate::ChunkIndex<P>) -> bool {
         let count = self.found.len() as u32;
         self.parents.clear();
         self.parents.extend(0..count);
+        let mut placed = true;
         let mut near = std::mem::take(&mut self.near);
         for a in 0..count {
             let found = self.found[a as usize];
@@ -917,14 +974,14 @@ impl<P: Piece> Networks<P> {
             let reach = f64::from(found.reach);
             if reach >= 0.0 {
                 for other in index.in_radius(found.at, reach) {
-                    self.union_with(a, other);
+                    placed &= self.union_with(a, other);
                 }
             }
             if found.both {
                 near.clear();
                 self.reaching(index, &found, &mut near);
                 for &other in &near {
-                    self.union_with(a, other);
+                    placed &= self.union_with(a, other);
                 }
             }
         }
@@ -952,19 +1009,31 @@ impl<P: Piece> Networks<P> {
         // Each set's start moved to the next's: move them back.
         self.starts.copy_within(..count as usize, 1);
         self.starts[0] = 0;
+        placed
     }
 
     /// Joins found `a`'s set with piece `other`'s, if they're of one kind.
-    fn union_with(&mut self, a: u32, other: Entity) {
+    ///
+    /// Returns false, joining nothing, if `other` is neither found nor kept, or of `a`'s kind in a
+    /// network the change didn't reach. Only a wrong index or lost tracking leaves either.
+    fn union_with(&mut self, a: u32, other: Entity) -> bool {
         let b = match self.index_of(other) {
             Some(b) => b,
             // A piece of a network found whole, or of a network of another kind.
             None => {
-                let network = &self.networks[self.pieces[other.slot()].network as usize];
+                let kept = self.pieces[other.slot()];
+                debug_assert_eq!(
+                    kept.entity, other,
+                    "the index holds only pieces found or kept"
+                );
+                if kept.entity != other {
+                    return false;
+                }
+                let network = &self.networks[kept.network as usize];
                 if network.touched != self.changes || network.found == u32::MAX {
                     let kind = self.found[a as usize].kind;
                     debug_assert_ne!(network.kind, kind, "a network out of a change's reach");
-                    return;
+                    return network.kind != kind;
                 }
                 network.found
             }
@@ -972,6 +1041,7 @@ impl<P: Piece> Networks<P> {
         if self.found[b as usize].kind == self.found[a as usize].kind {
             union(&mut self.parents, a, b);
         }
+        true
     }
 
     /// Makes the networks of the sets found: which entity holds each, its pieces' sums, and what it
