@@ -831,6 +831,13 @@ impl Stepper {
         self.ticked
     }
 
+    /// The whole ticks owed that no frame ran, because the frames' ticks took longer than they
+    /// simulated ([`step`](Self::step)).
+    #[cfg(test)]
+    pub(crate) fn dropped(&self) -> u64 {
+        self.dropped
+    }
+
     /// Whether the run started from the layers' attached world and hasn't ticked, so what they
     /// queued as they attached applies at its first tick. A snapshot's run attached nothing.
     #[cfg(feature = "dev")]

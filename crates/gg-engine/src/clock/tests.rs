@@ -150,9 +150,12 @@ impl Layer for Steps {
 
 /// A time scale of 2 runs twice the game's minutes in a second of frames, and of a quarter, a
 /// quarter of them: the clock follows the ticks.
+///
+/// The ticks a busy machine drops count with those run. A frame's ticks stop once they take longer
+/// than they simulate: at a scale of 2, a debug build's first tick past 7.8 ms drops the second.
 #[test]
 fn the_clock_follows_the_time_scale() {
-    let minutes = |scale: f32| {
+    let ticks = |scale: f32| {
         let mut stack = Stack::default();
         stack.push_layer(Steps(scale));
         let mut cx = Context::new(None);
@@ -162,12 +165,18 @@ fn the_clock_follows_the_time_scale() {
         for _ in 0..128 {
             assert!(run_frame(&mut stack, &mut cx, Tick::DT, &mut stepper, None).is_none());
         }
-        cx.world().clock().expect("a clock").minute
+        // A minute a second, so a tick is a 64th of one.
+        let minute = cx.world().clock().expect("a clock").minute;
+        assert_eq!(
+            minute * 64.0,
+            stepper.ticks as f64,
+            "a 64th of a minute a tick run"
+        );
+        stepper.ticks + stepper.dropped()
     };
-    // A minute a second, so a tick is a 64th of one.
-    assert_eq!(minutes(1.0) * 64.0, 128.0, "a tick a frame");
-    assert_eq!(minutes(2.0) * 64.0, 1.0 + 127.0 * 2.0, "two ticks a frame");
-    assert_eq!(minutes(0.25) * 64.0, 1.0 + 31.0, "a tick every four frames");
+    assert_eq!(ticks(1.0), 128, "a tick a frame");
+    assert_eq!(ticks(2.0), 1 + 127 * 2, "two ticks a frame");
+    assert_eq!(ticks(0.25), 1 + 31, "a tick every four frames");
 }
 
 /// Setting the clock clamps it into the day and to day 1, and skipping goes on to the next such
