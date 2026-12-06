@@ -269,7 +269,8 @@ impl Handler<'_> {
         let monitor = (kept.as_ref())
             .and_then(|kept| placement::named(&monitors, kept.monitor.as_deref()))
             .or_else(|| event_loop.primary_monitor());
-        self.windowed = kept.as_ref().map_or(self.app.window_size, |kept| kept.size);
+        self.windowed =
+            placement::opening_size(kept.as_ref().map(|kept| kept.size), self.app.window_size);
         let size = placement::fit(self.windowed, monitor.as_ref());
         let icon = self.app.icon.and_then(|png| {
             window_icon(png)
@@ -1264,8 +1265,10 @@ impl ApplicationHandler for Handler<'_> {
         #[cfg(feature = "dev")]
         self.dev.dock.save();
         // Unless the window never showed, because the run failed as it started.
-        if let (Some(path), Some(window), true) = (&self.placement, &self.window, self.shown) {
-            Placement::of(window, self.windowed).save(path);
+        if let (Some(path), Some(window), true) = (&self.placement, &self.window, self.shown)
+            && let Some(placement) = Placement::of(window, self.windowed)
+        {
+            placement.save(path);
         }
         if let Some((renderer, last)) = stopped {
             match last.map(|last| last.presented) {

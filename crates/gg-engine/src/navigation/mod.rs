@@ -55,7 +55,8 @@ use path::Search;
 /// box around its entity's origin.
 ///
 /// The box is in its entity's space and moves, turns and scales with it. The bake uses the box
-/// bounding it along the world's axes. Colliders are as physics has them.
+/// bounding it along the world's axes. Colliders are as physics has them, except sensors, which
+/// characters move through.
 ///
 /// Surfaces are voxelized into cells `cell_size` across and `cell_height` tall. Cells are kept
 /// where an agent can stand:
@@ -648,20 +649,30 @@ impl Navigation {
             if body.body_type != BodyType::Static || !matches!(world.parent(entity), Ok(None)) {
                 continue;
             }
+            // Sensors bake as nothing, so they hash as nothing: a toggle changes the hash.
             let mut hash = placed_hash(mix64(id(entity)), transform);
-            if let Some(boxed) = world.get::<BoxCollider3D>(entity) {
+            if let Some(boxed) = world.get::<BoxCollider3D>(entity).filter(|it| !it.sensor) {
                 hash = floats(mix64(hash ^ 1), &boxed.offset.to_array());
                 hash = floats(hash, &boxed.size.to_array());
             }
-            if let Some(sphere) = world.get::<SphereCollider3D>(entity) {
+            if let Some(sphere) = world
+                .get::<SphereCollider3D>(entity)
+                .filter(|it| !it.sensor)
+            {
                 hash = floats(mix64(hash ^ 2), &sphere.offset.to_array());
                 hash = floats(hash, &[sphere.radius]);
             }
-            if let Some(capsule) = world.get::<CapsuleCollider3D>(entity) {
+            if let Some(capsule) = world
+                .get::<CapsuleCollider3D>(entity)
+                .filter(|it| !it.sensor)
+            {
                 hash = floats(mix64(hash ^ 3), &capsule.offset.to_array());
                 hash = floats(hash, &[capsule.height, capsule.radius]);
             }
-            if world.get::<MeshCollider3D>(entity).is_some() {
+            if world
+                .get::<MeshCollider3D>(entity)
+                .is_some_and(|it| !it.sensor)
+            {
                 hash = mix64(mix64(hash ^ 4) ^ self.surface_hash(world, entity));
             }
             statics = statics.wrapping_add(mix64(hash));
@@ -982,7 +993,8 @@ fn footprints_of(world: &World, entity: Entity, footprints: &mut Vec<Footprint>)
     }
 }
 
-/// The shapes of a static body's colliders for a bake, in world space as physics places them.
+/// The shapes of a static body's colliders for a bake, except sensors, in world space as physics
+/// places them.
 ///
 /// - Box, sphere and capsule are solids, scaled and offset like physics does.
 /// - The mesh collider's triangles are a surface. They're wound the other way if mirrored, so a
@@ -992,7 +1004,7 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
     let (rotation, scale) = (unit(transform.rotation), transform.scale);
     let place = |at: Vec3| transform.translation.as_vec3() + rotation * at;
     let mut shapes = Vec::new();
-    if let Some(boxed) = world.get::<BoxCollider3D>(entity) {
+    if let Some(boxed) = world.get::<BoxCollider3D>(entity).filter(|it| !it.sensor) {
         let half = (boxed.size * scale).abs() * 0.5;
         let triangles = bake::cuboid(half, boxed.offset * scale, place);
         shapes.push(Shape {
@@ -1000,7 +1012,10 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
             solid: true,
         });
     }
-    if let Some(sphere) = world.get::<SphereCollider3D>(entity) {
+    if let Some(sphere) = world
+        .get::<SphereCollider3D>(entity)
+        .filter(|it| !it.sensor)
+    {
         let radius = sphere.radius * scale.abs().max_element();
         let triangles = bake::capsule(radius, 0.0, sphere.offset * scale, place);
         shapes.push(Shape {
@@ -1008,7 +1023,10 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
             solid: true,
         });
     }
-    if let Some(capsule) = world.get::<CapsuleCollider3D>(entity) {
+    if let Some(capsule) = world
+        .get::<CapsuleCollider3D>(entity)
+        .filter(|it| !it.sensor)
+    {
         let (radius, half) = capsule.shape(scale);
         let triangles = bake::capsule(radius, half, capsule.offset * scale, place);
         shapes.push(Shape {
@@ -1018,7 +1036,8 @@ fn shapes_of(world: &World, entity: Entity) -> Vec<Shape> {
     }
     let model = world.get::<ModelRoot>(entity).map(|root| root.0);
     let nodes = model.and_then(|model| world.assets().nodes(model));
-    if let (Some(_), Some(nodes)) = (world.get::<MeshCollider3D>(entity), nodes) {
+    let mesh = world.get::<MeshCollider3D>(entity).filter(|it| !it.sensor);
+    if let (Some(_), Some(nodes)) = (mesh, nodes) {
         let (vertices, triangles) = nodes.triangles();
         let mirrored = scale.x * scale.y * scale.z < 0.0;
         let triangles = triangles.into_iter().map(|indices| {

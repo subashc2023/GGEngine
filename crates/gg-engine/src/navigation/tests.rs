@@ -117,6 +117,32 @@ fn no_path_joins_the_sides_of_a_wall() {
     assert_eq!(across_left.map(|corners| corners.len()), Some(1));
 }
 
+/// A sensor across a floor, like a trigger zone, bakes as nothing: the floor goes on under it, and
+/// a path crosses it. Made solid, it splits the floor like a wall.
+#[test]
+fn a_path_crosses_a_sensor_until_it_is_solid() {
+    let mut world = World::default();
+    floor(&mut world, 10.0);
+    let size = Vec3::new(0.5, 3.0, 10.0);
+    let trigger = solid(&mut world, Vec3::new(0.0, 1.5, 0.0), size, Quat::IDENTITY);
+    world
+        .get_mut::<BoxCollider3D>(trigger)
+        .expect("alive")
+        .sensor = true;
+    volume(&mut world, Vec3::ZERO, Vec3::new(12.0, 4.0, 12.0));
+    let mesh = baked(&mut world);
+    assert!(on(&mesh, Vec3::ZERO), "the floor under the sensor");
+    let left = Vec3::new(-3.0, 1.0, -2.0);
+    let right = Vec3::new(3.0, 1.0, 2.0);
+    assert!(world.find_path(left, right).is_some());
+    world
+        .get_mut::<BoxCollider3D>(trigger)
+        .expect("alive")
+        .sensor = false;
+    baked(&mut world);
+    assert_eq!(world.find_path(left, right), None);
+}
+
 /// A step within the agent's step height joins its floor. A higher step doesn't, though its top is
 /// walkable.
 #[test]

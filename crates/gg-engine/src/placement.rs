@@ -1,8 +1,9 @@
 //! Where a windowed run's window opens, and how a build without `dev` keeps that for its next run.
 //!
 //! A build without `dev` keeps the window's size, place, maximized state and fullscreen monitor in
-//! [`FILE`], in the app's state directory, as the run ends. A development build opens at the app's
-//! size each run, as tools expect.
+//! [`FILE`], in the app's state directory, as the run ends. A window with no area then, minimized on
+//! Windows, leaves what was kept. A development build opens at the app's size each run, as tools
+//! expect.
 
 use std::path::Path;
 
@@ -40,16 +41,16 @@ pub(crate) struct Placement {
 
 impl Placement {
     /// How `window` is now, keeping `windowed` as its size while maximized or fullscreen.
-    pub(crate) fn of(window: &Window, windowed: [u32; 2]) -> Self {
+    ///
+    /// `None` while it has no area, as Windows gives a minimized window, so the placement kept
+    /// before holds.
+    pub(crate) fn of(window: &Window, windowed: [u32; 2]) -> Option<Self> {
         let fullscreen = window.fullscreen().is_some();
         let maximized = window.is_maximized();
         let size: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
-        Self {
-            size: if fullscreen || maximized {
-                windowed
-            } else {
-                [size.width, size.height]
-            },
+        let size = kept_size([size.width, size.height], windowed, fullscreen || maximized)?;
+        Some(Self {
+            size,
             position: (!fullscreen)
                 .then(|| window.outer_position().ok())
                 .flatten()
@@ -57,7 +58,7 @@ impl Placement {
             maximized,
             fullscreen,
             monitor: window.current_monitor().and_then(|monitor| monitor.name()),
-        }
+        })
     }
 
     /// The placement kept in `path`. `None` if none is, or if it doesn't read, which warns
@@ -99,6 +100,24 @@ impl Placement {
             );
         }
     }
+}
+
+/// The size to keep for a window of inner size `now`: `windowed` while it fills its screen,
+/// maximized or fullscreen (`filling`).
+///
+/// `None` while it has no area, as Windows gives a minimized window. A window opened at that size
+/// would have no area either.
+fn kept_size(now: [u32; 2], windowed: [u32; 2], filling: bool) -> Option<[u32; 2]> {
+    if filling {
+        Some(windowed)
+    } else {
+        (!now.contains(&0)).then_some(now)
+    }
+}
+
+/// The windowed size a window opens at: the one `kept`, unless it has no area, else the app's.
+pub(crate) fn opening_size(kept: Option<[u32; 2]>, app: [u32; 2]) -> [u32; 2] {
+    kept.filter(|size| !size.contains(&0)).unwrap_or(app)
 }
 
 /// `size` in logical pixels, held within `monitor`'s logical size less [`BARS`].
@@ -165,6 +184,29 @@ mod tests {
         );
         assert_eq!(fit_within([4000.0, 4000.0], [100.0, 100.0]), [68.0, 25.0]);
         assert_eq!(fit([1280, 720], None), LogicalSize::new(1280.0, 720.0));
+    }
+
+    /// A window keeps its size, or its windowed size while it fills its screen. One without an
+    /// area, as Windows gives a minimized window, keeps none.
+    #[test]
+    fn a_window_without_an_area_keeps_no_size() {
+        let windowed = [1280, 720];
+        assert_eq!(kept_size([1600, 900], windowed, false), Some([1600, 900]));
+        assert_eq!(kept_size([2560, 1377], windowed, true), Some(windowed));
+        assert_eq!(kept_size([0, 0], windowed, true), Some(windowed));
+        assert_eq!(kept_size([0, 0], windowed, false), None);
+        assert_eq!(kept_size([1600, 0], windowed, false), None);
+    }
+
+    /// A kept size opens the window, unless it has no area, as an older build kept for a window
+    /// closed minimized.
+    #[test]
+    fn a_kept_size_without_an_area_opens_at_the_apps() {
+        let app = [1280, 720];
+        assert_eq!(opening_size(Some([1600, 900]), app), [1600, 900]);
+        assert_eq!(opening_size(None, app), app);
+        assert_eq!(opening_size(Some([0, 0]), app), app);
+        assert_eq!(opening_size(Some([0, 900]), app), app);
     }
 
     /// A kept position holds only on a monitor there still.

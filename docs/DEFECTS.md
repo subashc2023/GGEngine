@@ -108,6 +108,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | Glyphs added to a growing atlas can go missing. In a frame egui runs twice, torn-off windows' texture changes apply before the main window's | Apply changes in egui's order. This needs egui to hand them over per pass | It shows |
 | A first window fits its monitor less a fixed allowance for the bars (32 by 96 points), because winit gives no work area. A tall or side taskbar can still cover its edge | Read the work area: `GetMonitorInfoW`'s `rcWork`, `NSScreen`'s `visibleFrame`, `_NET_WORKAREA` | A player's window opens under a taskbar |
 | A kept fullscreen monitor is found by its name. Two monitors of one name take the first | Keep the monitor's position too | Players use twin monitors |
+| A window closed while minimized on Windows leaves the placement kept before, so that run's moves and resizes are lost. Minimized, it has no area, and winit gives no restored rectangle | Keep the last windowed size and position as `Resized` and `Moved` arrive, and save those | Players close games from the taskbar |
 
 ## Input
 

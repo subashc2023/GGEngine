@@ -1293,15 +1293,13 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
 fn changed_character(rapier: &Rapier, character: &Character, world: &World) -> Option<Changed> {
     let entity = character.entity;
     let transform = kept(*world.get::<Transform>(entity)?, character.transform);
-    let boxed = world.get::<BoxCollider2D>(entity).copied();
-    let round = world.get::<CircleCollider2D>(entity).copied();
-    let (boxed, round) = character::shaped(
-        kept_collider(boxed, character.box_collider),
-        kept_collider(round, character.circle_collider),
-    );
-    let same = (boxed, round) == (character.box_collider, character.circle_collider);
+    let was = (character.box_collider, character.circle_collider);
+    let (boxed, round) = character::taken(world, entity, was);
+    let same = (boxed, round) == was;
     let rescaled = transform.scale.truncate() != character.transform.scale.truncate();
+    // A character that lost both has none until the next step takes it out.
     let made = (!same || rescaled).then(|| character::made(boxed, round, transform));
+    let made = made.flatten();
     Changed::of(
         rapier,
         (entity, character.body),

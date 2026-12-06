@@ -561,7 +561,7 @@ impl Link for Character {
 }
 
 /// The collider a character moves as, from its entity's: its box, else its circle.
-pub(super) fn shaped(
+fn shaped(
     boxed: Option<BoxCollider2D>,
     round: Option<CircleCollider2D>,
 ) -> (Option<BoxCollider2D>, Option<CircleCollider2D>) {
@@ -571,9 +571,30 @@ pub(super) fn shaped(
     }
 }
 
+/// The collider a character that took `was` last moves as now: [`shaped`], from its entity's as
+/// [`kept_collider`] takes them.
+///
+/// It's neither in two cases. If the entity has neither, the next step takes the character out.
+/// Else one that isn't finite replaced the other, and `was` is kept, as such a value is.
+pub(super) fn taken(
+    world: &World,
+    entity: Entity,
+    (was_box, was_circle): (Option<BoxCollider2D>, Option<CircleCollider2D>),
+) -> (Option<BoxCollider2D>, Option<CircleCollider2D>) {
+    let boxed = world.get::<BoxCollider2D>(entity).copied();
+    let round = world.get::<CircleCollider2D>(entity).copied();
+    match shaped(
+        kept_collider(boxed, was_box),
+        kept_collider(round, was_circle),
+    ) {
+        (None, None) if boxed.is_some() || round.is_some() => (was_box, was_circle),
+        now => now,
+    }
+}
+
 impl Character {
     /// Its collider as its components make it now.
-    fn made(&self) -> Collider {
+    fn made(&self) -> Option<Collider> {
         made(self.box_collider, self.circle_collider, self.transform)
     }
 
@@ -587,16 +608,17 @@ impl Character {
     }
 }
 
-/// A character's collider from its box or circle, at `transform`'s scale.
+/// A character's collider from its box or circle, at `transform`'s scale. `None` without either,
+/// as a character has from losing both until the next step takes it out.
 pub(super) fn made(
     boxed: Option<BoxCollider2D>,
     round: Option<CircleCollider2D>,
     transform: Transform,
-) -> Collider {
+) -> Option<Collider> {
     match (boxed, round) {
-        (Some(boxed), _) => boxed.collider(transform.scale),
-        (None, Some(round)) => round.collider(transform.scale),
-        (None, None) => unreachable!("a character has a box or a circle"),
+        (Some(boxed), _) => Some(boxed.collider(transform.scale)),
+        (None, Some(round)) => Some(round.collider(transform.scale)),
+        (None, None) => None,
     }
 }
 
@@ -1047,7 +1069,7 @@ impl Character {
         let body = rapier.bodies.insert(built);
         let mut collider = None;
         let made = made(box_collider, circle_collider, transform);
-        replace(rapier, &mut collider, Some(made), body);
+        replace(rapier, &mut collider, made, body);
         Self {
             entity,
             body,
@@ -1069,12 +1091,7 @@ impl Character {
         let transform = *world.get::<Transform>(entity).expect("found with one");
         // A non-finite value is refused and kept as it was. `Links` warns of it.
         let transform = kept(transform, self.transform);
-        let boxed = world.get::<BoxCollider2D>(entity).copied();
-        let round = world.get::<CircleCollider2D>(entity).copied();
-        let (boxed, round) = shaped(
-            kept_collider(boxed, self.box_collider),
-            kept_collider(round, self.circle_collider),
-        );
+        let (boxed, round) = taken(world, entity, (self.box_collider, self.circle_collider));
         let body = &mut rapier.bodies[self.body];
         let moved = transform.translation.truncate();
         if moved != self.transform.translation.truncate() {
@@ -1089,9 +1106,12 @@ impl Character {
         self.transform = transform;
         self.box_collider = boxed;
         self.circle_collider = round;
-        if reshaped || rescaled {
+        // Only a character loaded without a box or circle makes none. It keeps its collider.
+        if (reshaped || rescaled)
+            && let Some(made) = self.made()
+        {
             let mut collider = Some(self.collider);
-            replace(rapier, &mut collider, Some(self.made()), self.body);
+            replace(rapier, &mut collider, Some(made), self.body);
             self.collider = collider.expect("put on the body");
         }
     }

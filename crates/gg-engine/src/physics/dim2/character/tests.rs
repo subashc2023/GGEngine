@@ -727,6 +727,54 @@ fn a_character_touches_its_ground_and_follows_teleports() {
     assert_eq!(touching(&world, stander), [(ledge, false)]);
 }
 
+/// A character that lost its collider touches nothing before the next step takes it out, and
+/// asking what touches it or its ground answers so.
+#[cfg(feature = "dev")]
+#[test]
+fn a_character_without_a_collider_touches_nothing() {
+    let mut world = World::default();
+    let ground = floor(&mut world);
+    let stander = character(&mut world, Vec2::new(0.0, ON_FLOOR));
+    step(&mut world, 4);
+    let touching = |world: &World, entity| crate::physics::touching(world, entity);
+    assert_eq!(touching(&world, stander), [(ground, false)]);
+    world.remove::<BoxCollider2D>(stander).expect("alive");
+    assert_eq!(touching(&world, stander), []);
+    assert!(!touching(&world, ground).contains(&(stander, false)));
+    step(&mut world, 1);
+    let physics = world.resource::<Physics2D>().expect("stepped");
+    assert_eq!(physics.characters.linked.len(), 0);
+}
+
+/// A character whose circle gave way to a box that isn't finite keeps moving as its circle, as a
+/// value that isn't finite is kept as it was.
+#[test]
+fn a_box_not_finite_in_place_of_a_circle_keeps_the_circle() {
+    let mut world = World::default();
+    floor(&mut world);
+    let at_start = Transform {
+        translation: DVec3::new(0.0, 3.0, 0.0),
+        ..Transform::IDENTITY
+    };
+    let round = CircleCollider2D::default();
+    let rounded = world.spawn((at_start, CharacterController2D::default(), round));
+    step(&mut world, 64);
+    let unfinite = BoxCollider2D {
+        size: Vec2::NAN,
+        ..BoxCollider2D::default()
+    };
+    world.insert(rounded, unfinite).expect("alive");
+    world.remove::<CircleCollider2D>(rounded).expect("alive");
+    step(&mut world, 4);
+    assert!(controller(&world, rounded).grounded);
+    let physics = world.resource::<Physics2D>().expect("stepped");
+    let kept = &physics.characters.linked[0];
+    assert_eq!(
+        (kept.box_collider, kept.circle_collider),
+        (None, Some(round))
+    );
+}
+
 /// Characters walking among crates over a floor with a ramp and a step, turning back now and
 /// then. The exactness tests and the reference hash step this course.
 fn course(world: &mut World) -> Vec<Entity> {
