@@ -370,8 +370,14 @@ fn read_at(json: &JsonValue, ty: &Type, names: &dyn Names, depth: u32) -> Result
                     }
                 };
                 let Some(variant) = variants.iter().find(|variant| variant.name == name) else {
-                    let given: Vec<_> = variant_names().collect();
-                    return Err(reflect::no_variant(name, &given));
+                    // Every variant, as an agent picks from them, where `reflect::no_variant`'s
+                    // list keeps to `LIST_SHOWN`.
+                    let message = format!(
+                        "there's no variant `{}`; the variants are {}",
+                        reflect::shown(name),
+                        reflect::list_every(variant_names())
+                    );
+                    return Err(Error::new("reflect.no_variant", message));
                 };
                 let fields = match (given, newtype(&variant.fields)) {
                     (None, _) => object_fields(&Map::new(), &variant.fields, names, depth)?,
@@ -458,10 +464,11 @@ fn object_fields(
         .keys()
         .find(|key| !fields.iter().any(|field| field.name == **key))
     {
+        // Every field, as an agent picks from them.
         let names = fields.iter().map(|field| field.name.as_ref());
         let message = format!(
             "no field `{name}`; its fields are {}",
-            reflect::list(names.map(|name| format!("`{name}`")))
+            reflect::list_every(names)
         );
         return Err(Error::new("reflect.no_field", message));
     }

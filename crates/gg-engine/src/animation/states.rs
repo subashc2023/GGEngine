@@ -223,6 +223,8 @@ impl AnimationStates {
         let value = value.into();
         let Some(param) = self.params.iter_mut().find(|param| param.name == name) else {
             let names = reflect::list(self.params.iter().map(|param| &param.name));
+            // A parameter a script names shows by its first bytes.
+            let name = reflect::shown(name);
             return Err(Error::new(
                 "animation.no_param",
                 format!("the state machine has no parameter {name:?}: its parameters are {names}"),

@@ -49,6 +49,7 @@ mod hooks;
 mod host;
 mod mods;
 mod modules;
+mod patterns;
 #[cfg(test)]
 mod probe;
 mod random;
@@ -204,9 +205,10 @@ const BUDGET: u32 = 1_000_000;
 ///   hold alike everywhere.
 ///
 /// Each call into a script takes at most a million of Luau's interrupts, alike on every platform.
-/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game. No
-/// script code runs outside such a call: the engine checks what a chunk returns and keeps without
-/// calling its metamethods.
+/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game. A
+/// library call pays from the budget for its work, and an engine call for its arguments, by their
+/// sizes, as docs/LUAU.md's sandbox lists. No script code runs outside such a call: the engine
+/// checks what a chunk returns and keeps without calling its metamethods.
 ///
 /// The VM holds at most 1 GiB (`GAME_MEMORY`). An allocation past it fails the call as an error,
 /// so a script allocating without end doesn't end the process.
@@ -335,7 +337,7 @@ struct Shared {
     fields: RefCell<Vec<FieldRef>>,
     loading: RefCell<Option<Loading>>,
     /// The interrupts left of the running call's [`BUDGET`]. For a mod, the interrupts left of its
-    /// calls this tick.
+    /// calls this tick, or of its load's stage.
     budget: Cell<u32>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
@@ -451,26 +453,130 @@ fn interrupted() -> Interrupt {
     })
 }
 
+/// Takes `interrupts` from the running call's budget, for what a library function does
+/// ([`hooks`]).
+///
+/// False past the budget, which it leaves empty. Outside any call into a script it takes nothing,
+/// because only Rust reaches a library function there: script code fails at its first interrupt.
+fn spend(interrupts: u64) -> bool {
+    if interrupts == 0 || !SHARED.is_set() {
+        return true;
+    }
+    SHARED.with(|shared| {
+        let left = shared.budget.get();
+        match u32::try_from(interrupts) {
+            Ok(interrupts) if interrupts <= left => {
+                shared.budget.set(left - interrupts);
+                true
+            }
+            _ => {
+                shared.budget.set(0);
+                false
+            }
+        }
+    })
+}
+
+/// Takes up to `interrupts` from the running call's budget, all it holds if less, for work whose
+/// cost a library function learns only once it has run ([`hooks`]). Returns what it took, of which
+/// [`refund`] gives back what the work didn't cost.
+///
+/// So work that fails pays what was taken, and a call that took more than its budget held has none
+/// left. Outside any call into a script it takes nothing, as [`spend`] pays any.
+fn take(interrupts: u64) -> u64 {
+    if !SHARED.is_set() {
+        return 0;
+    }
+    SHARED.with(|shared| {
+        let left = shared.budget.get();
+        let taken = u32::try_from(interrupts).map_or(left, |interrupts| interrupts.min(left));
+        shared.budget.set(left - taken);
+        u64::from(taken)
+    })
+}
+
+/// Gives back `interrupts` of those [`take`] took from the running call's budget.
+fn refund(interrupts: u64) {
+    if SHARED.is_set() {
+        SHARED.with(|shared| {
+            let refund = u32::try_from(interrupts).unwrap_or(u32::MAX);
+            shared
+                .budget
+                .set(shared.budget.get().saturating_add(refund));
+        });
+    }
+}
+
+/// The interrupts left of the running call's budget: none outside a call into a script.
+fn left() -> u64 {
+    match SHARED.is_set() {
+        true => SHARED.with(|shared| u64::from(shared.budget.get())),
+        false => 0,
+    }
+}
+
+/// Takes `interrupts` from the running call's budget for the work of a Rust function scripts call,
+/// such as `data.extend`'s for each prototype.
+///
+/// Fails as an interrupt fails the call past the budget ([`over_budget`]), naming the line of the
+/// script that called it.
+fn charge(lua: &Lua, interrupts: u64) -> mlua::Result<()> {
+    if spend(interrupts) {
+        return Ok(());
+    }
+    let (script, line) = caller(lua);
+    Err(mlua::Error::runtime(over_budget(&script, line)))
+}
+
+/// The script and line the innermost Lua function `lua` runs is at, the way an error names them. A
+/// Rust or library function, which has neither, is passed over for the script that called it.
+fn caller(lua: &Lua) -> (String, u32) {
+    for level in 0.. {
+        let found = lua.inspect_stack(level, |debug| {
+            let source = debug.source();
+            let script = source.short_src.map(|script| script.into_owned());
+            let line = debug.current_line();
+            (source.what != "C").then(|| (script.unwrap_or_default(), line))
+        });
+        match found {
+            None => break,
+            Some(None) => continue,
+            Some(Some((script, line))) => {
+                let line = line.and_then(|line| u32::try_from(line).ok());
+                return (script, line.unwrap_or(0));
+            }
+        }
+    }
+    (String::new(), 0)
+}
+
 /// The error of a call that ran past its budget at `line` of `script`.
 ///
-/// A mod's call runs past its mod's budget for the tick. The error also covers script code that
-/// ran there outside any call into a script.
+/// A mod's call runs past its mod's budget for the tick, or for its load's stage. The error also
+/// covers script code that ran there outside any call into a script. It names `script`, Luau's
+/// name of the chunk, up to 255 bytes, by its first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN)
+/// bytes, as the engine's other errors name a file loading: a mod's path comes from a stranger.
 fn over_budget(script: &str, line: u32) -> String {
+    let script = crate::reflect::shown(script);
     if !SHARED.is_set() {
         return format!(
             "{script}:{line}: script code ran outside a call into a script, where alone it has a \
              budget of Luau's interrupts"
         );
     }
-    let held = SHARED.with(|shared| shared.held.is_some());
-    let what = if held {
-        "the mod's calls this tick ran past their budget"
-    } else {
-        "the call into the script ran past its budget"
+    let (held, loading) = SHARED.with(|shared| {
+        let loading = (shared.loading.try_borrow()).is_ok_and(|loading| loading.is_some());
+        (shared.held.is_some(), loading)
+    });
+    let what = match (held, loading) {
+        (true, true) => "the mod's load ran past its budget",
+        (true, false) => "the mod's calls this tick ran past their budget",
+        (false, _) => "the call into the script ran past its budget",
     };
     format!(
-        "{script}:{line}: {what} of {BUDGET} of Luau's interrupts, which come at each call and \
-         each turn of a loop, as a loop that never ends would"
+        "{script}:{line}: {what} of {BUDGET} of Luau's interrupts, as a loop that never ends \
+         would; interrupts come at each call and each turn of a loop, and library and engine calls \
+         take them for their work by its size"
     )
 }
 
@@ -502,7 +608,8 @@ fn stopped(why: StopReason, depth: c_int, frames: Vec<hooks::Frame>) {
 struct FieldRef {
     /// The bits of its handle, from [`handle_of`].
     handle: u32,
-    component: Ident,
+    /// One copy for all the type's handles: a script may have declared the name long.
+    component: Rc<str>,
     /// The type's id in the world scripts last ran in, and the field's index there; `None` if that
     /// world has no such type or field.
     id: Option<ComponentId>,
@@ -654,6 +761,14 @@ impl Loading {
             declares: false,
         }
     }
+
+    /// Its path as its errors name it: the first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN) bytes.
+    ///
+    /// A mod's path is its name, then a path its manifest lists, which comes from a stranger, as a
+    /// server's mods reach its clients, with no disk to bound it.
+    fn shown(&self) -> &str {
+        crate::reflect::shown(&self.path)
+    }
 }
 
 /// The component type a loading script declared.
@@ -770,7 +885,7 @@ impl Scripts {
         preload(cx, name, path, &text, kept)?;
         let mut host = self.host.borrow_mut();
         let loaded = match folder {
-            true => host.load_any(cx.world_mut(), name, text.clone())?,
+            true => host.load_any(cx.world_mut(), name, text.clone(), None)?,
             false => Some(host.load(cx.world_mut(), name, text.clone())?),
         };
         drop(host);
@@ -1133,6 +1248,15 @@ fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) ->
 /// Whether the file at `path` is a script: its extension is `luau`, in any case.
 fn is_script(path: &Path) -> bool {
     crate::assets::has_extension(path, &["luau"])
+}
+
+/// The first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN) bytes of `text`, a script's string, as an
+/// engine error shows a key, a name, a path or a text it's given.
+///
+/// A script's string could be as long as its VM's memory, and an engine error keeps its message on
+/// the Rust heap, outside that memory, until the VM collects it (docs/DEFECTS.md).
+fn shown(text: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(&text[..text.len().min(crate::reflect::NAME_SHOWN)])
 }
 
 /// The message that a mod isn't granted `capability`, which `what` needs.

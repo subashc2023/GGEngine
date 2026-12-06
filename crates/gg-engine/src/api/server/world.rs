@@ -86,7 +86,8 @@ pub(super) struct Which<'a> {
 /// Fails with `reflect.unknown_type` for a type that no component has, `with`'s or a field's.
 /// Fails like [`Subject::resolve`] for a parent, and with `ecs.no_entity` for a parent that isn't
 /// alive. Fails like [`World::get_field`] for a field's path, except for a component an entity
-/// lacks: that leaves the field out.
+/// lacks: that leaves the field out. Each error on a type or a path lists every name there is, as
+/// an agent picks from them ([`World::field_type`]).
 pub(super) fn list(
     world: &World,
     which: &Which,
@@ -95,11 +96,12 @@ pub(super) fn list(
     fields: &[(String, String)],
 ) -> Result<String, Failure> {
     let about = |error: Error| failure(&error);
-    let listing = world.entities(which.with).map_err(about)?;
     // Checked before the page, because the page may hold no entity with the type.
-    for (component, _) in fields {
-        world.entities(Some(component)).map_err(about)?;
+    let named = fields.iter().map(|(component, _)| component.as_str());
+    for component in which.with.into_iter().chain(named) {
+        world.field_type(component, "").map_err(about)?;
     }
+    let listing = world.entities(which.with).map_err(about)?;
     let with = |entity: &Entity| {
         let components = world.components_of(*entity);
         (which.with).is_none_or(|with| components.is_ok_and(|mut of| of.any(|c| c == with)))
@@ -132,7 +134,7 @@ pub(super) fn list(
     let entities = page.into_iter().map(|entity| {
         let mut listed = listed(world, entity);
         for (component, path) in fields {
-            let value = match world.get_field(entity, component, path) {
+            let value = match world.get_field_listing_every(entity, component, path) {
                 Ok(value) => value,
                 Err(error) if error.code() == "reflect.missing_component" => continue,
                 Err(error) => return Err(about(error)),
@@ -331,6 +333,9 @@ pub(crate) fn instanced(world: &World, entity: Entity) -> Option<gg_api::Instanc
 }
 
 /// The field at `path` of `component` of entity `id`, as `get` answers it.
+///
+/// Fails like [`World::get_field_listing_every`]: an error on the type or the path lists every name
+/// there is, as an agent picks from them.
 pub(super) fn field(
     world: &World,
     id: EntityId,
@@ -339,7 +344,7 @@ pub(super) fn field(
 ) -> Result<String, Failure> {
     let entity = found(world, id)?;
     let value = world
-        .get_field(entity, component, path)
+        .get_field_listing_every(entity, component, path)
         .map_err(|error| failure(&error))?;
     let mut out = String::new();
     json::write(&mut out, &value, world);

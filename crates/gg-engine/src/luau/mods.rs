@@ -10,13 +10,34 @@ use gg_core::{Error, Result};
 use serde::Deserialize;
 use tracing::{info, warn};
 
-use super::data::{self, Staged};
-use super::{Held, Host, SharedData};
+use super::compile::Compiles;
+use super::data::{self, Short, Staged};
+use super::{BUDGET, Held, Host, SharedData};
 use crate::grant::Grant;
+use crate::reflect::shown;
 use crate::{Context, Data, World};
 
 /// The most memory a mod's VM may hold. An allocation past it fails as an error.
 const MEMORY: usize = 64 << 20;
+
+/// The most bytes of a mod's name.
+///
+/// Errors a mod's scripts get name the mod, and so do its lines in the log. A name as long as a
+/// manifest's 1 MiB would make each of them as long. The manifest's checks, the name's among them,
+/// name a mod by its first bytes ([`shown`]), and so does each refusal's `mod` field.
+const MOST_NAME: usize = 128;
+
+/// The most mods a load takes. Each is a VM of up to [`MEMORY`], so they hold 4 GiB at most.
+const MOST_MODS: usize = 64;
+
+/// The most files a mod's manifest lists, data scripts and scripts together.
+const MOST_FILES: usize = 256;
+
+/// The most times one load of the mods runs again after a refusal ([`Set::settle`]).
+const RERUNS: u32 = 16;
+
+/// The budgets of interrupts one load's reruns spend at most, together.
+const RERUN_BUDGETS: u64 = 16;
 
 /// A layer's mods: scripts a player installs, and those a game ships.
 ///
@@ -71,7 +92,22 @@ const MEMORY: usize = 64 << 20;
 /// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
 /// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
 /// that budget, they fail until the next tick. A mod prints at most 32 lines a second of ticks, and
-/// `mod.unprinted` warns of the rest. The data stage's VM is held alike, with a budget per chunk.
+/// `mod.unprinted` warns of the rest. The data stage's VM is held alike.
+///
+/// A mod's load takes a budget a stage: its data scripts share one, and its scripts' chunks
+/// another. A refusal runs the load again without the mod, unless it and the mods leaving with it
+/// list no data scripts, which leaves the data as it was. One load runs again at most 16 times,
+/// and those reruns spend at most 16 budgets together: a mod's stage gets what they have left, if
+/// less than a budget. Past either, every mod is refused (`mod.budget`), the game's own included:
+/// those the load hasn't settled, and those its last run had loaded, since they loaded beside data
+/// of mods now refused. So failing mods run the load's scripts 17 times at most, and spend 16
+/// budgets more at most, though they may get every mod refused.
+///
+/// A load takes at most 64 mods, each named by at most 128 bytes and listing at most 256 files,
+/// wherever the mods come from. Each is held to installed mods' bytes: 1 MiB of manifest, 16 MiB a
+/// file and 64 MiB together. Each file compiles once a load, however many times the load runs it,
+/// and keeps its bytecode by its mod and path: two mods' files never share it. A refused mod's
+/// bytecode goes.
 ///
 /// A run's mods go whole into its snapshots and recording, data scripts included. So a lockstep
 /// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
@@ -166,16 +202,21 @@ impl Mods {
     /// Their scripts declare their components in that world. Each mod is granted what it asks for
     /// if `limits` allows. Warns of each mod it refuses:
     ///
-    /// - `mod.unreadable`: files that can't be read, or scripts past 16 MiB each or 64 MiB
-    ///   together.
-    /// - `mod.bad`: a manifest that doesn't read or lists a file twice, a file path that isn't a
-    ///   `.luau` file inside its folder, a capability of the tool API's, or a name another mod has.
+    /// - `mod.unreadable`: installed files that can't be read, or scripts past 16 MiB each or
+    ///   64 MiB together.
+    /// - `mod.bad`: a manifest that doesn't read, is past 1 MiB, lists a file twice or more than
+    ///   256 files, a file path that isn't a `.luau` file inside its folder, a capability of the
+    ///   tool API's, or a name past 128 bytes or another mod has. Also files past 16 MiB each or
+    ///   64 MiB together, and mods past the 64th, wherever they come from: one warning names the
+    ///   first.
     /// - `grant.unknown`: a capability that doesn't exist.
     /// - `mod.wrong_game`: another game's mod.
     /// - `mod.ungranted`: more than `limits`, or a chunk reaching past what it asked for.
     /// - `mod.dependency`: a dependency that isn't there or was refused, or a cycle of them.
     /// - `data.bad`: its data stage failing or leaving what isn't data, naming the key.
     /// - `reflect.name_taken`: a declared component type another script declared.
+    /// - `mod.budget`: the load ran again 16 times, or its reruns spent their 16 budgets, before it
+    ///   settled the mod.
     /// - A script's load failing.
     pub fn load(cx: &mut Context, limits: Grant) -> Self {
         Self::load_with(cx, limits, &[])
@@ -194,7 +235,10 @@ impl Mods {
                         .map(|&(path, text)| (path.to_owned(), text.to_owned()))
                         .collect(),
                 });
-                let installed = cx.mods.dir.as_deref().map(installed).unwrap_or_default();
+                let room = MOST_MODS.saturating_sub(own.len());
+                let installed = (cx.mods.dir.as_deref())
+                    .map(|dir| installed(dir, room))
+                    .unwrap_or_default();
                 own.chain(installed).collect()
             }
         };
@@ -231,8 +275,10 @@ impl Set {
     fn load(&mut self, world: &mut World, texts: Vec<ModText>) {
         world.mods_loaded();
         self.mods.clear();
+        let past = texts.len().saturating_sub(MOST_MODS);
+        let mut texts = texts.into_iter();
         let mut read: Vec<(Manifest, ModText)> = Vec::new();
-        for text in texts {
+        for text in texts.by_ref().take(MOST_MODS) {
             let manifest = match manifest(&text.manifest) {
                 Ok(manifest) => manifest,
                 Err(error) => {
@@ -245,41 +291,38 @@ impl Set {
                 Err(error) => refuse(&manifest.name, &error),
             }
         }
-        let mut order = ordered(read);
-        loop {
-            let staged: Vec<Staged<'_>> = (order.iter())
-                .map(|(manifest, text)| Staged {
-                    name: &manifest.name,
-                    files: &text.files[..manifest.data.len()],
-                })
-                .collect();
-            let data = match data::stage(&staged) {
-                Ok(data) => data,
-                Err((at, error)) => {
-                    let name = order[at].0.name.clone();
-                    refuse(&name, &error);
-                    without(&mut order, &name);
-                    continue;
-                }
+        if let Some(first) = texts.next() {
+            let first = match manifest(&first.manifest) {
+                Ok(manifest) => format!("mod `{}`", shown(&manifest.name)),
+                Err(_) => "a mod whose manifest doesn't read".to_owned(),
             };
-            *self.data.borrow_mut() = data;
+            warn!(
+                code = "mod.bad",
+                "{past} mods are past the most a load takes, {MOST_MODS}, from {first} on; the \
+                 game runs without them"
+            );
+        }
+        let mut order = ordered(read);
+        if let Err(stopped) = self.settle(world, &mut order) {
+            // The mods its last run loaded read data of mods it didn't settle. What's left is a
+            // load of no mods, as a lockstep joiner or a replay would load it.
             self.mods.clear();
-            let mut failed = None;
-            for (manifest, text) in &order {
-                match self.load_one(world, manifest, text.clone()) {
-                    Ok(loaded) => self.mods.push(loaded),
-                    Err(error) => {
-                        refuse(&manifest.name, &error);
-                        failed = Some(manifest.name.clone());
-                        break;
-                    }
+            *self.data.borrow_mut() = Data::freeze(BTreeMap::new());
+            let why = match stopped {
+                Stopped::Reruns => {
+                    format!(
+                        "the mods' load ran again after refusals {RERUNS} times, the most it does"
+                    )
                 }
-            }
-            // Loaded again without it and its dependents, data stage first, so no mod keeps what
-            // it read of their data.
-            match failed {
-                Some(name) => without(&mut order, &name),
-                None => break,
+                Stopped::Spent => format!(
+                    "the mods' load's runs after refusals spent their {RERUN_BUDGETS} budgets of \
+                     {BUDGET} of Luau's interrupts"
+                ),
+            };
+            for (manifest, _) in order.drain(..) {
+                let name = &manifest.name;
+                let why = format!("{why} before it settled mod `{}`", shown(name));
+                refuse(name, &Error::new("mod.budget", why));
             }
         }
         for loaded in &self.mods {
@@ -301,16 +344,100 @@ impl Set {
         }
     }
 
+    /// Loads the mods of `order`, in it, as [`Mods`] says: the data stage, then the control stage,
+    /// again after a refusal of a mod with data. Each refused mod leaves `order`, with those that
+    /// depend on it.
+    ///
+    /// Stops with the mods it hasn't settled left in `order` once the load has run again
+    /// [`RERUNS`] times, or its reruns have spent [`RERUN_BUDGETS`] budgets.
+    fn settle(
+        &mut self,
+        world: &mut World,
+        order: &mut Vec<(Manifest, ModText)>,
+    ) -> std::result::Result<(), Stopped> {
+        let compiles = Compiles::default();
+        // A refused mod's bytecode goes, as the load won't run it again.
+        let forget = |order: &[(Manifest, ModText)]| {
+            compiles.keep(|name| order.iter().any(|(manifest, _)| manifest.name == name));
+        };
+        // Once the load has run again: how often, and the interrupts its reruns have left.
+        let mut reruns: Option<(u32, u64)> = None;
+        let rerun = |reruns: &mut Option<(u32, u64)>| {
+            let (count, _) = reruns.get_or_insert((0, RERUN_BUDGETS * u64::from(BUDGET)));
+            *count += 1;
+            match *count > RERUNS {
+                true => Err(Stopped::Reruns),
+                false => Ok(()),
+            }
+        };
+        'load: loop {
+            let staged: Vec<Staged<'_>> = (order.iter())
+                .map(|(manifest, text)| Staged {
+                    name: &manifest.name,
+                    files: &text.files[..manifest.data.len()],
+                })
+                .collect();
+            let left = reruns.as_mut().map(|(_, left)| left);
+            let data = match data::stage(&staged, &compiles, left) {
+                Ok(data) => data,
+                Err((_, Short::Spent)) => return Err(Stopped::Spent),
+                Err((at, Short::Failed(error))) => {
+                    let name = order[at].0.name.clone();
+                    refuse(&name, &error);
+                    without(order, &name);
+                    forget(order);
+                    rerun(&mut reruns)?;
+                    continue;
+                }
+            };
+            *self.data.borrow_mut() = data;
+            self.mods.clear();
+            let mut at = 0;
+            while let Some((manifest, text)) = order.get(at) {
+                let left = reruns.as_mut().map(|(_, left)| left);
+                match self.load_one(world, manifest, text.clone(), &compiles, left) {
+                    Ok(loaded) => {
+                        self.mods.push(loaded);
+                        at += 1;
+                    }
+                    Err(Short::Spent) => return Err(Stopped::Spent),
+                    Err(Short::Failed(error)) => {
+                        let name = manifest.name.clone();
+                        refuse(&name, &error);
+                        // Mods that leave without data scripts leave the data as it was, so the
+                        // mods loaded keep what they read: the load goes on. Else it runs again
+                        // without them, data stage first, so no mod keeps what it read of theirs.
+                        let data = without(order, &name);
+                        forget(order);
+                        if data {
+                            rerun(&mut reruns)?;
+                            continue 'load;
+                        }
+                    }
+                }
+            }
+            return Ok(());
+        }
+    }
+
     /// Checks mod `text`, whose manifest is `manifest`, before it's ordered among `read`.
+    ///
+    /// Its errors quote what the manifest gives, the mod's name first, by their first bytes
+    /// ([`shown`]): a stranger's manifest holds up to 1 MiB.
     fn check(
         &self,
         read: &[(Manifest, ModText)],
         manifest: &Manifest,
         text: &ModText,
     ) -> Result<()> {
-        let name = &manifest.name;
+        let name = shown(&manifest.name);
         let bad = |what: String| Error::new("mod.bad", format!("mod `{name}`: {what}"));
-        if read.iter().any(|(other, _)| other.name == *name) {
+        if manifest.name.len() > MOST_NAME {
+            return Err(bad(format!(
+                "its name is past the most a mod's may have, {MOST_NAME} bytes"
+            )));
+        }
+        if read.iter().any(|(other, _)| other.name == manifest.name) {
             return Err(bad("another mod of its name has loaded".to_owned()));
         }
         if manifest.game != self.game {
@@ -318,7 +445,8 @@ impl Set {
                 "mod.wrong_game",
                 format!(
                     "mod `{name}` is for `{}`, not `{}`",
-                    manifest.game, self.game
+                    shown(&manifest.game),
+                    self.game
                 ),
             ));
         }
@@ -328,16 +456,13 @@ impl Set {
                 "it asks for `{capability}`, the tool API's: a mod asks for `read` and `write`"
             )));
         }
-        let beyond: Vec<String> = grant
-            .beyond(&self.limits)
-            .map(ToString::to_string)
-            .collect();
-        if !beyond.is_empty() {
+        let mut beyond = grant.beyond(&self.limits).peekable();
+        if beyond.peek().is_some() {
             return Err(Error::new(
                 "mod.ungranted",
                 format!(
-                    "mod `{name}` asks for `{}`, more than the game grants a mod, `{}`",
-                    beyond.join("`, `"),
+                    "mod `{name}` asks for {}, more than the game grants a mod, `{}`",
+                    crate::reflect::list(beyond),
                     self.limits
                 ),
             ));
@@ -348,20 +473,73 @@ impl Set {
         }
         if let Some(path) = manifest.files().find(|path| !inside(path)) {
             return Err(bad(format!(
-                "its script `{path}` isn't a `.luau` file's path inside its folder"
+                "its script `{}` isn't a `.luau` file's path inside its folder",
+                shown(path)
+            )));
+        }
+        // Installed mods are read within these, and a snapshot's, a recording's or another run's
+        // are held to them alike.
+        let long = text
+            .files
+            .iter()
+            .find(|(_, script)| script.len() as u64 > MOST_SCRIPT);
+        if let Some((path, _)) = long {
+            return Err(bad(format!(
+                "its file `{}` is past the most a mod's file may have, {MOST_SCRIPT} bytes",
+                shown(path)
+            )));
+        }
+        let total: u64 = (text.files.iter())
+            .map(|(_, script)| script.len() as u64)
+            .sum();
+        if total > MOST_MOD {
+            return Err(bad(format!(
+                "its files are past the most a mod's may have together, {MOST_MOD} bytes"
             )));
         }
         Ok(())
     }
 
-    /// Loads the scripts of the mod `text` holds, whose manifest is `manifest`.
-    fn load_one(&self, world: &mut World, manifest: &Manifest, text: ModText) -> Result<Loaded> {
+    /// Loads the scripts of the mod `text` holds, whose manifest is `manifest`, from one budget.
+    ///
+    /// In a rerun of the load, the budget is what the reruns have `left` if that's less, and what
+    /// its chunks spend comes off it. Each script compiles once in `compiles`.
+    fn load_one(
+        &self,
+        world: &mut World,
+        manifest: &Manifest,
+        text: ModText,
+        compiles: &Compiles,
+        left: Option<&mut u64>,
+    ) -> std::result::Result<Loaded, Short> {
         let name = &manifest.name;
-        let grant = Grant::parse(&manifest.capabilities)?;
-        let mut host = Host::new(Some((Held::new(name.clone(), grant), MEMORY)))?;
+        let grant = Grant::parse(&manifest.capabilities).map_err(Short::Failed)?;
+        let held = Some((Held::new(name.clone(), grant), MEMORY));
+        let mut host = Host::new(held).map_err(Short::Failed)?;
         *host.shared.data.borrow_mut() = self.data.clone();
-        for (path, script) in &text.files[manifest.data.len()..] {
-            host.load(world, &format!("{name}/{path}"), script.clone())?;
+        let budget = data::budget(left.as_deref());
+        if budget == 0 {
+            return Err(Short::Spent);
+        }
+        host.shared.budget.set(budget);
+        let scripts = &text.files[manifest.data.len()..];
+        let loaded = scripts.iter().try_for_each(|(path, script)| {
+            let compiled = compiles.get(name, path, script)?;
+            let path = format!("{name}/{path}");
+            (host.load_compiled(world, &path, script.clone(), Some(&compiled))).map(drop)
+        });
+        let unspent = host.shared.budget.get();
+        if let Some(left) = left {
+            *left = left.saturating_sub(u64::from(budget - unspent));
+        }
+        if let Err(error) = loaded {
+            // Past less than its budget, it ran past what the reruns had left.
+            let spent = unspent == 0 && budget < BUDGET;
+            return Err(if spent {
+                Short::Spent
+            } else {
+                Short::Failed(error)
+            });
         }
         Ok(Loaded {
             text,
@@ -372,11 +550,12 @@ impl Set {
     }
 }
 
-/// Warns that mod `name` is refused for `error`.
+/// Warns that mod `name` is refused for `error`, naming it by its first bytes, as [`Set::check`]
+/// may refuse it for its length.
 fn refuse(name: &str, error: &Error) {
     warn!(
         code = error.code(),
-        "mod" = name,
+        "mod" = shown(name),
         "{error:#}; the game runs without the mod"
     );
 }
@@ -432,24 +611,40 @@ fn ordered(mut read: Vec<(Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
     }
     for (manifest, _) in &left {
         let name = &manifest.name;
+        // A dependency's name is the manifest's to give, as long as it is.
+        let shown_name = shown(name);
         let why = match refused.get(name) {
             Some(gone) if names.contains(gone) => {
-                format!("mod `{name}` depends on `{gone}`, which is refused")
+                let gone = shown(gone);
+                format!("mod `{shown_name}` depends on `{gone}`, which is refused")
             }
-            Some(gone) => format!("mod `{name}` depends on `{gone}`, which isn't installed"),
-            None => format!("mod `{name}` depends on mods that depend back on it"),
+            Some(gone) => {
+                let gone = shown(gone);
+                format!("mod `{shown_name}` depends on `{gone}`, which isn't installed")
+            }
+            None => format!("mod `{shown_name}` depends on mods that depend back on it"),
         };
         refuse(name, &Error::new("mod.dependency", why));
     }
     placed
 }
 
+/// Why a load stopped before it settled its mods ([`Set::settle`]).
+enum Stopped {
+    /// It ran again after refusals [`RERUNS`] times.
+    Reruns,
+    /// Its reruns spent their [`RERUN_BUDGETS`] budgets.
+    Spent,
+}
+
 /// Takes mod `name` out of `order`, and the mods that depend on it, directly or not, refusing each
-/// of those with `mod.dependency`.
-fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) {
+/// of those with `mod.dependency`. Returns whether any of them lists data scripts.
+fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) -> bool {
     let mut gone = vec![name.to_owned()];
+    let mut data = false;
     order.retain(|(manifest, _)| {
         if manifest.name == name {
+            data |= !manifest.data.is_empty();
             return false;
         }
         let mut dependencies = manifest.dependencies.iter();
@@ -457,13 +652,16 @@ fn without(order: &mut Vec<(Manifest, ModText)>, name: &str) {
             return true;
         };
         let why = format!(
-            "mod `{}` depends on `{dependency}`, which is refused",
-            manifest.name
+            "mod `{}` depends on `{}`, which is refused",
+            shown(&manifest.name),
+            shown(dependency)
         );
         refuse(&manifest.name, &Error::new("mod.dependency", why));
+        data |= !manifest.data.is_empty();
         gone.push(manifest.name.clone());
         false
     });
+    data
 }
 
 impl RunMods {
@@ -498,22 +696,42 @@ impl RunMods {
 
 /// Reads the manifest in `text`, a `mod.ron`'s.
 ///
-/// Fails with `mod.bad` if it isn't one, or if it lists a file twice, which would be read and run
-/// again for each listing.
+/// Fails with `mod.bad` if it's past [`MOST_MANIFEST`] bytes or isn't one, or if it lists more
+/// than [`MOST_FILES`] files, or a file twice, which would be read and run again for each listing.
+/// Its errors name the mod, and a path, by their first bytes, as [`Set::check`] has yet to check
+/// the name, and show RON's error by its first [`RON_SHOWN`] bytes.
 fn manifest(text: &str) -> Result<Manifest> {
+    if text.len() as u64 > MOST_MANIFEST {
+        return Err(Error::new(
+            "mod.bad",
+            format!(
+                "a mod's `mod.ron` is past the most a manifest may have, {MOST_MANIFEST} bytes"
+            ),
+        ));
+    }
     let manifest: Manifest = ron::from_str(text).map_err(|error| {
+        let error = error.to_string();
+        let shown = &error[..error.floor_char_boundary(RON_SHOWN)];
         Error::new(
             "mod.bad",
-            format!("a mod's `mod.ron` doesn't read as one: {error}"),
+            format!("a mod's `mod.ron` doesn't read as one: {shown}"),
         )
     })?;
+    if manifest.files().count() > MOST_FILES {
+        let what = format!(
+            "mod `{}` lists more than {MOST_FILES} files, the most a mod's manifest lists",
+            shown(&manifest.name)
+        );
+        return Err(Error::new("mod.bad", what));
+    }
     // Compared by parts, because `s//x.luau` and `s/./x.luau` name `s/x.luau`. `s/x.luau/` has the
     // same parts, so it's refused beside it too.
     let mut listed = BTreeSet::new();
     let twice = (manifest.files())
         .find(|path| !listed.insert(Path::new(*path).components().collect::<Vec<_>>()));
     if let Some(path) = twice {
-        let what = format!("mod `{}` lists `{path}` twice", manifest.name);
+        let (name, path) = (shown(&manifest.name), shown(path));
+        let what = format!("mod `{name}` lists `{path}` twice");
         return Err(Error::new("mod.bad", what));
     }
     Ok(manifest)
@@ -537,6 +755,13 @@ fn inside(path: &str) -> bool {
 /// The most bytes of a mod's manifest.
 const MOST_MANIFEST: u64 = 1 << 20;
 
+/// The most bytes of RON's error that a refusal of a manifest shows.
+///
+/// RON's error quotes what the manifest gives, such as a field's name, which may fill the
+/// manifest. Its other words take under 200 bytes, so the error of a manifest of short names shows
+/// whole.
+const RON_SHOWN: usize = 512;
+
 /// The most bytes of each of a mod's scripts.
 const MOST_SCRIPT: u64 = 16 << 20;
 
@@ -558,13 +783,15 @@ fn read_text(path: &Path, most: u64) -> std::io::Result<String> {
     String::from_utf8(bytes).map_err(|_| Error::new(ErrorKind::InvalidData, "it isn't UTF-8"))
 }
 
-/// The mods installed in `dir`, one folder each, in folder-name order. None if `dir` isn't there.
+/// The mods installed in `dir`, one folder each, in folder-name order, at most `most` of them.
+/// None if `dir` isn't there.
 ///
 /// Warns `mod.unreadable` of a mod whose files can't be read, aren't regular files, aren't UTF-8
 /// or are past [`MOST_MANIFEST`] or [`MOST_SCRIPT`] bytes, or [`MOST_MOD`] together. Warns
-/// `mod.bad` of one whose manifest doesn't read, lists a file twice, or names a script outside its
-/// folder, as a link out of it does.
-fn installed(dir: &Path) -> Vec<ModText> {
+/// `mod.bad` of one whose manifest doesn't read, lists a file twice or more than [`MOST_FILES`],
+/// or names a script outside its folder, as a link out of it does. Warns `mod.bad` once of the
+/// folders past the `most`th mod, which it doesn't read.
+fn installed(dir: &Path, most: usize) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -593,12 +820,15 @@ fn installed(dir: &Path) -> Vec<ModText> {
             let out = resolved.is_some_and(|resolved| !resolved.starts_with(&within));
             if !inside(&path) || out {
                 let what = format!(
-                    "{}: its script `{path}` isn't a `.luau` file's path inside its folder",
-                    at.display()
+                    "{}: its script `{}` isn't a `.luau` file's path inside its folder",
+                    at.display(),
+                    shown(&path)
                 );
                 return Err(Error::new("mod.bad", what));
             }
-            let script = read_text(&file, MOST_SCRIPT).map_err(|error| unreadable(&file, error))?;
+            // Named by the path's first bytes, as the manifest gives it.
+            let script = (read_text(&file, MOST_SCRIPT))
+                .map_err(|error| unreadable(&folder.join(shown(&path)), error))?;
             total += script.len() as u64;
             if total > MOST_MOD {
                 let what = format!(
@@ -616,8 +846,18 @@ fn installed(dir: &Path) -> Vec<ModText> {
         })
     };
     let mut mods = Vec::new();
-    for folder in folders {
-        match read(&folder) {
+    for (at, folder) in folders.iter().enumerate() {
+        if mods.len() == most {
+            warn!(
+                code = "mod.bad",
+                "{} installed mods' folders are past the most a load takes, {MOST_MODS}, from {} \
+                 on; the game runs without them",
+                folders.len() - at,
+                folder.display()
+            );
+            break;
+        }
+        match read(folder) {
             Ok(text) => mods.push(text),
             Err(error) => warn!(code = error.code(), "{error:#}; the game runs without it"),
         }
@@ -746,6 +986,7 @@ mod tests {
     /// - Allocations past its memory fail, and the next tick goes on.
     ///
     /// The memory its VM holds after loading a script that allocates is alike on every platform.
+    /// Its megabytes are joined strings, because `string.rep`'s bytes cost interrupts.
     #[test]
     fn a_mod_is_held_to_its_budget_its_prints_and_its_memory() {
         let dir = Scratch::new("mods-limits");
@@ -758,7 +999,8 @@ mod tests {
                 for i = 1, entity[Busy.turns] do end\n\
                 for i = 1, 40 do print(i) end\n\
                 local held = {}\n\
-                for i = 1, entity[Busy.megabytes] do held[i] = string.rep(\"x\", 1048576) end\n\
+                local megabyte = entity[Busy.megabytes] > 0 and string.rep(\"x\", 1048576)\n\
+                for i = 1, entity[Busy.megabytes] do held[i] = megabyte .. i end\n\
                 entity[Counter.count] = entity[Counter.count] + 1\n\
                 local _ = kept\n\
             end\n\
@@ -783,7 +1025,7 @@ mod tests {
         // so may a function added to `gg`, as its table grows; a platform never.
         assert_eq!(
             held(&mods).1,
-            527_184,
+            559_904,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {
@@ -813,6 +1055,517 @@ mod tests {
             .expect("set");
         mods.run(cx.world_mut());
         assert_eq!(counts(&cx), [3, 4, 2]);
+    }
+
+    /// A mod's tick that loops library calls on a long buffer fails past the tick's budget, as a
+    /// loop that never ends does, and its next tick goes on.
+    ///
+    /// Where a call cost one interrupt at any size, the loop ran through: 64 fills of 16 MiB.
+    #[test]
+    fn a_mod_s_library_calls_pay_from_its_tick_s_budget() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-charged");
+        let filling = "local Counter = gg.component(\"Counter\")\n\
+            local Filling = gg.declare(\"Filling\", { fills = 64 }, { on = \"Counter\" })\n\
+            function Filling.tick(entity, dt)\n\
+                local b = buffer.create(16777216)\n\
+                for i = 1, entity[Filling.fills] do buffer.fill(b, 0, 7) end\n\
+                entity[Counter.count] = entity[Counter.count] + 1\n\
+            end\n\
+            return Filling\n";
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "filling", "Modded", both, filling);
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        mods.run(cx.world_mut());
+        let count = |cx: &Context| {
+            cx.world()
+                .get::<Counter>(counters[0])
+                .expect("a counter")
+                .count
+        };
+        assert_eq!(count(&cx), 0, "the fills ran past the tick's budget");
+        assert_eq!(codes(&logged), ["script.error"]);
+        let few = Value::F64(4.0);
+        (cx.world_mut()
+            .set_field(counters[0], "Filling", "fills", &few))
+        .expect("set");
+        mods.run(cx.world_mut());
+        assert_eq!(count(&cx), 1, "four fills fit the next tick's budget");
+    }
+
+    /// A mod's scripts' chunks share one budget as it loads, however many it lists. Two that each
+    /// spend most of one get the mod refused, as one that never ends would, naming the mod's load.
+    #[test]
+    fn a_mod_s_scripts_share_one_budget_as_it_loads() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-load-budget");
+        let spending = |name: &str| {
+            format!(
+                "local n = 0\nfor i = 1, 600000 do n += 1 end\n\
+                 return gg.declare(\"{name}\", {{ n = n }})\n"
+            )
+        };
+        let folder = dir.0.join("spender");
+        fs::create_dir_all(&folder).expect("a directory");
+        let manifest = "(name: \"spender\", version: \"1.0.0\", game: \"Modded\", \
+             capabilities: [], scripts: [\"a.luau\", \"b.luau\"])";
+        fs::write(folder.join("mod.ron"), manifest).expect("written");
+        fs::write(folder.join("a.luau"), spending("SpentA")).expect("written");
+        fs::write(folder.join("b.luau"), spending("SpentB")).expect("written");
+        install(&dir.0, "single", "Modded", "", &spending("SpentOnce"));
+        let (mut cx, _) = modded(&dir.0, 0);
+        let _mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["single"]);
+        assert_eq!(codes(&logged), ["script.bad"]);
+        // What the load says, as a mod's host has it.
+        let held = Held::new("spender".to_owned(), Grant::default());
+        let mut host = Host::new(Some((held, MEMORY))).expect("Luau starts");
+        let mut world = World::default();
+        host.load(&mut world, "spender/a.luau", spending("SpentA"))
+            .expect("the first loads");
+        let error = (host.load(&mut world, "spender/b.luau", spending("SpentB")))
+            .expect_err("the second runs past the budget");
+        let message = error.to_string();
+        assert!(
+            message.contains("spender/b.luau:2: the mod's load ran past its budget"),
+            "{message}"
+        );
+    }
+
+    /// A mod list past what a load takes is refused with `mod.bad`, wherever it comes from: past
+    /// 64 mods, 256 files a manifest, a manifest's 1 MiB, or a file's 16 MiB or a mod's 64 MiB. One
+    /// warning tells of the mods past the 64th. Installed mods' folders past the room the game's
+    /// own mods leave aren't read.
+    ///
+    /// The game's own mods stand for any list here: a snapshot's, a recording's or another run's
+    /// are held to the same.
+    #[test]
+    fn a_mod_list_past_what_a_load_takes_is_refused() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-caps");
+        let manifest = |name: &str, data: &[String], padding: usize| {
+            let data: Vec<String> = data.iter().map(|path| format!("{path:?}")).collect();
+            format!(
+                "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+                 data: [{}]){}",
+                data.join(", "),
+                " ".repeat(padding)
+            )
+        };
+        let paths =
+            |count: usize| -> Vec<String> { (0..count).map(|at| format!("{at}.luau")).collect() };
+        let long = " ".repeat(MOST_SCRIPT as usize + 1);
+        let big = " ".repeat(13 << 20);
+        // Each mod: its manifest, and its files' paths, each with the text given.
+        let lists: Vec<(String, Vec<String>, &str)> = vec![
+            (manifest("files", &paths(257), 0), paths(257), ""),
+            (manifest("long", &paths(1), 0), paths(1), &long),
+            (manifest("together", &paths(5), 0), paths(5), &big),
+            (
+                manifest("padded", &[], MOST_MANIFEST as usize),
+                Vec::new(),
+                "",
+            ),
+        ];
+        let many: Vec<String> = (0..MOST_MODS + 1)
+            .map(|at| manifest(&format!("m{at:02}"), &[], 0))
+            .collect();
+        let files: Vec<Vec<(&str, &str)>> = (lists.iter())
+            .map(|(_, paths, text)| paths.iter().map(|path| (path.as_str(), *text)).collect())
+            .collect();
+        let own: Vec<GameMod<'_>> = (lists.iter().zip(&files))
+            .map(|((manifest, _, _), files)| GameMod { manifest, files })
+            .collect();
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load_with(&mut cx, Grant::all(), &own);
+        assert_eq!(names(&cx), Vec::<String>::new());
+        assert_eq!(codes(&logged), ["mod.bad"; 4]);
+        drop(mods);
+        let many: Vec<GameMod<'_>> = (many.iter())
+            .map(|manifest| GameMod {
+                manifest,
+                files: &[],
+            })
+            .collect();
+        let mods = Mods::load_with(&mut cx, Grant::all(), &many);
+        assert_eq!(names(&cx).len(), MOST_MODS);
+        assert_eq!(codes(&logged), ["mod.bad"]);
+        drop(mods);
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "a", "Modded", both, &counting_by("A", "1"));
+        // Unread, so its missing script is no `mod.unreadable`.
+        install(&dir.0, "b", "Modded", both, "");
+        fs::remove_file(dir.0.join("b/b.luau")).expect("removed");
+        let _mods = Mods::load_with(&mut cx, Grant::all(), &many[..MOST_MODS - 1]);
+        let names = names(&cx);
+        assert_eq!((names.len(), &names[0]), (MOST_MODS, &"a".to_owned()));
+        assert_eq!(codes(&logged), ["mod.bad"]);
+    }
+
+    /// A mod named by more than 128 bytes is refused (`mod.bad`), and one named by 128 loads.
+    ///
+    /// The refusal names the mod by its first bytes, though its name fills its manifest's 1 MiB.
+    /// So do the refusals before the name's check, and those quoting a game's, a capability's or a
+    /// dependency's name as long. So does RON's refusal of a field it doesn't know, named as long,
+    /// and an installed mod's warning that it can't read a script of a 64 KiB path. Each warning
+    /// is under 1 KiB.
+    ///
+    /// Where the name went unchecked, a mod of a 1 MiB name loaded, and its warnings, its errors
+    /// and its lines in the log named it whole. RON's refusal and the path's warning quoted them
+    /// whole.
+    #[test]
+    fn a_mod_named_past_128_bytes_is_refused_naming_it_by_its_first_bytes() {
+        let logged = lengths();
+        let dir = Scratch::new("mods-names");
+        let folder = dir.0.join("pathed");
+        fs::create_dir_all(&folder).expect("a directory");
+        let path = format!("{}.luau", "p".repeat((64 << 10) - 5));
+        let listing = format!(
+            "(name: \"pathed\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+             scripts: [{path:?}])"
+        );
+        fs::write(folder.join("mod.ron"), listing).expect("written");
+        // A manifest of `fields`, its `LONG` filling it to the most a manifest may have.
+        let filling = |fields: &str| {
+            let manifest = |long: &str| {
+                let fields = fields.replace("LONG", long);
+                format!("(version: \"1.0.0\", {fields})")
+            };
+            let room = MOST_MANIFEST as usize - manifest("").len();
+            manifest(&"n".repeat(room))
+        };
+        let named = |name: &str| format!("name: \"{name}\", game: \"Modded\", capabilities: []");
+        let most = "m".repeat(MOST_NAME);
+        let manifests = [
+            filling(&named("LONG")),
+            filling(&format!(
+                "{}, data: [\"a.luau\", \"a.luau\"]",
+                named("LONG")
+            )),
+            filling("name: \"game\", game: \"LONG\", capabilities: []"),
+            filling("name: \"unknown\", game: \"Modded\", capabilities: [\"LONG\"]"),
+            filling("name: \"beyond\", game: \"Modded\", capabilities: [\"read:LONG\"]"),
+            filling(&format!("{}, dependencies: [\"LONG\"]", named("dependent"))),
+            filling(&format!("{}, LONG: 1", named("field"))),
+            format!("(version: \"1.0.0\", {})", named(&format!("{most}m"))),
+            format!("(version: \"1.0.0\", {})", named(&most)),
+        ];
+        let own: Vec<GameMod<'_>> = (manifests.iter())
+            .map(|manifest| GameMod {
+                manifest,
+                files: &[],
+            })
+            .collect();
+        let (mut cx, _) = modded(&dir.0, 0);
+        let limits = Grant::parse(["read:Counter", "write:Counter"]).expect("a grant");
+        let _mods = Mods::load_with(&mut cx, limits, &own);
+        assert_eq!(names(&cx), [most]);
+        let events: Vec<(String, usize)> = logged.events.try_iter().collect();
+        let codes: Vec<&str> = (events.iter())
+            .map(|(code, _)| code.as_str())
+            .filter(|code| !code.is_empty())
+            .collect();
+        // The installed mod is read first.
+        let refused = [
+            "mod.unreadable",
+            "mod.bad",
+            "mod.bad",
+            "mod.wrong_game",
+            "grant.unknown",
+            "mod.ungranted",
+            "mod.bad",
+            "mod.bad",
+            "mod.dependency",
+        ];
+        assert_eq!(codes, refused);
+        let longest = events.iter().map(|&(_, bytes)| bytes).max();
+        assert!(
+            longest.is_some_and(|bytes| bytes < 1 << 10),
+            "{longest:?} bytes"
+        );
+    }
+
+    /// A mod's scripts catch errors that name the file loading by its path's first bytes. A mod
+    /// taken as text, as a client takes its server's, may list a path as long as its manifest
+    /// allows, with no disk to bound it. Each error its chunk or its tick catches is under 1 KiB.
+    ///
+    /// They're caught in the chunk's and the tick's own frames: mlua's traceback names each Luau
+    /// function's chunk by the path's first 255 bytes, as Luau does, so an error caught deeper
+    /// holds more of it (docs/DEFECTS.md). Where `gg.declare`'s refusals named the path whole, each
+    /// held all 64 KiB of it.
+    #[test]
+    fn a_mod_s_errors_name_its_long_path_by_its_first_bytes() {
+        let dir = Scratch::new("mods-long-path");
+        let path = format!("{}.luau", "p".repeat((64 << 10) - 5));
+        let manifest = format!(
+            "(name: \"long\", version: \"1.0.0\", game: \"Modded\", \
+             capabilities: [\"read:Counter\", \"write:Counter\"], scripts: [{path:?}])"
+        );
+        // Each call fails, else the chunk does. The count is the longest error's bytes.
+        let script = "local function length(ok, error)\n\
+                assert(not ok, \"refused\")\n\
+                return #tostring(error)\n\
+            end\n\
+            local loading = math.max(\n\
+                length(pcall(gg.declare, \"Bad\", { x = {} })),\n\
+                length(pcall(gg.declare, \"Bad\", { x = 1 }, { nope = 1 })),\n\
+                length(pcall(gg.declare, \"bad name\", {})),\n\
+                length(pcall(gg.declare, \"Counter\", {})),\n\
+                length(pcall(gg.spawn, {})),\n\
+                length(pcall(gg.component, \"Nope\")),\n\
+                length(pcall(function() error(\"as it loads\") end))\n\
+            )\n\
+            local Counter = gg.component(\"Counter\")\n\
+            local Long = gg.declare(\"Long\", { loading = loading }, { on = \"Counter\" })\n\
+            function Long.tick(entity, dt)\n\
+                local ticking = math.max(\n\
+                    length(pcall(gg.action.held, \"jump\")),\n\
+                    length(pcall(gg.ui.set_text, \"hud\", \"label\", \"x\")),\n\
+                    length(pcall(function() error(\"as it ticks\") end))\n\
+                )\n\
+                entity[Counter.count] = math.max(entity[Long.loading], ticking)\n\
+            end\n\
+            return Long\n";
+        let theirs = [ModText {
+            manifest,
+            files: vec![(path, script.to_owned())],
+        }];
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        let run_mods = std::mem::take(&mut cx.mods);
+        run_mods.take(cx.world_mut(), &theirs);
+        cx.mods = run_mods;
+        assert_eq!(names(&cx), ["long"]);
+        mods.run(cx.world_mut());
+        let counter = cx.world().get::<Counter>(counters[0]).expect("a counter");
+        let longest = counter.count;
+        assert!(longest > 0 && longest < 1 << 10, "{longest} bytes");
+    }
+
+    /// The events logged on this thread while it's held, from [`lengths`].
+    ///
+    /// The receiver comes first, so the guards drop after it. The guard set later drops first.
+    struct Lengths {
+        events: std::sync::mpsc::Receiver<(String, usize)>,
+        _set: tracing::subscriber::DefaultGuard,
+        _other: tracing::subscriber::DefaultGuard,
+    }
+
+    /// Sends each event logged on this thread, while the returned [`Lengths`] is held, as its code,
+    /// empty if it has none, and the bytes of its fields' text together.
+    ///
+    /// It keeps two dispatchers, as [`crate::testing::logged`] does, for the same reason.
+    fn lengths() -> Lengths {
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let other = tracing::subscriber::set_default(tracing_subscriber::registry());
+        let (sender, events) = std::sync::mpsc::channel();
+        let subscriber = tracing_subscriber::registry().with(Measuring(sender));
+        let set = tracing::subscriber::set_default(subscriber);
+        Lengths {
+            events,
+            _set: set,
+            _other: other,
+        }
+    }
+
+    /// Sends each event's code and the bytes of its fields' text.
+    struct Measuring(std::sync::mpsc::Sender<(String, usize)>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Measuring {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            /// An event's code, and the bytes of its fields' text.
+            #[derive(Default)]
+            struct Text(String, usize);
+
+            impl tracing::field::Visit for Text {
+                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                    if field.name() == "code" {
+                        value.clone_into(&mut self.0);
+                    }
+                    self.1 += value.len();
+                }
+
+                fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    self.1 += format!("{value:?}").len();
+                }
+            }
+
+            let mut text = Text::default();
+            event.record(&mut text);
+            let _ = self.0.send((text.0, text.1));
+        }
+    }
+
+    /// A data script that spends `spends` interrupts and adds the item `name`.
+    fn adding(name: &str, spends: u32) -> String {
+        format!(
+            "local n = 0\nfor i = 1, {spends} do n += 1 end\n\
+             data.extend({{ {{ type = \"item\", name = \"{name}\" }} }})\n"
+        )
+    }
+
+    /// The names of the mods a fresh run loads of `applied`, as a lockstep joiner or a replay
+    /// loads its host's or its recording's, and the data they leave.
+    fn loaded_again(applied: Vec<ModText>) -> (Vec<String>, Data) {
+        let mut cx = Context::seeded(1);
+        cx.mods.game = "Modded".to_owned();
+        cx.mods.recorded = Some(applied);
+        cx.world_mut().register::<Counter>().expect("described");
+        let mods = Mods::load(&mut cx, Grant::all());
+        (names(&cx), mods.data())
+    }
+
+    /// A load that runs again after refusals stops once its reruns have spent 16 budgets, and
+    /// refuses each mod it hasn't settled (`mod.budget`). A good mod its last run had loaded goes
+    /// too, because it read data of mods now refused. So the run's mods and data are what a load
+    /// of its mods leaves, as a lockstep joiner or a replay loads them.
+    ///
+    /// Each failing mod's data spends 0.9 of a budget, and its script fails, so each refusal runs
+    /// the data of the mods left again. The first run is free. The reruns' data spends 5.4, 4.5 and
+    /// 3.6 budgets; the fourth rerun's runs out. Without the bound, the load spent 25 budgets.
+    #[test]
+    fn a_load_s_reruns_after_refusals_spend_at_most_16_budgets() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-reruns");
+        let good = counting_by("Good", "1");
+        install_staged(&dir.0, "a-good", &[], &adding("a", 0), &good);
+        for at in 0..7 {
+            let name = format!("m{at}");
+            install_staged(&dir.0, &name, &[], &adding(&name, 900_000), "error(\"no\")");
+        }
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        assert!(names(&cx).is_empty());
+        let expected = [["script.bad"; 4].as_slice(), &["mod.budget"; 4]].concat();
+        assert_eq!(codes(&logged), expected);
+        let (again, data) = loaded_again(cx.mods.applied());
+        assert!(again.is_empty());
+        let digests = (mods.data().digest(), data.digest());
+        assert_eq!((mods.data().items(), digests.0), (0, digests.1));
+        // Within the bound, the good mod loads, with its data alone.
+        drop(mods);
+        let dir = Scratch::new("mods-rerun");
+        install_staged(&dir.0, "a-good", &[], &adding("a", 0), &good);
+        install_staged(&dir.0, "m0", &[], &adding("m0", 900_000), "error(\"no\")");
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["a-good"]);
+        let (again, data) = loaded_again(cx.mods.applied());
+        assert_eq!(again, ["a-good"]);
+        let digests = (mods.data().digest(), data.digest());
+        assert_eq!((mods.data().items(), digests.0), (1, digests.1));
+    }
+
+    /// A load runs again at most 16 times after refusals: past that, each mod it hasn't settled is
+    /// refused (`mod.budget`). A refusal of mods without data scripts leaves the data as it was, so
+    /// the load goes on without running again, however many there are.
+    #[test]
+    fn a_load_runs_again_at_most_16_times() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-rerun-count");
+        for at in 0..17 {
+            let name = format!("f{at:02}");
+            install_staged(&dir.0, &name, &[], &adding(&name, 0), "error(\"no\")");
+        }
+        install_staged(
+            &dir.0,
+            "z-good",
+            &[],
+            &adding("z", 0),
+            &counting_by("Good", "1"),
+        );
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        assert!(names(&cx).is_empty());
+        let expected = [["script.bad"; 17].as_slice(), &["mod.budget"]].concat();
+        assert_eq!(codes(&logged), expected);
+        drop(mods);
+        let dir = Scratch::new("mods-dataless");
+        for at in 0..20 {
+            install(&dir.0, &format!("f{at:02}"), "Modded", "", "error(\"no\")");
+        }
+        install_staged(
+            &dir.0,
+            "z-good",
+            &[],
+            &adding("z", 0),
+            &counting_by("Good", "1"),
+        );
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["z-good"]);
+        assert_eq!(mods.data().items(), 1);
+        assert_eq!(codes(&logged), ["script.bad"; 20]);
+    }
+
+    /// A load compiles each of its mods' files once, however many times its reruns run them. A
+    /// script that declares no component, which a mod's load refuses, compiles once too.
+    #[test]
+    fn a_load_compiles_each_file_once() {
+        let dir = Scratch::new("mods-compiles");
+        for name in ["a", "b", "c"] {
+            install_staged(&dir.0, name, &[], &adding(name, 0), "error(\"no\")");
+        }
+        install_staged(&dir.0, "d", &[], &adding("d", 0), &counting_by("Good", "1"));
+        install_staged(&dir.0, "e", &[], &adding("e", 0), "return {}");
+        let (mut cx, _) = modded(&dir.0, 0);
+        let compiled = || super::super::compile::COMPILED.with(std::cell::Cell::get);
+        let before = compiled();
+        let _mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx), ["d"]);
+        // Five mods of two files each, though the data scripts ran many times.
+        assert_eq!(compiled() - before, 10);
+    }
+
+    /// Each mod runs its own scripts under its own grant, though two of them name files whose
+    /// joined paths are alike: mod `a`'s `b/c.luau` and mod `a/b`'s `c.luau`.
+    ///
+    /// - `a`, granted nothing, is refused for reaching `Counter`. `a/b` runs its own script, which
+    ///   counts by 1, not `a`'s, which would set 999.
+    /// - Both granted, each counts by its own script: 10 and 1.
+    ///
+    /// Where a load kept bytecode by the joined path, `a/b` ran `a`'s.
+    #[test]
+    fn mods_whose_paths_join_alike_run_their_own_scripts() {
+        let manifest = |name: &str, capabilities: &str, script: &str| {
+            format!(
+                "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", \
+                 capabilities: [{capabilities}], scripts: [\"{script}\"])"
+            )
+        };
+        let both = "\"read:Counter\", \"write:Counter\"";
+        let setting = "local Counter = gg.component(\"Counter\")\n\
+            local Setting = gg.declare(\"Setting\", {}, { on = \"Counter\" })\n\
+            function Setting.tick(entity, dt) entity[Counter.count] = 999 end\n\
+            return Setting\n";
+        let (by_one, by_ten) = (counting_by("ByOne", "1"), counting_by("ByTen", "10"));
+        for (granted, own, count) in [("", setting, 1), (both, by_ten.as_str(), 11)] {
+            let dir = Scratch::new("mods-joined");
+            let a = manifest("a", granted, "b/c.luau");
+            let ab = manifest("a/b", both, "c.luau");
+            let (a_files, ab_files) = ([("b/c.luau", own)], [("c.luau", by_one.as_str())]);
+            let own = [
+                GameMod {
+                    manifest: &a,
+                    files: &a_files,
+                },
+                GameMod {
+                    manifest: &ab,
+                    files: &ab_files,
+                },
+            ];
+            let (mut cx, counters) = modded(&dir.0, 1);
+            let mut mods = Mods::load_with(&mut cx, Grant::all(), &own);
+            mods.run(cx.world_mut());
+            let counter = cx.world().get::<Counter>(counters[0]).expect("a counter");
+            assert_eq!(counter.count, count, "granted [{granted}]");
+        }
     }
 
     /// Once a world has loaded mods, it refuses registering a Rust type or inserting an

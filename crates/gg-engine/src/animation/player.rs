@@ -375,6 +375,8 @@ impl World {
             let id = self
                 .id(entity)
                 .map_or_else(|| "that's gone".to_owned(), |id| id.to_string());
+            // A clip a script names shows by its first bytes.
+            let clip = crate::reflect::shown(clip);
             return Err(Error::new(
                 "animation.no_clip",
                 format!(

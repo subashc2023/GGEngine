@@ -76,15 +76,17 @@ impl FromStr for Capability {
 
     /// Reads a capability as [`Display`](fmt::Display) writes it.
     ///
-    /// Fails with `grant.unknown` for an unknown name or an empty type after `read:`/`write:`.
+    /// Fails with `grant.unknown` for an unknown name or an empty type after `read:`/`write:`. The
+    /// error names it by its first bytes, as a mod's manifest gives it, up to 1 MiB.
     fn from_str(name: &str) -> Result<Self> {
         let unknown = || {
             let own = OWN.map(|(name, _)| name).join(", ");
             Error::new(
                 "grant.unknown",
                 format!(
-                    "there's no capability `{name}`: the capabilities are `read` and `write`, or \
-                     of one component type's, as `read:Shard`, and {own}"
+                    "there's no capability `{}`: the capabilities are `read` and `write`, or of \
+                     one component type's, as `read:Shard`, and {own}",
+                    crate::reflect::shown(name)
                 ),
             )
         };

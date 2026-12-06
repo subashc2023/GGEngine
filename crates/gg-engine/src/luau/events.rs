@@ -10,7 +10,7 @@ use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::entities::{self, argument};
 use super::fields::{bits, handle, named, vector_of, vector3_of};
-use super::shared;
+use super::{shared, shown};
 use crate::Entity;
 use crate::grant::Capability;
 use crate::reflect::{Ident, Value};
@@ -32,7 +32,12 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
         let name = name.to_owned();
         shared.needs(
             || Capability::Write(None),
-            || format!("sending `{name}`, which the game's scripts receive,"),
+            || {
+                format!(
+                    "sending `{}`, which the game's scripts receive,",
+                    shown(name.as_bytes())
+                )
+            },
         )?;
         let event = match event {
             Lua_::Nil => Value::Struct(Vec::new()),
@@ -48,7 +53,8 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
         let sent = world.send_value_after(entity, &name, event, after);
         sent.map_err(|error| {
             let message = format!(
-                "can't send `{name}` to entity {}: {error:#}",
+                "can't send `{}` to entity {}: {error:#}",
+                shown(name.as_bytes()),
                 named(&world, entity)
             );
             mlua::Error::external(gg_core::Error::new(error.code(), message))
@@ -71,7 +77,7 @@ fn delay(options: &Table) -> mlua::Result<f64> {
             .is_some_and(|key| key.as_bytes() == b"after");
         if !is_after {
             let key = match &key {
-                Lua_::String(key) => format!("`{}`", key.display()),
+                Lua_::String(key) => format!("`{}`", shown(&key.as_bytes())),
                 other => format!("a {}", other.type_name()),
             };
             return Err(bad(format!(
@@ -108,7 +114,7 @@ fn fields_of(name: &str, table: &Table) -> mlua::Result<Value> {
     for pair in table.pairs::<Lua_, Lua_>() {
         let (key, value) = pair?;
         let Some(key) = key.as_string().and_then(|key| key.to_str().ok()) else {
-            let what = format!("a key of `{name}`'s fields");
+            let what = format!("a key of `{}`'s fields", shown(name.as_bytes()));
             return Err(argument(&what, "a string", &key));
         };
         let key = key.to_owned();
@@ -121,7 +127,11 @@ fn fields_of(name: &str, table: &Table) -> mlua::Result<Value> {
             Lua_::LightUserData(data) if bits(data) == 0 => Value::Option(None),
             Lua_::LightUserData(data) => Value::Entity(entity_in(data)?),
             other => {
-                let what = format!("`{name}`'s field `{key}`");
+                let what = format!(
+                    "`{}`'s field `{}`",
+                    shown(name.as_bytes()),
+                    shown(key.as_bytes())
+                );
                 let expected = "a boolean, number, vector, string or entity";
                 return Err(argument(&what, expected, &other));
             }

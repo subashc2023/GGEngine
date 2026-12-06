@@ -526,9 +526,12 @@ impl Assets {
 
     /// The refusal of text that names a `kind` of asset `name` that no asset has.
     ///
-    /// It says that none is loaded, and why it couldn't be loaded, if it was tried.
+    /// It says that none is loaded, and why it couldn't be loaded, if it was tried. It names
+    /// `name`, which a script may give, by its first bytes.
     pub(crate) fn not_found(&self, kind: &str, name: &str) -> String {
-        match self.failed.get(name) {
+        let failed = self.failed.get(name);
+        let name = crate::reflect::shown(name);
+        match failed {
             Some((code, why)) => {
                 format!(
                     "no {kind} has the ID or path `{name}`, and it can't be loaded ({code}): {why}"

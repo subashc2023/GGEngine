@@ -480,6 +480,108 @@ fn types_are_narrowed_to_those_named_and_what_they_hold() {
     assert_eq!(refused.as_deref(), Some("reflect.unknown_type"));
 }
 
+/// The tool API's errors list every name an agent picks from, each by its first 64 bytes, past the
+/// 2 KiB of names an error a script gets lists: a world's types where a request names one that
+/// isn't there, a type's fields where a path or a value does, and an enum's variants. So do
+/// edits, `get` and `entities`.
+///
+/// Where they listed names as a script's errors do, they ended `and 70 more` and `and 68 more`.
+#[test]
+fn the_tool_api_s_errors_list_every_name() {
+    use std::borrow::Cow;
+
+    use crate::ecs::Kind;
+    use crate::reflect::{Ident, Shape, Type, Types, Value as Reflected, Variant};
+
+    let mut world = crate::World::default();
+    let named = |i: usize| format!("T{i:059}");
+    let long = format!("L{}", "x".repeat(1 << 10));
+    let fields: Vec<_> = (0..100)
+        .map(|i| (Ident::Owned(named(i)), Kind::Number, Reflected::F64(0.0)))
+        .collect();
+    for name in (0..100).map(named).chain([long.clone()]) {
+        world
+            .declare(&name, "A test's.", fields.clone())
+            .expect("declared");
+    }
+    let wide = named(0);
+    let held = world.spawn(());
+    world.add_default(held, &wide).expect("added");
+    let id = world.id(held).expect("alive");
+    let (last, shown) = (named(99), &long[..64]);
+    // The last name is a type's, a field's and a variant's.
+    let lists_every = |refused: Failure, code: &str| {
+        let message = &refused.message;
+        assert_eq!(refused.code, code, "{message}");
+        assert!(message.contains(&format!("`{last}`")), "{message}");
+        assert!(!message.contains(" more") && !message.contains(&long[..65]));
+        if code == "reflect.unknown_type" {
+            assert!(message.contains(&format!("`{shown}`")), "{message}");
+        }
+    };
+    let (unknown, no_field, at) = ("reflect.unknown_type", "reflect.no_field", id.to_string());
+    let edits = [
+        (json!({"create": {"components": {"Nope": {}}}}), unknown),
+        (json!({"add": {"id": at, "component": "Nope"}}), unknown),
+        (json!({"remove": {"id": at, "component": "Nope"}}), unknown),
+        (
+            json!({"set": {"id": at, "component": wide, "path": "nope", "value": 1}}),
+            no_field,
+        ),
+        (
+            json!({"revert": {"id": at, "component": wide, "path": "nope"}}),
+            no_field,
+        ),
+    ];
+    for (edit, code) in edits {
+        let edit: gg_api::Operation = serde_json::from_value(edit).expect("an operation");
+        let refused = operations(&world, &world, vec![edit]).expect_err(code);
+        lists_every(refused, code);
+    }
+    lists_every(field(&world, id, "Nope", "").expect_err(unknown), unknown);
+    let got = field(&world, id, &wide, "nope").expect_err(no_field);
+    let says = format!("can't get `{wide}.nope` of entity {id}: ");
+    assert!(got.message.starts_with(&says), "{}", got.message);
+    lists_every(got, no_field);
+    let all = Among::All;
+    let which = Which {
+        with: Some("Nope"),
+        from: &all,
+        name: None,
+    };
+    lists_every(
+        list(&world, &which, 0, 10, &[]).expect_err(unknown),
+        unknown,
+    );
+    let which = Which {
+        with: None,
+        ..which
+    };
+    let nope = [(wide.clone(), "nope".to_owned())];
+    lists_every(
+        list(&world, &which, 0, 10, &nope).expect_err(no_field),
+        no_field,
+    );
+    let ty = Type::Named(world.types().find(&wide).expect("declared"));
+    let error = json::read(&json!({"nope": 1}), &ty, &world).expect_err(no_field);
+    lists_every(failure(&error), no_field);
+    // A Rust enum of as many variants.
+    struct Choice;
+    let variants = (0..100).map(|i| Variant {
+        name: Ident::Owned(named(i)),
+        fields: Vec::new(),
+        tuple: false,
+    });
+    let mut types = Types::default();
+    let choice = types.add::<Choice>(Cow::Borrowed("Choice"), Cow::Borrowed(""), |_| {
+        Ok(Shape::Enum(variants.collect()))
+    });
+    let choice = choice.expect("described");
+    let error = json::read(&json!("Nope"), &choice, &json::Remote(&types));
+    let no_variant = "reflect.no_variant";
+    lists_every(failure(&error.expect_err(no_variant)), no_variant);
+}
+
 /// `edits` with `last` answers each list's last edits, those undo and redo step first, and counts
 /// the rest.
 #[test]

@@ -1130,6 +1130,29 @@ fn the_engines_components_defaults_make_them() {
     assert!(error.to_string().starts_with(says), "{error}");
 }
 
+/// A list shows each name by its first 64 bytes, cut at a character's start, and the names that
+/// fit in 2 KiB, then counts the rest.
+#[test]
+fn a_list_shows_its_first_names_by_their_first_bytes() {
+    assert_eq!(list(["a", "b", "c"]), "`a`, `b` and `c`");
+    assert_eq!(list(["a"]), "`a`");
+    assert_eq!(list(Vec::<&str>::new()), "none");
+    // Each euro is 3 bytes, so 21 of them fit in 64.
+    let euros = "€".repeat(1000);
+    assert_eq!(list([&euros]), format!("`{}`", "€".repeat(21)));
+    // Each shows as 60 bytes, and takes 64 of the list: 32 fit.
+    let many: Vec<String> = (0..1000).map(|i| format!("{i:060}")).collect();
+    let listed = list(&many);
+    assert!(listed.starts_with(&format!("`{}`, ", many[0])), "{listed}");
+    assert!(
+        listed.ends_with(&format!("`{}` and 968 more", many[31])),
+        "{listed}"
+    );
+    assert!(listed.len() < LIST_SHOWN + 24, "{} bytes", listed.len());
+    // A list that just fits is whole.
+    assert!(list(&many[..32]).ends_with(&format!("`{}` and `{}`", many[30], many[31])));
+}
+
 #[test]
 fn an_error_keeps_its_cause_as_it_says_where() {
     let cause = std::io::Error::other("the disk is full");

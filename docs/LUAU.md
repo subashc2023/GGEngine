@@ -833,10 +833,119 @@ once its chunk has run.
 - **Budget.** A call into a script takes at most 1,000,000 of Luau's interrupts.
   - A call is one entity's tick, or a chunk as it loads.
   - Interrupts come at each call and each turn of a loop.
+  - A library call pays for its work too, by its arguments' sizes. Each kind of work is priced so
+    that a budget of it lasts about as long as a budget of an empty loop: some 2 ms in a release
+    build.
+
+    | Work | Costs |
+    | :- | :- |
+    | `buffer.fill`, `buffer.create` | an interrupt for 256 bytes |
+    | `buffer.copy`, `buffer.writestring` | an interrupt for 64 bytes |
+    | `string.rep`, `string.sub`, `buffer.readstring`, `buffer.fromstring`, `buffer.tostring`, what `string.unpack` reads | an interrupt for 16 bytes made |
+    | `string.lower`, `string.upper`, `string.reverse`, `utf8.len` | an interrupt for 2 bytes |
+    | `string.pack`, `string.packsize` | an interrupt a byte; `string.unpack`'s format 2 |
+    | a `utf8.codes` iterator's step | an interrupt for 4 bytes stepped over |
+    | `string.find`, `string.match`, `string.gmatch`, `string.gsub`, `string.split`, `utf8.offset` | an interrupt for 4 steps, counted as they go (below) |
+    | `table.unpack`, `string.byte`, `utf8.codepoint`, `select` | an interrupt a value |
+    | `string.char`, `utf8.char`, `bit32.band`, `bor`, `bxor` and `btest`, `string.pack`'s values, `table.pack` | 2 interrupts a value given; `utf8.char` 3 |
+    | `table.move`, `table.insert`, `table.remove`, `table.concat`, `table.find` | 2 interrupts a value moved, joined or passed; `table.concat` 16 more a number |
+    | `table.create` | an interrupt for 2 slots, or for 4 without a value |
+    | `table.foreachi` | 8 interrupts a value |
+    | `table.sort` of n values, with a comparator or of no strings | 2 interrupts for each of n·⌈log2 n⌉ comparisons; without a comparator, an interrupt a value read first; strings as below |
+    | `string.format` | its text as `string.lower`; 32 interrupts a conversion, a float's 16 more for each power of ten of its magnitude, one for `%f` under 1, and one for each digit of its precision; its strings as made, `%q`'s 2 a byte |
+
+  - The searches pay as they go, and fail where the budget runs out. So a call that finds its match
+    early pays for little of a long text, and a loop that searches on from where its last match
+    ended pays for each byte about once.
+    - A pattern's match counts 4 steps for each place it tries, 2 for each item of the pattern it
+      steps through, 7 for each back-reference (`%1` to `%9`), 3 for each byte of a set it scans for
+      the set's end, and for each byte matched against a class 2 more than the class's bytes. `%b`
+      counts half a step for each byte it scans. A copy, of a capture or into what `string.gsub`
+      makes, and a back-reference's comparison count a step for 4 bytes, and each `%` of a
+      replacement 4 more. A call of a replacement function counts 128, besides the function's own
+      interrupts, and a read of a replacement table 32. A malformed pattern's error comes once
+      what was counted is paid for.
+    - `string.find` not asked to be plain reads its whole pattern to tell whether it holds special
+      characters: a step for 2 bytes.
+    - A plain find searches in linear time. Where the text is as long as what it seeks, it counts
+      3 steps for each byte of that, then a step for each comparison and each place it moves to,
+      however far. It seeks a byte alone as `memchr` does, in chunks that double from 32 to 4,096
+      bytes: a step for each 16 bytes of the chunks it looks through, and a step for each 2 bytes
+      up to the byte it finds.
+    - `string.split` finds each separator as a plain find does. Each piece counts 24 steps, and its
+      copy's.
+    - `utf8.offset` counts a step for each byte it steps to or over.
+  - `table.sort` with a comparator, or of a list of no strings, pays first for n·⌈log2 n⌉
+    comparisons. Luau's sort makes about as many for values in random order: up to a tenth more on
+    average, and up to about a quarter more for a few orders in a thousand. In its worst order it
+    makes a few times as many.
+  - `table.sort` of strings without a comparator sorts in the engine, which pays for each
+    comparison as it's made: 4 interrupts, and an interrupt for each 64 bytes it compares, those
+    the two strings share at their start and the first that differs. A string compared with itself
+    compares no bytes. Putting the sorted strings back costs an interrupt a value. So a sort of long
+    strings that differ early, or of a few repeated, fits a budget, and one of 2,000 strings in
+    random order that share 4 KiB starts doesn't.
+  - A list that mixes strings with other values fails, as Luau's sort fails it, in its first pass.
+    Each comparison before then costs 14 interrupts, and its strings' bytes as above.
+  - `string.unpack` pays for what it read, from where it starts to where its next read would
+    start. One that fails, past the data's end or at a `z` without its zero, pays for the data
+    from where it starts to its end, so a loop that catches such failures runs past its budget.
+  - The engine's own functions pay for their arguments, before they read them:
+
+    | Work | Costs |
+    | :- | :- |
+    | the strings `gg`'s functions read, copy or name in an error: names, texts, paths | an interrupt for 8 bytes |
+    | a string an entity's field is set to, which the world copies | an interrupt for 32 bytes |
+    | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add` and `gg.declare` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
+    | a newtype's value `gg.add` is given bare, and a side `gg.fits` is given as a string: their bytes, as names | an interrupt for 8 bytes |
+    | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
+    | each tile of `gg.fits`' footprint, at most 64 a side | 2 interrupts |
+    | the names a table of handles' error lists or counts, for a key it lacks: its type's and fields'; and the world's types', for a name `gg.component` lacks | an interrupt for 8 bytes |
+    | each table of handles `gg.component` and `gg.declare` make | 384 interrupts, and 96 a handle, a field's, and its name's bytes as names |
+    | a string field's read, and the name `gg.item_name` gives | an interrupt for 16 bytes made |
+    | each value `gg.data` makes | 32 interrupts, and an interrupt for 16 bytes of text |
+    | each prototype `data.extend` puts in `data.raw` | 160 interrupts |
+
   - Past the budget, the call fails: a chunk with `script.bad`, a tick with `script.error`.
-  - A mod's calls in a tick share one budget.
+  - A mod's calls in a tick share one budget. As it loads, its data scripts share one, and its
+    scripts' chunks another.
+  - These still cost one interrupt at any size, or less than their work, so a loop of them can
+    hang the run for minutes ([DEFECTS.md](DEFECTS.md)):
+    - `next`, `pairs`' loop, `table.clear`, `table.maxn` and `table.foreach`, which walk a
+      table's room;
+    - `table.clone`, which copies a whole table, though a call's copies stop at the VM's memory;
+    - comparing strings, converting them to numbers and arithmetic on them, as `<` and `tonumber`
+      do;
+    - a function's straight-line code, which interrupts only at its calls and loops;
+    - `...` given again to a call, which copies each value, and `math.max`, `math.min`,
+      `vector.min` and `vector.max` of it, builtins that loop over what they're given;
+    - an error a script catches, which Luau throws and catches as a C++ exception, of any call;
+    - the engine's calls that scan, copy, escape or convert their arguments, or strings and lists
+      the world holds, beyond what the tables above charge. Those found:
+      - `gg.component` and `gg.declare`, which find each handle by a scan of the VM's handles, and
+        `gg.declare`'s check of each field's name against the others', so a type of thousands of
+        fields costs far more than its handles pay; and their search for the copy of the type's
+        name that its handles share, which compares the names of the types the VM reached;
+      - `gg.belt_insert` and `gg.belt_take`, which scan or shift a line's items;
+      - an event's delivery, which makes a table of it for each type that receives it, though its
+        sender paid once, and a `removed` hook's table of the component's last values, which
+        copies its strings;
+      - `gg.fits` given a side as digits, which it converts to a number twice;
+      - `gg.load`, which makes tables of a save, as large as the save;
+      - errors that list or scan the world's types or a type's fields, past those charged above,
+        such as an unknown type's, which seeks a field of its name in each type;
+    - `gg` calls whose work grows with the world rather than their arguments: `gg.find_path`'s
+      search, `gg.find`'s scan of named entities, `gg.each`'s list, the casts, `gg.contacts`,
+      `gg.strike` and `gg.nearest_swarmer`'s swarmers, and `gg.carve`'s and `gg.paint_sand`'s
+      areas, at most a map's or a grid's.
 - **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
   as an error does. The limit counts only the VM's own memory, not what scripts put in the world.
+  - Nor does it count what an engine error keeps outside the VM until the VM collects the error,
+    whether a script keeps it or not: its message and a stack traceback
+    ([DEFECTS.md](DEFECTS.md)). The message names a script's strings, the types and fields
+    scripts declare, and the path of a file loading or past its budget by their first 64 bytes.
+    A list in it shows the names that fit in 2 KiB. A mod's errors name the mod whole, at most
+    128 bytes.
 - **Garbage.** It is collected at set points between calls, not by Luau's clock, so weak tables
   hold alike everywhere.
 - **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs,
@@ -867,6 +976,9 @@ A mod is a folder in the game's per-user `mods` folder, or in the folder `--mods
 A mod loads in two stages, as Factorio's do: its `data` scripts declare prototypes, and its
 `scripts` run in the game.
 
+- A mod's `name` is at most 128 bytes, because its errors and its lines in the log name it. The
+  manifest's checks name a mod, and quote what its manifest gives, by their first 64 bytes. A
+  manifest that doesn't read shows RON's error by its first 512 bytes.
 - Mods load after the mods their `dependencies` name, and otherwise in the order of their names.
 - A mod is kept to its `capabilities`: `read` and `write`, of the whole world or of one type
   (`read:Shard`).
@@ -914,9 +1026,9 @@ data.raw.recipe.plate.time = 0.4
   | `machine` | `speed` | how fast it crafts, above 0; 1 if absent |
   | `machine` | `recipes` | a list of the recipes' names it crafts |
 
-- **Sandboxed.** Data scripts are held like a mod's chunk: its budget, its 64 MiB, and no world.
-  A call that would change the world fails with `script.loading`, one needing a capability with
-  `mod.ungranted`, and `gg.declare` with `data.bad`.
+- **Sandboxed.** Data scripts are held like a mod's chunks: one budget for a mod's data scripts
+  together, 64 MiB, and no world. A call that would change the world fails with `script.loading`,
+  one needing a capability with `mod.ungranted`, and `gg.declare` with `data.bad`.
 - **Frozen.** What `data.raw` holds when every mod's data has run is frozen as the run's data.
   Nothing changes it until the game loads mods again.
 - **Digested.** The data's digest is in each lockstep hello and server hello. A host refuses a
@@ -925,6 +1037,21 @@ data.raw.recipe.plate.time = 0.4
 
 A mod whose data fails is refused, with the mods that depend on it, and the stage runs again
 without them. `data.bad` names the mod and the key.
+
+A load of the mods runs again after refusals at most 16 times.
+
+- A refusal runs the load again only if the refused mod, or a mod refused with it, lists data
+  scripts. Without them, the data stays as it was, and the load goes on.
+- Those reruns spend at most 16 budgets together. A mod's stage in a rerun gets what they have
+  left, if less than a budget.
+- Past either, every mod is refused with `mod.budget`, the game's own included: those the load
+  hasn't settled, and those its last run had loaded, because they read data of mods now refused.
+  The run then has no mods.
+- So mods that fail run the load's scripts 17 times at most, and spend 16 budgets more at most,
+  though they may get every mod refused. What a load does outside the budget is
+  [DEFECTS.md](DEFECTS.md)'s.
+- Each file compiles once a load, however many times the load runs it. Its bytecode is kept by
+  its mod and its path, so two mods' files never share it, and a refused mod's goes.
 
 ### Reading data
 
@@ -948,12 +1075,15 @@ A mod is refused with a warning, and the game runs without it, for:
 
 | Refused | Code |
 | :- | :- |
-| a manifest that doesn't read, or lists a file twice | `mod.bad` |
+| a manifest that doesn't read, is past 1 MiB, or lists a file twice or more than 256 files | `mod.bad` |
 | a dependency not installed, refused, or depending back on it | `mod.dependency` |
 | data that doesn't read | `data.bad` |
 | files that can't be read, or scripts past 16 MiB each or 64 MiB together | `mod.unreadable` |
+| scripts past 16 MiB each or 64 MiB together, from a snapshot, a recording or another run | `mod.bad` |
+| mods past a load's 64th, whose one warning names the first | `mod.bad` |
+| the load running again 16 times, or its reruns spending 16 budgets, before it settled the mod | `mod.budget` |
 | a script path that isn't a `.luau` file's inside the folder | `mod.bad` |
-| a name another mod has | `mod.bad` |
+| a name past 128 bytes, or one another mod has | `mod.bad` |
 | a capability of the tool API's | `mod.bad` |
 | a capability there isn't | `grant.unknown` |
 | another game's manifest | `mod.wrong_game` |
@@ -1068,7 +1198,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
 | `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
-| `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency` | a mod's refusals, as above |
+| `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
 | `data.bad` | a mod's data stage: a data script failed or declared a component, or its data doesn't read, naming the mod and key |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `grant.unknown` | a manifest asks for a capability there isn't |

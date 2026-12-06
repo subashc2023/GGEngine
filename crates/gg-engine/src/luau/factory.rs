@@ -240,7 +240,8 @@ fn cancel_job(_: &Lua, job: Lua_) -> mlua::Result<bool> {
         }
         let components = world.components_of(job).map_err(mlua::Error::external)?;
         if let Some(other) = components.into_iter().find(|name| !shared.may(name).1) {
-            let capability = format!("write:{other}");
+            // Another mod may have declared the type's name long: it shows by its first bytes.
+            let capability = format!("write:{}", crate::reflect::shown(other));
             let what = "cancelling a job, whose entity it despawns,";
             return Err(fail("mod.ungranted", ungranted(&capability, what)));
         }

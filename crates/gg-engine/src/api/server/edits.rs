@@ -15,7 +15,7 @@ use crate::assets::Asset;
 use crate::ecs::Operation;
 use crate::edits::Done;
 use crate::layer::{Offered, Stack};
-use crate::reflect::{self, Ident, Type};
+use crate::reflect::{self, Ident};
 use crate::{Context, Entity, EntityId, Font, Model, Prefab, Texture, World};
 
 /// The request of an edit or patch offered to a lockstep session. The request's answer reads it.
@@ -213,7 +213,8 @@ impl json::Names for Gathering<'_> {
 ///
 /// - `ecs.bad_id`: an invalid ID for a new entity;
 /// - `ecs.no_entity` or `ecs.ambiguous_name`: a name ([`Subject::resolve`]);
-/// - `reflect.unknown_type`: an unregistered component type, or a path to a missing field;
+/// - `reflect.unknown_type` or `reflect.no_field`: an unregistered component type, or a path to a
+///   missing field, listing every one there is ([`World::field_type`]);
 /// - what `json::read` fails with, for a value.
 pub(super) fn operations(
     world: &World,
@@ -267,20 +268,9 @@ fn operation_of(
     let id = |text: &str| Subject::of(text).resolve(world);
     let fresh = |text: &str| text.parse::<EntityId>();
     let maybe = |text: Option<String>| text.as_deref().map(id).transpose();
-    // The type of `component`'s field at `path`.
-    let field = |component: &str, path: &str| -> Result<Type> {
-        let types = world.types();
-        let index = types.find(component).ok_or_else(|| {
-            let names = world.component_types().map(|name| format!("`{name}`"));
-            let message = format!(
-                "no component type is named `{component}`; the world's are {}",
-                reflect::list(names)
-            );
-            Error::new("reflect.unknown_type", message)
-        })?;
-        let resolved = reflect::resolve(types, &Type::Named(index), path)?;
-        Ok(resolved.ty)
-    };
+    // The type of `component`'s field at `path`. Its errors list every type and field, as an agent
+    // picks from them.
+    let field = |component: &str, path: &str| world.field_type(component, path);
     let value = |component: &str, path: &str, json: &Value| {
         let ty = field(component, path)?;
         json::read(json, &ty, names)
@@ -315,14 +305,23 @@ fn operation_of(
             entity: id(&of)?,
             value: match given {
                 Some(json) => value(&component, "", &json)?,
-                None => world.default_of(&component)?,
+                None => {
+                    // Checked first, so that an unknown type's error lists every type.
+                    field(&component, "")?;
+                    world.default_of(&component)?
+                }
             },
             component: component.into(),
         },
-        Given::Remove { id: of, component } => Operation::Remove {
-            entity: id(&of)?,
-            component: component.into(),
-        },
+        Given::Remove { id: of, component } => {
+            let entity = id(&of)?;
+            // Checked here, not as the edit applies, so that its error lists every type.
+            field(&component, "")?;
+            Operation::Remove {
+                entity,
+                component: component.into(),
+            }
+        }
         Given::Set {
             id: of,
             component,

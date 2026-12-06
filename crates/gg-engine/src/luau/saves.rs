@@ -16,7 +16,7 @@ use tracing::warn;
 
 use super::entities::{self, argument};
 use super::events::lua_of;
-use super::shared;
+use super::{shared, shown};
 use crate::World;
 use crate::ecs::Saved;
 use crate::grant::Capability;
@@ -244,7 +244,11 @@ fn value_of(table: &Table, what: &str, levels: u32) -> mlua::Result<Value> {
             return Err(argument(&key_of, "a string, or an array's index", &key));
         };
         let key = key.to_owned();
-        let value = one(&value, &format!("{what}'s `{key}`"), below)?;
+        let value = one(
+            &value,
+            &format!("{what}'s `{}`", shown(key.as_bytes())),
+            below,
+        )?;
         fields.push((Ident::Owned(key), value));
     }
     fields.sort_by(|(a, _), (b, _)| a.cmp(b));

@@ -24,6 +24,8 @@ pub use gg_macros::Reflect;
 
 pub use crate::ecs::Digest;
 use crate::{Entity, Font, Model, Prefab, Texture};
+#[cfg(feature = "dev")]
+pub(crate) use path::resolve_listing_every;
 pub(crate) use path::{Resolved, reach, reach_mut, resolve};
 
 /// A type's, field's or variant's name. It is borrowed for Rust's types, and owned when read from
@@ -930,7 +932,8 @@ pub fn no_variant(name: &str, names: &[&str]) -> Error {
     Error::new(
         "reflect.no_variant",
         format!(
-            "there's no variant `{name}`; the variants are {}",
+            "there's no variant `{}`; the variants are {}",
+            shown(name),
             list(names)
         ),
     )
@@ -1031,13 +1034,81 @@ pub(crate) fn kind(value: &Value) -> &'static str {
     }
 }
 
+/// The most bytes of a name an error shows.
+///
+/// A script gives names, and declares types' and fields', which could be as long as its VM's
+/// memory. An error a script gets keeps its message outside that memory until the VM collects it.
+pub(crate) const NAME_SHOWN: usize = 64;
+
+/// The most bytes of names a list in an error shows, past which it counts the rest.
+///
+/// The engine's own types take about 1.1 KiB of it, so a game's list of its types is whole up to
+/// about 40 types of its own. A tool API's error that lists the world's component types, a type's
+/// fields or an enum's variants, for a request naming one that isn't there, lists every one, as an
+/// agent picks from them (`list_every`). Its other lists, such as an entity's components or a
+/// scene file's fields, keep to this.
+pub(crate) const LIST_SHOWN: usize = 2048;
+
+/// The first [`NAME_SHOWN`] bytes of `name`, cut at a character's start, as an error shows a name
+/// it's given.
+pub(crate) fn shown(name: &str) -> &str {
+    &name[..name.floor_char_boundary(NAME_SHOWN)]
+}
+
 /// `names` as a list in a sentence: `` `a`, `b` and `c` ``, or `none`.
+///
+/// It shows each name by its first [`NAME_SHOWN`] bytes, and the names that fit in [`LIST_SHOWN`]
+/// bytes, then how many more there are: `` `a`, `b` and 7 more ``. So a list stays short however
+/// many names scripts declared, and however long, and its work past them is a count.
 pub(crate) fn list<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> String {
-    let names: Vec<String> = names.into_iter().map(|name| format!("`{name}`")).collect();
-    match names.split_last() {
-        None => "none".to_owned(),
-        Some((last, [])) => last.clone(),
-        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    listed(names, LIST_SHOWN)
+}
+
+/// `names` as [`list`] shows them, each by its first [`NAME_SHOWN`] bytes, but every one of them.
+///
+/// It's for the tool API's errors: an agent picks a name from the list.
+#[cfg(feature = "dev")]
+pub(crate) fn list_every<T: fmt::Display>(names: impl IntoIterator<Item = T>) -> String {
+    listed(names, usize::MAX)
+}
+
+/// `names` as [`list`] shows them, those that fit in `room` bytes: every one for `usize::MAX`.
+pub(crate) fn listed<T: fmt::Display>(names: impl IntoIterator<Item = T>, room: usize) -> String {
+    let mut names = names.into_iter();
+    let mut items = Vec::new();
+    let (mut bytes, mut over) = (0usize, 0);
+    for name in names.by_ref() {
+        let mut cut = Cut(String::new());
+        // Past `NAME_SHOWN` bytes the write fails, which ends it: what was written is the start.
+        let _ = fmt::write(&mut cut, format_args!("{name}"));
+        bytes = bytes.saturating_add(cut.0.len() + 4);
+        if bytes > room {
+            over = 1;
+            break;
+        }
+        items.push(format!("`{}`", cut.0));
+    }
+    match (items.split_last(), over + names.count()) {
+        (None, _) => "none".to_owned(),
+        (Some((last, [])), 0) => last.clone(),
+        (Some((last, rest)), 0) => format!("{} and {last}", rest.join(", ")),
+        (Some(_), more) => format!("{} and {more} more", items.join(", ")),
+    }
+}
+
+/// Text written to it, up to [`NAME_SHOWN`] bytes cut at a character's start. A write past them
+/// fails, so a long name isn't formatted whole.
+struct Cut(String);
+
+impl fmt::Write for Cut {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        let room = NAME_SHOWN - self.0.len();
+        if text.len() <= room {
+            self.0.push_str(text);
+            return Ok(());
+        }
+        self.0.push_str(&text[..text.floor_char_boundary(room)]);
+        Err(fmt::Error)
     }
 }
 

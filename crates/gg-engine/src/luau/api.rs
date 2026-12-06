@@ -13,9 +13,10 @@ use tracing::{info, warn};
 #[cfg(doc)]
 use super::Mods;
 use super::fields::{
-    bits, entity_of, field_of, handle, missing, named, quat_of, reaching, vec3_of, vector3_of,
+    bits, entity_of, field_of, handle, missing, named, quat_of, reaching, shown_field, vec3_of,
+    vector3_of,
 };
-use super::{Shared, denied, entities, shared};
+use super::{Shared, denied, entities, shared, shown};
 use crate::audio::{Bus, SoundOptions};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
@@ -300,6 +301,7 @@ pub(super) fn carve(
         entities::ticking(shared, "carves tiles")?;
         let mut chars = with.as_deref().unwrap_or(" ").chars();
         let (Some(with), None) = (chars.next(), chars.next()) else {
+            let with = with.as_deref().map(|with| shown(with.as_bytes()));
             let message = format!("`gg.carve`'s with is one character, not {with:?}");
             return Err(mlua::Error::external(Error::new(
                 "script.bad_argument",
@@ -375,12 +377,14 @@ pub(super) fn fits(_: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::Re
     })
 }
 
-/// `symbol` as one character, else `script.bad_argument` naming `call`.
+/// `symbol` as one character, else `script.bad_argument` naming `call`, and `symbol` by its first
+/// bytes.
 fn one_character(call: &str, symbol: &str) -> mlua::Result<char> {
     let mut chars = symbol.chars();
     match (chars.next(), chars.next()) {
         (Some(symbol), None) => Ok(symbol),
         _ => {
+            let symbol = shown(symbol.as_bytes());
             let message = format!("`{call}`'s symbol is one character, not {symbol:?}");
             Err(mlua::Error::external(Error::new(
                 "script.bad_argument",
@@ -555,14 +559,15 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
         let fields = shared.fields.borrow();
         let field = field_of(&fields, &key)?;
         let (component, name) = (&field.component, &field.name);
+        // Its errors name the field by its first bytes, as a script may have declared it long.
+        let tweening = || format!("tweening `{}`", shown_field(field));
         if !field.writes {
-            let what = format!("tweening `{component}.{name}`");
-            let capability = format!("write:{component}");
-            return Err(denied(&capability, &what));
+            let capability = format!("write:{}", crate::reflect::shown(component));
+            return Err(denied(&capability, &tweening()));
         }
         shared.needs(
             || Capability::Write(Some("Tweens".to_owned())),
-            || format!("tweening `{component}.{name}`, which its entity's `Tweens` holds,"),
+            || format!("{}, which its entity's `Tweens` holds,", tweening()),
         )?;
         let mut world = shared.world.borrow_mut();
         let reached = world.field_at(entity, missing(field)?, field.index);
@@ -573,7 +578,8 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             |message: String| mlua::Error::external(Error::new("script.bad_option", message));
         let from = TweenValue::of(&from.to_value()).ok_or_else(|| {
             bad_argument(format!(
-                "`{component}.{name}` isn't a number, a vector or a rotation, which tweens ease"
+                "`{}` isn't a number, a vector or a rotation, which tweens ease",
+                shown_field(field)
             ))
         })?;
         let to = match (from, &to) {
@@ -587,12 +593,12 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             (TweenValue::Quat(_), Lua_::Vector(v)) => TweenValue::Quat(quat_of(*v)),
             (TweenValue::Number(_), to) => {
                 let got = to.type_name();
-                let message = format!("`{component}.{name}` goes to a number, not a {got}");
+                let message = format!("`{}` goes to a number, not a {got}", shown_field(field));
                 return Err(bad_argument(message));
             }
             (_, to) => {
                 let got = to.type_name();
-                let message = format!("`{component}.{name}` goes to a vector, not a {got}");
+                let message = format!("`{}` goes to a vector, not a {got}", shown_field(field));
                 return Err(bad_argument(message));
             }
         };
@@ -606,27 +612,29 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                         "a tween's options are named by strings, not by a {got}"
                     )));
                 };
-                let key = key.to_string_lossy();
+                let key = key.as_bytes();
                 let named = |kind: &str| match &value {
                     Lua_::String(text) => {
                         Ok(Value::Variant(text.to_str()?.to_owned().into(), Vec::new()))
                     }
                     other => Err(bad_option(format!(
-                        "a tween's `{key}` is the name of a {kind}, as a string, not a {}",
+                        "a tween's `{}` is the name of a {kind}, as a string, not a {}",
+                        shown(&key),
                         other.type_name()
                     ))),
                 };
-                let refused = |error: Error| bad_option(format!("a tween's `{key}`: {error:#}"));
+                let refused =
+                    |error: Error| bad_option(format!("a tween's `{}`: {error:#}", shown(&key)));
                 match &*key {
-                    "curve" => {
+                    b"curve" => {
                         tween.curve = Curve::from_value(&named("Curve")?).map_err(refused)?
                     }
-                    "ease" => tween.ease = Ease::from_value(&named("Ease")?).map_err(refused)?,
-                    "playback" => {
+                    b"ease" => tween.ease = Ease::from_value(&named("Ease")?).map_err(refused)?,
+                    b"playback" => {
                         tween.playback =
                             Playback::from_value(&named("Playback")?).map_err(refused)?;
                     }
-                    "delay" => match value {
+                    b"delay" => match value {
                         Lua_::Number(x) => tween.delay = x as f32,
                         Lua_::Integer(n) => tween.delay = n as f32,
                         ref other => {
@@ -636,10 +644,11 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                             )));
                         }
                     },
-                    other => {
+                    _ => {
                         return Err(bad_option(format!(
-                            "a tween has no `{other}`: its options are `curve`, `ease`, \
-                             `playback` and `delay`"
+                            "a tween has no `{}`: its options are `curve`, `ease`, `playback` and \
+                             `delay`",
+                            shown(&key)
                         )));
                     }
                 }
@@ -660,15 +669,20 @@ pub(super) fn play(
     shared(|shared| {
         entities::ticking(shared, "plays clips")?;
         let entity = entity_of(entity)?;
+        let shown_clip = || shown(clip.as_bytes());
         shared.needs(
             || Capability::Write(Some("AnimationPlayer".to_owned())),
-            || format!("playing clip {clip:?}, which its root's `AnimationPlayer` holds,"),
+            || {
+                let clip = shown_clip();
+                format!("playing clip {clip:?}, which its root's `AnimationPlayer` holds,")
+            },
         )?;
         let mut world = shared.world.borrow_mut();
         let played = world.play(entity, &clip, fade.unwrap_or(0.0) as f32);
         played.map_err(|error| {
             let message = format!(
-                "can't play clip {clip:?} on entity {}: {error:#}",
+                "can't play clip {:?} on entity {}: {error:#}",
+                shown_clip(),
                 named(&world, entity)
             );
             mlua::Error::external(Error::new(error.code(), message))
@@ -691,7 +705,7 @@ pub(super) fn set_param(
             || {
                 format!(
                     "setting parameter \"{}\", which its entity's `AnimationStates` holds,",
-                    name.display()
+                    shown(&name.as_bytes())
                 )
             },
         )?;
@@ -702,7 +716,7 @@ pub(super) fn set_param(
             other => {
                 return Err(mlua::Error::runtime(format!(
                     "parameter \"{}\" is set to a number or a boolean, not a {}",
-                    name.display(),
+                    shown(&name.as_bytes()),
                     other.type_name()
                 )));
             }
@@ -713,7 +727,8 @@ pub(super) fn set_param(
         let set = world.set_param(entity, name, value);
         set.map_err(|error| {
             let message = format!(
-                "can't set parameter \"{name}\" of entity {}: {error:#}",
+                "can't set parameter \"{}\" of entity {}: {error:#}",
+                shown(name.as_bytes()),
                 named(&world, entity)
             );
             mlua::Error::external(Error::new(error.code(), message))
@@ -780,7 +795,7 @@ fn sound_options(options: Lua_) -> mlua::Result<SoundOptions> {
     for pair in options.pairs::<Lua_, Lua_>() {
         let (key, value) = pair?;
         let key = match &key {
-            Lua_::String(key) => key.to_string_lossy(),
+            Lua_::String(key) => key.as_bytes(),
             other => {
                 let got = other.type_name();
                 return Err(bad(format!(
@@ -793,17 +808,19 @@ fn sound_options(options: Lua_) -> mlua::Result<SoundOptions> {
             Lua_::Integer(n) => n as f32,
             ref other => {
                 return Err(bad(format!(
-                    "a sound's `{key}` is a number, not a {}",
+                    "a sound's `{}` is a number, not a {}",
+                    shown(&key),
                     other.type_name()
                 )));
             }
         };
         match &*key {
-            "volume" => chosen.volume = number,
-            "pitch" => chosen.pitch = number,
+            b"volume" => chosen.volume = number,
+            b"pitch" => chosen.pitch = number,
             other => {
                 return Err(bad(format!(
-                    "a sound has no `{other}`: its options are `volume` and `pitch`"
+                    "a sound has no `{}`: its options are `volume` and `pitch`",
+                    shown(other)
                 )));
             }
         }
@@ -906,7 +923,7 @@ pub(super) fn change_scene(_: &Lua, scene: Lua_) -> mlua::Result<()> {
             || {
                 format!(
                     "changing the scene to {:?}, which replaces every entity,",
-                    &*scene
+                    shown(scene.as_bytes())
                 )
             },
         )?;

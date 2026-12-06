@@ -280,36 +280,78 @@ impl World {
 
     /// The id of component type `name`.
     ///
-    /// Fails with `reflect.unknown_type` if there's none.
+    /// Fails with `reflect.unknown_type` if there's none. The error names `name`, which a script
+    /// may give, by its first bytes, and lists types as [`reflect::list`] does, because scripts
+    /// may declare many, and long ones.
     pub(super) fn named(&self, name: &str) -> Result<ComponentId> {
-        self.components.named(name).ok_or_else(|| {
-            let names = reflect::list(self.component_types());
-            let types = self.types();
-            // A field's name given for its component's name, such as `translation` for
-            // `Transform`.
-            let holding = |component: &&str| {
-                let shape = types.find(component).map(|index| &types.info(index).shape);
-                let fields = match shape {
-                    Some(Shape::Struct { fields, .. }) => &fields[..],
-                    _ => &[],
-                };
-                fields.iter().any(|field| field.name == name)
+        let id = self.components.named(name);
+        id.ok_or_else(|| self.unknown(name, reflect::LIST_SHOWN))
+    }
+
+    /// The `reflect.unknown_type` error of [`named`](Self::named) for `name`, listing the names
+    /// that fit in `room` bytes ([`reflect::listed`]).
+    fn unknown(&self, name: &str, room: usize) -> Error {
+        let names = reflect::listed(self.component_types(), room);
+        let types = self.types();
+        // A field's name given for its component's name, such as `translation` for `Transform`.
+        let holding = |component: &&str| {
+            let shape = types.find(component).map(|index| &types.info(index).shape);
+            let fields = match shape {
+                Some(Shape::Struct { fields, .. }) => &fields[..],
+                _ => &[],
             };
-            let fields: Vec<String> = (self.component_types().filter(holding))
-                .map(|component| format!("`{component}.{name}`"))
-                .collect();
-            let what = match (types.find(name), &fields[..]) {
-                (Some(_), _) => format!("`{name}` is a type of fields, not a component"),
-                (None, []) => format!("there's no component type `{name}`"),
-                (None, fields) => format!(
-                    "there's no component type `{name}`, but there's a field: {}",
-                    fields.join(", ")
-                ),
-            };
-            Error::new(
-                "reflect.unknown_type",
-                format!("{what}; the component types are {names}"),
-            )
+            fields.iter().any(|field| field.name == name)
+        };
+        let shown = reflect::shown(name);
+        let mut holders = self.component_types().filter(holding).peekable();
+        let what = match (types.find(name), holders.peek()) {
+            (Some(_), _) => format!("`{shown}` is a type of fields, not a component"),
+            (None, None) => format!("there's no component type `{shown}`"),
+            (None, Some(_)) => format!(
+                "there's no component type `{shown}`, but there's a field: {}",
+                reflect::listed(holders.map(|component| Dotted(component, shown)), room)
+            ),
+        };
+        Error::new(
+            "reflect.unknown_type",
+            format!("{what}; the component types are {names}"),
+        )
+    }
+
+    /// The type of the field at `path` of component type `component`, as
+    /// [`get_field`](Self::get_field) and [`set_field`](Self::set_field) find it. For the tool API.
+    ///
+    /// Fails like them on the type and the path: with `reflect.unknown_type`, `reflect.bad_path`
+    /// or `reflect.no_field`. Each error lists every name there is, where theirs list those that
+    /// fit in [`reflect::LIST_SHOWN`] bytes, because an agent picks from them.
+    #[cfg(feature = "dev")]
+    pub(crate) fn field_type(&self, component: &str, path: &str) -> Result<Type> {
+        let id = self.components.named(component);
+        let id = id.ok_or_else(|| self.unknown(component, usize::MAX))?;
+        let types = self.components.types();
+        let to = reflect::resolve_listing_every(types, &self.components.ty(id), path)?;
+        Ok(to.ty)
+    }
+
+    /// [`get_field`](Self::get_field), whose errors on the type and the path list every name
+    /// there is, as [`field_type`](Self::field_type)'s do. For the tool API.
+    #[cfg(feature = "dev")]
+    pub(crate) fn get_field_listing_every(
+        &self,
+        entity: Entity,
+        component: &str,
+        path: &str,
+    ) -> Result<Value> {
+        self.get_field(entity, component, path).map_err(|error| {
+            if !matches!(error.code(), "reflect.unknown_type" | "reflect.no_field") {
+                return error;
+            }
+            // The same check again, which lists every name where it fails. A `reflect.no_field`
+            // past a list's end passes it, and keeps its own error.
+            match self.field_type(component, path) {
+                Ok(_) => error,
+                Err(every) => about(every, "get", self.name_of(entity), component, path),
+            }
         })
     }
 
@@ -470,9 +512,11 @@ impl World {
             )
         })?;
         if !self.tables[at.table as usize].has(id) {
+            // A script may have declared the type's name long: it shows by its first bytes.
+            let name = reflect::shown(self.components.name(id));
             return Err(Error::new(
                 "reflect.missing_component",
-                format!("the entity has no `{}`", self.components.name(id)),
+                format!("the entity has no `{name}`"),
             ));
         }
         Ok((at.table as usize, at.row as usize))
@@ -508,10 +552,13 @@ impl World {
                 .components()
                 .iter()
                 .map(|&id| self.components.name(id));
+            // Scripts may declare types as long as they make them: their names show by their first
+            // bytes.
             return Err(Error::new(
                 "reflect.missing_component",
                 format!(
-                    "the entity has no `{component}`; it has {}",
+                    "the entity has no `{}`; it has {}",
+                    reflect::shown(component),
                     reflect::list(names)
                 ),
             ));
@@ -555,6 +602,16 @@ pub(super) fn about(
     let at = reflect::join(&reflect::join(component, path), &inner);
     let message = format!("can't {doing} `{at}` of entity {entity}: {what}");
     error.with_message(message)
+}
+
+/// A component type's name and a field's, `Type.field`, as [`reflect::list`] shows them: made
+/// without formatting, so a list counts those it doesn't show for nothing.
+struct Dotted<'a>(&'a str, &'a str);
+
+impl std::fmt::Display for Dotted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}", self.0, self.1)
+    }
 }
 
 const FIELD: &str = "a resolved path's first step is a field of the component";

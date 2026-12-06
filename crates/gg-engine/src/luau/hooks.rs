@@ -7,19 +7,25 @@
 //! [`super`] decides what to do at each.
 //!
 //! This module also reads function upvalues, and where a function's code is, for [`super`]'s
-//! check of what a chunk keeps. It checks the integers Luau's libraries read ([`CHECKED`]).
+//! check of what a chunk keeps. It checks the integers Luau's libraries read, and charges their
+//! work to the call's budget ([`CHECKED`]). The engine's own functions pay for their arguments too
+//! ([`CALLS`]).
 
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::ffi::{CStr, c_int};
 #[cfg(feature = "dev")]
 use std::mem;
-use std::{panic, process};
+use std::sync::OnceLock;
+use std::{panic, process, ptr};
 
 use Cast::{Int, Long, LongNumber};
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
-use mlua::{Function, Lua, Value, Variadic, ffi};
+use mlua::{Function, Lua, Table, Value, Variadic, ffi};
 
 use super::Interrupt;
+use super::patterns::{self, Failed, Matcher, POSITION, UNFINISHED};
 
 /// How a library function makes an integer of a number.
 ///
@@ -82,59 +88,365 @@ const fn from(from: c_int, cast: Cast) -> Reads {
     }
 }
 
-/// A library function whose integer arguments are checked before it runs.
+/// A library function whose call is checked before it runs: its integer arguments, and its work,
+/// which it pays for from the call's budget.
 ///
 /// `library` is `None` for a global. `builtin` means the compiler may still call it as a builtin,
-/// because its fast path casts nothing.
+/// because its fast path casts nothing. `replaced` runs in place of Luau's function. `kept` is a C
+/// function that `replaced` passes on, made a closure once a VM ([`check_library`]).
 struct Checked {
     library: Option<&'static CStr>,
     name: &'static CStr,
     reads: Reads,
+    costs: Costs,
     builtin: bool,
+    replaced: Option<ffi::lua_CFunction>,
+    kept: Option<ffi::lua_CFunction>,
 }
 
+/// A [`Checked`] function whose work costs no more than its call's interrupt.
 const fn checked(library: Option<&'static CStr>, name: &'static CStr, reads: Reads) -> Checked {
+    charged(library, name, reads, free)
+}
+
+/// A [`Checked`] function whose work `costs` charges.
+const fn charged(
+    library: Option<&'static CStr>,
+    name: &'static CStr,
+    reads: Reads,
+    costs: Costs,
+) -> Checked {
     Checked {
         library,
         name,
         reads,
+        costs,
         builtin: false,
+        replaced: None,
+        kept: None,
     }
 }
 
-/// The library functions scripts reach that cast a number to an integer.
+/// Pays for a [`Checked`] function's work before it runs, from its arguments alone, so every peer
+/// pays alike ([`super::spend`]).
+///
+/// `None` past the budget, which it leaves empty. An argument the function refuses costs nothing,
+/// because the function fails before its work.
+///
+/// # Safety
+///
+/// `state` runs the function, and these are its arguments.
+type Costs = unsafe fn(*mut ffi::lua_State) -> Option<()>;
+
+/// What a kind of library work costs: `interrupts` for each `units` of it.
+///
+/// Each rate is set so that a budget of its work lasts about as long as one of `while true do end`,
+/// which interrupts at each turn: 2.1 to 2.4 ms on an M5 Max, in release, 2.2 ns an interrupt.
+/// Each rate's doc gives how long a budget of its work lasted beside that, as
+/// `charges_last_about_a_loop_s_budget` prints it. About right matters more than exact: a budget
+/// of any work lasts milliseconds, and no call's work goes unpaid.
+#[derive(Clone, Copy)]
+struct Rate {
+    units: u64,
+    interrupts: u64,
+}
+
+impl Rate {
+    /// The interrupts `units` of the work cost, rounded up.
+    const fn cost(self, units: u64) -> u64 {
+        units.saturating_mul(self.interrupts).div_ceil(self.units)
+    }
+}
+
+/// Bytes set in memory held: `buffer.fill`, and `buffer.create`'s zeros. A budget of them lasted
+/// 0.9 times a loop's, and 0.5.
+const FILLED: Rate = Rate {
+    units: 256,
+    interrupts: 1,
+};
+
+/// Bytes copied within memory held: `buffer.copy` and `buffer.writestring`. A budget lasted 0.4
+/// times a loop's for `buffer.copy`.
+const COPIED: Rate = Rate {
+    units: 64,
+    interrupts: 1,
+};
+
+/// Bytes of a new string or buffer: `string.rep`, `string.sub`, `buffer.readstring`,
+/// `buffer.fromstring`, `buffer.tostring`, what `string.unpack` reads, and `string.format`'s
+/// strings. Most of their time is fresh memory's. A budget lasted 1.1 to 1.4 times a loop's, of
+/// strings `string.unpack` read 1.1 to 1.3, and of a string field's reads 1.4 ([`making`]).
+const MADE: Rate = Rate {
+    units: 16,
+    interrupts: 1,
+};
+
+/// Bytes read one at a time: `string.lower`, `string.upper`, `string.reverse`, `utf8.len` and
+/// `string.format`'s text. A budget lasted 0.5 to 1.9 times a loop's: `utf8.len` of two-byte
+/// characters the most.
+const READ: Rate = Rate {
+    units: 2,
+    interrupts: 1,
+};
+
+/// Bytes parsed one at a time: the formats of `string.pack` and `string.packsize`, and what
+/// `string.pack` writes. `string.unpack`'s format costs twice. A budget lasted 0.5 to 1 times a
+/// loop's.
+const PARSED: Rate = Rate {
+    units: 1,
+    interrupts: 1,
+};
+
+/// Continuation bytes a `utf8.codes` iterator steps over. A budget lasted 0.8 to 0.9 times a
+/// loop's.
+const SKIPPED: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Steps of a pattern's match, a plain find or `string.split`, as [`patterns`] counts them as they
+/// go, and the bytes `utf8.offset` steps to and over. A budget lasted 0.7 to 1.3 times a loop's
+/// for each kind of step: a plain find of a byte and of a needle with a period, a find's pattern
+/// read for special characters, a set scanned for its end and its bytes against a text, items
+/// and back-references stepped through, `%b`, a match to its end and its copy, `string.gsub`'s
+/// copies, its replacement's `%`s, its calls of a function and reads of a table, lines by
+/// `string.gmatch`, and `string.split`'s pieces and its search by a needle with a period.
+/// `utf8.offset`'s lasted 0.5 to 0.8.
+const STEPPED: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Table values pushed, read, written or compared: by `table.unpack`, `string.byte` and
+/// `utf8.codepoint`; twice for each value `table.move`, `table.insert` and `table.remove` move,
+/// `table.concat` joins, and `table.find` steps past. And the values `select` is given, which the
+/// VM copies into its call. A budget lasted 0.2 to 1.4 times a loop's: moves within a table's
+/// array and `select("#", ...)` the least, and `table.find` the most. Moves into a table's hash
+/// part, which Luau makes a value at a time, lasted 3 to 4 (docs/DEFECTS.md).
+const ELEMENTS: Rate = Rate {
+    units: 1,
+    interrupts: 1,
+};
+
+/// Values a function is given and reads each of: those the integer check reads from its `rest`
+/// on ([`Reads::Args`]), and those `table.pack` puts in its table. The VM copies each into the
+/// call too. A budget lasted 0.8 to 1.2 times a loop's for `string.char`, `bit32.bxor` and
+/// `table.pack`. `utf8.char`, which writes each as UTF-8, pays one more a value at [`ELEMENTS`]'
+/// rate, and a budget of it lasted 1.2 times a loop's.
+const ARGUMENTS: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// Slots `table.create` fills with its value. A budget lasted 0.8 times a loop's.
+const SLOTS: Rate = Rate {
+    units: 2,
+    interrupts: 1,
+};
+
+/// Slots `table.create` makes without a value. A budget lasted 0.6 times a loop's.
+const EMPTY_SLOTS: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Numbers `table.concat` writes as text, each a string made, 36 ns each. A budget lasted 0.7
+/// times a loop's.
+const CONVERTED: Rate = Rate {
+    units: 1,
+    interrupts: 16,
+};
+
+/// Values a library function calls a function for: `table.foreachi`'s. A C function's call takes
+/// 24 ns, and a Lua function's return also interrupts. A budget of C functions' calls lasted 1.1 to
+/// 1.3 times a loop's.
+const CALLED: Rate = Rate {
+    units: 1,
+    interrupts: 8,
+};
+
+/// Comparisons of Luau's `table.sort`, paid for before it sorts: n·⌈log2 n⌉ for n values, with a
+/// comparator or of a list of no strings ([`sorting`]). A budget lasted 1.1 to 1.2 times a loop's
+/// for random numbers.
+const COMPARED: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// Comparisons the engine's sort of strings makes, each paid for as it's made ([`listed`]). A
+/// budget of short strings in random order lasted 0.65 to 0.8 times a loop's, of strings in order
+/// 0.65, and of strings alike 0.4. Of strings of up to 4 KiB that differ early, whose comparisons
+/// miss the cache, it lasted 1.4 to 1.8.
+const SORTED: Rate = Rate {
+    units: 1,
+    interrupts: 4,
+};
+
+/// Comparisons the engine's comparison makes for Luau's `table.sort` of a list that mixes strings
+/// with other values ([`ordering`]): a call of a C function from Luau's sort, 25 ns. A budget of
+/// short strings' comparisons, made before such a list fails, lasted 0.9 times a loop's, and of
+/// strings alike 0.7.
+const ORDERED: Rate = Rate {
+    units: 1,
+    interrupts: 14,
+};
+
+/// Bytes of strings `table.sort` compares without a comparator, those two strings share at their
+/// start and the first that differs ([`listed`], [`ordering`]). A budget of 4 KiB strings sharing
+/// all but their last bytes lasted 0.8 times a loop's, and of 400-byte ones 1.1.
+const STRING_COMPARED: Rate = Rate {
+    units: 64,
+    interrupts: 1,
+};
+
+/// Bytes `string.format`'s `%q` quotes, writing up to four bytes for each. A budget of NUL bytes,
+/// which it writes as four, lasted 0.8 to 0.9 times a loop's.
+const QUOTED: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// The interrupts a `string.format` conversion costs. One took 40 to 160 ns: `%c` the least, `%x`
+/// with a width the most. A budget of `%99x` lasted 1.1 times a loop's.
+const ITEM: u64 = 32;
+
+/// The interrupts a float conversion costs more for each power of ten of its value, of its
+/// magnitude either way ([`tens`]). Luau's C library writes the value's digits exactly, so `%f` of
+/// 1e300 took 11.9 µs, `%.99e` of it 4.7 µs, `%.99e` of 5e-324 3 µs, and `%5.1f` of 2.3 0.1 µs. A
+/// budget of `%f` of 1e300 lasted 0.8 times a loop's, and of `%.99e` of 5e-324 0.3. `%f` of a value
+/// under 1 writes only its precision's digits after the point, so it costs one power: a budget of
+/// `%f` of 0 lasted 0.4 times a loop's, and of 1e-300 1.2.
+const DIGIT: u64 = 16;
+
+/// Bytes of the strings the engine's functions read, copy or name in an error: names, texts and
+/// paths ([`Pays`]). A budget of `gg.hex` or `gg.component` of 1 MiB lasted 0.8 to 1.1 times a
+/// loop's. Of the names a table of handles' error lists or counts, and of the world's types
+/// `gg.component`'s error does, it lasted 0.5 ([`naming`]): a list copies a name's first 64 bytes
+/// only. `gg.data`'s, which compares a name's first bytes only, lasted 0.12 to 0.15.
+const TEXT: Rate = Rate {
+    units: 8,
+    interrupts: 1,
+};
+
+/// Bytes of a string a field's write copies into the world ([`Pays::Write`]). A budget of them
+/// lasted 0.7 to 0.8 times a loop's.
+const WRITTEN: Rate = Rate {
+    units: 32,
+    interrupts: 1,
+};
+
+/// Keys and values of the tables the engine's functions walk, each read and made into the
+/// engine's ([`Pays::Tables`]). A budget of `gg.send`'s fields lasted 0.7 to 0.8 times a loop's,
+/// and of `gg.spawn`'s 1.1 to 1.3.
+const ENTRY: Rate = Rate {
+    units: 1,
+    interrupts: 32,
+};
+
+/// Values `print` is given, each made into text as `tostring` makes it ([`Pays::Printed`]). A
+/// budget of numbers printed lasted 1.1 to 1.3 times a loop's.
+const SHOWN: Rate = Rate {
+    units: 1,
+    interrupts: 32,
+};
+
+/// Handles of a type's fields `gg.component` and `gg.declare` make, each found among the VM's
+/// handles or made, and set in a table ([`handled`]). A budget of `gg.component` of a type of 16
+/// fields lasted 0.9 times a loop's. Finding a handle scans the VM's handles, so each costs more in
+/// a type of more: a budget of a type of 256 fields lasted 1.8 to 2, and of 5,000 fields 25
+/// (docs/DEFECTS.md).
+const HANDLED: Rate = Rate {
+    units: 1,
+    interrupts: 96,
+};
+
+/// The interrupts a table of handles costs besides its handles: the table, and its metatable's
+/// function for keys it lacks. A budget of `gg.component` of a type of one field lasted 0.7 times a
+/// loop's.
+const HANDLES: u64 = 384;
+
+/// Tiles of a footprint `gg.fits` checks ([`Pays::Area`]): a map's symbol, or a tile world's
+/// tile and level. A budget of a flat tile world's lasted 0.6 to 0.7 times a loop's. A tile world
+/// that generates its tiles takes longer for each, unmeasured.
+const TILE: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// The library functions scripts reach that cast a number to an integer, or whose work grows with
+/// their arguments.
 ///
 /// Each fails on an argument that wouldn't cast alike everywhere ([`Cast::defined`]), like `^` is
 /// refused. The other casting functions are iterators, which [`super::Scripts`] lists.
 ///
-/// The compiler calls none as a builtin, because a builtin's fast path would skip the check. The
-/// exceptions are `table.insert` and `tonumber`: their fast paths take only calls that cast
-/// nothing.
-static CHECKED: [Checked; 64] = [
+/// Each takes ⌈units / rate⌉ interrupts for its work before it runs, failing past the budget as the
+/// interrupt does. Units come from the arguments alone: bytes, slots, comparisons, and the
+/// arguments themselves where the function reads every one. Luau's own interrupts come only at
+/// calls, returns and loop turns, so without the charge a call of any size costs one.
+///
+/// Those whose work their arguments don't tell run as the engine's, which pay as they go, failing
+/// where the budget runs out: `string.find`, `string.match`, `string.gmatch`, `string.gsub` and
+/// `string.split` ([`patterns`]), `utf8.offset`, `table.find`, and a `utf8.codes` iterator.
+/// `string.unpack` pays for what it read once it has run ([`unpacking`]). `table.sort` of strings
+/// without a comparator sorts as the engine's, paying for each comparison ([`sorting`]).
+///
+/// The compiler calls none as a builtin, because a builtin's fast path would skip the check and
+/// the charge. The exceptions are `table.insert` and `tonumber`: their fast paths take only calls
+/// that cast nothing. `table.insert`'s appends; `tonumber`'s also converts a string, uncharged, as
+/// Luau's arithmetic does (docs/DEFECTS.md).
+static CHECKED: [Checked; 76] = [
     Checked {
         builtin: true,
         ..checked(None, c"tonumber", at(&[(2, Int)]))
     },
     checked(None, c"error", at(&[(2, Int)])),
-    checked(None, c"select", at(&[(1, Int)])),
-    checked(None, c"unpack", at(&[(2, Int), (3, Int)])),
+    charged(None, c"select", at(&[(1, Int)]), values),
+    charged(None, c"unpack", at(&[(2, Int), (3, Int)]), unpacked),
     checked(Some(c"math"), c"ldexp", at(&[(2, Int)])),
-    checked(Some(c"string"), c"byte", at(&[(2, Int), (3, Int)])),
+    charged(Some(c"string"), c"byte", at(&[(2, Int), (3, Int)]), bytes),
     checked(Some(c"string"), c"char", from(1, Int)),
-    checked(Some(c"string"), c"find", at(&[(3, Int)])),
-    checked(Some(c"string"), c"format", Reads::Format),
-    checked(Some(c"string"), c"gsub", at(&[(4, Int)])),
-    checked(Some(c"string"), c"match", at(&[(3, Int)])),
-    checked(Some(c"string"), c"pack", from(2, LongNumber)),
-    checked(Some(c"string"), c"rep", at(&[(2, Int)])),
-    checked(Some(c"string"), c"sub", at(&[(2, Int), (3, Int)])),
-    checked(Some(c"string"), c"unpack", at(&[(3, Int)])),
-    checked(Some(c"table"), c"concat", at(&[(3, Int), (4, Int)])),
-    checked(Some(c"table"), c"create", at(&[(1, Int)])),
-    checked(Some(c"table"), c"find", at(&[(3, Int)])),
+    Checked {
+        replaced: Some(seeking),
+        ..checked(Some(c"string"), c"find", at(&[(3, Int)]))
+    },
+    charged(Some(c"string"), c"format", Reads::Format, formatting),
+    Checked {
+        replaced: Some(gmatching),
+        ..checked(Some(c"string"), c"gmatch", at(&[]))
+    },
+    Checked {
+        replaced: Some(substituting),
+        ..checked(Some(c"string"), c"gsub", at(&[(4, Int)]))
+    },
+    charged(Some(c"string"), c"lower", at(&[]), read),
+    Checked {
+        replaced: Some(matching),
+        ..checked(Some(c"string"), c"match", at(&[(3, Int)]))
+    },
+    charged(Some(c"string"), c"pack", from(2, LongNumber), packing),
+    charged(Some(c"string"), c"packsize", at(&[]), sizing),
+    charged(Some(c"string"), c"rep", at(&[(2, Int)]), repeated),
+    charged(Some(c"string"), c"reverse", at(&[]), read),
+    Checked {
+        replaced: Some(splitting),
+        ..checked(Some(c"string"), c"split", at(&[]))
+    },
+    charged(Some(c"string"), c"sub", at(&[(2, Int), (3, Int)]), sub),
+    Checked {
+        replaced: Some(unpacking),
+        ..checked(Some(c"string"), c"unpack", at(&[(3, Int)]))
+    },
+    charged(Some(c"string"), c"upper", at(&[]), read),
+    charged(Some(c"table"), c"concat", at(&[(3, Int), (4, Int)]), joined),
+    charged(Some(c"table"), c"create", at(&[(1, Int)]), created),
+    Checked {
+        replaced: Some(finding),
+        ..checked(Some(c"table"), c"find", at(&[(3, Int)]))
+    },
+    charged(Some(c"table"), c"foreachi", at(&[]), called),
     Checked {
         builtin: true,
-        ..checked(
+        ..charged(
             Some(c"table"),
             c"insert",
             Reads::Args {
@@ -142,15 +454,44 @@ static CHECKED: [Checked; 64] = [
                 rest: None,
                 least: 3,
             },
+            inserted,
         )
     },
-    checked(Some(c"table"), c"move", at(&[(2, Int), (3, Int), (4, Int)])),
-    checked(Some(c"table"), c"remove", at(&[(2, Int)])),
-    checked(Some(c"table"), c"unpack", at(&[(2, Int), (3, Int)])),
-    checked(Some(c"utf8"), c"char", from(1, Int)),
-    checked(Some(c"utf8"), c"codepoint", at(&[(2, Int), (3, Int)])),
-    checked(Some(c"utf8"), c"len", at(&[(2, Int), (3, Int)])),
-    checked(Some(c"utf8"), c"offset", at(&[(2, Int), (3, Int)])),
+    charged(
+        Some(c"table"),
+        c"move",
+        at(&[(2, Int), (3, Int), (4, Int)]),
+        moved,
+    ),
+    charged(Some(c"table"), c"pack", at(&[]), arguments),
+    charged(Some(c"table"), c"remove", at(&[(2, Int)]), removed),
+    Checked {
+        replaced: Some(sorting),
+        kept: Some(ordering),
+        ..checked(Some(c"table"), c"sort", at(&[]))
+    },
+    charged(
+        Some(c"table"),
+        c"unpack",
+        at(&[(2, Int), (3, Int)]),
+        unpacked,
+    ),
+    charged(Some(c"utf8"), c"char", from(1, Int), values),
+    Checked {
+        replaced: Some(coding),
+        ..checked(Some(c"utf8"), c"codes", at(&[]))
+    },
+    charged(
+        Some(c"utf8"),
+        c"codepoint",
+        at(&[(2, Int), (3, Int)]),
+        codepoints,
+    ),
+    charged(Some(c"utf8"), c"len", at(&[(2, Int), (3, Int)]), counted),
+    Checked {
+        replaced: Some(stepping),
+        ..checked(Some(c"utf8"), c"offset", at(&[(2, Int), (3, Int)]))
+    },
     checked(Some(c"bit32"), c"arshift", at(&[(1, Long), (2, Int)])),
     checked(Some(c"bit32"), c"band", from(1, Long)),
     checked(Some(c"bit32"), c"bnot", at(&[(1, Long)])),
@@ -174,27 +515,36 @@ static CHECKED: [Checked; 64] = [
     ),
     checked(Some(c"bit32"), c"rrotate", at(&[(1, Long), (2, Int)])),
     checked(Some(c"bit32"), c"rshift", at(&[(1, Long), (2, Int)])),
-    checked(
+    charged(
         Some(c"buffer"),
         c"copy",
         at(&[(2, Int), (4, Int), (5, Int)]),
+        copied,
     ),
-    checked(Some(c"buffer"), c"create", at(&[(1, Int)])),
-    checked(
+    charged(Some(c"buffer"), c"create", at(&[(1, Int)]), zeroed),
+    charged(
         Some(c"buffer"),
         c"fill",
         at(&[(2, Int), (3, Long), (4, Int)]),
+        filled,
     ),
+    charged(Some(c"buffer"), c"fromstring", at(&[]), made),
     checked(Some(c"buffer"), c"readbits", at(&[(2, Long), (3, Int)])),
     checked(Some(c"buffer"), c"readf32", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readf64", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readi16", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readi32", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readi8", at(&[(2, Int)])),
-    checked(Some(c"buffer"), c"readstring", at(&[(2, Int), (3, Int)])),
+    charged(
+        Some(c"buffer"),
+        c"readstring",
+        at(&[(2, Int), (3, Int)]),
+        read_string,
+    ),
     checked(Some(c"buffer"), c"readu16", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readu32", at(&[(2, Int)])),
     checked(Some(c"buffer"), c"readu8", at(&[(2, Int)])),
+    charged(Some(c"buffer"), c"tostring", at(&[]), made),
     checked(
         Some(c"buffer"),
         c"writebits",
@@ -205,7 +555,12 @@ static CHECKED: [Checked; 64] = [
     checked(Some(c"buffer"), c"writei16", at(&[(2, Int), (3, Long)])),
     checked(Some(c"buffer"), c"writei32", at(&[(2, Int), (3, Long)])),
     checked(Some(c"buffer"), c"writei8", at(&[(2, Int), (3, Long)])),
-    checked(Some(c"buffer"), c"writestring", at(&[(2, Int), (4, Int)])),
+    charged(
+        Some(c"buffer"),
+        c"writestring",
+        at(&[(2, Int), (4, Int)]),
+        written,
+    ),
     checked(Some(c"buffer"), c"writeu16", at(&[(2, Int), (3, Long)])),
     checked(Some(c"buffer"), c"writeu32", at(&[(2, Int), (3, Long)])),
     checked(Some(c"buffer"), c"writeu8", at(&[(2, Int), (3, Long)])),
@@ -227,18 +582,21 @@ pub(super) fn not_builtins() -> impl Iterator<Item = String> {
 }
 
 /// Replaces each [`CHECKED`] function in `lua`'s libraries with a C closure ([`refusing`]). The
-/// closure checks the function's integer arguments and then calls it.
+/// closure checks the function's integer arguments, pays for its work, and then calls it, or the
+/// engine's function in its place. A function's `kept` C function is made a closure here, once,
+/// which the closure holds for the engine's function.
 ///
 /// Fails if one isn't a C function in its library.
-pub(super) fn check_integers(lua: &Lua) -> mlua::Result<()> {
+pub(super) fn check_library(lua: &Lua) -> mlua::Result<()> {
     // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM with an empty stack. The
-    // closure keeps to three values: library table, function, number. `lua_rawcheckstack` makes
-    // room for them. The closure returns the index of a function that isn't there, or nothing.
-    // Each C closure made holds two upvalues: the function, and its index in `CHECKED`, a static.
-    // It also holds a static name, which Luau keeps.
+    // closure keeps to six values: library table, function, number, kept closure, and what `learn`
+    // pushes. `lua_rawcheckstack` makes room for them. The closure returns the index of a function
+    // that isn't there, or nothing. Each C closure made holds two upvalues, the function and its
+    // index in `CHECKED`, a static, and a third for a kept closure. It also holds a static name,
+    // which Luau keeps.
     let missing = unsafe {
         lua.exec_raw::<Option<u32>>((), |state| {
-            ffi::lua_rawcheckstack(state, 3);
+            ffi::lua_rawcheckstack(state, 6);
             for (index, checked) in (0..).zip(&CHECKED) {
                 match checked.library {
                     Some(library) => {
@@ -254,8 +612,18 @@ pub(super) fn check_integers(lua: &Lua) -> mlua::Result<()> {
                     ffi::lua_pushnumber(state, f64::from(index));
                     return;
                 }
+                if let Some(replaced) = checked.replaced {
+                    learn(state, checked.library, checked.name);
+                    ffi::lua_pop(state, 1);
+                    ffi::lua_pushcclosurek(state, replaced, checked.name.as_ptr(), 0, None);
+                }
                 ffi::lua_pushnumber(state, f64::from(index));
-                ffi::lua_pushcclosurek(state, refusing, checked.name.as_ptr(), 2, None);
+                let mut upvalues = 2;
+                if let Some(kept) = checked.kept {
+                    ffi::lua_pushcclosurek(state, kept, checked.name.as_ptr(), 0, None);
+                    upvalues += 1;
+                }
+                ffi::lua_pushcclosurek(state, refusing, checked.name.as_ptr(), upvalues, None);
                 ffi::lua_rawsetfield(state, -2, checked.name.as_ptr());
                 ffi::lua_pop(state, 1);
             }
@@ -270,24 +638,488 @@ pub(super) fn check_integers(lua: &Lua) -> mlua::Result<()> {
     }
 }
 
+/// What one of the engine's Rust functions scripts call pays for its arguments, before mlua reads
+/// them ([`CALLS`]).
+///
+/// Its call costs an interrupt, as any call does. This pays for the work its arguments make: the
+/// engine reading, copying or naming them. Work that grows with the world instead, such as
+/// `gg.find_path`'s search, pays nothing more (docs/DEFECTS.md).
+#[derive(Clone, Copy)]
+enum Pays {
+    /// Nothing more: it reads numbers, vectors, handles or nothing, strings it bounds first, or it
+    /// refuses a mod's call before it reads them.
+    Nothing,
+    /// The bytes of the strings among these arguments, at [`TEXT`]'s rate.
+    Texts(&'static [c_int]),
+    /// As [`Pays::Texts`], and each key and value of the tables among `tables`, at [`ENTRY`]'s
+    /// rate, with their strings' bytes. The tables they hold count too, `levels` deep in all.
+    Tables {
+        texts: &'static [c_int],
+        tables: &'static [c_int],
+        levels: u8,
+    },
+    /// The tiles of a footprint of the columns and rows at these arguments, at [`TILE`]'s rate:
+    /// `gg.fits`, which checks them until one doesn't fit. Each side is read as mlua reads it, a
+    /// numeric string's bytes paid for at [`TEXT`]'s rate, and clamped as the footprint clamps it.
+    Area(c_int, c_int),
+    /// An entity's field's write: its string's bytes at [`WRITTEN`]'s rate, which it copies into
+    /// the world.
+    Write,
+    /// `print`: each value, at [`SHOWN`]'s rate, and each string's bytes, at most a printed line's,
+    /// at [`TEXT`]'s.
+    Printed,
+}
+
+/// Each Rust function the engine gives scripts, by its path in `gg`, or `print`, or an entity's
+/// metamethod, and what it pays for its arguments ([`charge_calls`]).
+///
+/// Every function in `gg` and its tables is listed, so a VM with one unlisted doesn't start.
+static CALLS: &[(&str, Pays)] = &[
+    ("print", Pays::Printed),
+    // An entity's read, the scripts' commonest call, is left as it is: its error names a string
+    // key by its first bytes, and a string field's read pays for its bytes as it makes the string
+    // ([`super::fields`]).
+    ("entity.__index", Pays::Nothing),
+    ("entity.__newindex", Pays::Write),
+    ("entity.__tostring", Pays::Nothing),
+    ("component", Pays::Texts(&[1])),
+    (
+        "declare",
+        Pays::Tables {
+            texts: &[1],
+            tables: &[2, 3],
+            levels: 2,
+        },
+    ),
+    ("quat.from_rotation_x", Pays::Nothing),
+    ("quat.from_rotation_y", Pays::Nothing),
+    ("quat.from_rotation_z", Pays::Nothing),
+    ("quat.from_axis_angle", Pays::Nothing),
+    ("quat.mul", Pays::Nothing),
+    ("quat.rotate", Pays::Nothing),
+    ("cast_ray", Pays::Nothing),
+    ("cast_sphere", Pays::Nothing),
+    ("cast_box", Pays::Nothing),
+    ("cast_capsule", Pays::Nothing),
+    ("find_path", Pays::Nothing),
+    ("carve", Pays::Texts(&[3])),
+    ("tile", Pays::Nothing),
+    ("set_tile", Pays::Texts(&[2])),
+    ("floor", Pays::Nothing),
+    ("set_floor", Pays::Texts(&[2])),
+    ("fits", Pays::Area(2, 3)),
+    ("sand", Pays::Nothing),
+    ("paint_sand", Pays::Texts(&[3, 4])),
+    (
+        "tween",
+        Pays::Tables {
+            texts: &[],
+            tables: &[5],
+            levels: 1,
+        },
+    ),
+    ("play", Pays::Texts(&[2])),
+    ("set_param", Pays::Texts(&[2])),
+    (
+        "play_sound",
+        Pays::Tables {
+            texts: &[1],
+            tables: &[3],
+            levels: 1,
+        },
+    ),
+    ("play_music", Pays::Texts(&[1])),
+    ("set_volume", Pays::Texts(&[1])),
+    ("change_scene", Pays::Texts(&[1])),
+    ("set_time_scale", Pays::Nothing),
+    ("time_scale", Pays::Nothing),
+    ("srgb", Pays::Nothing),
+    ("hex", Pays::Texts(&[1])),
+    ("strike", Pays::Nothing),
+    ("nearest_swarmer", Pays::Nothing),
+    ("contacts", Pays::Nothing),
+    ("contact_events", Pays::Nothing),
+    (
+        "send",
+        Pays::Tables {
+            texts: &[2],
+            tables: &[3, 4],
+            levels: 1,
+        },
+    ),
+    // Its table's walk pays nothing more here: docs/DEFECTS.md's `gg.save` row.
+    ("save", Pays::Texts(&[1])),
+    ("load", Pays::Texts(&[1])),
+    ("quit", Pays::Nothing),
+    (
+        "spawn",
+        Pays::Tables {
+            texts: &[],
+            tables: &[1, 2],
+            levels: 2,
+        },
+    ),
+    ("despawn", Pays::Nothing),
+    // A newtype's value may be given bare, a string among them.
+    (
+        "add",
+        Pays::Tables {
+            texts: &[2, 3],
+            tables: &[3],
+            levels: 1,
+        },
+    ),
+    ("remove", Pays::Texts(&[2])),
+    ("alive", Pays::Nothing),
+    ("each", Pays::Texts(&[1])),
+    ("has", Pays::Texts(&[2])),
+    ("find", Pays::Texts(&[1])),
+    ("ui.set_text", Pays::Texts(&[1, 2, 3])),
+    ("ui.set_visible", Pays::Texts(&[1, 2])),
+    ("ui.set_disabled", Pays::Texts(&[1, 2])),
+    ("ui.set_value", Pays::Texts(&[1, 2, 3])),
+    ("ui.set_offset", Pays::Texts(&[1, 2])),
+    ("ui.set_fill", Pays::Texts(&[1, 2])),
+    ("ui.set_reveal", Pays::Texts(&[1, 2])),
+    ("ui.set_color", Pays::Texts(&[1, 2])),
+    ("ui.set_image", Pays::Texts(&[1, 2, 3])),
+    ("ui.set_focus", Pays::Texts(&[1, 2])),
+    ("ui.pressed", Pays::Texts(&[1, 2])),
+    ("ui.changed", Pays::Texts(&[1, 2])),
+    // The tables it makes hold `gg.ui`'s setters for one player, which a mod can't call.
+    ("ui.of", Pays::Nothing),
+    ("action.held", Pays::Texts(&[1])),
+    ("action.axis", Pays::Texts(&[1])),
+    ("action.axis2", Pays::Texts(&[1])),
+    ("action.pressed", Pays::Texts(&[1])),
+    ("action.released", Pays::Texts(&[1])),
+    ("clock", Pays::Nothing),
+    ("set_clock", Pays::Nothing),
+    ("belt_front", Pays::Nothing),
+    ("belt_count", Pays::Nothing),
+    ("belt_insert", Pays::Nothing),
+    ("belt_take", Pays::Nothing),
+    ("sleep", Pays::Nothing),
+    ("wake", Pays::Nothing),
+    // Its options stop at the first it doesn't know, and it reads their names in place.
+    ("post_job", Pays::Nothing),
+    ("cancel_job", Pays::Nothing),
+    ("job_at", Pays::Nothing),
+    ("need", Pays::Texts(&[2])),
+    ("set_need", Pays::Texts(&[2])),
+    // The prototypes it makes pay as they're made ([`super::data`]).
+    ("data", Pays::Texts(&[1, 2])),
+    ("item_kind", Pays::Texts(&[1])),
+    // The name it makes pays as it's made ([`super::data`]).
+    ("item_name", Pays::Nothing),
+];
+
+/// The interrupts the engine's function pays for `bytes` of names its error lists or counts, at
+/// [`TEXT`]'s rate: a table of handles' `__index`, which `gg.component` and `gg.declare` return
+/// ([`super::fields`]), and which [`CALLS`] can't list, and `gg.component`'s list of the world's
+/// types.
+pub(super) fn naming(bytes: u64) -> u64 {
+    TEXT.cost(bytes)
+}
+
+/// The interrupts the engine pays for `bytes` of a string it makes from one the world holds, at
+/// [`MADE`]'s rate: a string field's read, and `gg.item_name`'s name.
+pub(super) fn making(bytes: u64) -> u64 {
+    MADE.cost(bytes)
+}
+
+/// The interrupts `gg.component` or `gg.declare` pays for a table of `handles`: [`HANDLES`], each
+/// handle at [`HANDLED`]'s rate, and the `bytes` of the names it copies for them at [`TEXT`]'s:
+/// its type's, which a type's handles share, and its fields'.
+pub(super) fn handled(handles: u64, bytes: u64) -> u64 {
+    (HANDLES.saturating_add(HANDLED.cost(handles))).saturating_add(TEXT.cost(bytes))
+}
+
+/// mlua's C function for each Rust function it gives Luau, which [`charging`] calls in its place.
+static CALLBACK: OnceLock<ffi::lua_CFunction> = OnceLock::new();
+
+/// Puts a C closure ([`charging`]) in place of each of [`CALLS`] that pays for its arguments: in
+/// `gg` and its tables, `print` in `lua`'s globals, and `entities`, an entity's metatable.
+///
+/// Fails if a function in `gg` or its tables isn't listed, or one listed isn't one of mlua's for a
+/// Rust function.
+pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Result<()> {
+    let globals = lua.globals();
+    let table = |path: &str| -> mlua::Result<(Table, String)> {
+        Ok(match path.split_once('.') {
+            None if path == "print" => (globals.clone(), path.to_owned()),
+            None => (gg.clone(), path.to_owned()),
+            Some(("entity", key)) => (entities.clone(), key.to_owned()),
+            Some((inner, key)) => (gg.raw_get::<Table>(inner)?, key.to_owned()),
+        })
+    };
+    for (index, (path, pays)) in (0..).zip(CALLS) {
+        if matches!(pays, Pays::Nothing) {
+            continue;
+        }
+        let (table, key) = table(path)?;
+        let function: Function = table.raw_get(&*key)?;
+        let charged = paying(lua, index, function).map_err(|_| {
+            mlua::Error::runtime(format!("`{path}` isn't a Rust function of mlua's"))
+        })?;
+        let readonly = table.is_readonly();
+        table.set_readonly(false);
+        table.raw_set(&*key, charged)?;
+        table.set_readonly(readonly);
+    }
+    let listed = |path: &str| CALLS.iter().any(|(listed, _)| *listed == path);
+    let mut tables = vec![(String::new(), gg.clone())];
+    while let Some((prefix, table)) = tables.pop() {
+        for pair in table.pairs::<String, Value>() {
+            let (key, value) = pair?;
+            let path = format!("{prefix}{key}");
+            match value {
+                Value::Table(inner) => tables.push((format!("{path}."), inner)),
+                Value::Function(_) if !listed(&path) => {
+                    let message = format!("`gg.{path}` doesn't say what it pays for its arguments");
+                    return Err(mlua::Error::runtime(message));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A C closure of `function`, mlua's for a Rust function, that pays for its arguments as entry
+/// `index` of [`CALLS`] says, then calls it ([`charging`]).
+fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
+    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack. It returns what the
+    // stack holds then: the closure made, with two upvalues, mlua's for the function and the
+    // index, or nothing. `lua_rawcheckstack` makes room for the three values pushed.
+    unsafe {
+        lua.exec_raw::<Option<Function>>(function, |state| {
+            ffi::lua_rawcheckstack(state, 3);
+            let callback = ffi::lua_tocfunction(state, 1);
+            let ours = callback.is_some_and(|callback| {
+                std::ptr::fn_addr_eq(*CALLBACK.get_or_init(|| callback), callback)
+            });
+            let one = !ffi::lua_getupvalue(state, 1, 1).is_null();
+            if !ours || !one || !ffi::lua_getupvalue(state, 1, 2).is_null() {
+                ffi::lua_settop(state, 0);
+                return;
+            }
+            ffi::lua_pushnumber(state, f64::from(index));
+            ffi::lua_pushcclosurek(state, charging, ptr::null(), 2, None);
+            ffi::lua_remove(state, 1);
+        })?
+    }
+    .ok_or_else(|| mlua::Error::runtime("not one of mlua's Rust functions"))
+}
+
+/// An engine's function scripts call, in place of mlua's ([`paying`]): it pays for its
+/// arguments, failing past the budget as an interrupt does, then runs mlua's.
+///
+/// Its upvalues are mlua's function's own, which mlua's C function reads, and its index in
+/// [`CALLS`].
+unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls the closure `paying` made, with its two upvalues. mlua's C function reads
+    // only its first upvalue, mlua's, and its arguments, so it runs in this frame like in its own.
+    // An error raised leaves nothing of Rust's that needs dropping.
+    unsafe {
+        let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), ptr::null_mut());
+        let (Some((_, pays)), Some(&callback)) = (CALLS.get(index as usize), CALLBACK.get()) else {
+            // `paying` made the closure with its place in `CALLS`, after learning mlua's.
+            process::abort()
+        };
+        let top = ffi::lua_gettop(state);
+        let texts = |args: &[c_int]| {
+            (args.iter())
+                .filter(|&&arg| arg <= top && ffi::lua_type(state, arg) == ffi::LUA_TSTRING)
+                .map(|&arg| length(state, arg))
+                .fold(0, u64::saturating_add)
+        };
+        let paid = match *pays {
+            Pays::Nothing => true,
+            Pays::Texts(args) => super::spend(TEXT.cost(texts(args))),
+            Pays::Tables {
+                texts: args,
+                tables,
+                levels,
+            } => {
+                if !super::spend(TEXT.cost(texts(args))) {
+                    over(state)
+                }
+                for &arg in tables.iter().filter(|&&arg| arg <= top) {
+                    walked(state, arg, levels);
+                }
+                true
+            }
+            Pays::Area(columns, rows) => {
+                // mlua makes a side of a string as `lua_tonumberx` does, reading its bytes, paid
+                // for first. Each side covers 1 to `MOST_ACROSS` tiles, as the footprint clamps it.
+                if !super::spend(TEXT.cost(texts(&[columns, rows]))) {
+                    over(state)
+                }
+                let side = |arg| {
+                    let mut is = 0;
+                    let n = match arg <= top {
+                        true => ffi::lua_tonumberx(state, arg, &mut is),
+                        false => 0.0,
+                    };
+                    let most = f64::from(crate::MOST_ACROSS);
+                    match is != 0 && n.is_finite() {
+                        true => n.trunc().clamp(1.0, most) as u64,
+                        false => 1,
+                    }
+                };
+                super::spend(TILE.cost(side(columns) * side(rows)))
+            }
+            Pays::Write => super::spend(WRITTEN.cost(texts(&[3]))),
+            Pays::Printed => {
+                let mut bytes = 0u64;
+                for arg in 1..=top {
+                    if ffi::lua_type(state, arg) == ffi::LUA_TSTRING {
+                        bytes = bytes.saturating_add(length(state, arg).min(PRINTED_BYTES));
+                    }
+                }
+                let values = SHOWN.cost(units(i64::from(top)));
+                super::spend(values.saturating_add(TEXT.cost(bytes)))
+            }
+        };
+        if !paid {
+            over(state)
+        }
+        callback(state)
+    }
+}
+
+/// The most bytes of a string `print` reads: a printed line's, and one to tell it's cut.
+const PRINTED_BYTES: u64 = super::api::PRINTED as u64 + 1;
+
+/// Pays for the table at `index`, if it's one: each key and value, at [`ENTRY`]'s rate, their
+/// strings' bytes at [`TEXT`]'s, and the tables among its values the same way, `levels` deep in
+/// all. It pays as it walks, in batches, failing past the budget as an interrupt does.
+///
+/// It walks with `lua_next`, which calls no metamethod, so no script runs as it walks. A table
+/// keyed by tables or functions goes in address order, which can differ between peers. So a batch
+/// pays for whole interrupts of bytes and carries the rest: what a table pays is the same in any
+/// order, and a call past the budget fails on every peer.
+///
+/// # Safety
+///
+/// `state` runs a C function, and `index` is a value on its stack: one of its arguments, or a
+/// table this walk pushed. Nothing of Rust's that needs dropping is left in the caller's frame.
+unsafe fn walked(state: *mut ffi::lua_State, index: c_int, levels: u8) {
+    // SAFETY: the caller promises it. Each level pushes a key and a value, within the room
+    // `lua_rawcheckstack` makes, and pops both before it returns.
+    unsafe {
+        if levels == 0 || ffi::lua_type(state, index) != ffi::LUA_TTABLE {
+            return;
+        }
+        ffi::lua_rawcheckstack(state, 2);
+        let table = ffi::lua_absindex(state, index);
+        let (mut entries, mut bytes) = (0u64, 0u64);
+        ffi::lua_pushnil(state);
+        while ffi::lua_next(state, table) != 0 {
+            entries += 2;
+            for at in [-2, -1] {
+                if ffi::lua_type(state, at) == ffi::LUA_TSTRING {
+                    bytes = bytes.saturating_add(length(state, at));
+                }
+            }
+            if ffi::lua_type(state, -1) == ffi::LUA_TTABLE {
+                walked(state, -1, levels - 1);
+            }
+            ffi::lua_pop(state, 1);
+            if entries >= patterns::BATCH {
+                let whole = bytes - bytes % TEXT.units;
+                bytes -= whole;
+                let cost = ENTRY.cost(std::mem::take(&mut entries));
+                if !super::spend(cost.saturating_add(TEXT.cost(whole))) {
+                    over(state)
+                }
+            }
+        }
+        if !super::spend(ENTRY.cost(entries).saturating_add(TEXT.cost(bytes))) {
+            over(state)
+        }
+    }
+}
+
+/// Luau's `string.unpack`, which the engine's calls in its place ([`unpacking`]). Each of these C
+/// functions is the same in every VM.
+static UNPACK: OnceLock<ffi::lua_CFunction> = OnceLock::new();
+
+/// Luau's `table.sort`, which the engine's calls in its place ([`sorting`]).
+static SORT: OnceLock<ffi::lua_CFunction> = OnceLock::new();
+
+/// Luau's `utf8.codes` iterator's C function, which the engine's iterators call ([`coded`]).
+static CODES: OnceLock<ffi::lua_CFunction> = OnceLock::new();
+
+/// Keeps what the engine's function in place of Luau's `library.name`, at the top of the stack,
+/// calls: Luau's C function, or for `utf8.codes` the C function of the iterator it returns. Calls
+/// that one with an empty string, which leaves the stack as it was.
+///
+/// # Safety
+///
+/// `state`'s stack has room for four values more.
+unsafe fn learn(state: *mut ffi::lua_State, library: Option<&CStr>, name: &CStr) {
+    let (kept, results, at) = match (library.map(CStr::to_bytes), name.to_bytes()) {
+        (Some(b"string"), b"unpack") => (&UNPACK, 0, -1),
+        (Some(b"table"), b"sort") => (&SORT, 0, -1),
+        (Some(b"utf8"), b"codes") => (&CODES, 3, -3),
+        _ => return,
+    };
+    // SAFETY: the caller promises the room. The function is Luau's, which `lua_tocfunction` reads
+    // without calling. `utf8.codes` takes a string and returns its iterator first.
+    unsafe {
+        if results == 0 {
+            if let Some(function) = ffi::lua_tocfunction(state, -1) {
+                kept.get_or_init(|| function);
+            }
+            return;
+        }
+        ffi::lua_pushvalue(state, -1);
+        ffi::lua_pushstring_(state, c"".as_ptr());
+        ffi::lua_pushstring_(state, c"".as_ptr());
+        ffi::lua_call(state, 2, results);
+        if let Some(iterator) = ffi::lua_tocfunction(state, at) {
+            kept.get_or_init(|| iterator);
+        }
+        ffi::lua_pop(state, results);
+    }
+}
+
 /// A [`CHECKED`] function's replacement.
 ///
-/// It fails on an integer argument that wouldn't cast alike everywhere, else calls the function.
-/// Its upvalues are the function and its index in `CHECKED`.
+/// It fails on an integer argument that wouldn't cast alike everywhere, and past the budget, as an
+/// interrupt does, once it has paid for the function's work. Else it calls the function. Its
+/// upvalues are the function and its index in `CHECKED`, and the function's kept closure, if any.
 unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
-    // SAFETY: Luau calls the closure `check_integers` made, with its two upvalues. The second
-    // upvalue is an index in `CHECKED`. The function the closure calls is a library's and reads no
-    // upvalue of its own, so it runs in the closure's frame like in its own. An error raised leaves
-    // nothing of Rust's in this frame that needs dropping.
+    // SAFETY: Luau calls the closure `check_library` made, with its upvalues. The second upvalue
+    // is an index in `CHECKED`. The function the closure calls is a library's, or the engine's in
+    // its place, and reads no upvalue of its own but the kept closure, the third, so it runs in
+    // the closure's frame like in its own. An error raised leaves nothing of Rust's in this frame
+    // that needs dropping.
     unsafe {
-        let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), std::ptr::null_mut());
+        let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), ptr::null_mut());
         let Some(checked) = CHECKED.get(index as usize) else {
-            // `check_integers` made the closure with the function's place in `CHECKED`.
+            // `check_library` made the closure with the function's place in `CHECKED`.
             process::abort()
         };
         let refused = match checked.reads {
-            Reads::Args { at, rest, least } => args(state, at, rest, least),
-            Reads::Format => formatted(state),
+            Reads::Args { at, rest, least } => {
+                // The check reads every argument from `rest`'s place on, as the function does:
+                // they're paid for first.
+                let top = i64::from(ffi::lua_gettop(state));
+                if rest.is_some() && !super::spend(ARGUMENTS.cost(units(top))) {
+                    over(state)
+                }
+                args(state, at, rest, least)
+            }
+            Reads::Format => {
+                // The check reads the format, which is paid for as its text first.
+                if !super::spend(READ.cost(length(state, 1))) {
+                    over(state)
+                }
+                formatted(state)
+            }
         };
         if let Some((arg, what)) = refused {
             let name = checked.name.to_string_lossy();
@@ -300,11 +1132,1649 @@ unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
             ffi::lua_concat(state, 2);
             ffi::lua_error(state);
         }
+        if (checked.costs)(state).is_none() {
+            over(state)
+        }
         let Some(function) = ffi::lua_tocfunction(state, ffi::lua_upvalueindex(1)) else {
-            // `check_integers` made the closure of a C function.
+            // `check_library` made the closure of a C function.
             process::abort()
         };
         function(state)
+    }
+}
+
+/// Fails the running call past its budget, as an interrupt does, naming the line of the script
+/// it's at.
+///
+/// # Safety
+///
+/// `state` runs, in a hook or in a C function Luau called. Nothing of Rust's that needs dropping
+/// is left in the caller's frame, which the error unwinds past to the call into the script.
+unsafe fn over(state: *mut ffi::lua_State) -> ! {
+    // SAFETY: as the caller promises. mlua catches the error at the call into the script.
+    unsafe {
+        let (script, line) = position(state);
+        let message = guarded(|| super::over_budget(&script, line));
+        drop(script);
+        ffi::lua_rawcheckstack(state, 1);
+        ffi::lua_pushlstring_(state, message.as_ptr().cast(), message.len());
+        drop(message);
+        ffi::lua_error(state)
+    }
+}
+
+/// The largest string Luau makes (its `MAXSSIZE`). A call asking for longer fails before its work.
+const MOST_STRING: u64 = 1 << 30;
+
+/// The most values Luau's stack holds, as mlua builds it (`LUAI_MAXCSTACK`). A call asking to push
+/// more fails before its work.
+const MOST_PUSHED: i64 = 1_000_000;
+
+/// The bytes a number takes as a string, at most (Luau's `LUAI_MAXNUM2STR`). A library function
+/// takes a number where it reads a string.
+const NUMBER_TEXT: u64 = 48;
+
+/// Pays `interrupts` from the running call's budget: `None` past it.
+fn pay(interrupts: u64) -> Option<()> {
+    super::spend(interrupts).then_some(())
+}
+
+/// The bytes of the string at `arg`, converting a number to its string in place, as Luau's
+/// libraries do. `None` for another kind, which the function refuses.
+///
+/// # Safety
+///
+/// `state` runs a C function, and `arg` is one of its arguments, which it reads as a string. The
+/// bytes live while the argument is on the stack.
+unsafe fn text<'a>(state: *mut ffi::lua_State, arg: c_int) -> Option<&'a [u8]> {
+    // SAFETY: the caller promises it. `lua_tolstring` gives the string's bytes, or converts a
+    // number in place and gives its string's.
+    unsafe {
+        if !matches!(
+            ffi::lua_type(state, arg),
+            ffi::LUA_TSTRING | ffi::LUA_TNUMBER
+        ) {
+            return None;
+        }
+        let mut len = 0;
+        let bytes = ffi::lua_tolstring(state, arg, &mut len);
+        (!bytes.is_null()).then(|| std::slice::from_raw_parts(bytes.cast::<u8>(), len))
+    }
+}
+
+/// The length of the string or buffer at `arg`, without converting it: [`NUMBER_TEXT`] for a
+/// number, and 0 for another kind or none, which the function refuses or reads as nil.
+///
+/// `arg` is an argument, or an upvalue's pseudo-index.
+///
+/// # Safety
+///
+/// `state` runs a C function.
+unsafe fn length(state: *mut ffi::lua_State, arg: c_int) -> u64 {
+    // SAFETY: the caller promises it. An argument past the last isn't read, so Luau's checks of an
+    // index hold. Neither call converts anything.
+    unsafe {
+        if arg > ffi::lua_gettop(state) {
+            return 0;
+        }
+        let mut len = 0;
+        match ffi::lua_type(state, arg) {
+            ffi::LUA_TSTRING => {
+                ffi::lua_tolstring(state, arg, &mut len);
+            }
+            ffi::LUA_TBUFFER => {
+                ffi::lua_tobuffer(state, arg, &mut len);
+            }
+            ffi::LUA_TNUMBER => return NUMBER_TEXT,
+            _ => {}
+        }
+        len as u64
+    }
+}
+
+/// Argument `arg` as the integer Luau's libraries read it as, cut toward zero: `default` if it's
+/// none or nil. Another kind reads as `default` too, because the function refuses it.
+///
+/// The integer checks have refused a number past an `int`'s range, for each argument read here.
+///
+/// # Safety
+///
+/// `state` runs a C function.
+unsafe fn integer(state: *mut ffi::lua_State, arg: c_int, default: i64) -> i64 {
+    // SAFETY: the caller promises it. `lua_tonumberx` converts nothing on the stack.
+    unsafe {
+        if ffi::lua_isnoneornil(state, arg) != 0 {
+            return default;
+        }
+        let mut is = 0;
+        let n = ffi::lua_tonumberx(state, arg, &mut is);
+        if is == 0 { default } else { n as i64 }
+    }
+}
+
+/// The length of the table at `arg`, as `#` gives it, if it's a table.
+///
+/// # Safety
+///
+/// `state` runs a C function.
+unsafe fn table_length(state: *mut ffi::lua_State, arg: c_int) -> Option<i64> {
+    // SAFETY: the caller promises it. `lua_objlen` reads a table's border without calling
+    // anything.
+    unsafe {
+        (ffi::lua_type(state, arg) == ffi::LUA_TTABLE)
+            .then(|| i64::from(ffi::lua_objlen_(state, arg)))
+    }
+}
+
+/// `pos`, a place in a string of `len` bytes, as Luau's `posrelat` reads it: from the end if
+/// negative, and 0 before the start.
+fn relative(pos: i64, len: u64) -> i64 {
+    let pos = if pos < 0 {
+        pos.saturating_add(len as i64 + 1)
+    } else {
+        pos
+    };
+    pos.max(0)
+}
+
+/// `count` as units, none if negative.
+fn units(count: i64) -> u64 {
+    u64::try_from(count).unwrap_or(0)
+}
+
+/// A function whose work is its call alone.
+unsafe fn free(_: *mut ffi::lua_State) -> Option<()> {
+    Some(())
+}
+
+/// `string.lower(s)`, `string.upper(s)` and `string.reverse(s)`: their bytes, at [`READ`]'s rate.
+unsafe fn read(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as `Costs` says, `state` runs the function, and these are its arguments.
+    pay(READ.cost(unsafe { length(state, 1) }))?;
+    Some(())
+}
+
+/// `buffer.fromstring(s)` and `buffer.tostring(b)`: the bytes made, at [`MADE`]'s rate.
+unsafe fn made(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    pay(MADE.cost(unsafe { length(state, 1) }))?;
+    Some(())
+}
+
+/// `string.rep(s, n)`: the bytes made, at [`MADE`]'s rate. A string past Luau's largest is
+/// refused before it's made.
+unsafe fn repeated(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (len, n) = unsafe { (length(state, 1), integer(state, 2, 0)) };
+    let made = match u64::try_from(n) {
+        Ok(n) if n > 0 && len <= MOST_STRING / n => len * n,
+        _ => 0,
+    };
+    pay(MADE.cost(made))?;
+    Some(())
+}
+
+/// `string.sub(s, i, j)`: the bytes made, at [`MADE`]'s rate.
+unsafe fn sub(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (len, i, j) = unsafe {
+        (
+            length(state, 1),
+            integer(state, 2, 1),
+            integer(state, 3, -1),
+        )
+    };
+    let first = relative(i, len).max(1);
+    let last = relative(j, len).min(len as i64);
+    pay(MADE.cost(units(last - first + 1)))?;
+    Some(())
+}
+
+/// `string.byte(s, i, j)`: the values it pushes, at [`ELEMENTS`]' rate.
+unsafe fn bytes(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (len, i) = unsafe { (length(state, 1), integer(state, 2, 1)) };
+    let first = relative(i, len);
+    // SAFETY: as for `read`.
+    let last = relative(unsafe { integer(state, 3, first) }, len).min(len as i64);
+    pay(ELEMENTS.cost(units(last - first.max(1) + 1)))?;
+    Some(())
+}
+
+/// `string.format(format, ...)`: each conversion, [`ITEM`] interrupts, a float's more by its
+/// digits ([`DIGIT`]), and the strings it copies, at [`MADE`]'s rate or `%q`'s [`QUOTED`]. The
+/// format's text was paid for as it was checked ([`refusing`]).
+///
+/// It reads the format like [`formatted`] does.
+unsafe fn formatting(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`. The format string's bytes live while it's on the stack, and
+    // `lua_tolstring` converts nothing of a string.
+    unsafe {
+        if ffi::lua_type(state, 1) != ffi::LUA_TSTRING {
+            return Some(());
+        }
+        let mut len = 0;
+        let format = ffi::lua_tolstring(state, 1, &mut len);
+        let format = std::slice::from_raw_parts(format.cast::<u8>(), len);
+        let (mut cost, mut arg, mut i) = (0u64, 1, 0);
+        while i < format.len() {
+            if format[i] != b'%' {
+                i += 1;
+                continue;
+            }
+            i += 1;
+            match format.get(i) {
+                Some(b'%') => {
+                    i += 1;
+                    continue;
+                }
+                Some(b'*') => {
+                    i += 1;
+                    arg += 1;
+                    cost = cost.saturating_add(ITEM + MADE.cost(length(state, arg)));
+                    continue;
+                }
+                _ => {}
+            }
+            arg += 1;
+            while format.get(i).is_some_and(|c| b"-+ #0".contains(c)) {
+                i += 1;
+            }
+            let digits = |i: &mut usize| {
+                let mut n = 0;
+                for _ in 0..2 {
+                    if let Some(&digit) = format.get(*i).filter(|c| c.is_ascii_digit()) {
+                        n = n * 10 + u64::from(digit - b'0');
+                        *i += 1;
+                    }
+                }
+                n
+            };
+            digits(&mut i);
+            let mut precision = 6;
+            if format.get(i) == Some(&b'.') {
+                i += 1;
+                precision = digits(&mut i);
+            }
+            let Some(&conversion) = format.get(i) else {
+                break;
+            };
+            i += 1;
+            let more = match conversion {
+                b'e' | b'E' | b'f' | b'g' | b'G' => {
+                    let x = number(state, arg, Cast::Long).unwrap_or(0.0);
+                    // `%f` writes one digit before the point of a value under 1.
+                    let tens = match conversion {
+                        b'f' if x.abs() < 1.0 => 1,
+                        _ => tens(x),
+                    };
+                    DIGIT * tens + precision
+                }
+                b's' => MADE.cost(length(state, arg)),
+                b'q' => QUOTED.cost(length(state, arg)),
+                _ => 0,
+            };
+            cost = cost.saturating_add(ITEM + more);
+        }
+        pay(cost)?;
+        Some(())
+    }
+}
+
+/// The powers of ten of `x`'s magnitude, at least as many as there are, read from its exponent's
+/// bits so alike everywhere: the digits `%f` writes before the point, or the scale `%e` and `%g`
+/// work at.
+fn tens(x: f64) -> u64 {
+    // Zero's exponent bits read as a subnormal's, but it's one digit.
+    if x == 0.0 {
+        return 1;
+    }
+    let biased = (x.to_bits() >> 52) & 0x7ff;
+    // A subnormal's exponent, -1074 at the least, is below its biased one's.
+    let binary = if biased == 0 {
+        1074
+    } else {
+        (biased as i64 - 1023).unsigned_abs()
+    };
+    // 1233 / 4096 is just under log10(2).
+    (((binary + 1) * 1233) >> 12) + 1
+}
+
+/// `string.pack(format, ...)`: what it writes, at [`PARSED`]'s rate, and the strings it copies, at
+/// [`MADE`]'s. Its format is read first, at [`PARSED`]'s rate.
+///
+/// It reads the format like Luau's `getoption`, counting an option of fixed size as 16 bytes, its
+/// most with alignment, and `c` as its size. `X` takes its alignment from the option after it,
+/// which packs nothing and reads no argument.
+unsafe fn packing(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`. `string.pack` reads its format as a string.
+    unsafe {
+        let Some(format) = text(state, 1) else {
+            return Some(());
+        };
+        pay(PARSED.cost(format.len() as u64))?;
+        let (mut written, mut copied, mut arg, mut i) = (0u64, 0u64, 1, 0);
+        let number = |i: &mut usize| {
+            let mut n = 0u64;
+            while let Some(&digit) = format.get(*i).filter(|c| c.is_ascii_digit()) {
+                n = (n * 10 + u64::from(digit - b'0')).min(MOST_STRING);
+                *i += 1;
+            }
+            n
+        };
+        while i < format.len() {
+            let option = format[i];
+            i += 1;
+            match option {
+                b'c' => {
+                    arg += 1;
+                    written += number(&mut i);
+                }
+                b's' | b'z' => {
+                    number(&mut i);
+                    arg += 1;
+                    written += 16;
+                    copied += length(state, arg);
+                }
+                b'i' | b'I' => {
+                    number(&mut i);
+                    arg += 1;
+                    written += 16;
+                }
+                b'!' => {
+                    number(&mut i);
+                }
+                b'b' | b'B' | b'h' | b'H' | b'l' | b'L' | b'j' | b'J' | b'T' | b'f' | b'd'
+                | b'n' => {
+                    arg += 1;
+                    written += 16;
+                }
+                b'x' => written += 16,
+                b'X' => {
+                    written += 16;
+                    if i < format.len() {
+                        i += 1;
+                        number(&mut i);
+                    }
+                }
+                b' ' | b'<' | b'>' | b'=' => {}
+                // Luau refuses the option.
+                _ => break,
+            }
+        }
+        pay(PARSED.cost(written) + MADE.cost(copied))?;
+        Some(())
+    }
+}
+
+/// `string.packsize(format)`: its format, read at [`PARSED`]'s rate.
+unsafe fn sizing(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    pay(PARSED.cost(unsafe { length(state, 1) }))?;
+    Some(())
+}
+
+/// `select(n, ...)`: the values it's given, at [`ELEMENTS`]' rate, which it returns from its `n`th
+/// on. `utf8.char(...)` pays as much again for writing each.
+unsafe fn values(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    pay(ELEMENTS.cost(units(i64::from(unsafe { ffi::lua_gettop(state) }))))?;
+    Some(())
+}
+
+/// `table.pack(...)`: the values it puts in its table, at [`ARGUMENTS`]' rate.
+unsafe fn arguments(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    pay(ARGUMENTS.cost(units(i64::from(unsafe { ffi::lua_gettop(state) }))))?;
+    Some(())
+}
+
+/// `table.unpack(t, i, j)` and `unpack`: the values it pushes, at [`ELEMENTS`]' rate. More than
+/// Luau's stack holds is refused before any work.
+unsafe fn unpacked(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    unsafe {
+        let Some(n) = table_length(state, 1) else {
+            return Some(());
+        };
+        let count = integer(state, 3, n) - integer(state, 2, 1) + 1;
+        if count <= MOST_PUSHED {
+            pay(ELEMENTS.cost(units(count)))?;
+        }
+        Some(())
+    }
+}
+
+/// `table.concat(t, separator, i, j)`: the values it reads, twice at [`ELEMENTS`]' rate, and the
+/// numbers among them, which it writes as text, at [`CONVERTED`]'s. Telling them apart reads the
+/// values once more than Luau does, after the first charge pays for it.
+unsafe fn joined(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`. Each value read is pushed and popped.
+    unsafe {
+        let Some(n) = table_length(state, 1) else {
+            return Some(());
+        };
+        let (first, last) = (integer(state, 3, 1), integer(state, 4, n));
+        pay(ELEMENTS.cost(units(last - first + 1).saturating_mul(2)))?;
+        ffi::lua_rawcheckstack(state, 1);
+        let mut numbers = 0;
+        for index in first..=last {
+            let kind = ffi::lua_rawgeti_(state, 1, index as c_int);
+            ffi::lua_pop(state, 1);
+            match kind {
+                ffi::LUA_TNUMBER => numbers += 1,
+                ffi::LUA_TSTRING => {}
+                // Luau refuses the value, and works no further.
+                _ => break,
+            }
+        }
+        pay(CONVERTED.cost(numbers))?;
+        Some(())
+    }
+}
+
+/// `table.create(n, value)`: the slots it makes, at [`SLOTS`]' rate with a value and
+/// [`EMPTY_SLOTS`]' without.
+unsafe fn created(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (n, filled) = unsafe { (integer(state, 1, 0), ffi::lua_isnoneornil(state, 2) == 0) };
+    let rate = if filled { SLOTS } else { EMPTY_SLOTS };
+    pay(rate.cost(units(n)))?;
+    Some(())
+}
+
+/// `table.foreachi(t, f)`: the calls it makes, at [`CALLED`]'s rate.
+unsafe fn called(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let n = unsafe { table_length(state, 1) }.unwrap_or(0);
+    pay(CALLED.cost(units(n)))?;
+    Some(())
+}
+
+/// `table.insert(t, pos, value)`: the values it moves up, each read and written, at [`ELEMENTS`]'
+/// rate. An append, with two arguments, moves none.
+unsafe fn inserted(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    unsafe {
+        let Some(n) = table_length(state, 1).filter(|_| ffi::lua_gettop(state) == 3) else {
+            return Some(());
+        };
+        let pos = integer(state, 2, 0);
+        if (1..=n).contains(&pos) {
+            pay(ELEMENTS.cost(units(n - pos + 1) * 2))?;
+        }
+        Some(())
+    }
+}
+
+/// `table.remove(t, pos)`: the values it moves down, each read and written, at [`ELEMENTS`]' rate.
+unsafe fn removed(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    unsafe {
+        let Some(n) = table_length(state, 1) else {
+            return Some(());
+        };
+        let pos = integer(state, 2, n);
+        if (1..=n).contains(&pos) {
+            pay(ELEMENTS.cost(units(n - pos) * 2))?;
+        }
+        Some(())
+    }
+}
+
+/// `table.move(a, f, e, t, b)`: the values it moves, each read and written, at [`ELEMENTS`]' rate.
+unsafe fn moved(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let count = unsafe { integer(state, 3, 0) - integer(state, 2, 1) + 1 };
+    pay(ELEMENTS.cost(units(count).saturating_mul(2)))?;
+    Some(())
+}
+
+/// `table.sort(t, comparator)` in place of Luau's, which it calls, except for a list of strings
+/// without a comparator, which it sorts itself ([`listed`]). Like Luau's, it sorts the list's `#t`
+/// values from 1.
+///
+/// - With a comparator, Luau sorts once its comparisons are paid for: n·⌈log2 n⌉ of them for n
+///   values, at [`COMPARED`]'s rate. The comparator's own code pays its interrupts.
+/// - Without one, it first reads the values, at [`ELEMENTS`]' rate, to tell what they are. A list
+///   of no strings sorts as with a comparator.
+/// - A list that mixes strings with other values fails as Luau's fails it, comparing a string with
+///   another kind in its first pass. Luau's sort runs with the engine's comparison in place of its
+///   own ([`ordering`]), which pays as it goes for the strings it compares first.
+///
+/// For values in random order, Luau's sort makes about n·⌈log2 n⌉ comparisons: up to a tenth more
+/// on average, and up to about a quarter more for a few orders in a thousand. Luau 0.740's, given a
+/// comparator that counts, made 1.01 to 1.07 times as many on average over 500 to 5,000 shuffles
+/// each of 500 to 8,192 values, and at most 1.18 to 1.26 times; 0.3 to 0.8% of the shuffles passed
+/// 1.15 times. Its worst order, which falls back to a heap sort, takes a few times as many.
+unsafe extern "C-unwind" fn sorting(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `table.sort`, through `refusing`, with the call's arguments and the
+    // kept comparison as `refusing`'s third upvalue. Luau's `table.sort` reads no upvalue, so it
+    // runs in this frame like in its own. `lua_rawcheckstack` makes room for what `listed` pushes.
+    // An error raised leaves nothing of Rust's that needs dropping: `listed` gives its lists back
+    // before it returns.
+    unsafe {
+        let Some(&sort) = SORT.get() else {
+            // `check_library` learned it before making `table.sort`.
+            process::abort()
+        };
+        // Luau's refuses another kind, or a read-only table, before any work.
+        if ffi::lua_type(state, 1) != ffi::LUA_TTABLE || ffi::lua_getreadonly(state, 1) != 0 {
+            return sort(state);
+        }
+        let n = units(i64::from(ffi::lua_objlen_(state, 1)));
+        if n < 2 {
+            return sort(state);
+        }
+        let comparisons = n.saturating_mul(u64::from(u64::BITS - (n - 1).leading_zeros()));
+        if ffi::lua_isnoneornil(state, 2) == 0 {
+            if !super::spend(COMPARED.cost(comparisons)) {
+                over(state)
+            }
+            return sort(state);
+        }
+        if !super::spend(ELEMENTS.cost(n)) {
+            over(state)
+        }
+        ffi::lua_rawcheckstack(state, 2);
+        match listed(state, n as usize) {
+            Listed::Sorted => 0,
+            Listed::Over => over(state),
+            Listed::Other => {
+                if !super::spend(COMPARED.cost(comparisons)) {
+                    over(state)
+                }
+                sort(state)
+            }
+            Listed::Mixed => {
+                ffi::lua_settop(state, 1);
+                ffi::lua_pushvalue(state, ffi::lua_upvalueindex(3));
+                sort(state)
+            }
+        }
+    }
+}
+
+/// What [`listed`] found the values of a list to be, and did.
+enum Listed {
+    /// Strings, which it sorted.
+    Sorted,
+    /// Strings, whose sort ran past the budget, leaving the list as it was.
+    Over,
+    /// No strings.
+    Other,
+    /// Strings and other values.
+    Mixed,
+}
+
+/// A string of a list the engine sorts: where its bytes are, how many, and its place in the list,
+/// from 1, or 0 once it's back in the list. Luau keeps one string of each text, so two strings
+/// are alike only at one place.
+#[derive(Clone, Copy)]
+struct Text {
+    bytes: *const u8,
+    len: usize,
+    at: c_int,
+}
+
+impl Text {
+    /// The string's bytes.
+    ///
+    /// # Safety
+    ///
+    /// The string lives: the list holds it, and no script runs, so nothing collects it.
+    unsafe fn bytes<'a>(self) -> &'a [u8] {
+        // SAFETY: the caller promises it, and Luau gave `bytes` and `len` together.
+        unsafe { std::slice::from_raw_parts(self.bytes, self.len) }
+    }
+}
+
+thread_local! {
+    /// The strings of the list the engine sorts and room to merge half of them, kept between
+    /// sorts, so a sort allocates only as its list outgrows those before.
+    static TEXTS: RefCell<(Vec<Text>, Vec<Text>)> =
+        const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// The most strings [`TEXTS`] keeps room for between sorts: 1.5 MiB, and half as much to merge.
+///
+/// So a script that sorts a list of up to so many each tick allocates only for its first sort, as
+/// a frame mustn't. A sort of more strings runs past its budget anyway, in any order: the merge
+/// sort isn't adaptive, and each merge compares at least as often as its shorter half has strings,
+/// (n/2)·log2 n times in all for strings in order. With their reads and writes back, a sort of more
+/// than about 31,000 strings runs past a budget.
+const KEPT_TEXTS: usize = 1 << 16;
+
+/// Reads the `n` values of the list at argument 1 and, if all are strings, sorts them as Luau's
+/// sort without a comparator would, then puts them back in the list in order.
+///
+/// Luau keeps one string of each text, so strings alike are one value, and any sort gives Luau's
+/// order. This one is a merge sort, which makes about n·log2 n − 1.25·n comparisons for strings in
+/// random order, and n·log2 n at most. It pays for each comparison as it's made, alike on every
+/// peer: [`SORTED`]'s rate, and the bytes it compares at [`STRING_COMPARED`]'s. Those are the bytes
+/// two strings share at their start and the first that differs, at most the shorter's, as Luau
+/// compares them. Two strings at one place are alike at once, as Luau's comparison finds them. Then
+/// putting the strings back costs as much as reading them did. So a sort of long strings that
+/// differ early, or are the same few, fits a budget, and one of 2,000 strings in random order that
+/// share 4 KiB starts runs past it.
+///
+/// # Safety
+///
+/// `state` runs `table.sort`, whose argument 1 is a table that isn't read-only, with at least `n`
+/// values in its array, and whose stack has room for two values more.
+unsafe fn listed(state: *mut ffi::lua_State, n: usize) -> Listed {
+    TEXTS.with(|texts| {
+        // The sort calls nothing that sorts again, so the lists are never in use here.
+        let Ok(mut texts) = texts.try_borrow_mut() else {
+            return Listed::Mixed;
+        };
+        let (list, scratch) = &mut *texts;
+        list.clear();
+        // SAFETY: the caller promises the list and the room. Each value read is pushed and
+        // popped. A string's bytes live while the list holds it.
+        unsafe {
+            for at in 1..=n as c_int {
+                if ffi::lua_rawgeti_(state, 1, at) == ffi::LUA_TSTRING {
+                    let mut len = 0;
+                    let bytes = ffi::lua_tolstring(state, -1, &mut len).cast::<u8>();
+                    list.push(Text { bytes, len, at });
+                }
+                ffi::lua_pop(state, 1);
+            }
+        }
+        let listed = match list.len() {
+            0 => Listed::Other,
+            strings if strings < n => Listed::Mixed,
+            // SAFETY: as the caller promises, and every value is a string, whose bytes live while
+            // the list holds it.
+            _ => match unsafe { sorted_back(state, list, scratch) } {
+                true => Listed::Sorted,
+                false => Listed::Over,
+            },
+        };
+        list.clear();
+        scratch.clear();
+        list.shrink_to(KEPT_TEXTS);
+        scratch.shrink_to(KEPT_TEXTS / 2);
+        listed
+    })
+}
+
+/// Sorts `list`, the strings of the list at argument 1, paying for each comparison as [`listed`]
+/// says, and puts them back in the list in order. False past the budget, with the list as it was.
+///
+/// # Safety
+///
+/// As for [`listed`], and `list` holds each value of the list, a string, with its place.
+unsafe fn sorted_back(
+    state: *mut ffi::lua_State,
+    list: &mut [Text],
+    scratch: &mut Vec<Text>,
+) -> bool {
+    let (mut comparisons, mut bytes) = (0u64, 0u64);
+    // Pays for the comparisons counted and the bytes they compared: all of them if `last`, else in
+    // whole interrupts, carrying the rest.
+    let settle = |comparisons: &mut u64, bytes: &mut u64, last: bool| {
+        let paid = match last {
+            true => *bytes,
+            false => *bytes - *bytes % STRING_COMPARED.units,
+        };
+        *bytes -= paid;
+        let cost = SORTED.cost(std::mem::take(comparisons));
+        super::spend(cost.saturating_add(STRING_COMPARED.cost(paid)))
+    };
+    let mut less = |a: &Text, b: &Text| {
+        comparisons += 1;
+        let less = a.bytes != b.bytes && {
+            // SAFETY: as the caller promises, both strings live.
+            let (a, b) = unsafe { (a.bytes(), b.bytes()) };
+            let same = prefix(a, b);
+            bytes += same as u64 + 1;
+            match (a.get(same), b.get(same)) {
+                (Some(a), Some(b)) => a < b,
+                (a, b) => a.is_none() && b.is_some(),
+            }
+        };
+        let due =
+            comparisons >= patterns::BATCH || bytes >= patterns::BATCH * STRING_COMPARED.units;
+        match !due || settle(&mut comparisons, &mut bytes, false) {
+            true => Ok(less),
+            false => Err(()),
+        }
+    };
+    scratch.clear();
+    scratch.extend_from_slice(&list[..list.len() / 2]);
+    if merge_sort(list, scratch, &mut less).is_err()
+        || !settle(&mut comparisons, &mut bytes, true)
+        || !super::spend(ELEMENTS.cost(list.len() as u64))
+    {
+        return false;
+    }
+    // Each string goes to its place along the cycles of places, the cycle's first held while its
+    // place is written.
+    // SAFETY: as the caller promises. At most two values are pushed, the cycle's first and the
+    // string moving, and each is set in the list, which pops it. Setting a place of the array,
+    // which holds a value, allocates nothing.
+    unsafe {
+        for start in 0..list.len() {
+            let first = std::mem::replace(&mut list[start].at, 0);
+            let place = start as c_int + 1;
+            if first == 0 || first == place {
+                continue;
+            }
+            ffi::lua_rawgeti_(state, 1, place);
+            let (mut to, mut from) = (place, first);
+            while from != place {
+                ffi::lua_rawgeti_(state, 1, from);
+                ffi::lua_rawseti_(state, 1, to);
+                to = from;
+                from = std::mem::replace(&mut list[from as usize - 1].at, 0);
+            }
+            ffi::lua_rawseti_(state, 1, to);
+        }
+    }
+    true
+}
+
+/// Sorts `list` by `less` with `scratch`, at least half `list`'s length, to merge into: a merge
+/// sort, which stops at the first comparison that fails.
+fn merge_sort<T: Copy, E>(
+    list: &mut [T],
+    scratch: &mut [T],
+    less: &mut impl FnMut(&T, &T) -> Result<bool, E>,
+) -> Result<(), E> {
+    let n = list.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let half = n / 2;
+    merge_sort(&mut list[..half], scratch, less)?;
+    merge_sort(&mut list[half..], scratch, less)?;
+    scratch[..half].copy_from_slice(&list[..half]);
+    let (mut left, mut right, mut to) = (0, half, 0);
+    while left < half && right < n {
+        if less(&list[right], &scratch[left])? {
+            list[to] = list[right];
+            right += 1;
+        } else {
+            list[to] = scratch[left];
+            left += 1;
+        }
+        to += 1;
+    }
+    list[to..to + half - left].copy_from_slice(&scratch[left..half]);
+    Ok(())
+}
+
+/// `table.sort`'s comparison of two values `a < b`, in place of Luau's for a list that mixes
+/// strings with other values ([`sorting`]). It answers as Luau's does, raising its errors, and
+/// pays for each comparison: the call at [`ORDERED`]'s rate, and two strings' bytes it compares at
+/// [`STRING_COMPARED`]'s, as [`listed`] counts them. A string compared with itself compares no
+/// bytes, as Luau's comparison finds it alike at once.
+unsafe extern "C-unwind" fn ordering(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau's sort calls it with two values. Strings' bytes live while they're on the
+    // stack. `lua_lessthan` compares as Luau's sort does without a comparator, raising the same
+    // errors. An error raised leaves nothing of Rust's that needs dropping.
+    unsafe {
+        let strings = ffi::lua_type(state, 1) == ffi::LUA_TSTRING
+            && ffi::lua_type(state, 2) == ffi::LUA_TSTRING;
+        let less = if strings {
+            let (a, b) = (string_at(state, 1), string_at(state, 2));
+            let same = (a.as_ptr() != b.as_ptr()).then(|| prefix(a, b));
+            let bytes = same.map_or(0, |same| STRING_COMPARED.cost(same as u64 + 1));
+            if !super::spend(ORDERED.cost(1).saturating_add(bytes)) {
+                over(state)
+            }
+            match same.map(|same| (a.get(same), b.get(same))) {
+                None => false,
+                Some((Some(a), Some(b))) => a < b,
+                Some((a, b)) => a.is_none() && b.is_some(),
+            }
+        } else {
+            if !super::spend(ORDERED.cost(1)) {
+                over(state)
+            }
+            ffi::lua_lessthan(state, 1, 2) != 0
+        };
+        ffi::lua_pushboolean(state, c_int::from(less));
+        1
+    }
+}
+
+/// How many bytes `a` and `b` share at their start.
+fn prefix(a: &[u8], b: &[u8]) -> usize {
+    let n = a.len().min(b.len());
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut at = 0;
+    for (x, y) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
+        if x != y {
+            break;
+        }
+        at += 16;
+    }
+    while at < n && a[at] == b[at] {
+        at += 1;
+    }
+    at
+}
+
+/// `buffer.create(n)`: its zeros, at [`FILLED`]'s rate.
+unsafe fn zeroed(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    pay(FILLED.cost(units(unsafe { integer(state, 1, 0) })))?;
+    Some(())
+}
+
+/// `buffer.fill(b, offset, value, count)`: the bytes it sets, at [`FILLED`]'s rate.
+unsafe fn filled(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let count = unsafe {
+        let len = length(state, 1);
+        integer(state, 4, len as i64 - integer(state, 2, 0)).min(len as i64)
+    };
+    pay(FILLED.cost(units(count)))?;
+    Some(())
+}
+
+/// `buffer.copy(target, offset, source, sourceOffset, count)`: the bytes it copies, at
+/// [`COPIED`]'s rate.
+unsafe fn copied(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let count = unsafe {
+        let len = length(state, 3);
+        integer(state, 5, len as i64 - integer(state, 4, 0)).min(len as i64)
+    };
+    pay(COPIED.cost(units(count)))?;
+    Some(())
+}
+
+/// `buffer.writestring(b, offset, s, count)`: the bytes it copies, at [`COPIED`]'s rate.
+unsafe fn written(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let count = unsafe {
+        let len = length(state, 3);
+        integer(state, 4, len as i64).min(len as i64)
+    };
+    pay(COPIED.cost(units(count)))?;
+    Some(())
+}
+
+/// `buffer.readstring(b, offset, count)`: the bytes made, at [`MADE`]'s rate.
+unsafe fn read_string(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let count = unsafe { integer(state, 3, 0).min(length(state, 1) as i64) };
+    pay(MADE.cost(units(count)))?;
+    Some(())
+}
+
+/// `utf8.len(s, i, j)`: the bytes it reads, at [`READ`]'s rate.
+unsafe fn counted(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (len, i, j) = unsafe {
+        (
+            length(state, 1),
+            integer(state, 2, 1),
+            integer(state, 3, -1),
+        )
+    };
+    let read = (relative(j, len) - relative(i, len) + 1).min(len as i64);
+    pay(READ.cost(units(read)))?;
+    Some(())
+}
+
+/// `utf8.codepoint(s, i, j)`: the bytes it reads, each a value pushed at most, at [`ELEMENTS`]'
+/// rate.
+unsafe fn codepoints(state: *mut ffi::lua_State) -> Option<()> {
+    // SAFETY: as for `read`.
+    let (len, first) = unsafe { (length(state, 1), integer(state, 2, 1)) };
+    let first = relative(first, len);
+    // SAFETY: as for `read`.
+    let last = relative(unsafe { integer(state, 3, first) }, len);
+    pay(ELEMENTS.cost(units((last - first + 1).min(len as i64))))?;
+    Some(())
+}
+
+/// The call's result at `at`, counting from 0, if it's a number. Its results are the top `returned`
+/// values of the stack.
+///
+/// # Safety
+///
+/// `state` runs a C function, whose call returned `returned` values.
+unsafe fn result(state: *mut ffi::lua_State, returned: c_int, at: c_int) -> Option<i64> {
+    // SAFETY: the caller promises it. `lua_tonumberx` converts nothing on the stack.
+    unsafe {
+        let index = at - returned;
+        (at < returned && ffi::lua_type(state, index) == ffi::LUA_TNUMBER)
+            .then(|| ffi::lua_tonumberx(state, index, ptr::null_mut()) as i64)
+    }
+}
+
+/// `string.unpack(format, data, init)` in place of Luau's, which it calls. Its format costs twice
+/// its bytes at [`PARSED`]'s rate, before it runs. Then it pays for what it read, the bytes from
+/// `init` to where its next read would start, at [`MADE`]'s rate.
+///
+/// Before it runs, it takes the data from `init` to its end from the budget, all the budget holds
+/// if less, and gives back what it didn't read once it has run ([`super::take`]). So an unpack
+/// that fails, past the data's end or at a `z` without its zero, pays for the rest of the data,
+/// and a loop that catches such failures runs past its budget.
+unsafe extern "C-unwind" fn unpacking(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.unpack`, through `refusing`, with the call's arguments.
+    // Luau's `string.unpack` reads no upvalue, so it runs in this frame like in its own. It returns
+    // the values it read, then the place its next read would start. An error raised leaves nothing
+    // of Rust's that needs dropping.
+    unsafe {
+        let Some(&unpack) = UNPACK.get() else {
+            // `check_library` learned it before making `string.unpack`.
+            process::abort()
+        };
+        let (format, data) = (length(state, 1), length(state, 2));
+        if !super::spend(PARSED.cost(format.saturating_mul(2))) {
+            over(state)
+        }
+        // Where it reads from, from 1, as Luau's reads it.
+        let init = relative(integer(state, 3, 1), data).max(1);
+        let rest = data.saturating_sub(units(init - 1));
+        let taken = super::take(MADE.cost(rest));
+        let returned = unpack(state);
+        let next = result(state, returned, returned - 1).unwrap_or(init);
+        let read = MADE.cost(units(next - init));
+        match read.checked_sub(taken) {
+            None => super::refund(taken - read),
+            Some(more) => {
+                if !super::spend(more) {
+                    over(state)
+                }
+            }
+        }
+        returned
+    }
+}
+
+/// The bytes of the string at `index`, which live while it stays there: an argument Luau has
+/// checked to be a string, or an upvalue that is one.
+///
+/// # Safety
+///
+/// `state` runs a C function, and the value at `index` is a string.
+unsafe fn string_at<'a>(state: *mut ffi::lua_State, index: c_int) -> &'a [u8] {
+    // SAFETY: the caller promises it. `lua_tolstring` converts nothing of a string.
+    unsafe {
+        let mut len = 0;
+        let bytes = ffi::lua_tolstring(state, index, &mut len);
+        match bytes.is_null() {
+            true => &[],
+            false => std::slice::from_raw_parts(bytes.cast::<u8>(), len),
+        }
+    }
+}
+
+/// Luau's `posrelat` for its string library: `pos`, a place in a string of `len` bytes, from the
+/// end if negative, and 0 before the start.
+fn string_place(pos: c_int, len: usize) -> c_int {
+    let pos = if pos < 0 {
+        pos.saturating_add(c_int::try_from(len).unwrap_or(c_int::MAX))
+            .saturating_add(1)
+    } else {
+        pos
+    };
+    pos.max(0)
+}
+
+/// What `result` holds, or the running call failed as Luau's string library fails it ([`fail`]).
+///
+/// # Safety
+///
+/// As for [`fail`].
+unsafe fn ok<T>(state: *mut ffi::lua_State, result: Result<T, Failed>) -> T {
+    match result {
+        Ok(value) => value,
+        // SAFETY: the caller promises it.
+        Err(failed) => unsafe { fail(state, failed) },
+    }
+}
+
+/// Fails the running call as Luau's string library fails it for `failed`: past its budget as an
+/// interrupt does, or with Luau's message for a malformed pattern.
+///
+/// # Safety
+///
+/// `state` runs a C function Luau called. Nothing of Rust's that needs dropping is left in the
+/// caller's frame, which the error unwinds past to the call into the script.
+unsafe fn fail(state: *mut ffi::lua_State, failed: Failed) -> ! {
+    // SAFETY: the caller promises it.
+    unsafe {
+        match failed {
+            Failed::Spent => over(state),
+            Failed::Bad(message) => raise(state, message),
+        }
+    }
+}
+
+/// Raises `message` as Luau's `luaL_error` does, after the script and line that called the running
+/// C function.
+///
+/// # Safety
+///
+/// As for [`fail`].
+unsafe fn raise(state: *mut ffi::lua_State, message: Cow<'static, str>) -> ! {
+    // SAFETY: the caller promises it. The message is copied into Luau's string, then dropped.
+    unsafe {
+        ffi::lua_rawcheckstack(state, 2);
+        ffi::luaL_where(state, 1);
+        ffi::lua_pushlstring_(state, message.as_ptr().cast(), message.len());
+        drop(message);
+        ffi::lua_concat(state, 2);
+        ffi::lua_error(state)
+    }
+}
+
+/// Pays for `steps` of a match or a plain find, at [`STEPPED`]'s rate: false past the budget.
+fn stepped(steps: u64) -> bool {
+    super::spend(STEPPED.cost(steps))
+}
+
+/// Raises `message` as [`raise`] does, once the steps `matcher` counted are paid for, so a loop of
+/// searches that fail pays for each.
+///
+/// # Safety
+///
+/// As for [`fail`].
+unsafe fn malformed(
+    state: *mut ffi::lua_State,
+    matcher: &mut Matcher<'_>,
+    message: &'static str,
+) -> ! {
+    // SAFETY: the caller promises it.
+    unsafe {
+        ok(state, matcher.settle());
+        raise(state, Cow::Borrowed(message))
+    }
+}
+
+/// `string.find(s, pattern, init, plain)` in place of Luau's ([`found`]).
+unsafe extern "C-unwind" fn seeking(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.find`, through `refusing`, with the call's arguments.
+    unsafe { found(state, true) }
+}
+
+/// `string.match(s, pattern, init)` in place of Luau's ([`found`]).
+unsafe extern "C-unwind" fn matching(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.match`, through `refusing`, with the call's arguments.
+    unsafe { found(state, false) }
+}
+
+/// Luau's `str_find_aux` for `string.find` (`find`) or `string.match`, matching on [`patterns`] and
+/// paying for each step as it goes ([`stepped`]).
+///
+/// A find of a pattern without special characters, or asked to be plain, searches plainly
+/// ([`patterns::plain`]), in time that grows with the text alone. Telling that a pattern has none
+/// reads all of it, which costs a step for 2 bytes.
+///
+/// # Safety
+///
+/// `state` runs the function, and these are its arguments.
+unsafe fn found(state: *mut ffi::lua_State, find: bool) -> c_int {
+    // SAFETY: the caller promises it. Both strings stay on the stack while the call runs. The
+    // values pushed are within the room Luau gives a C function, and `captures` makes room for
+    // its own. An error raised leaves nothing of Rust's that needs dropping.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        ffi::luaL_checklstring(state, 2, ptr::null_mut());
+        let (s, p) = (string_at(state, 1), string_at(state, 2));
+        let init = string_place(ffi::luaL_optinteger_(state, 3, 1), s.len()).max(1);
+        if init as usize > s.len() + 1 {
+            ffi::lua_pushnil(state);
+            return 1;
+        }
+        let from = init as usize - 1;
+        let mut pay = stepped;
+        // Telling whether the pattern has special characters reads all of it, a step for 2 bytes.
+        let plain = find
+            && (ffi::lua_toboolean(state, 4) != 0 || {
+                if !stepped((p.len() as u64).div_ceil(2)) {
+                    over(state)
+                }
+                patterns::special_free(p)
+            });
+        if plain {
+            if let Some(at) = ok(state, patterns::plain(&s[from..], p, &mut pay)) {
+                let start = from + at;
+                ffi::lua_pushinteger_(state, (start + 1) as c_int);
+                ffi::lua_pushinteger_(state, (start + p.len()) as c_int);
+                return 2;
+            }
+        } else {
+            let anchor = p.first() == Some(&b'^');
+            let pattern = if anchor { &p[1..] } else { p };
+            let mut matcher = Matcher::new(s, pattern, &mut pay);
+            let mut at = from;
+            loop {
+                if let Some(end) = ok(state, matcher.at(at)) {
+                    let pushed = if find {
+                        ffi::lua_pushinteger_(state, (at + 1) as c_int);
+                        ffi::lua_pushinteger_(state, end as c_int);
+                        captures(state, s, &mut matcher, None) + 2
+                    } else {
+                        captures(state, s, &mut matcher, Some((at, end)))
+                    };
+                    ok(state, matcher.settle());
+                    return pushed;
+                }
+                if at >= s.len() || anchor {
+                    break;
+                }
+                at += 1;
+            }
+            ok(state, matcher.settle());
+        }
+        ffi::lua_pushnil(state);
+        1
+    }
+}
+
+/// Luau's `push_captures`: pushes the captures `matcher` made in `s`, or the match from `whole` if
+/// it made none and there's one. Returns how many it pushed. Counts the bytes it copies as steps.
+///
+/// # Safety
+///
+/// `state` runs a C function, and `s` is the text `matcher` matched, which lives on its stack.
+unsafe fn captures(
+    state: *mut ffi::lua_State,
+    s: &[u8],
+    matcher: &mut Matcher<'_>,
+    whole: Option<(usize, usize)>,
+) -> c_int {
+    let levels = match matcher.level == 0 && whole.is_some() {
+        true => 1,
+        false => matcher.level,
+    };
+    // SAFETY: the caller promises it. At most 32 captures, for which `luaL_checkstack` makes room
+    // or fails as Luau's does.
+    unsafe {
+        ffi::luaL_checkstack(state, levels as c_int, c"too many captures".as_ptr());
+        for at in 0..levels {
+            capture(state, s, matcher, at, whole);
+        }
+    }
+    levels as c_int
+}
+
+/// Luau's `push_onecapture`: pushes capture `at`, or the match from `whole` for the first if
+/// `matcher` made none. Counts the bytes it copies as steps.
+///
+/// # Safety
+///
+/// As for [`captures`], with room on the stack for one value.
+unsafe fn capture(
+    state: *mut ffi::lua_State,
+    s: &[u8],
+    matcher: &mut Matcher<'_>,
+    at: usize,
+    whole: Option<(usize, usize)>,
+) {
+    // SAFETY: the caller promises it.
+    unsafe {
+        let (start, len) = if at >= matcher.level {
+            match (at, whole) {
+                (0, Some((start, end))) => (start, end - start),
+                _ => malformed(state, matcher, "invalid capture index"),
+            }
+        } else {
+            let capture = matcher.captures[at];
+            match capture.len {
+                UNFINISHED => malformed(state, matcher, "unfinished capture"),
+                POSITION => {
+                    ffi::lua_pushinteger_(state, capture.start as c_int + 1);
+                    return;
+                }
+                len => (capture.start, len as usize),
+            }
+        };
+        ok(state, matcher.count(patterns::copied(len as u64)));
+        ffi::lua_pushlstring_(state, s[start..].as_ptr().cast(), len);
+    }
+}
+
+/// Luau's `u_posrelat`: `pos`, a place in a string of `len` bytes, from the end if negative, and 0
+/// before the start.
+fn utf8_place(pos: c_int, len: usize) -> c_int {
+    if pos >= 0 {
+        return pos;
+    }
+    match usize::try_from(pos.unsigned_abs()) {
+        Ok(back) if back <= len => len as c_int + pos + 1,
+        _ => 0,
+    }
+}
+
+/// `utf8.offset(s, n, i)` in place of Luau's: Luau's `byteoffset`, paying for each byte it steps
+/// to or over at [`STEPPED`]'s rate as it goes.
+unsafe extern "C-unwind" fn stepping(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `utf8.offset`, through `refusing`, with the call's arguments. The
+    // string stays on the stack while the call runs. An error raised leaves nothing of Rust's that
+    // needs dropping.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        let s = string_at(state, 1);
+        let mut n = ffi::luaL_checkinteger_(state, 2);
+        let start = if n >= 0 { 1 } else { s.len() as c_int + 1 };
+        let mut at = utf8_place(ffi::luaL_optinteger_(state, 3, start), s.len());
+        if !(1 <= at && at - 1 <= s.len() as c_int) {
+            ffi::luaL_argerror(state, 3, c"position out of range".as_ptr());
+        }
+        at -= 1;
+        // The text's last byte is followed by Luau's terminator, which no character continues.
+        let continues = |at: c_int| s.get(at as usize).is_some_and(|&c| c & 0xc0 == 0x80);
+        let mut steps = 0;
+        let step = |steps: &mut u64| {
+            *steps += 1;
+            if *steps >= patterns::BATCH && !super::spend(STEPPED.cost(std::mem::take(steps))) {
+                over(state)
+            }
+        };
+        if n == 0 {
+            while at > 0 && continues(at) {
+                at -= 1;
+                step(&mut steps);
+            }
+        } else {
+            if continues(at) {
+                raise(
+                    state,
+                    Cow::Borrowed("initial position is a continuation byte"),
+                );
+            }
+            if n < 0 {
+                while n < 0 && at > 0 {
+                    at -= 1;
+                    step(&mut steps);
+                    while at > 0 && continues(at) {
+                        at -= 1;
+                        step(&mut steps);
+                    }
+                    n += 1;
+                }
+            } else {
+                n -= 1;
+                while n > 0 && at < s.len() as c_int {
+                    at += 1;
+                    step(&mut steps);
+                    while continues(at) {
+                        at += 1;
+                        step(&mut steps);
+                    }
+                    n -= 1;
+                }
+            }
+        }
+        if !super::spend(STEPPED.cost(steps)) {
+            over(state)
+        }
+        match n {
+            0 => ffi::lua_pushinteger_(state, at + 1),
+            _ => ffi::lua_pushnil(state),
+        }
+        1
+    }
+}
+
+/// `table.find(t, value, init)` in place of Luau's: the first index from `init`, before the first
+/// nil, whose value equals `value`, or nil.
+///
+/// Luau's walks without an interrupt. This one pays for each step, a value read and compared, at
+/// [`ELEMENTS`]' rate.
+unsafe extern "C-unwind" fn finding(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `table.find`, through `refusing`, with the call's arguments. Each
+    // value read is pushed, and popped unless returned. An error raised, by an argument, by an
+    // `__eq` metamethod or past the budget, leaves nothing of Rust's that needs dropping.
+    unsafe {
+        ffi::luaL_checktype(state, 1, ffi::LUA_TTABLE);
+        ffi::luaL_checkany(state, 2);
+        let init = ffi::luaL_optinteger_(state, 3, 1);
+        if init < 1 {
+            ffi::luaL_argerror(state, 3, c"index out of range".as_ptr());
+        }
+        ffi::lua_rawcheckstack(state, 1);
+        let mut index = init;
+        loop {
+            if !super::spend(ELEMENTS.cost(2)) {
+                over(state)
+            }
+            if ffi::lua_rawgeti_(state, 1, index) == ffi::LUA_TNIL {
+                return 1;
+            }
+            if ffi::lua_equal(state, 2, -1) != 0 {
+                ffi::lua_pop(state, 1);
+                ffi::lua_pushnumber(state, f64::from(index));
+                return 1;
+            }
+            ffi::lua_pop(state, 1);
+            let Some(next) = index.checked_add(1) else {
+                ffi::lua_pushnil(state);
+                return 1;
+            };
+            index = next;
+        }
+    }
+}
+
+/// `string.gmatch(s, pattern)` in place of Luau's: an iterator of one C closure, as Luau's
+/// ([`gmatched`]).
+unsafe extern "C-unwind" fn gmatching(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.gmatch`, through `refusing`, with the call's arguments.
+    // `lua_settop` leaves the two strings, and the closure takes them and the number pushed,
+    // within the room Luau gives a C function.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        ffi::luaL_checklstring(state, 2, ptr::null_mut());
+        ffi::lua_settop(state, 2);
+        ffi::lua_pushinteger_(state, 0);
+        ffi::lua_pushcclosurek(state, gmatched, c"gmatch".as_ptr(), 3, None);
+        1
+    }
+}
+
+/// A `string.gmatch` iterator: Luau's `gmatch_aux`, matching on [`patterns`] from where its last
+/// match ended, and paying for each step as it goes ([`stepped`]).
+///
+/// Its upvalues are Luau's iterator's: the text, the pattern, and where its next match starts,
+/// from 0.
+unsafe extern "C-unwind" fn gmatched(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls the closure `gmatching` made, whose first two upvalues are strings and
+    // third a number. The strings live while the closure does. An error raised leaves nothing of
+    // Rust's that needs dropping.
+    unsafe {
+        let s = string_at(state, ffi::lua_upvalueindex(1));
+        let p = string_at(state, ffi::lua_upvalueindex(2));
+        let from = ffi::lua_tointegerx_(state, ffi::lua_upvalueindex(3), ptr::null_mut());
+        let mut pay = stepped;
+        let mut matcher = Matcher::new(s, p, &mut pay);
+        for at in usize::try_from(from).unwrap_or(0)..=s.len() {
+            let Some(end) = ok(state, matcher.at(at)) else {
+                continue;
+            };
+            // An empty match goes on from the next byte.
+            let next = if end == at { end + 1 } else { end };
+            ffi::lua_pushinteger_(state, next as c_int);
+            ffi::lua_replace(state, ffi::lua_upvalueindex(3));
+            let pushed = captures(state, s, &mut matcher, Some((at, end)));
+            ok(state, matcher.settle());
+            return pushed;
+        }
+        ok(state, matcher.settle());
+        0
+    }
+}
+
+/// `string.gsub(s, pattern, replacement, n)` in place of Luau's: Luau's `str_gsub`, matching on
+/// [`patterns`] and paying for each step as it goes ([`stepped`]), the bytes it copies into what it
+/// makes included.
+///
+/// A replacement costs what it adds for each match made, not for each place the match is tried.
+unsafe extern "C-unwind" fn substituting(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.gsub`, through `refusing`, with the call's arguments. Both
+    // strings stay on the stack while the call runs. The buffer stays in this frame, and keeps its
+    // storage on the stack, as Luau's `luaL_Strbuf` does. Each value pushed is added to it or
+    // popped. An error raised leaves nothing of Rust's that needs dropping: the buffer's storage
+    // is Luau's.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        ffi::luaL_checklstring(state, 2, ptr::null_mut());
+        let (s, p) = (string_at(state, 1), string_at(state, 2));
+        let kind = ffi::lua_type(state, 3);
+        let most = ffi::luaL_optinteger_(state, 4, s.len() as c_int + 1);
+        let anchor = p.first() == Some(&b'^');
+        if !matches!(
+            kind,
+            ffi::LUA_TNUMBER | ffi::LUA_TSTRING | ffi::LUA_TFUNCTION | ffi::LUA_TTABLE
+        ) {
+            ffi::luaL_typeerror(state, 3, c"string/function/table".as_ptr());
+        }
+        let mut made = std::mem::zeroed::<ffi::luaL_Strbuf>();
+        ffi::luaL_buffinit(state, &mut made);
+        let pattern = if anchor { &p[1..] } else { p };
+        let mut pay = stepped;
+        let mut matcher = Matcher::new(s, pattern, &mut pay);
+        let (mut at, mut n) = (0, 0);
+        while n < most {
+            let end = ok(state, matcher.at(at));
+            if let Some(end) = end {
+                n += 1;
+                replaced(state, &mut made, s, &mut matcher, (at, end), kind);
+            }
+            match end {
+                Some(end) if end > at => at = end,
+                _ if at < s.len() => {
+                    ok(state, matcher.count(1));
+                    ffi::luaL_addchar(&mut made, s[at] as std::ffi::c_char);
+                    at += 1;
+                }
+                _ => break,
+            }
+            if anchor {
+                break;
+            }
+        }
+        let rest = &s[at..];
+        ok(state, matcher.count(patterns::copied(rest.len() as u64)));
+        ffi::luaL_addlstring(&mut made, rest.as_ptr().cast(), rest.len());
+        ok(state, matcher.settle());
+        ffi::luaL_pushresult(&mut made);
+        ffi::lua_pushinteger_(state, n);
+        2
+    }
+}
+
+/// Luau's `add_value`: adds what replaces the match `matched` of `s` to `made`, by the
+/// replacement's `kind`. Counts the bytes it adds as steps.
+///
+/// It pays for the steps counted before it calls a replacement function or reads a replacement
+/// table, whose `__index` may run a script: their interrupts then come off what's left.
+///
+/// # Safety
+///
+/// `state` runs `string.gsub`, whose replacement is argument 3, and `made` keeps its storage at the
+/// top of the stack. `s` is the text `matcher` matched, which lives on the stack.
+unsafe fn replaced(
+    state: *mut ffi::lua_State,
+    made: &mut ffi::luaL_Strbuf,
+    s: &[u8],
+    matcher: &mut Matcher<'_>,
+    (start, end): (usize, usize),
+    kind: c_int,
+) {
+    // SAFETY: the caller promises it. The value a function returns, or a table gives, is pushed
+    // above the buffer's storage, where `luaL_addvalue` takes it.
+    unsafe {
+        match kind {
+            ffi::LUA_TFUNCTION => ok(state, matcher.count(patterns::CALL)),
+            ffi::LUA_TTABLE => ok(state, matcher.count(patterns::CALL / 4)),
+            _ => {}
+        }
+        match kind {
+            ffi::LUA_TFUNCTION => {
+                ok(state, matcher.settle());
+                ffi::lua_pushvalue(state, 3);
+                let n = captures(state, s, matcher, Some((start, end)));
+                ffi::lua_call(state, n, 1);
+            }
+            ffi::LUA_TTABLE => {
+                ok(state, matcher.settle());
+                capture(state, s, matcher, 0, Some((start, end)));
+                ffi::lua_gettable(state, 3);
+            }
+            _ => return substituted(state, made, s, matcher, (start, end)),
+        }
+        if ffi::lua_toboolean(state, -1) == 0 {
+            ffi::lua_pop(state, 1);
+            ffi::lua_pushlstring_(state, s[start..].as_ptr().cast(), end - start);
+        } else if ffi::lua_isstring(state, -1) == 0 {
+            ok(state, matcher.settle());
+            let kind = CStr::from_ptr(ffi::luaL_typename(state, -1)).to_string_lossy();
+            let message = format!("invalid replacement value (a {kind})");
+            drop(kind);
+            raise(state, Cow::Owned(message));
+        }
+        let mut len = 0;
+        ffi::lua_tolstring(state, -1, &mut len);
+        ok(state, matcher.count(patterns::copied(len as u64)));
+        ffi::luaL_addvalue(made);
+    }
+}
+
+/// Luau's `add_s`: adds the replacement string, argument 3, to `made`, each `%0` to `%9` in it as
+/// the match `matched` of `s` or a capture, and `%%` as `%`.
+///
+/// # Safety
+///
+/// As for [`replaced`], with argument 3 a string or a number.
+unsafe fn substituted(
+    state: *mut ffi::lua_State,
+    made: &mut ffi::luaL_Strbuf,
+    s: &[u8],
+    matcher: &mut Matcher<'_>,
+    (start, end): (usize, usize),
+) {
+    // SAFETY: the caller promises it. `lua_tolstring` makes a number argument its string in place,
+    // as Luau's does, which stays on the stack.
+    unsafe {
+        let mut len = 0;
+        let replacement = ffi::lua_tolstring(state, 3, &mut len);
+        let replacement = std::slice::from_raw_parts(replacement.cast::<u8>(), len);
+        ffi::luaL_prepbuffsize(made, len);
+        ok(state, matcher.count(patterns::copied(len as u64)));
+        let mut i = 0;
+        while i < replacement.len() {
+            let c = replacement[i];
+            i += 1;
+            if c != b'%' {
+                ffi::luaL_addchar(made, c as std::ffi::c_char);
+                continue;
+            }
+            // Past the end, Luau reads its terminator.
+            let escaped = replacement.get(i).copied().unwrap_or(0);
+            i += 1;
+            ok(state, matcher.count(patterns::PLACE));
+            match escaped {
+                b'0' => {
+                    ok(state, matcher.count(patterns::copied((end - start) as u64)));
+                    ffi::luaL_addlstring(made, s[start..].as_ptr().cast(), end - start);
+                }
+                b'1'..=b'9' => {
+                    capture(
+                        state,
+                        s,
+                        matcher,
+                        usize::from(escaped - b'1'),
+                        Some((start, end)),
+                    );
+                    ffi::luaL_addvalue(made);
+                }
+                b'%' => ffi::luaL_addchar(made, b'%' as std::ffi::c_char),
+                _ => malformed(state, matcher, "invalid use of '%' in replacement string"),
+            }
+        }
+    }
+}
+
+/// The steps a piece of `string.split` counts, besides its copy's: a string made, and set in the
+/// list, after the search that found its end. A budget of pieces of 2 bytes lasted 0.7 times a
+/// loop's.
+const PIECE: u64 = 24;
+
+/// `string.split(s, separator)` in place of Luau's: the pieces of `s` between each separator, `,`
+/// if none is given, in a new list. An empty separator splits `s` into its bytes.
+///
+/// Luau's compares the separator at each place of `s`, which costs the separator's length at each
+/// in the worst case. This finds each plainly ([`patterns::plain`]), in time that grows with `s`
+/// alone, paying for each step as it goes ([`stepped`]). Each piece counts [`PIECE`] steps, and
+/// its copy's.
+unsafe extern "C-unwind" fn splitting(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `string.split`, through `refusing`, with the call's arguments. Both
+    // strings stay on the stack while the call runs: `luaL_optlstring`'s default is a static
+    // string. The list and each piece are pushed within the room `lua_rawcheckstack` makes, and
+    // each piece is set in the list. An error raised leaves nothing of Rust's that needs dropping.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        let mut len = 0;
+        let separator = ffi::luaL_optlstring(state, 2, c",".as_ptr(), &mut len);
+        let separator = std::slice::from_raw_parts(separator.cast::<u8>(), len);
+        let s = string_at(state, 1);
+        ffi::lua_rawcheckstack(state, 2);
+        ffi::lua_createtable(state, 0, 0);
+        let (mut pieces, mut steps) = (0, 0);
+        let mut piece = |piece: &[u8]| {
+            steps += PIECE + patterns::copied(piece.len() as u64);
+            if steps >= patterns::BATCH && !stepped(std::mem::take(&mut steps)) {
+                over(state)
+            }
+            ffi::lua_pushlstring_(state, piece.as_ptr().cast(), piece.len());
+            pieces += 1;
+            ffi::lua_rawseti_(state, -2, pieces);
+        };
+        if separator.is_empty() {
+            for at in 0..s.len() {
+                piece(&s[at..at + 1]);
+            }
+        } else {
+            let (mut start, mut pay) = (0, stepped);
+            while let Some(at) = ok(state, patterns::plain(&s[start..], separator, &mut pay)) {
+                piece(&s[start..start + at]);
+                start += at + separator.len();
+            }
+            piece(&s[start..]);
+        }
+        if !stepped(steps) {
+            over(state)
+        }
+        1
+    }
+}
+
+/// `utf8.codes(s)` in place of Luau's: an iterator ([`coded`]), `s` and 0.
+unsafe extern "C-unwind" fn coding(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls it as `utf8.codes`, through `refusing`, with the call's arguments.
+    unsafe {
+        ffi::luaL_checklstring(state, 1, ptr::null_mut());
+        ffi::lua_rawcheckstack(state, 3);
+        ffi::lua_pushcclosurek(state, coded, c"codes".as_ptr(), 0, None);
+        ffi::lua_pushvalue(state, 1);
+        ffi::lua_pushinteger_(state, 0);
+        3
+    }
+}
+
+/// A `utf8.codes` iterator, called as `f(s, at)`: Luau's, which first pays for the continuation
+/// bytes it skips past `at`, at [`SKIPPED`]'s rate.
+///
+/// It looks for their end no further than the budget left pays for.
+unsafe extern "C-unwind" fn coded(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls the closure `coding` made, with the call's arguments. Luau's iterator
+    // reads no upvalue, so it runs in this closure's frame like in its own. `utf8.codes`' iterator
+    // reads its first argument as a string. An error raised leaves nothing of Rust's that needs
+    // dropping.
+    unsafe {
+        let Some(&iterator) = CODES.get() else {
+            // `check_library` learned it before making `utf8.codes`.
+            process::abort()
+        };
+        if let Some(s) = text(state, 1) {
+            // Luau's iterator steps past the byte at `at`, and the continuation bytes after it.
+            let at = integer(state, 2, 0).saturating_sub(1);
+            let rest = usize::try_from(at)
+                .ok()
+                .filter(|&at| at < s.len())
+                .map_or(&[][..], |at| &s[at + 1..]);
+            let most = super::left()
+                .saturating_mul(SKIPPED.units)
+                .saturating_add(1);
+            let looked = &rest[..rest.len().min(usize::try_from(most).unwrap_or(usize::MAX))];
+            let skipped = looked.iter().take_while(|&&c| c & 0xc0 == 0x80).count();
+            if !super::spend(SKIPPED.cost(skipped as u64)) {
+                over(state)
+            }
+        }
+        iterator(state)
     }
 }
 
@@ -539,19 +3009,8 @@ unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
         #[cfg(feature = "dev")]
         // SAFETY: Luau calls the interrupt with the state that runs, between its instructions.
         Interrupt::Pause => unsafe { stop(state, StopReason::Pause) },
-        Interrupt::Over => {
-            // SAFETY: as above. The error unwinds to the call into the script, which mlua catches.
-            // Nothing of Rust's that needs dropping is left in this frame when it's raised.
-            unsafe {
-                let (script, line) = position(state);
-                let message = guarded(|| super::over_budget(&script, line));
-                drop(script);
-                ffi::lua_rawcheckstack(state, 1);
-                ffi::lua_pushlstring_(state, message.as_ptr().cast(), message.len());
-                drop(message);
-                ffi::lua_error(state)
-            }
-        }
+        // SAFETY: as above. Nothing of Rust's that needs dropping is left in this frame.
+        Interrupt::Over => unsafe { over(state) },
     }
 }
 
@@ -592,21 +3051,28 @@ unsafe fn stop(state: *mut ffi::lua_State, why: StopReason) {
     }
 }
 
-/// The script and line the running function is at, the way a stop or an error names them.
+/// The script and line the innermost Lua function running is at, the way a stop or an error names
+/// them. A library function, which has neither, is passed over for the script that called it.
 ///
 /// # Safety
 ///
-/// `state` runs, stopped between two instructions in a hook.
+/// `state` runs, stopped between two instructions in a hook, or in a C function Luau called.
 unsafe fn position(state: *mut ffi::lua_State) -> (String, u32) {
     // SAFETY: the caller promises it. `ar` is Luau's to fill. Its strings live as long as the
-    // running function.
+    // function at its level.
     unsafe {
-        let mut ar = std::mem::zeroed::<ffi::lua_Debug>();
-        if ffi::lua_getinfo(state, 0, c"sl".as_ptr(), &mut ar) == 0 {
-            return (String::new(), 0);
+        for level in 0.. {
+            let mut ar = std::mem::zeroed::<ffi::lua_Debug>();
+            if ffi::lua_getinfo(state, level, c"sl".as_ptr(), &mut ar) == 0 {
+                break;
+            }
+            if CStr::from_ptr(ar.what) == c"C" {
+                continue;
+            }
+            let script = CStr::from_ptr(ar.short_src).to_string_lossy().into_owned();
+            return (script, u32::try_from(ar.currentline).unwrap_or(0));
         }
-        let script = CStr::from_ptr(ar.short_src).to_string_lossy().into_owned();
-        (script, u32::try_from(ar.currentline).unwrap_or(0))
+        (String::new(), 0)
     }
 }
 

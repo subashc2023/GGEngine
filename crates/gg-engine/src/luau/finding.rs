@@ -13,7 +13,7 @@ use mlua::{Lua, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::argument;
 use super::fields::{bits, handle};
-use super::{Shared, shared, ungranted};
+use super::{Shared, shared, shown, ungranted};
 use crate::ecs::ComponentId;
 use crate::{Entity, EntityId, Name, World};
 
@@ -297,6 +297,7 @@ fn reads(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
     if shared.may(component).0 {
         return Ok(());
     }
+    let component = shown(component.as_bytes());
     let what = format!("{what} `{component}`");
     let message = ungranted(&format!("read:{component}"), &what);
     Err(mlua::Error::external(Error::new("mod.ungranted", message)))
@@ -304,6 +305,7 @@ fn reads(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
 
 /// `error`, `reflect.unknown_type`, from asking about `component`.
 fn unknown(component: &str, error: &Error) -> mlua::Error {
+    let component = shown(component.as_bytes());
     let message = format!("can't find the entities with `{component}`: {error:#}");
     mlua::Error::external(Error::new(error.code(), message))
 }

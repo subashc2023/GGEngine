@@ -377,23 +377,32 @@ fn described(
     fields: Vec<(Ident, Kind, Value)>,
 ) -> Result<(Arc<Declared>, TypeInfo)> {
     let mut names = iter::once(name).chain(fields.iter().map(|(field, ..)| &**field));
+    // A script declares types, and its names show by their first bytes.
     if let Some(bad) = names.find(|name| !is_identifier(name)) {
         return Err(Error::new(
             "reflect.bad_name",
-            format!("`{bad}` isn't an identifier: a letter or `_`, then letters, digits or `_`"),
+            format!(
+                "`{}` isn't an identifier: a letter or `_`, then letters, digits or `_`",
+                reflect::shown(bad)
+            ),
         ));
     }
     for (i, (field, ..)) in fields.iter().enumerate() {
         if fields[..i].iter().any(|(other, ..)| other == field) {
             return Err(Error::new(
                 "reflect.bad_name",
-                format!("`{name}` has two fields named `{field}`, but each field's is its own"),
+                format!(
+                    "`{}` has two fields named `{}`, but each field's is its own",
+                    reflect::shown(name),
+                    reflect::shown(field)
+                ),
             ));
         }
     }
     let mut defaults = Vec::with_capacity(fields.len());
     for (field, kind, default) in &fields {
         let refused = |what: &dyn std::fmt::Display| {
+            let (name, field) = (reflect::shown(name), reflect::shown(field));
             Error::new(
                 "reflect.bad_default",
                 format!("`{name}`'s field `{field}` defaults to a value it refuses: {what}"),

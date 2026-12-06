@@ -1322,9 +1322,10 @@ impl World {
         let at = self.locate(entity)?;
         let id = self.unlinked_type(component)?;
         if self.tables[at.table as usize].has(id) {
+            // A script may have declared the type's name long: it shows by its first bytes.
             return Err(Error::new(
                 "reflect.has_component",
-                format!("it has a `{component}` already"),
+                format!("it has a `{}` already", reflect::shown(component)),
             ));
         }
         let column = self.build(id, component, value)?;

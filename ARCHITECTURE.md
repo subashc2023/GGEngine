@@ -380,7 +380,9 @@ the details.
       instead of by the clock. Every build has the same bytecode, with Luau's full debug
       information.
     - A budget of interrupts per call fails a loop that never ends, alike on every peer. Otherwise
-      the loop would hang the game, which `gg run` would restart into.
+      the loop would hang the game, which `gg run` would restart into. A library call pays from it
+      for its work as the work grows, and an engine call for its arguments, by their sizes. So a
+      loop of calls on long strings or tables fails alike, and a call that does little fits.
     - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
       for a mod's. Otherwise a script allocating without end would end the process.
     - Ticks don't allocate, except for a string or table Rust gives a script, such as a text
@@ -401,8 +403,13 @@ the details.
   - Each mod runs in its own VM. The VM is kept to:
     - the capabilities the mod asks for, which the game must grant;
     - a memory limit;
-    - an interrupt budget per tick;
+    - an interrupt budget per tick, and one for each stage of its load;
     - a print rate.
+  - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
+    compiles each file once, and keeps each mod's bytecode apart.
+  - After refusals, a load runs again at most 16 times, and those reruns spend at most 16 budgets.
+    Past either, it refuses every mod, the game's own included, so the run's mods and data stay
+    what a load of them gives a joiner or a replay.
   - A refused mod warns, and the game runs without it.
   - A game registers its component types before it loads mods, which may take any free name
     (`ecs.registered_late`).

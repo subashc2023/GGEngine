@@ -182,7 +182,7 @@ impl Host {
         math.raw_set("log", log)?;
         let vector: Table = globals.raw_get("vector")?;
         vector.raw_remove("angle")?;
-        hooks::check_integers(&lua)?;
+        hooks::check_library(&lua)?;
 
         let entities = lua.create_table()?;
         entities.raw_set("__index", lua.create_function(read)?)?;
@@ -191,7 +191,7 @@ impl Host {
         // Every script's entities share it. It's read-only like Luau's sandboxed libraries and
         // vectors.
         entities.set_readonly(true);
-        lua.set_type_metatable::<LightUserData>(Some(entities));
+        lua.set_type_metatable::<LightUserData>(Some(entities.clone()));
 
         let gg = lua.create_table()?;
         gg.raw_set("component", lua.create_function(component)?)?;
@@ -256,6 +256,7 @@ impl Host {
         clock::install(&lua, &gg)?;
         factory::install(&lua, &gg)?;
         data::install(&lua, &gg)?;
+        hooks::charge_calls(&lua, &gg, &entities)?;
         gg.set_readonly(true);
         globals.raw_set("gg", gg)?;
         if modules {
@@ -304,7 +305,19 @@ impl Host {
     /// Loads the script `text` at `name`, a path from the project's root. Returns the component
     /// type name it declares; see [`Scripts::load`].
     pub(super) fn load(&mut self, world: &mut World, name: &str, text: String) -> Result<String> {
-        let loaded = self.load_any(world, name, text.clone())?;
+        self.load_compiled(world, name, text, None)
+    }
+
+    /// Loads the script `text` at `name` like [`load`](Self::load), from its bytecode if it's
+    /// `compiled` already.
+    pub(super) fn load_compiled(
+        &mut self,
+        world: &mut World,
+        name: &str,
+        text: String,
+        compiled: Option<&Compiled>,
+    ) -> Result<String> {
+        let loaded = self.load_any(world, name, text.clone(), compiled)?;
         loaded.ok_or_else(|| {
             // Taken back out, because a script loaded by its own path is a script.
             self.shared.store.borrow().borrow_mut().remove(name);
@@ -312,7 +325,8 @@ impl Host {
         })
     }
 
-    /// Loads `text` at `name` as a script, or as a module if its chunk declares no component.
+    /// Loads `text` at `name` as a script, or as a module if its chunk declares no component. It's
+    /// compiled unless it's `compiled` already.
     ///
     /// Returns the component type name a script declares, or `None` for a module, which then
     /// stays in the store.
@@ -321,12 +335,18 @@ impl Host {
         world: &mut World,
         name: &str,
         text: String,
+        compiled: Option<&Compiled>,
     ) -> Result<Option<String>> {
-        let chunk = self.run_chunk(world, name, &text, None);
+        let chunk = self.run_chunk(world, name, &text, None, compiled);
         self.resolve(world);
         // A set point, so that a weak table the chunk keeps holds the same everywhere.
         self.collect(true);
         let Some(chunk) = chunk? else {
+            // A mod's file, compiled for its load, is no module: a mod's VM has no `require`, and
+            // its load refuses the file. Checked as one, it would compile again.
+            if compiled.is_some() {
+                return Ok(None);
+            }
             self.shared
                 .store
                 .borrow()
@@ -443,7 +463,7 @@ impl Host {
     ///
     /// A text that declares no component is a module.
     pub(super) fn add(&mut self, world: &mut World, path: &str, text: String) -> Result<()> {
-        match self.load_any(world, path, text)? {
+        match self.load_any(world, path, text, None)? {
             Some(component) => info!(script = path, component, "Script added"),
             None => info!(script = path, "Module added"),
         }
@@ -667,7 +687,7 @@ impl Host {
         let path = self.scripts[at].path.clone();
         let path = &*path;
         let declared = self.scripts[at].component.clone();
-        let chunk = self.run_chunk(world, path, &text, Some(&declared));
+        let chunk = self.run_chunk(world, path, &text, Some(&declared), None);
         // Handles found again, as the chunk ran, and the fields as they are now.
         self.resolve(world);
         self.collect(true);
@@ -729,17 +749,25 @@ impl Host {
     /// Runs the chunk of the script `text` at `path`.
     ///
     /// The chunk may declare its component in `world`, or declare it again with other fields. On a
-    /// reload, `before` is the component it declared before. Returns `None` for a chunk that ran
-    /// and declared no component, as a module's.
+    /// reload, `before` is the component it declared before. The text is compiled unless it's
+    /// `ready`. Returns `None` for a chunk that ran and declared no component, as a module's.
     fn run_chunk(
         &mut self,
         world: &mut World,
         path: &str,
         text: &str,
         before: Option<&str>,
+        ready: Option<&Compiled>,
     ) -> Result<Option<Chunk>> {
         let _zone = gg_core::zone!();
-        let Compiled { bytecode, held } = compiled(path, text)?;
+        let fresh;
+        let Compiled { bytecode, held } = match ready {
+            Some(ready) => ready,
+            None => {
+                fresh = compiled(path, text)?;
+                &fresh
+            }
+        };
         let env = environment(&self.lua).map_err(|error| bad(path, &error))?;
         *self.shared.loading.borrow_mut() = Some(Loading::new(path, before));
         // Names given before, such as those a reload renamed, go, so they don't fill the VM's.
@@ -753,9 +781,8 @@ impl Host {
                 .set_mode(ChunkMode::Binary)
                 .set_environment(env.clone());
             let function = chunk.into_function()?;
-            shared.budget.set(BUDGET);
-            #[cfg(feature = "dev")]
-            shared.hooked.call();
+            // A mod's chunks share the budget its host started with, as its load's control stage.
+            calling(shared);
             let returned = function.call::<Lua_>(())?;
             Ok((function, returned))
         });
@@ -824,7 +851,7 @@ impl Host {
             &self.lua,
             &self.shared,
             path,
-            &held,
+            held,
             [Lua_::Table(env), Lua_::Table(table.clone())],
         )?;
         if changed {
@@ -913,8 +940,8 @@ fn start(
     true
 }
 
-/// Readies a call into a script for `entity`: a game's call gets its own budget.
-fn calling(shared: &Shared) {
+/// Readies a call into a script: a game's call gets its own budget.
+pub(super) fn calling(shared: &Shared) {
     if shared.held.is_none() {
         shared.budget.set(BUDGET);
     }

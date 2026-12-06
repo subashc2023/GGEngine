@@ -17,8 +17,8 @@ use mlua::{Function, Lua, LuaString, Value as Lua_};
 use super::Scripts;
 use super::bytecode::Assigned;
 use super::compile::{Compiled, compiled};
-use super::host::{environment, settle};
-use super::{BUDGET, Loading, Shared, shared};
+use super::host::{calling, environment, settle};
+use super::{Loading, Shared, shared};
 
 /// The modules' texts, by their paths from the project's root.
 ///
@@ -54,10 +54,13 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// `spec` starts with `./` or `../` and goes from `from`'s folder, `/` between parts. The module's
 /// `.luau` may be left off.
 pub(super) fn resolve(from: &str, spec: &str) -> Result<String, String> {
+    // Its errors name `spec` by its first bytes.
+    let shown = || super::shown(spec.as_bytes());
     if !spec.starts_with("./") && !spec.starts_with("../") {
         return Err(format!(
             "`require` takes a path from the requiring file's folder, starting `./` or `../`, as \
-             `./tuning`, where it's given `{spec}`"
+             `./tuning`, where it's given `{}`",
+            shown()
         ));
     }
     let mut parts: Vec<&str> = from.split('/').collect();
@@ -68,13 +71,14 @@ pub(super) fn resolve(from: &str, spec: &str) -> Result<String, String> {
             ".." => {
                 let up = parts.pop();
                 if up.is_none_or(|up| up == "..") {
-                    return Err(format!("`{spec}` leads out of the project's root"));
+                    return Err(format!("`{}` leads out of the project's root", shown()));
                 }
             }
-            "" => return Err(format!("`{spec}` has an empty part")),
+            "" => return Err(format!("`{}` has an empty part", shown())),
             part if part.contains('\\') => {
                 return Err(format!(
-                    "`{spec}` holds `\\`, where its parts go between `/`"
+                    "`{}` holds `\\`, where its parts go between `/`",
+                    shown()
                 ));
             }
             part => parts.push(part),
@@ -135,8 +139,11 @@ fn require(lua: &Lua, spec: LuaString) -> mlua::Result<Lua_> {
             let from = loading.modules.last().unwrap_or(&loading.path).clone();
             (from.clone(), resolve(&from, &spec))
         };
-        let path =
-            path.map_err(|why| refuse(shared, "script.no_module", format!("{from}: {why}")))?;
+        // Its errors name the requiring file by its path's first bytes, as `load`'s do.
+        let path = path.map_err(|why| {
+            let from = super::shown(from.as_bytes());
+            refuse(shared, "script.no_module", format!("{from}: {why}"))
+        })?;
         load(lua, shared, &path)
     })
 }
@@ -165,6 +172,8 @@ pub(super) fn load(lua: &Lua, shared: &Shared, path: &str) -> mlua::Result<Lua_>
             let loading = loading.as_ref().expect("a module loads as a chunk loads");
             loading.modules.last().unwrap_or(&loading.path).clone()
         };
+        // Each path by its first bytes: `path` comes from what a script gave `require`.
+        let (from, path) = (super::shown(from.as_bytes()), super::shown(path.as_bytes()));
         let what = format!(
             "{from} requires {path}, which isn't a module loaded: the file isn't there, or \
              `require` doesn't take its path as a string literal"
@@ -255,9 +264,7 @@ fn refuse(shared: &Shared, code: &'static str, what: String) -> mlua::Error {
 /// `script.unknown` if the module is `unknown`, a file no layer loaded.
 pub(super) fn check(lua: &Lua, shared: &Shared, path: &str, unknown: bool) -> gg_core::Result<()> {
     *shared.loading.borrow_mut() = Some(Loading::new(path, None));
-    shared.budget.set(BUDGET);
-    #[cfg(feature = "dev")]
-    shared.hooked.call();
+    calling(shared);
     let ran = load(lua, shared, path);
     let loading = shared.loading.borrow_mut().take();
     let loading = loading.expect("the module's loading is kept until it's run");

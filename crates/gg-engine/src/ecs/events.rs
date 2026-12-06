@@ -95,7 +95,10 @@ impl World {
         after: f64,
     ) -> Result<()> {
         if !self.contains(entity) {
-            let message = format!("can't send `{name}` to an entity that isn't in the world");
+            let message = format!(
+                "can't send `{}` to an entity that isn't in the world",
+                crate::reflect::shown(name)
+            );
             return Err(Error::new("ecs.no_entity", message));
         }
         if self.resource::<Events>().is_none() {

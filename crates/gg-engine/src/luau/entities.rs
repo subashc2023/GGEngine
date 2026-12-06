@@ -23,7 +23,7 @@ use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::fields::{bits, handle, named, text_in, value_of};
-use super::{Field, Shared, shared, ungranted};
+use super::{Field, Shared, shared, shown, ungranted};
 use crate::ecs::ComponentId;
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
@@ -106,6 +106,7 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 shared.needs(|| Capability::Write(None), || what.to_owned())?;
             }
             if let Some((name, _)) = given.iter().find(|(name, _)| !shared.may(name).1) {
+                let name = shown(name.as_bytes());
                 let what = format!("spawning an entity with `{name}`");
                 return Err(fail(
                     "mod.ungranted",
@@ -117,6 +118,7 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
         let mut row: Vec<(Ident, Value)> = Vec::with_capacity(given.len() + 2);
         for (name, fields) in &given {
             let about = |error: Error| {
+                let name = shown(name.as_bytes());
                 let message = format!("can't spawn an entity with `{name}`: {error:#}");
                 mlua::Error::external(Error::new(error.code(), message))
             };
@@ -189,6 +191,7 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
         let mut world = shared.world.borrow_mut();
         let about = |world: &World, error: Error| {
             let entity = named(world, entity);
+            let component = shown(component.as_bytes());
             let message = format!("can't give entity {entity} a `{component}`: {error:#}");
             mlua::Error::external(Error::new(error.code(), message))
         };
@@ -211,6 +214,7 @@ fn remove(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
         let mut world = shared.world.borrow_mut();
         world.remove_named(entity, &component).map_err(|error| {
             let entity = named(&world, entity);
+            let component = shown(component.as_bytes());
             let message = format!("can't take `{component}` away from entity {entity}: {error:#}");
             mlua::Error::external(Error::new(error.code(), message))
         })
@@ -286,7 +290,7 @@ pub(super) fn ticking(shared: &Shared, does: &str) -> mlua::Result<()> {
         "a script {does} in its tick, not as its chunk runs, which runs again as a lockstep joiner \
          or a run restored from a snapshot loads it"
     );
-    let error = Error::new("script.loading", format!("{}: {message}", loading.path));
+    let error = Error::new("script.loading", format!("{}: {message}", loading.shown()));
     loading.refused = Some(error);
     Err(fail("script.loading", message))
 }
@@ -296,6 +300,7 @@ fn writes(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
     if shared.may(component).1 {
         return Ok(());
     }
+    let component = shown(component.as_bytes());
     let what = format!("{what} `{component}`");
     Err(fail(
         "mod.ungranted",
@@ -337,7 +342,8 @@ fn components_in(world: &World, components: Option<Table>) -> mlua::Result<Vec<(
             value if newtype(world, &name) => bare(value),
             other => {
                 let message = format!(
-                    "a spawn's `{name}` is a table of its fields' values, not a {}",
+                    "a spawn's `{}` is a table of its fields' values, not a {}",
+                    shown(name.as_bytes()),
                     other.type_name()
                 );
                 return Err(fail("reflect.wrong_kind", message));
@@ -371,7 +377,8 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
         let (name, value) = pair?;
         let Lua_::String(name) = name else {
             let message = format!(
-                "`{component}`'s fields are named by strings, not by a {}",
+                "`{}`'s fields are named by strings, not by a {}",
+                shown(component.as_bytes()),
                 name.type_name()
             );
             return Err(fail("reflect.no_field", message));
@@ -400,14 +407,18 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
 fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Value> {
     let id = world.unlinked_type(component)?;
     let described = world.fields_of(id);
+    // Its errors name the type and its fields by their first bytes, as a script may have declared
+    // them long, and list the fields as `list` does.
+    let shown_type = crate::reflect::shown(component);
     let names = || list(described.iter().map(|field| &field.name));
     let mut given = Vec::with_capacity(fields.len());
     for (name, value) in fields {
+        let shown_field = crate::reflect::shown(name);
         let Some(field) = described.iter().find(|field| field.name == *name) else {
             return Err(Error::new(
                 "reflect.no_field",
                 format!(
-                    "`{component}` has no field `{name}`; its fields are {}",
+                    "`{shown_type}` has no field `{shown_field}`; its fields are {}",
                     names()
                 ),
             ));
@@ -415,7 +426,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
         let converted = if field.ty == Type::String {
             let text = text_in(value, "a string").map(Value::String);
             text.map_err(|error| {
-                let message = format!("`{component}.{name}`: {error:#}");
+                let message = format!("`{shown_type}.{shown_field}`: {error:#}");
                 error.with_message(message)
             })?
         } else {
@@ -424,13 +435,13 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                 return Err(Error::new(
                     "reflect.wrong_kind",
                     format!(
-                        "`{component}.{name}` holds what scripts don't reach, which takes its \
-                         default"
+                        "`{shown_type}.{shown_field}` holds what scripts don't reach, which takes \
+                         its default"
                     ),
                 ));
             };
             value_of(ty, value).map_err(|error| {
-                let message = format!("`{component}.{name}`: {error:#}");
+                let message = format!("`{shown_type}.{shown_field}`: {error:#}");
                 error.with_message(message)
             })?
         };
@@ -446,8 +457,8 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                     Some((_, value)) => value.clone(),
                     None => world.types().field_default(field).map_err(|error| {
                         let message = format!(
-                            "`{component}.{}` has no default, so a script gives it: {error:#}",
-                            field.name
+                            "`{shown_type}.{}` has no default, so a script gives it: {error:#}",
+                            crate::reflect::shown(&field.name)
                         );
                         Error::new("reflect.no_default", message)
                     })?,

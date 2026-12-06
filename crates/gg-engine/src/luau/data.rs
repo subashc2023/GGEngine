@@ -9,8 +9,8 @@ use gg_core::{Error, Result};
 use mlua::chunk::ChunkMode;
 use mlua::{Lua, LuaString, Table, Value as Lua_};
 
-use super::compile::compiled;
-use super::host::{bad, environment, lent};
+use super::compile::Compiles;
+use super::host::{bad, calling, environment, lent};
 use super::{BUDGET, Held, Host, Loading, shared};
 use crate::World;
 use crate::data::{Data, DataValue, Prototype};
@@ -35,27 +35,44 @@ pub(super) struct Staged<'m> {
     pub(super) files: &'m [(String, String)],
 }
 
+/// Why a stage of the mods' load stopped short of its last mod.
+#[derive(Debug)]
+pub(super) enum Short {
+    /// The mod failed, for this.
+    Failed(Error),
+    /// The load's reruns spent their interrupts, so the mod's stage can't run whole.
+    Spent,
+}
+
 /// Runs the data stage: each mod's data scripts, in `mods`' order, in one VM. Returns the data they
 /// left, frozen.
 ///
 /// - Each chunk sees the global `data`: `data.raw[kind][name]` is a prototype, and
 ///   `data.extend(list)` adds each prototype of `list` by its `type` and `name`. A later mod reads
 ///   and changes what earlier ones left.
-/// - Chunks are held like a mod's: the sandbox, a budget of a million interrupts each, 64 MiB.
-///   They change no world: `gg`'s calls that would fail with `script.loading`, and those that need
-///   a capability fail with `mod.ungranted`.
+/// - Chunks are held like a mod's: the sandbox, 64 MiB, and a budget of a million interrupts,
+///   which a mod's chunks share. They change no world: `gg`'s calls that would fail with
+///   `script.loading`, and those that need a capability fail with `mod.ungranted`.
+/// - `reruns`, in a rerun of the load, is what its reruns have left of their interrupts. Each
+///   mod's budget is that at most, and its spending comes off it.
 /// - After each mod, what `data.raw` holds is read and checked, so a failure names the mod that
 ///   made it.
+/// - Each script is compiled once in `compiles`, however often the load runs it.
 ///
-/// Fails with the index of the mod that failed and why:
+/// Stops with the index of the mod it stopped at, and why:
 ///
 /// - `data.bad`: a chunk failed, declared a component, or left a value that isn't data, more than
 ///   [`read`] makes, or a prototype of the engine's kinds that doesn't read ([`check`]).
 /// - The chunk's own refusal, such as `script.pow` or `script.loading`.
-pub(super) fn stage(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Error)> {
+/// - [`Short::Spent`]: the mod's chunks ran past what the reruns had left.
+pub(super) fn stage(
+    mods: &[Staged<'_>],
+    compiles: &Compiles,
+    mut reruns: Option<&mut u64>,
+) -> std::result::Result<Data, (usize, Short)> {
     let _zone = gg_core::zone!();
     let held = Held::new("data".to_owned(), Grant::default());
-    let mut host = Host::new(Some((held, MEMORY))).map_err(|error| (0, error))?;
+    let mut host = Host::new(Some((held, MEMORY))).map_err(|error| (0, Short::Failed(error)))?;
     let lua = host.lua.clone();
     let made = || -> mlua::Result<Table> {
         let (data, raw) = (lua.create_table()?, lua.create_table()?);
@@ -66,14 +83,34 @@ pub(super) fn stage(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Er
         data.set_readonly(true);
         Ok(data)
     };
-    let data = made().map_err(|error| (0, bad("the data stage", &error)))?;
+    let data = made().map_err(|error| (0, Short::Failed(bad("the data stage", &error))))?;
     let mut world = World::default();
     let mut kinds = BTreeMap::new();
     for (index, staged) in mods.iter().enumerate() {
-        let failed = |error: Error| (index, error);
-        for (path, text) in staged.files {
+        let failed = |error: Error| (index, Short::Failed(error));
+        // One budget for the mod's data scripts, however many it lists.
+        let budget = budget(reruns.as_deref());
+        if budget == 0 {
+            return Err((index, Short::Spent));
+        }
+        host.shared.budget.set(budget);
+        let ran = staged.files.iter().try_for_each(|(path, text)| {
+            let compiled = compiles.get(staged.name, path, text)?;
             let path = format!("{}/{path}", staged.name);
-            run(&mut host, &mut world, &data, &path, text).map_err(failed)?;
+            run(&mut host, &mut world, &data, &path, &compiled.bytecode)
+        });
+        let left = host.shared.budget.get();
+        if let Some(reruns) = reruns.as_deref_mut() {
+            *reruns = reruns.saturating_sub(u64::from(budget - left));
+        }
+        if let Err(error) = ran {
+            // Past less than its budget, it ran past what the reruns had left.
+            let spent = left == 0 && budget < BUDGET;
+            return Err(if spent {
+                (index, Short::Spent)
+            } else {
+                failed(error)
+            });
         }
         let raw: Table = data
             .raw_get("raw")
@@ -84,18 +121,32 @@ pub(super) fn stage(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Er
     Ok(Data::freeze(kinds))
 }
 
-/// Runs the data script `text` at `path`, with `data` in its globals.
-fn run(host: &mut Host, world: &mut World, data: &Table, path: &str, text: &str) -> Result<()> {
-    let bytecode = compiled(path, text)?.bytecode;
+/// A mod's budget for a stage of the load: a whole one, or in a rerun what the reruns have `left`
+/// if that's less.
+pub(super) fn budget(left: Option<&u64>) -> u32 {
+    left.map_or(BUDGET, |&left| {
+        u32::try_from(left).map_or(BUDGET, |left| left.min(BUDGET))
+    })
+}
+
+/// Runs the data script at `path`, compiled to `bytecode`, with `data` in its globals, from what's
+/// left of its mod's budget.
+fn run(
+    host: &mut Host,
+    world: &mut World,
+    data: &Table,
+    path: &str,
+    bytecode: &[u8],
+) -> Result<()> {
     let env = environment(&host.lua).map_err(|error| bad(path, &error))?;
     env.raw_set("data", data.clone())
         .map_err(|error| bad(path, &error))?;
     *host.shared.loading.borrow_mut() = Some(Loading::new(path, None));
     let (lua, shared) = (&host.lua, &host.shared);
     let ran = lent(shared, world, || {
-        let chunk = lua.load(&bytecode[..]).set_name(format!("={path}"));
+        let chunk = lua.load(bytecode).set_name(format!("={path}"));
         let chunk = chunk.set_mode(ChunkMode::Binary).set_environment(env);
-        shared.budget.set(BUDGET);
+        calling(shared);
         chunk.into_function()?.call::<()>(())
     });
     let loading = host.shared.loading.borrow_mut().take();
@@ -114,10 +165,26 @@ fn run(host: &mut Host, world: &mut World, data: &Table, path: &str, text: &str)
     Ok(())
 }
 
+/// What `data.extend` costs for each prototype it puts in `data.raw`, in interrupts: it reads the
+/// prototype's `type` and `name`, and sets it in its kind's table. A budget of them lasted 1.1 to
+/// 1.3 times a loop's, in release.
+const EXTENDED: u64 = 160;
+
+/// What `gg.data` costs for each value it makes of the frozen data, in interrupts, besides a text's
+/// bytes at [`TEXT_MADE`]'s rate. A budget of them lasted 0.8 times a loop's, in release.
+const VALUE_MADE: u64 = 32;
+
+/// The bytes of a text `gg.data` makes that cost an interrupt.
+const TEXT_MADE: u64 = 16;
+
 /// `data.extend(prototypes)`: puts each prototype of the list in `data.raw`, by its `type` and
 /// `name`, replacing one of the same.
+///
+/// Each prototype costs [`EXTENDED`] interrupts of the stage's budget, so a loop of calls on a long
+/// list fails past it, as one that never ends does.
 fn extend(lua: &Lua, raw: &Table, list: Table) -> mlua::Result<()> {
     for (at, prototype) in list.sequence_values::<Lua_>().enumerate() {
+        super::charge(lua, EXTENDED)?;
         let Lua_::Table(prototype) = prototype? else {
             let message = format!("`data.extend`'s item {} isn't a prototype's table", at + 1);
             return Err(mlua::Error::external(data_bad(message)));
@@ -431,7 +498,7 @@ impl Reader {
 }
 
 /// Where a value is in `data.raw`. It's written out only for an error, because a long key above
-/// many values would cost its length for each.
+/// many values would cost its length for each. It names each key by its first bytes.
 enum At<'a> {
     /// `data.raw`.
     Raw,
@@ -447,8 +514,8 @@ impl std::fmt::Display for At<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Raw => f.write_str("data.raw"),
-            Self::Key(at, key) => write!(f, "{at}.{key}"),
-            Self::Named(at, name) => write!(f, "{at}[\"{name}\"]"),
+            Self::Key(at, key) => write!(f, "{at}.{}", super::shown(key.as_bytes())),
+            Self::Named(at, name) => write!(f, "{at}[\"{}\"]", super::shown(name.as_bytes())),
             Self::Index(at, index) => write!(f, "{at}[{index}]"),
         }
     }
@@ -633,14 +700,21 @@ fn data(lua: &Lua, (kind, name): (LuaString, Option<LuaString>)) -> mlua::Result
 fn table_of(lua: &Lua, values: &BTreeMap<String, DataValue>) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     for (key, value) in values {
+        super::charge(lua, (key.len() as u64).div_ceil(TEXT_MADE))?;
         table.raw_set(key.as_str(), lua_of(lua, value)?)?;
     }
     table.set_readonly(true);
     Ok(table)
 }
 
-/// `value` as a Luau value.
+/// `value` as a Luau value, paying for it from the call's budget: [`VALUE_MADE`] interrupts, and a
+/// text's bytes.
 fn lua_of(lua: &Lua, value: &DataValue) -> mlua::Result<Lua_> {
+    let text = match value {
+        DataValue::Text(text) => (text.len() as u64).div_ceil(TEXT_MADE),
+        _ => 0,
+    };
+    super::charge(lua, VALUE_MADE + text)?;
     Ok(match value {
         DataValue::Bool(b) => Lua_::Boolean(*b),
         DataValue::Number(x) => Lua_::Number(*x),
@@ -664,6 +738,9 @@ fn item_kind(_: &Lua, name: LuaString) -> mlua::Result<Option<u32>> {
 }
 
 /// `gg.item_name(kind)`: the name of the item of kind number `kind`, or nil.
+///
+/// It pays for the name's bytes before it makes the string, because a mod's data may have made
+/// the name long ([`hooks::making`](super::hooks::making)).
 fn item_name(lua: &Lua, kind: f64) -> mlua::Result<Option<LuaString>> {
     shared(|shared| {
         let data = shared.data.borrow();
@@ -671,7 +748,11 @@ fn item_name(lua: &Lua, kind: f64) -> mlua::Result<Option<LuaString>> {
         let name = (kind >= 0.0 && kind.fract() == 0.0 && kind <= f64::from(u32::MAX))
             .then(|| data.item_name(kind as u32))
             .flatten();
-        name.map(|name| lua.create_string(name)).transpose()
+        let Some(name) = name else {
+            return Ok(None);
+        };
+        super::charge(lua, super::hooks::making(name.len() as u64))?;
+        lua.create_string(name).map(Some)
     })
 }
 
@@ -689,7 +770,15 @@ mod tests {
         let mods: Vec<Staged<'_>> = (files.iter().zip(names))
             .map(|(files, name)| Staged { name, files })
             .collect();
-        stage(&mods)
+        first(&mods)
+    }
+
+    /// Runs the data stage over `mods`, as a load's first run does.
+    fn first(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Error)> {
+        stage(mods, &Compiles::default(), None).map_err(|(at, short)| match short {
+            Short::Failed(error) => (at, error),
+            Short::Spent => unreachable!("a load's first run has no reruns' interrupts to spend"),
+        })
     }
 
     /// Data that doesn't read fails with `data.bad`, naming the mod that left it and the key.
@@ -860,6 +949,187 @@ mod tests {
         assert_eq!(shared.digest(), copied.digest());
         assert_eq!(shared.get("a", "x"), shared.get("b", "x"));
         assert!(shared.get("b", "x").is_some());
+    }
+
+    /// A mod's data scripts share one budget, however many it lists: one script under two names,
+    /// as links or a name's case on macOS and Windows give, runs past it, and the mod fails with
+    /// `data.bad`, naming its load. Listed once, it runs.
+    #[test]
+    fn a_mod_s_data_scripts_share_one_budget() {
+        let spending = "local n = 0\nfor i = 1, 600000 do n += 1 end".to_owned();
+        let staging = |names: &[&str]| {
+            let files: Vec<(String, String)> = (names.iter())
+                .map(|name| ((*name).to_owned(), spending.clone()))
+                .collect();
+            first(&[Staged {
+                name: "a",
+                files: &files,
+            }])
+        };
+        assert!(staging(&["data.luau"]).is_ok());
+        let (at, error) = staging(&["data.luau", "DATA.luau"]).expect_err("past the budget");
+        let message = error.to_string();
+        assert_eq!((at, error.code()), (0, "data.bad"), "{message}");
+        assert!(
+            message.contains("a/DATA.luau:2: the mod's load ran past its budget"),
+            "{message}"
+        );
+    }
+
+    /// A rerun's data stage gives each mod what the reruns have left, at most a budget, and stops
+    /// as `Spent` where a mod runs past it. Each script compiles once, however often it runs.
+    #[test]
+    fn a_rerun_s_data_stage_stops_where_its_interrupts_run_out() {
+        let spending = |name: &str| {
+            let text = format!(
+                "local n = 0\nfor i = 1, 600000 do n += 1 end\n\
+                 data.extend({{ {{ type = \"item\", name = \"{name}\" }} }})"
+            );
+            vec![("data.luau".to_owned(), text)]
+        };
+        let files = [spending("x"), spending("y"), spending("z")];
+        let mods: Vec<Staged<'_>> = (files.iter().zip(["a", "b", "c"]))
+            .map(|(files, name)| Staged { name, files })
+            .collect();
+        let compiles = Compiles::default();
+        let compiled = || super::super::compile::COMPILED.with(std::cell::Cell::get);
+        let before = compiled();
+        let mut left = 2_000_000;
+        let data = stage(&mods, &compiles, Some(&mut left)).expect("within the reruns' interrupts");
+        assert_eq!(data.items(), 3);
+        assert!((190_000..200_000).contains(&left), "{left} left");
+        let mut left = 1_000_000;
+        let stopped = stage(&mods, &compiles, Some(&mut left)).map(drop);
+        assert!(matches!(stopped, Err((1, Short::Spent))));
+        assert_eq!((left, compiled() - before), (0, 3));
+    }
+
+    /// `data.extend` pays for each prototype from its mod's budget, so a data script extending by a
+    /// long list over and over fails past it with `data.bad`, naming its load and line, as a loop
+    /// that never ends does. Once, it loads.
+    ///
+    /// Where `data.extend` cost one interrupt at any length, the loop's 128,000 prototypes loaded.
+    #[test]
+    fn data_extend_pays_for_each_prototype() {
+        let list = "local list = {}\n\
+             for i = 1, 2000 do list[i] = { type = \"thing\", name = \"t\" .. i } end\n";
+        let once = format!("{list}data.extend(list)");
+        assert_eq!(staged(&[&once]).map(|data| data.items()).ok(), Some(0));
+        let looped = format!("{list}for i = 1, 64 do data.extend(list) end");
+        let (at, error) = staged(&[&looped]).expect_err("past the budget");
+        let message = error.to_string();
+        assert_eq!((at, error.code()), (0, "data.bad"), "{message}");
+        assert!(
+            message.contains("a/data.luau:3: the mod's load ran past its budget"),
+            "{message}"
+        );
+    }
+
+    /// `gg.data` pays for each value it makes, so a loop reading a big prototype over and over
+    /// fails past its budget, as one that never ends does. Once, it reads.
+    ///
+    /// Where a read cost one interrupt at any size, the loop's 320,000 values loaded.
+    #[test]
+    fn gg_data_pays_for_each_value_it_makes() {
+        let script = "local values = {}\n\
+             for i = 1, 5000 do values[i] = i end\n\
+             data.extend({ { type = \"thing\", name = \"big\", values = values } })";
+        let data = staged(&[script]).expect("staged");
+        let mut host = Host::new(None).expect("Luau starts");
+        *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
+        let mut world = World::default();
+        let reading = |reads: u32| {
+            format!(
+                "local n = 0\n\
+                 for i = 1, {reads} do n += #gg.data(\"thing\", \"big\").values end\n\
+                 return gg.declare(\"Read{reads}\", {{ n = n }})"
+            )
+        };
+        host.load(&mut world, "scripts/once.luau", reading(1))
+            .expect("one read fits");
+        let error = (host.load(&mut world, "scripts/many.luau", reading(64)))
+            .expect_err("64 reads run past the budget");
+        let message = error.to_string();
+        assert!(
+            message.contains("scripts/many.luau:2: the call into the script ran past its budget"),
+            "{message}"
+        );
+    }
+
+    /// `gg.item_name` pays for the name it makes, so a loop reading a long name over and over fails
+    /// past its budget, as one that never ends does. Once, it reads.
+    ///
+    /// Where a read cost one interrupt at any length, the loop's 64 MiB loaded.
+    #[test]
+    fn gg_item_name_pays_for_the_name_it_makes() {
+        let script = "data.extend({ { type = \"item\", name = string.rep(\"i\", 1048576) } })";
+        let data = staged(&[script]).expect("staged");
+        let mut host = Host::new(None).expect("Luau starts");
+        *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
+        let mut world = World::default();
+        let reading = |reads: u32| {
+            format!(
+                "local n = 0\n\
+                 for i = 1, {reads} do n += #gg.item_name(0) end\n\
+                 return gg.declare(\"Named{reads}\", {{ n = n }})"
+            )
+        };
+        host.load(&mut world, "scripts/once.luau", reading(1))
+            .expect("one read fits");
+        let error = (host.load(&mut world, "scripts/many.luau", reading(64)))
+            .expect_err("64 reads run past the budget");
+        let message = error.to_string();
+        assert!(
+            message.contains("scripts/many.luau:2: the call into the script ran past its budget"),
+            "{message}"
+        );
+    }
+
+    /// Prints how long a budget of `data.extend`'s prototypes, and of `gg.data`'s values, lasts
+    /// beside one of `while true do end`. [`EXTENDED`] and [`VALUE_MADE`] are set from it, in
+    /// release:
+    /// `cargo test -p gg-engine --release --lib data_charges_last -- --ignored --nocapture`.
+    ///
+    /// Each time is the least of three, because others' work on the machine only slows a run.
+    #[test]
+    #[ignore = "a measure, for release builds"]
+    fn data_charges_last_about_a_loop_s_budget() {
+        use std::time::Instant;
+        let least = |run: &dyn Fn() -> f64| (0..3).map(|_| run()).fold(f64::MAX, f64::min);
+        let staging = |script: &str| {
+            let start = Instant::now();
+            staged(&[script]).expect_err("past the budget");
+            start.elapsed().as_secs_f64()
+        };
+        let looped = least(&|| staging("while true do end"));
+        let extended = least(&|| {
+            staging(
+                "local list = {}\n\
+                 for i = 1, 4096 do list[i] = { type = \"thing\", name = \"t\" .. i } end\n\
+                 while true do data.extend(list) end",
+            )
+        });
+        let script = "local values = {}\n\
+             for i = 1, 4096 do values[i] = i end\n\
+             data.extend({ { type = \"thing\", name = \"big\", values = values } })";
+        let data = std::rc::Rc::new(std::cell::RefCell::new(staged(&[script]).expect("staged")));
+        let made = least(&|| {
+            let mut host = Host::new(None).expect("Luau starts");
+            *host.shared.data.borrow_mut() = data.clone();
+            let mut world = World::default();
+            let text = "while true do local d = gg.data(\"thing\", \"big\") end".to_owned();
+            let start = Instant::now();
+            host.load(&mut world, "made.luau", text)
+                .expect_err("past the budget");
+            start.elapsed().as_secs_f64()
+        });
+        for (name, took) in [("data.extend", extended), ("gg.data", made)] {
+            let times = took / looped;
+            eprintln!(
+                "{name:12} {:8.3} ms  {times:5.2} times a loop's",
+                took * 1e3
+            );
+        }
     }
 
     /// A data script reaches no world: calls that change one fail as a loading chunk's do, and those

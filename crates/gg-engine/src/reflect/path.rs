@@ -4,7 +4,8 @@
 use std::fmt;
 
 use super::{
-    COMPONENTS, Error, Meta, Reflect, Result, Shape, Show, Type, Types, Value, list, what_is,
+    COMPONENTS, Error, LIST_SHOWN, Meta, Reflect, Result, Shape, Show, Type, Types, Value, list,
+    listed, what_is,
 };
 
 /// Where a path leads: the parts to take, outside in, the type reached, and the hints of the
@@ -25,6 +26,18 @@ pub(crate) struct Resolved {
 /// step to a part that doesn't exist, saying what's there. Enums, options and quaternions are set
 /// whole, so a step into one fails. An index past a list's end fails only as the list is reached.
 pub(crate) fn resolve(types: &Types, root: &Type, path: &str) -> Result<Resolved> {
+    resolving(types, root, path, LIST_SHOWN)
+}
+
+/// [`resolve`], whose `reflect.no_field` lists every field of a struct: the tool API's, as an agent
+/// picks from them.
+#[cfg(feature = "dev")]
+pub(crate) fn resolve_listing_every(types: &Types, root: &Type, path: &str) -> Result<Resolved> {
+    resolving(types, root, path, usize::MAX)
+}
+
+/// [`resolve`], whose `reflect.no_field` lists the fields that fit in `room` bytes ([`listed`]).
+fn resolving(types: &Types, root: &Type, path: &str, room: usize) -> Result<Resolved> {
     let mut to = Resolved {
         steps: Vec::new(),
         ty: root.clone(),
@@ -75,7 +88,7 @@ pub(crate) fn resolve(types: &Types, root: &Type, path: &str) -> Result<Resolved
             rest = after;
             Step::Field(name)
         };
-        to.take(types, step, walked)?;
+        to.take(types, step, walked, room)?;
     }
     Ok(to)
 }
@@ -96,8 +109,9 @@ impl fmt::Display for Step<'_> {
 }
 
 impl Resolved {
-    /// Takes `step`, with `walked` the path so far.
-    fn take(&mut self, types: &Types, step: Step<'_>, walked: &str) -> Result<()> {
+    /// Takes `step`, with `walked` the path so far. An error lists the fields that fit in `room`
+    /// bytes.
+    fn take(&mut self, types: &Types, step: Step<'_>, walked: &str, room: usize) -> Result<()> {
         let none = |what: String| Err(Error::new("reflect.no_field", what));
         let here = |types: &Types, ty: &Type| match walked {
             "" => what_is(types, ty),
@@ -117,7 +131,7 @@ impl Resolved {
                     return none(format!("{}, set whole", here(types, &self.ty)));
                 };
                 let Some(i) = fields.iter().position(|field| field.name == name) else {
-                    let names = list(fields.iter().map(|field| &field.name));
+                    let names = listed(fields.iter().map(|field| &field.name), room);
                     return none(format!(
                         "{}, which has no field `{name}`; its fields are {names}",
                         here(types, &self.ty)

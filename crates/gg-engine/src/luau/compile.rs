@@ -1,6 +1,10 @@
 //! Compiling a script the way the engine has Luau compile it, and what the engine refuses before
 //! compiling.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
 use gg_core::{Error, Result};
 use mlua::chunk::Compiler;
 
@@ -21,7 +25,8 @@ const LIBM: [&str; 14] = [
 ///
 /// - Optimization level 1, at any level a script asks for.
 /// - libm's math in place of builtins that would be the C library's.
-/// - The library functions with checked integer arguments called as checked.
+/// - The library functions whose integers the engine checks, or whose work it charges, called
+///   through the check.
 /// - Full debug information, local and upvalue names included. The debugger shows it
 ///   ([`Scripts`]).
 pub(super) fn compiler() -> Compiler {
@@ -45,12 +50,48 @@ pub(super) struct Compiled {
     pub(super) held: Vec<Option<bytecode::Assigned>>,
 }
 
+/// The scripts a load of mods compiled, by mod and path in its folder, so that each compiles once
+/// however many times the load runs it ([`Mods`](super::Mods)).
+///
+/// It keeps only bytecode, each mod's apart: mod `a`'s `b/c.luau` and mod `a/b`'s `c.luau` have
+/// the same joined path, but their own texts and grants. A script that doesn't compile gets its
+/// mod refused, so it compiles once too.
+#[derive(Default)]
+pub(super) struct Compiles(RefCell<BTreeMap<(String, String), Rc<Compiled>>>);
+
+impl Compiles {
+    /// The script `text` at `path` in mod `name`'s folder, compiled ([`compiled`]) the first time
+    /// it's asked for. Its errors name it as `name/path`.
+    pub(super) fn get(&self, name: &str, path: &str, text: &str) -> Result<Rc<Compiled>> {
+        let key = (name.to_owned(), path.to_owned());
+        if let Some(compiled) = self.0.borrow().get(&key) {
+            return Ok(compiled.clone());
+        }
+        let compiled = Rc::new(compiled(&format!("{name}/{path}"), text)?);
+        self.0.borrow_mut().insert(key, compiled.clone());
+        Ok(compiled)
+    }
+
+    /// Drops the bytecode of the mods that `kept` refuses, which the load won't run again.
+    pub(super) fn keep(&self, kept: impl Fn(&str) -> bool) {
+        self.0.borrow_mut().retain(|(name, _), _| kept(name));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many scripts this thread compiled, for the tests that count them.
+    pub(super) static COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The bytecode of `text`, the script at `path`'s, unless it's refused:
 ///
 /// - like [`check`] refuses it;
 /// - `script.bad`, with the compiler's message, if it doesn't compile;
 /// - `script.state` if a function assigns a local of its chunk ([`Scripts`]).
 pub(super) fn compiled(path: &str, text: &str) -> Result<Compiled> {
+    #[cfg(test)]
+    COMPILED.with(|compiled| compiled.set(compiled.get() + 1));
     check(text).map_err(|error| {
         let message = format!("{path}:{error}");
         error.with_message(message)

@@ -98,6 +98,12 @@ fn loaded(dir: &Scratch, scripts: &[(&str, &str)]) -> (Context, Scripts) {
 
 /// What loading `text` as the script `scripts/refused.luau` fails with.
 fn refused(name: &str, text: &str) -> Error {
+    ran(name, text).expect_err("refused")
+}
+
+/// What loading `text` as the script `scripts/refused.luau` gives: the component it declares, or
+/// why it's refused.
+fn ran(name: &str, text: &str) -> gg_core::Result<String> {
     let dir = Scratch::new(&format!("luau-refused-{name}"));
     fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
     let mut cx = Context::seeded(1).root(&dir.0);
@@ -105,7 +111,7 @@ fn refused(name: &str, text: &str) -> Error {
     let path = dir.0.join("scripts/refused.luau");
     fs::write(&path, text).expect("written");
     let mut host = Scripts::new().expect("Luau starts");
-    host.load(&mut cx, &path).expect_err("refused")
+    host.load(&mut cx, &path)
 }
 
 /// A script's relative path, and a folder's, is from the asset root, not the working directory.
@@ -1099,6 +1105,1397 @@ fn a_pattern_that_backtracks_fails_past_its_budget() {
             return gg.declare(\"Matched\", {})";
     let error = refused("pattern", text);
     assert!(error.to_string().contains("ran past its budget"), "{error}");
+}
+
+/// A library call pays for its work by its arguments' sizes, so a loop of calls on long strings,
+/// buffers or tables fails past its budget, as one that never ends does.
+///
+/// Each case's second line holds the call that runs past the budget, which the error names. Each
+/// loads in a fraction of a second where calls cost one interrupt at any size.
+#[test]
+fn library_calls_pay_for_their_work_by_its_size() {
+    let mut loaded = Vec::new();
+    for (name, chunk) in CHARGED {
+        let text = format!("{chunk}\nreturn gg.declare(\"Refused\", {{}})");
+        let message = match ran(&format!("charged-{name}"), &text) {
+            Ok(_) => {
+                loaded.push(name);
+                continue;
+            }
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            message
+                .contains("scripts/refused.luau:2: the call into the script ran past its budget"),
+            "{name}: {message}"
+        );
+    }
+    assert!(
+        loaded.is_empty(),
+        "these load, where their calls should run past the budget: {loaded:?}"
+    );
+}
+
+/// Chunks whose second line's library calls run past a budget, by name
+/// ([`library_calls_pay_for_their_work_by_its_size`]).
+///
+/// - Variadic calls pay for the values they're given, here `...` given again in a loop.
+/// - A `string.gsub` whose replacement calls a pattern that fails, caught, still pays for its own
+///   matching.
+/// - A plain find and a split are linear, so their loops run past the budget only by their bytes:
+///   8 MiB here, and 64 MiB for a byte, which a find seeks as `memchr` does.
+/// - A find reads its whole pattern to tell whether it's plain, and a match scans a set for its
+///   end, even on an empty text. Each pays for those bytes, and for what it counted before it found
+///   the pattern malformed: a long set's scan, and a short one's, which counts fewer steps than a
+///   batch pays for.
+/// - A back-reference to an empty capture moves along no text, but counts as an item each time.
+/// - An unpack that fails pays for the data from its start, so a loop catching failures runs out.
+/// - `X` packs nothing and reads no argument, so the `z` after it copies the first value.
+const CHARGED: [(&str, &str); 54] = [
+    (
+        "select",
+        "local t = table.create(20000, 1)\nlocal function f(...) \
+         for i = 1, 100 do local n = select(\"#\", ...) end end f(unpack(t))",
+    ),
+    (
+        "string.char",
+        "local t = table.create(100000, 65)\nlocal function f(...) \
+         for i = 1, 20 do local s = string.char(...) end end f(unpack(t))",
+    ),
+    (
+        "utf8.char",
+        "local t = table.create(100000, 65)\nlocal function f(...) \
+         for i = 1, 20 do local s = utf8.char(...) end end f(unpack(t))",
+    ),
+    (
+        "bit32.band",
+        "local t = table.create(100000, 1)\nlocal function f(...) \
+         for i = 1, 20 do local n = bit32.band(...) end end f(unpack(t))",
+    ),
+    (
+        "table.pack",
+        "local t = table.create(100000, 1)\nlocal function f(...) \
+         for i = 1, 20 do local p = table.pack(...) end end f(unpack(t))",
+    ),
+    (
+        "nested find",
+        "local s = \"()\" .. string.rep(\"(\", 20000)\nlocal t = s:gsub(\"%b()\", function() \
+         pcall(string.find, \"x\", \"[\") return \"\" end)",
+    ),
+    (
+        "nested gmatch",
+        "local s = \"()\" .. string.rep(\"(\", 20000)\nlocal t = s:gsub(\"%b()\", function() \
+         pcall(string.gmatch(\"x\", \"[\")) return \"\" end)",
+    ),
+    (
+        "nested coroutine",
+        "local s = \"()\" .. string.rep(\"(\", 20000)\nlocal t = s:gsub(\"%b()\", function() \
+         coroutine.resume(coroutine.create(function() string.find(\"x\", \"[\") end)) \
+         return \"\" end)",
+    ),
+    (
+        "fill",
+        "local b = buffer.create(16777216)\n\
+             for i = 1, 64 do buffer.fill(b, 0, 7) end",
+    ),
+    (
+        "sort",
+        "local t = table.create(200000, 1)\nfor i = 1, 10 do table.sort(t) end",
+    ),
+    ("move", "local _ = 0\ntable.move({}, 1, 8388608, 1, {})"),
+    (
+        "plain",
+        "local s, p = string.rep(\"a\", 1048576), string.rep(\"a\", 1023) .. \"b\"\n\
+             for i = 1, 8 do local found = s:find(p, 1, true) end",
+    ),
+    (
+        "plain byte",
+        "local s = string.rep(\"a\", 1048576) for i = 1, 4 do s ..= s end\n\
+             for i = 1, 64 do local found = s:find(\"b\", 1, true) end",
+    ),
+    (
+        "balanced",
+        "local s = string.rep(\"(\", 20000)\nlocal found = s:find(\"%b()\")",
+    ),
+    (
+        "chain",
+        "local s, p = string.rep(\"a\", 16384), string.rep(\"a\", 1024) .. \".b\"\n\
+             local found = s:find(p)",
+    ),
+    (
+        "long pattern",
+        "local p = string.rep(\"a\", 1048576)\nfor i = 1, 8 do local found = (\"\"):find(p) end",
+    ),
+    (
+        "long set",
+        "local p = \"[\" .. string.rep(\"a\", 1048576) .. \"]\"\n\
+             for i = 1, 8 do local matched = (\"\"):match(p) end",
+    ),
+    (
+        "gmatch again",
+        "local f = (\"\"):gmatch(\"[\" .. string.rep(\"a\", 1048576) .. \"]\")\n\
+             for i = 1, 8 do f() end",
+    ),
+    (
+        "malformed",
+        "local p = \"[\" .. string.rep(\"a\", 65536)\n\
+             for i = 1, 32 do pcall(string.match, \"\", p) end",
+    ),
+    (
+        "malformed, short",
+        "local p = \"[\" .. string.rep(\"a\", 300)\n\
+             for i = 1, 10000 do pcall(string.match, \"\", p) end",
+    ),
+    (
+        "back-references",
+        "local p = \"(a*)\" .. string.rep(\"%1\", 1000000)\n\
+             for i = 1, 4 do local m = (\"x\"):match(p) end",
+    ),
+    (
+        "back-references, gsub",
+        "local p = \"(a*)\" .. string.rep(\"%1\", 1000000)\n\
+             for i = 1, 4 do local t = (\"x\"):gsub(p, \"\") end",
+    ),
+    (
+        "back-references, gmatch",
+        "local p = \"(a*)\" .. string.rep(\"%1\", 1000000)\n\
+             for i = 1, 4 do for m in (\"x\"):gmatch(p) do end end",
+    ),
+    (
+        "replacement",
+        "local s, r = string.rep(\"a\", 4096), string.rep(\"%0\", 2048)\n\
+             local replaced = s:gsub(\"\", r)",
+    ),
+    (
+        "match",
+        "local s = string.rep(\"a\", 2097152)\nlocal matched = s:match(\"^a*$\")",
+    ),
+    (
+        "gmatch",
+        "local s = string.rep(\"a\", 20000)\nfor a in s:gmatch(\"a*b\") do end",
+    ),
+    (
+        "split",
+        "local s, p = string.rep(\"a\", 1048576), string.rep(\"a\", 255) .. \"b\"\n\
+             for i = 1, 8 do local parts = s:split(p) end",
+    ),
+    ("rep", "local _ = 0\nlocal s = string.rep(\"x\", 33554432)"),
+    (
+        "sub",
+        "local s = string.rep(\"x\", 8388608)\nfor i = 1, 4 do local t = s:sub(2) end",
+    ),
+    (
+        "lower",
+        "local s = string.rep(\"X\", 1048576)\nfor i = 1, 4 do local t = s:lower() end",
+    ),
+    (
+        "utf8.len",
+        "local s = string.rep(\"x\", 4194304)\nfor i = 1, 16 do local n = utf8.len(s) end",
+    ),
+    (
+        "offset",
+        "local s = \"a\" .. string.rep(\"\\x80\", 8388608)\nlocal at = utf8.offset(s, 2)",
+    ),
+    (
+        "codes",
+        "local s = string.rep(\"\\x80\", 8388608)\nlocal f = utf8.codes(s) f(s, 1)",
+    ),
+    (
+        "byte",
+        "local s = string.rep(\"x\", 500000)\nfor i = 1, 4 do local b = s:byte(1, -1) end",
+    ),
+    (
+        "codepoint",
+        "local s = string.rep(\"x\", 500000)\n\
+             for i = 1, 4 do local c = utf8.codepoint(s, 1, -1) end",
+    ),
+    (
+        "format",
+        "local t = table.create(250, 1e300)\n\
+             local s = string.format(string.rep(\"%f\", 250), unpack(t))",
+    ),
+    (
+        "pack",
+        "local _ = 0\nlocal s = string.pack(\"c2000000\", \"\")",
+    ),
+    (
+        "packsize",
+        "local f = string.rep(\" \", 2097152)\nlocal n = string.packsize(f)",
+    ),
+    (
+        "unpack-string",
+        "local f = string.rep(\" \", 1048576)\nlocal n = string.unpack(f, \"\")",
+    ),
+    (
+        "unpack-caught",
+        "local s = string.rep(\"x\", 1048576)\nfor i = 1, 64 do pcall(string.unpack, \"z\", s) end",
+    ),
+    (
+        "pack after X",
+        "local s = string.rep(\"x\", 1048576)\n\
+             for i = 1, 64 do local p = string.pack(\"Xi4z\", s) end",
+    ),
+    (
+        "concat",
+        "local t = table.create(100000, 1.5)\nlocal s = table.concat(t, \",\")",
+    ),
+    (
+        "unpack",
+        "local t = table.create(500000, 1)\nfor i = 1, 4 do local x = unpack(t) end",
+    ),
+    (
+        "insert",
+        "local t = table.create(500000, 1)\nfor i = 1, 4 do table.insert(t, 1, 0) end",
+    ),
+    (
+        "remove",
+        "local t = table.create(500000, 1)\nfor i = 1, 4 do table.remove(t, 1) end",
+    ),
+    ("create", "local _ = 0\nlocal t = table.create(4194304)"),
+    (
+        "foreachi",
+        "local t = table.create(200000, 1)\ntable.foreachi(t, function() end)",
+    ),
+    (
+        "find",
+        "local t = table.create(500000, 1)\nfor i = 1, 4 do local at = table.find(t, 2) end",
+    ),
+    (
+        "strings",
+        "local p, t = string.rep(\"x\", 4096), {}\n\
+             for i = 1, 2000 do t[i] = p .. i end for i = 1, 4 do table.sort(t) end",
+    ),
+    (
+        "copy",
+        "local a, b = buffer.create(16777216), buffer.create(16777216)\n\
+             for i = 1, 8 do buffer.copy(b, 0, a) end",
+    ),
+    (
+        "writestring",
+        "local s, b = string.rep(\"x\", 4194304), buffer.create(4194304)\n\
+             for i = 1, 16 do buffer.writestring(b, 0, s) end",
+    ),
+    (
+        "readstring",
+        "local b = buffer.create(16777216)\nlocal s = buffer.readstring(b, 0, 16777216)",
+    ),
+    (
+        "tostring",
+        "local b = buffer.create(16777216)\nlocal s = buffer.tostring(b)",
+    ),
+    (
+        "fromstring",
+        "local s = string.rep(\"x\", 8388608)\n\
+             for i = 1, 4 do local b = buffer.fromstring(s) end",
+    ),
+];
+
+/// What scripts usually ask of the libraries fits a budget many times over, and the libraries
+/// answer as Luau's own: `table.find`, `string.find`, `string.match`, `utf8.offset`, a
+/// `string.gmatch` iterator and a `utf8.codes` iterator, which the engine's replace, included.
+///
+/// A replacement function's loop costs an interrupt a turn, and its call a few more, though its
+/// `%b` scans the text once. Zero is one digit to `string.format`, so formatting zeros for a list
+/// costs little.
+#[test]
+fn what_scripts_usually_ask_of_the_libraries_fits_the_budget() {
+    let dir = Scratch::new("luau-usual");
+    let script = "local t = {}\n\
+        for i = 1, 1000 do t[i] = (i * 7919) % 1000 end\n\
+        table.sort(t)\n\
+        local names = {}\n\
+        for name in string.gmatch(\"dig, fill,  paint\", \"[^,%s]+\") do\n\
+            table.insert(names, name)\n\
+        end\n\
+        local codes = 0\n\
+        for at, code in utf8.codes(\"h\\u{e9}llo\") do codes += code end\n\
+        local long = \"()\" .. string.rep(\"x\", 80000)\n\
+        local replaced = long:gsub(\"^%b()\", function()\n\
+            local turns = 0\n\
+            for i = 1, 500 do turns += 1 end\n\
+            return `[{turns}]`\n\
+        end)\n\
+        local found = { 1, 2, 3, 2 }\n\
+        local zeros = \"\"\n\
+        for i = 1, 400 do zeros = string.format(\"%.1f %e %g\", 0, 0, -0.0) end\n\
+        local key, value = (\"speed = 12\"):match(\"^(%a+)%s*=%s*(%d+)$\")\n\
+        return gg.declare(\"Usual\", {\n\
+            sorted = t[1] == 0 and t[1000] == 999,\n\
+            names = table.concat(names, \"+\"),\n\
+            codes = codes,\n\
+            replaced = replaced:sub(1, 6),\n\
+            formatted = string.format(\"%.2f %d %s\", 1.5, 7, \"x\"),\n\
+            zeros = zeros,\n\
+            found = table.find(found, 2) == 2 and table.find(found, 2, 3) == 4\n\
+                and table.find(found, 5) == nil and table.find({}, nil) == nil,\n\
+            outside = pcall(table.find, found, 2, 0) == false,\n\
+            length = utf8.len(\"h\\u{e9}llo\"),\n\
+            packed = string.unpack(\"i4\", string.pack(\"i4\", 7)),\n\
+            searched = `{key}:{value} {(\"a.b\"):find(\".\", 1, true)} {(\"ab\"):match(\"\")}|`\n\
+                .. `{(\"abc\"):match(\"b\")} {(\"abc\"):match(\"(b)(c)\")}`\n\
+                .. ` {(\"abc\"):match(\"()c\")} {(\"abc\"):match(\"x\")}`\n\
+                .. ` {(\"h\\u{e9}llo\"):find(\"l+\")} {utf8.offset(\"h\\u{e9}llo\", 3)}`,\n\
+        })\n";
+    let (cx, _host) = loaded(&dir, &[("scripts/usual.luau", script)]);
+    let world = cx.world();
+    let usual = |name| default(world, "Usual", name);
+    assert_eq!(usual("sorted"), Some(Value::Bool(true)));
+    assert_eq!(usual("names"), Some(Value::String("dig+fill+paint".into())));
+    let codes = ['h', 'é', 'l', 'l', 'o'].map(u32::from).iter().sum::<u32>();
+    assert_eq!(usual("codes"), Some(Value::F64(f64::from(codes))));
+    assert_eq!(usual("replaced"), Some(Value::String("[500]x".into())));
+    assert_eq!(usual("formatted"), Some(Value::String("1.50 7 x".into())));
+    let zeros = "0.0 0.000000e+00 -0";
+    assert_eq!(usual("zeros"), Some(Value::String(zeros.into())));
+    let searched = "speed:12 2 |b b 3 nil 4 4";
+    assert_eq!(usual("searched"), Some(Value::String(searched.into())));
+    assert_eq!(usual("found"), Some(Value::Bool(true)));
+    assert_eq!(usual("outside"), Some(Value::Bool(true)));
+    assert_eq!(usual("length"), Some(Value::F64(5.0)));
+    assert_eq!(usual("packed"), Some(Value::F64(7.0)));
+}
+
+/// Searches that go on from where the last match ended pay for each byte about once. So a loop of
+/// them over a text of 64 KB fits a budget: plain finds, patterns anchored at each place,
+/// `string.match` from a place, a `string.gmatch` loop, `utf8.offset` stepping, and
+/// `string.unpack` reading on from where it stopped.
+///
+/// Where each search paid for the rest of the text, each loop but `string.gmatch`'s ran past its
+/// budget. Where `string.unpack` paid for all its data, its loop did.
+#[test]
+fn searches_that_go_on_from_their_last_match_pay_for_each_byte_about_once() {
+    let dir = Scratch::new("luau-scanning");
+    let loops = [
+        (
+            "Split",
+            "local pos, n = 1, 0\n\
+             while true do\n\
+                 local at = s:find(\",\", pos, true)\n\
+                 if not at then break end\n\
+                 n += 1\n\
+                 pos = at + 1\n\
+             end",
+            13_107.0,
+        ),
+        (
+            "Lex",
+            "local pos, n = 1, 0\n\
+             while pos <= #s do\n\
+                 local a, b = s:find(\"^%a+\", pos)\n\
+                 if a then n += 1 pos = b + 1 else pos += 1 end\n\
+             end",
+            13_107.0,
+        ),
+        (
+            "Words",
+            "local pos, n = 1, 0\n\
+             while true do\n\
+                 local word = s:match(\"%a+\", pos)\n\
+                 if not word then break end\n\
+                 n += 1\n\
+                 pos += #word + 1\n\
+             end",
+            13_107.0,
+        ),
+        (
+            "Gmatch",
+            "local n = 0\nfor word in s:gmatch(\"%a+\") do n += 1 end",
+            13_107.0,
+        ),
+        (
+            "Offset",
+            "local at, n = 1, 0\n\
+             while at do\n\
+                 at = utf8.offset(s, 2, at)\n\
+                 n += 1\n\
+             end",
+            65_536.0,
+        ),
+        (
+            "Unpack",
+            "local pos, n = 1, 0\n\
+             while pos + 3 <= #s do\n\
+                 local v\n\
+                 v, pos = string.unpack(\"<I4\", s, pos)\n\
+                 n += 1\n\
+             end",
+            16_383.0,
+        ),
+    ];
+    let texts: Vec<(String, String)> = (loops.iter())
+        .map(|(name, body, _)| {
+            let text = format!(
+                "local s = string.rep(\"abcd,\", 13107)\n{body}\n\
+                 return gg.declare(\"{name}\", {{ n = n }})\n"
+            );
+            (format!("scripts/{}.luau", name.to_lowercase()), text)
+        })
+        .collect();
+    let scripts: Vec<(&str, &str)> = (texts.iter())
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let (cx, _host) = loaded(&dir, &scripts);
+    for (name, _, n) in loops {
+        assert_eq!(
+            default(cx.world(), name, "n"),
+            Some(Value::F64(n)),
+            "{name}"
+        );
+    }
+}
+
+/// Calls that do little fit one budget, whatever the size of what they're given, beside the
+/// attacks that still run past it ([`library_calls_pay_for_their_work_by_its_size`]). Each pays
+/// for its work as it goes:
+///
+/// - a plain find in 4 MiB whose match is at its first byte, and one of a byte that isn't there;
+/// - a `string.gsub` of a 50-byte replacement over 20 KB that matches nothing;
+/// - `%b` over 4 KB: of calls, its parentheses balanced, and of text that has none;
+/// - `table.sort` of 20,000 numbers;
+/// - the first 100 lines of 512 KB by `string.gmatch`, as a search that stops early;
+/// - `utf8.offset` one character on, from the start of 8 MiB;
+/// - a split of 64 KB by a separator of 1 KB;
+/// - `gg.fits` of sides past the 64 tiles a footprint covers, which pays for those 64;
+/// - `table.sort` of strings, as Luau's sort ran each in a fraction of a budget: 1,000 short names
+///   and one 64 KiB string; 2,000, 5,000 and 8,000 descriptions of 64 to 4,096 bytes, which differ
+///   early; 2,000 drawn from 10 texts of 4 KiB, most alike; and three sorts of 2,000 strings of 400
+///   bytes, which share all but their last few;
+/// - a sort of a list that mixes strings, all alike, with a number, which fails in its first pass.
+///
+/// Where these paid their worst first, or a replacement at each place tried, each ran past its
+/// budget: the split where it paid for its separator at each place. Where `gg.fits` paid for its
+/// sides unclamped, it did too, and the sorts where they paid for their longest string at each
+/// comparison. Where Luau sorted strings with the engine's comparison, the descriptions of 5,000
+/// and 8,000 ran past it. Where a comparison compared a string alike to itself byte by byte, the
+/// 8,000 texts and the mixed list did.
+#[test]
+fn calls_that_do_little_fit_a_budget_whatever_they_re_given() {
+    let dir = Scratch::new("luau-fair");
+    let fair = [
+        (
+            "Plain",
+            "local s = \"x\" .. string.rep(\"a\", 4194304)\n\
+             local n = s:find(\"x\", 1, true) + s:find(\"xa\", 1, true)\n\
+                 + (s:find(\"b\", 1, true) or 0)",
+            2.0,
+        ),
+        (
+            "Replaced",
+            "local s, r = string.rep(\"a\", 20000), string.rep(\"x\", 50)\n\
+             local t, n = s:gsub(\"b\", r)\n\
+             n += #t",
+            20_000.0,
+        ),
+        (
+            "Balanced",
+            "local s = string.rep(\"f(x, (y + 1)) \", 300)\n\
+             local n = 0\n\
+             for call in s:gmatch(\"%b()\") do n += 1 end\n\
+             if string.rep(\"x\", 4096):find(\"%b()\") then n = -1 end",
+            300.0,
+        ),
+        (
+            "Sorted",
+            "local t = {}\n\
+             for i = 1, 20000 do t[i] = (i * 7919) % 20000 end\n\
+             table.sort(t)\n\
+             local n = t[1] + t[20000]",
+            19_999.0,
+        ),
+        (
+            "Lines",
+            "local s = string.rep(string.rep(\"x\", 79) .. \"\\n\", 6554)\n\
+             local n = 0\n\
+             for line in s:gmatch(\"[^\\n]+\") do\n\
+                 n += 1\n\
+                 if n == 100 then break end\n\
+             end",
+            100.0,
+        ),
+        (
+            "Stepped",
+            "local s = string.rep(\"\\u{e9}\", 4194304)\n\
+             local n = utf8.offset(s, 2) + utf8.offset(s, 3)",
+            8.0,
+        ),
+        (
+            "Split",
+            "local s, p = string.rep(\"ab\", 32768), string.rep(\"-\", 1024)\n\
+             local n = #s:split(p) + #(s .. p .. s):split(p)",
+            3.0,
+        ),
+        (
+            "Fitted",
+            "local n = 0\n\
+             for i = 1, 50 do\n\
+                 if pcall(gg.fits, vector.create(0, 0, 0), 1000, 1000) then n += 1 end\n\
+             end",
+            50.0,
+        ),
+        (
+            "Named",
+            "local t = {}\n\
+             for i = 1, 1000 do t[i] = \"name\" .. (i * 7919) % 1000 end\n\
+             t[1001] = string.rep(\"z\", 65536)\n\
+             table.sort(t)\n\
+             local n = if t[1] == \"name0\" and #t[1001] == 65536 then #t else 0",
+            1001.0,
+        ),
+        (
+            "Repeated",
+            "local texts, t = {}, {}\n\
+             for k = 1, 10 do texts[k] = string.rep(string.char(64 + k), 4096) end\n\
+             for i = 1, 2000 do t[i] = texts[(i * 7) % 10 + 1] end\n\
+             table.sort(t)\n\
+             local n = 0\n\
+             for i = 2, #t do if t[i - 1] <= t[i] then n += 1 end end",
+            1999.0,
+        ),
+        (
+            "Recurring",
+            "local texts, t = {}, {}\n\
+             for k = 1, 10 do texts[k] = string.rep(string.char(64 + k), 4096) end\n\
+             for i = 1, 8000 do t[i] = texts[(i * 7) % 10 + 1] end\n\
+             table.sort(t)\n\
+             local n = 0\n\
+             for i = 2, #t do if t[i - 1] <= t[i] then n += 1 end end",
+            7999.0,
+        ),
+        (
+            "Shared",
+            "local pads, n = {}, 0\n\
+             for k = 1, 4 do pads[k] = string.rep(\"x\", 400 - k) end\n\
+             for round = 1, 3 do\n\
+                 local t = {}\n\
+                 for i = 1, 2000 do\n\
+                     local s = tostring((i * 7919 + round) % 9973)\n\
+                     t[i] = pads[#s] .. s\n\
+                 end\n\
+                 table.sort(t)\n\
+                 if t[1] < t[2] and t[1999] < t[2000] then n += #t end\n\
+             end",
+            6000.0,
+        ),
+        (
+            "Mixed",
+            "local s, t = string.rep(\"x\", 4096), {}\n\
+             for i = 1, 2001 do t[i] = s end\n\
+             t[900] = 1\n\
+             local n = 0\n\
+             for i = 1, 8 do if not pcall(table.sort, t) then n += 1 end end",
+            8.0,
+        ),
+    ];
+    // Descriptions of 2,000, 5,000 and 8,000 numbers, each with 64 to 4,096 bytes after it.
+    let described =
+        [("Described", 2000), ("Listed", 5000), ("Catalogued", 8000)].map(|(name, n)| {
+            let body = format!(
+                "local pieces, len = {{}}, 64\n\
+             for k = 1, 7 do pieces[k] = string.rep(\"x\", len) len *= 2 end\n\
+             local t = {{}}\n\
+             for i = 1, {n} do\n\
+                 t[i] = tostring((i * 7919) % 20011) .. \" \" .. pieces[i % 7 + 1]\n\
+             end\n\
+             table.sort(t)\n\
+             local n = 0\n\
+             for i = 2, #t do if t[i - 1] < t[i] then n += 1 end end"
+            );
+            (name, body, f64::from(n - 1))
+        });
+    let fair = (fair
+        .iter()
+        .map(|&(name, body, n)| (name, body.to_owned(), n)))
+    .chain(described);
+    let fair: Vec<(&str, String, f64)> = fair.collect();
+    let texts: Vec<(String, String)> = (fair.iter())
+        .map(|(name, body, _)| {
+            let text = format!("{body}\nreturn gg.declare(\"{name}\", {{ n = n }})\n");
+            (format!("scripts/{}.luau", name.to_lowercase()), text)
+        })
+        .collect();
+    let scripts: Vec<(&str, &str)> = (texts.iter())
+        .map(|(path, text)| (path.as_str(), text.as_str()))
+        .collect();
+    let (cx, _host) = loaded(&dir, &scripts);
+    for (name, _, n) in fair {
+        assert_eq!(
+            default(cx.world(), name, "n"),
+            Some(Value::F64(n)),
+            "{name}"
+        );
+    }
+}
+
+/// The engine's own functions pay for their arguments before they read them, so a loop of calls on
+/// long strings or big tables fails past its budget, as one that never ends does. Each case's
+/// second line holds the calls, which a chunk may make: each fails, caught, but its arguments are
+/// paid for first.
+///
+/// - `gg.hex` and `gg.component` read their string, `gg.data` its kind's and name's.
+/// - `print` makes text of each value.
+/// - `gg.send` reads each field of its event, and `gg.spawn` each component's. `gg.add` reads a
+///   newtype's value given bare, such as a name.
+/// - `gg.fits` checks each tile of its footprint, whose sides may be numeric strings, which mlua
+///   reads as numbers.
+/// - `gg.component` of a name no type has lists the world's types, whose names a script made
+///   long.
+///
+/// Where they cost one interrupt at any size, each loaded in a fraction of a second. Where
+/// `gg.fits` read only numbers, the strings' case loaded, and where `gg.component`'s list went
+/// unpaid, the loop of its errors reached the chunk's end.
+#[test]
+fn engine_calls_pay_for_their_arguments() {
+    let cases = [
+        (
+            "hex",
+            "local s = string.rep(\"#\", 1048576)\nfor i = 1, 16 do pcall(gg.hex, s) end",
+        ),
+        (
+            "component",
+            "local s = string.rep(\"C\", 1048576)\nfor i = 1, 16 do pcall(gg.component, s) end",
+        ),
+        (
+            "data",
+            "local s = string.rep(\"k\", 1048576)\nfor i = 1, 16 do local d = gg.data(s, s) end",
+        ),
+        (
+            "print",
+            "local t = table.create(40000, 1)\nfor i = 1, 2 do print(unpack(t)) end",
+        ),
+        (
+            "send",
+            "local t = {} for i = 1, 20000 do t[\"k\" .. i] = i end\n\
+             for i = 1, 2 do pcall(gg.send, gg.entity, \"e\", t) end",
+        ),
+        (
+            "spawn",
+            "local t = {} for i = 1, 20000 do t[\"k\" .. i] = i end\n\
+             for i = 1, 2 do pcall(gg.spawn, { Big = t }) end",
+        ),
+        (
+            "add",
+            "local s = string.rep(\"n\", 1048576) for i = 1, 4 do s ..= s end\n\
+             for i = 1, 2 do pcall(gg.add, gg.entity, \"Name\", s) end",
+        ),
+        (
+            "fits",
+            "local _ = 0\nfor i = 1, 200 do pcall(gg.fits, vector.create(0, 0, 0), 64, 64) end",
+        ),
+        (
+            "fits by strings",
+            "local _ = 0\n\
+             for i = 1, 200 do pcall(gg.fits, vector.create(0, 0, 0), \"64\", \"64\") end",
+        ),
+        (
+            "component's list of types",
+            "local Long = gg.declare(string.rep(\"T\", 65536), {})\n\
+             for i = 1, 200 do pcall(gg.component, \"Nope\") end",
+        ),
+    ];
+    let mut loaded = Vec::new();
+    for (name, chunk) in cases {
+        let text = format!("{chunk}\nreturn gg.declare(\"Refused\", {{}})");
+        let message = match ran(&format!("engine-{name}"), &text) {
+            Ok(_) => {
+                loaded.push(name);
+                continue;
+            }
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            message
+                .contains("scripts/refused.luau:2: the call into the script ran past its budget"),
+            "{name}: {message}"
+        );
+    }
+    assert!(
+        loaded.is_empty(),
+        "these load, where their calls should run past the budget: {loaded:?}"
+    );
+}
+
+/// What a table's walk pays doesn't hang on the order `lua_next` gives its entries, which a table
+/// keyed by tables goes through by address: its bytes pay in whole interrupts as the walk goes,
+/// the rest carried. So `gg.send` of 2,000 fields of varied names pays 32 interrupts an entry, and
+/// one for each 8 bytes of all the names, rounded up once.
+///
+/// Where each batch of 1,024 entries rounded its bytes up, the walk paid more, by an amount that
+/// hung on the order.
+#[test]
+fn a_table_s_walk_pays_for_its_bytes_rounded_once() {
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let mut spent = |sent: &str| {
+        let text = format!(
+            "local t = {{}}\n\
+             for i = 1, 2000 do t[\"k\" .. i] = true end\n\
+             pcall(gg.send, gg.entity, \"e\", {sent})"
+        );
+        let _ = called::<()>(&mut host, &mut world, &text, ());
+        u64::from(BUDGET - host.shared.budget.get())
+    };
+    let walked = spent("t") - spent("{}");
+    let bytes: u64 = (1..=2000u64).map(|i| 1 + i.to_string().len() as u64).sum();
+    assert_eq!(walked, 32 * 4000 + bytes.div_ceil(8));
+}
+
+/// The engine's searches answer as Luau's own do, their errors' messages included: `string.find`,
+/// plain and not, `string.match`, `string.gmatch`, `string.gsub` with each kind of replacement,
+/// `utf8.offset`, and `string.split` by patterns, replacements, which may be empty, and `,`.
+/// Patterns and texts are drawn from pieces that make a pattern's corners: sets and their escapes,
+/// classes, captures, `%b`, `%f`, back-references, anchors and malformed patterns, and texts with
+/// zeros and UTF-8's continuation bytes.
+#[test]
+fn searches_answer_as_luau_s_own() {
+    const PIECES: [&str; 48] = [
+        "a", "b", "x", ".", "%a", "%d", "%s", "%w", "%p", "%A", "%l", "%u", "%c", "%x", "%z",
+        "[ab]", "[^a]", "[a-c]", "[%a_]", "[]]", "[^]]", "[a-]", "[", "]", "*", "+", "-", "?", "^",
+        "$", "%b()", "%bab", "%b", "%f[%a]", "%f[%W]", "%f", "%1", "%2", "%0", "()", "(", ")",
+        "%%", "%", "%.", " ", "\n", "[%]]",
+    ];
+    const TEXT: [&[u8]; 14] = [
+        b"a",
+        b"b",
+        b"x",
+        b"(",
+        b")",
+        b" ",
+        b"1",
+        b"_",
+        b"]",
+        b"%",
+        b"\n",
+        "é".as_bytes(),
+        b"\x80",
+        b"\0",
+    ];
+    const REPLACEMENTS: [&str; 8] = ["%0", "%1", "%2", "x", "%%", "%", "", "%a"];
+    let compare = r##"
+        local function show(...)
+            local shown = {}
+            for i = 1, select("#", ...) do
+                local value = select(i, ...)
+                shown[i] = type(value) .. ":" .. tostring(value)
+            end
+            return table.concat(shown, ",")
+        end
+        local function all(s, p)
+            local got = {}
+            for a, b in string.gmatch(s, p) do
+                got[#got + 1] = tostring(a) .. "/" .. tostring(b)
+                if #got > 64 then break end
+            end
+            return table.concat(got, ";")
+        end
+        local function pieces(...)
+            local list = string.split(...)
+            return #list, table.concat(list, "\2")
+        end
+        return function(s, p, init, r, n)
+            return table.concat({
+                show(pcall(string.find, s, p, init)),
+                show(pcall(string.find, s, p, init, true)),
+                show(pcall(string.match, s, p, init)),
+                show(pcall(all, s, p)),
+                show(pcall(string.gsub, s, p, r)),
+                show(pcall(string.gsub, s, p, r, n)),
+                show(pcall(string.gsub, s, p, function(a, b) return b or a end)),
+                show(pcall(string.gsub, s, p, { a = "A", ["("] = false, x = 1 })),
+                show(pcall(string.gsub, s, p, 7)),
+                show(pcall(utf8.offset, s, n - 2, init)),
+                show(pcall(pieces, s, p)),
+                show(pcall(pieces, s, r)),
+                show(pcall(pieces, s)),
+            }, "|")
+        end
+    "##;
+    let luau = mlua::Lua::new();
+    let ours = mlua::Lua::new();
+    hooks::check_library(&ours).expect("Luau's libraries");
+    let compared = |lua: &mlua::Lua| {
+        let chunk = lua.load(compare).set_name("=searches");
+        chunk.eval::<mlua::Function>().expect("loads")
+    };
+    let (theirs, mine) = (compared(&luau), compared(&ours));
+    let mut seed = 11u64;
+    let mut below = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) % n as u64) as usize
+    };
+    for _ in 0..6000 {
+        let pattern: String = (0..1 + below(6))
+            .map(|_| PIECES[below(PIECES.len())])
+            .collect();
+        let text: Vec<u8> = (0..below(17))
+            .flat_map(|_| TEXT[below(TEXT.len())].iter().copied())
+            .collect();
+        let replacement: String = (0..below(3))
+            .map(|_| REPLACEMENTS[below(REPLACEMENTS.len())])
+            .collect();
+        let init = [
+            None,
+            Some(1),
+            Some(2),
+            Some(-1),
+            Some(-3),
+            Some(0),
+            Some(40),
+        ][below(7)];
+        let n = below(5) as i64;
+        let answer = |lua: &mlua::Lua, function: &mlua::Function| {
+            let s = lua.create_string(&text).expect("a string");
+            let args = (s, pattern.as_str(), init, replacement.as_str(), n);
+            let answer = function.call::<mlua::LuaString>(args).expect("compared");
+            String::from_utf8_lossy(&answer.as_bytes()).into_owned()
+        };
+        assert_eq!(
+            answer(&ours, &mine),
+            answer(&luau, &theirs),
+            "{:?} in {:?} from {init:?}, replaced by {replacement:?}, {n}",
+            pattern,
+            String::from_utf8_lossy(&text)
+        );
+    }
+}
+
+/// `table.sort` answers as Luau's own, its errors included: of strings without a comparator, which
+/// the engine sorts, and of lists that mix numbers in, which Luau sorts with the engine's
+/// comparison and fails as it fails them. The strings share starts of many lengths, hold zeros and
+/// bytes past ASCII, and repeat, and some lists are long. So do a sort with a comparator, one of
+/// numbers, and those Luau refuses: of a read-only table, and of what isn't a table.
+#[test]
+fn sorts_answer_as_luau_s_own() {
+    let compare = r#"
+        return function(t)
+            local ok, error = pcall(table.sort, t)
+            if not ok then
+                return "error: " .. tostring(error)
+            end
+            local shown = {}
+            for i = 1, #t do
+                shown[i] = type(t[i]) .. ":" .. tostring(t[i])
+            end
+            return table.concat(shown, "|")
+        end
+    "#;
+    let luau = mlua::Lua::new();
+    let ours = mlua::Lua::new();
+    hooks::check_library(&ours).expect("Luau's libraries");
+    let compared = |lua: &mlua::Lua| {
+        let chunk = lua.load(compare).set_name("=sorts");
+        chunk.eval::<mlua::Function>().expect("loads")
+    };
+    let (theirs, mine) = (compared(&luau), compared(&ours));
+    let starts: [&[u8]; 6] = [b"", b"a", &[b'x'; 31], &[b'x'; 32], &[b'x'; 70], b"\0\x80"];
+    let mut seed = 5u64;
+    let mut below = |n: usize| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((seed >> 33) % n as u64) as usize
+    };
+    let fixed = r#"
+        local function caught(...)
+            local ok, error = pcall(...)
+            return tostring(ok) .. ":" .. tostring(error)
+        end
+        local by = { "b", "c", "a" }
+        table.sort(by, function(a, b) return a > b end)
+        local unset = { "b", "a" }
+        table.sort(unset, nil)
+        local numbers = { 3, 1, 2 }
+        table.sort(numbers)
+        return table.concat({
+            caught(table.sort, table.freeze({ "b", "a" })),
+            caught(table.sort, "list"),
+            caught(table.sort, { "b", "a" }, 5),
+            table.concat(by), table.concat(unset), table.concat(numbers, ","),
+        }, "|")
+    "#;
+    let answered = |lua: &mlua::Lua| {
+        let chunk = lua.load(fixed).set_name("=fixed");
+        chunk.eval::<String>().expect("sorted")
+    };
+    assert_eq!(answered(&ours), answered(&luau));
+    for _ in 0..2000 {
+        let mixed = below(4) == 0;
+        let length = if below(4) == 0 { below(400) } else { below(40) };
+        let values: Vec<Option<Vec<u8>>> = (0..length)
+            .map(|_| {
+                if mixed && below(8) == 0 {
+                    return None;
+                }
+                let mut value = starts[below(starts.len())].to_vec();
+                value.extend((0..below(4)).map(|_| b"ab\0\xff"[below(4)]));
+                Some(value)
+            })
+            .collect();
+        let answer = |lua: &mlua::Lua, function: &mlua::Function| {
+            let t = lua.create_table().expect("a table");
+            for (at, value) in (1..).zip(&values) {
+                let set = match value {
+                    Some(bytes) => t.raw_set(at, lua.create_string(bytes).expect("a string")),
+                    None => t.raw_set(at, at),
+                };
+                set.expect("set");
+            }
+            let answer = function.call::<mlua::LuaString>(t).expect("compared");
+            String::from_utf8_lossy(&answer.as_bytes()).into_owned()
+        };
+        assert_eq!(answer(&ours, &mine), answer(&luau, &theirs), "{values:?}");
+    }
+}
+
+/// The engine's sort of strings keeps its room between sorts. So a script that sorts a list each
+/// tick allocates nothing after its first sort, as Luau's sort allocated nothing.
+///
+/// Where it kept room for 4,096 strings only, a sort of 5,000 allocated each time.
+#[test]
+fn a_sort_of_strings_allocates_only_as_its_list_outgrows_those_before() {
+    let lua = mlua::Lua::new();
+    hooks::check_library(&lua).expect("Luau's libraries");
+    let function = |text: &str| lua.load(text).eval::<mlua::Function>().expect("loads");
+    let idle = function("return function() end");
+    let sort = function(
+        "local list = {}\n\
+         for i = 1, 5000 do list[i] = tostring(5001 - i) end\n\
+         return function() table.sort(list) end",
+    );
+    idle.call::<()>(()).expect("called");
+    sort.call::<()>(()).expect("sorted");
+    let (called, ran) = crate::allocations::counted(|| idle.call::<()>(()));
+    ran.expect("called");
+    let (sorted, ran) = crate::allocations::counted(|| sort.call::<()>(()));
+    ran.expect("sorted");
+    assert_eq!(sorted, called, "a call allocates {called} times");
+}
+
+/// A field's read by a string key, which no field has, names the key by its first 64 bytes. So a
+/// read, which pays nothing for its key, makes no more of a long one.
+#[test]
+fn a_read_by_a_string_names_its_first_bytes() {
+    let lua = mlua::Lua::new();
+    let key = Lua_::String(lua.create_string("k".repeat(1 << 20)).expect("a string"));
+    let Err(error) = super::fields::field_of(&[], &key) else {
+        panic!("a string is no field's handle")
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains(&format!("`{}`", "k".repeat(64))),
+        "{message}"
+    );
+    assert!(message.len() < 512, "{} bytes", message.len());
+}
+
+/// A table of handles' read of a string key it lacks names the key by its first 64 bytes too, so
+/// the error caught of a long key stays short. The read pays for the names its error lists, so a
+/// loop of such reads of a type whose script made its field's name long runs past its budget.
+///
+/// Where the error named the whole key, it held all of it. Where the names went unpaid, the loop
+/// loaded.
+#[test]
+fn a_table_of_handles_names_a_key_it_lacks_by_its_first_bytes() {
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mut host = Host::new(None).expect("Luau starts");
+    let read = "local Mover = gg.component(\"Mover\")\n\
+                local _, error = pcall(function() return Mover[string.rep(\"k\", 1048576)] end)\n\
+                return tostring(error)";
+    let message: String = called(&mut host, &mut world, read, ()).expect("caught");
+    let named = format!("`Mover` has no field `{}`", "k".repeat(64));
+    assert!(message.contains(&named), "{message}");
+    assert!(message.len() < 512, "{} bytes", message.len());
+    let long = "local Long = gg.declare(\"Long\", { [string.rep(\"f\", 65536)] = 0 })\n\
+                for i = 1, 200 do pcall(function() return Long.missing end) end\n\
+                return Long";
+    let message = refused("long-field", long).to_string();
+    let over = "scripts/refused.luau:2: the call into the script ran past its budget";
+    assert!(message.contains(over), "{message}");
+}
+
+/// `gg.component` and `gg.declare` pay for each table of handles they make, each handle and the
+/// names they copy, before they make any. So a loop of `gg.component` of a type of 32 fields runs
+/// past its budget, as one that never ends does, and one of 32 calls fits.
+///
+/// Where a table of handles cost one interrupt at any size, the loop of 400 loaded.
+#[test]
+fn a_table_of_handles_pays_for_each_handle() {
+    let wide = |calls: u32| {
+        format!(
+            "local t = {{}} for i = 1, 32 do t[\"f\" .. i] = 0 end\n\
+             local Wide = gg.declare(\"Wide\", t)\n\
+             for i = 1, {calls} do local w = gg.component(\"Wide\") end\n\
+             return Wide"
+        )
+    };
+    ran("wide-fits", &wide(32)).expect("32 calls fit");
+    let message = refused("wide", &wide(400)).to_string();
+    let over = "scripts/refused.luau:3: the call into the script ran past its budget";
+    assert!(message.contains(over), "{message}");
+}
+
+/// A type's handles share one copy of its name, which a script may have declared long: the 200
+/// handles of a type of a 64 KiB name keep one, whether a script declares the type or reaches it.
+/// A handle a later table makes, of a field the type gained, shares it too.
+///
+/// Where each handle copied the name, they kept 13 MB of it, for the 64 KiB their table paid for.
+#[test]
+fn a_type_s_handles_share_one_copy_of_its_name() {
+    let wide = format!("W{}", "x".repeat((1 << 16) - 1));
+    let declaring = "local fields = {}\n\
+        for i = 1, 200 do fields[string.format(\"f%03d\", i)] = 0 end\n\
+        return gg.declare(w, fields)";
+    let reaching = "local W = gg.component(w)\n\
+        local again = gg.component(w)\n\
+        assert(W.f001 == again.f001)";
+    let mut world = World::default();
+    let [mut declarer, mut reacher] = [(); 2].map(|()| {
+        let host = Host::new(None).expect("Luau starts");
+        let globals = host.lua.globals();
+        globals.raw_set("w", wide.as_str()).expect("a global");
+        host
+    });
+    let declared = declarer.load(&mut world, "scripts/wide.luau", declaring.to_owned());
+    assert_eq!(declared.expect("declared"), wide);
+    called::<()>(&mut reacher, &mut world, reaching, ()).expect("reached");
+    // How many handles `host` keeps, and how many copies of their types' names.
+    let kept = |host: &Host| {
+        let fields = host.shared.fields.borrow();
+        let names: std::collections::BTreeSet<*const u8> = (fields.iter())
+            .map(|field| field.component.as_ptr())
+            .collect();
+        (fields.len(), names.len())
+    };
+    assert_eq!(kept(&declarer), (200, 1), "the declarer's");
+    assert_eq!(kept(&reacher), (200, 1), "the reacher's");
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let wider = (1..=201).map(|i| number(format!("f{i:03}"))).collect();
+    let id = world.component_named(&wide).expect("declared");
+    world.redeclare(id, "A test's.", wider).expect("redeclared");
+    let gained = "assert(gg.component(w).f201)";
+    called::<()>(&mut reacher, &mut world, gained, ()).expect("reached");
+    assert_eq!(kept(&reacher), (201, 1), "the reacher's, a field more");
+}
+
+/// A field's write pays for the string it copies into the world: a tick that writes a long string
+/// over and over fails past its budget, and the next, which writes it once, goes on.
+///
+/// Where a write cost one interrupt at any length, the first tick wrote its 64 MiB.
+#[test]
+fn a_field_s_write_pays_for_its_string() {
+    let mut host = Host::new(None).expect("Luau starts");
+    let logged = crate::testing::logged();
+    let mut world = World::default();
+    let text = "local Label = gg.declare(\"Label\", { writes = 64, text = \"\", ticks = 0 })\n\
+        function Label.tick(entity, dt)\n\
+            local s = string.rep(\"w\", 1048576)\n\
+            for i = 1, entity[Label.writes] do entity[Label.text] = s end\n\
+            entity[Label.ticks] = entity[Label.ticks] + 1\n\
+        end\n\
+        return Label\n";
+    host.load(&mut world, "scripts/label.luau", text.to_owned())
+        .expect("loads");
+    let label = world.spawn(());
+    world.add_default(label, "Label").expect("added");
+    let ticks = |world: &World| world.get_field(label, "Label", "ticks").expect("a field");
+    host.run(&mut world);
+    assert_eq!(
+        ticks(&world),
+        Value::F64(0.0),
+        "the writes ran past the budget"
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["script.error"]);
+    let once = Value::F64(1.0);
+    (world.set_field(label, "Label", "writes", &once)).expect("set");
+    host.run(&mut world);
+    assert_eq!(ticks(&world), Value::F64(1.0), "one write fits");
+}
+
+/// A string field's read pays for the string it makes: a tick that reads a long string over and
+/// over fails past its budget, and the next, which reads it once, goes on.
+///
+/// Where a read cost one interrupt at any length, the first tick read its 64 MiB.
+#[test]
+fn a_field_s_read_pays_for_its_string() {
+    let mut host = Host::new(None).expect("Luau starts");
+    let logged = crate::testing::logged();
+    let mut world = World::default();
+    let text = "local Label = gg.declare(\"Label\", { reads = 64, text = \"\", ticks = 0 })\n\
+        function Label.tick(entity, dt)\n\
+            local n = 0\n\
+            for i = 1, entity[Label.reads] do n += #entity[Label.text] end\n\
+            entity[Label.ticks] = entity[Label.ticks] + 1\n\
+        end\n\
+        return Label\n";
+    host.load(&mut world, "scripts/label.luau", text.to_owned())
+        .expect("loads");
+    let label = world.spawn(());
+    world.add_default(label, "Label").expect("added");
+    let long = Value::String("r".repeat(1 << 20));
+    (world.set_field(label, "Label", "text", &long)).expect("set");
+    let ticks = |world: &World| world.get_field(label, "Label", "ticks").expect("a field");
+    host.run(&mut world);
+    assert_eq!(
+        ticks(&world),
+        Value::F64(0.0),
+        "the reads ran past the budget"
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["script.error"]);
+    let once = Value::F64(1.0);
+    (world.set_field(label, "Label", "reads", &once)).expect("set");
+    host.run(&mut world);
+    assert_eq!(ticks(&world), Value::F64(1.0), "one read fits");
+}
+
+/// The engine's errors name a script's string by its first 64 bytes, so an error caught of a long
+/// one holds little of it, and making the error takes little. Each call is a game's and a
+/// grantless mod's, which a grant refuses before reading further.
+///
+/// Where they named the whole string, each error held all 64 KiB of it, or six times that where it
+/// escaped each control byte.
+#[test]
+fn errors_name_a_script_s_strings_by_their_first_bytes() {
+    let calls = [
+        "gg.set_tile(at, s)",
+        "gg.set_floor(at, s)",
+        "gg.carve(at, 1, s)",
+        "gg.play(mover, s)",
+        "gg.change_scene(s)",
+        "gg.set_param(mover, s, 1)",
+        "gg.set_param(mover, s, {})",
+        "gg.component(s)",
+        "gg.send(mover, s, {})",
+        "gg.send(gone, s, {})",
+        "gg.send(mover, s, { [1] = 1 })",
+        "gg.send(mover, \"e\", { [s] = {} })",
+        "gg.send(mover, \"e\", nil, { [s] = 1 })",
+        "gg.add(mover, s)",
+        "gg.add(mover, s, { [1] = 1 })",
+        "gg.remove(mover, s)",
+        "gg.spawn({ [s] = {} })",
+        "gg.spawn({ [s] = 1 })",
+        "gg.spawn({ Mover = { [s] = 1 } })",
+        "gg.spawn(nil, { prefab = s })",
+        "gg.each(s)",
+        "gg.has(mover, s)",
+        "gg.tween(mover, Mover.angle, 1, 1, { [s] = 1 })",
+        "gg.tween(mover, Mover.angle, 1, 1, { [s] = {} })",
+        "gg.tween(mover, Mover.angle, 1, 1, { curve = s })",
+        "gg.play_sound(\"bell\", nil, { [s] = 1 })",
+        "gg.play_sound(\"bell\", nil, { [s] = {} })",
+        "gg.save(\"kept\", { [s] = print })",
+    ];
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mover = handle(world.spawn(Mover::new()).to_bits());
+    let gone = world.spawn(());
+    world.despawn(gone).expect("alive");
+    let gone = handle(gone.to_bits());
+    let grantless = Held::new("grantless".to_owned(), crate::grant::Grant::default());
+    let hosts = [
+        ("a game's", Host::new(None)),
+        ("a mod's", Host::new(Some((grantless, 1 << 26)))),
+    ];
+    let mut failed = std::collections::BTreeSet::new();
+    for (whose, host) in hosts {
+        let mut host = host.expect("Luau starts");
+        let globals = host.lua.globals();
+        globals.raw_set("mover", mover).expect("a global");
+        globals.raw_set("gone", gone).expect("a global");
+        for call in calls {
+            // A mod without a grant reaches no `Mover`.
+            let text = format!(
+                "local reached, Mover = pcall(gg.component, \"Mover\")\n\
+                 if not reached then Mover = {{}} end\n\
+                 local at, s = vector.create(0, 0, 0), string.rep(\"\\1\", 65536)\n\
+                 local ok, error = pcall(function() {call} end)\n\
+                 return ok, tostring(error)"
+            );
+            let ran = called::<(bool, String)>(&mut host, &mut world, &text, ());
+            let (ok, message) = ran.unwrap_or_else(|error| panic!("{whose} {call}: {error}"));
+            if ok {
+                continue;
+            }
+            failed.insert(call);
+            assert!(
+                message.len() < 2048,
+                "{whose} {call}: {} bytes",
+                message.len()
+            );
+        }
+    }
+    let passed: Vec<&str> = calls
+        .into_iter()
+        .filter(|call| !failed.contains(call))
+        .collect();
+    assert!(passed.is_empty(), "these fail for neither: {passed:?}");
+    // Calls a chunk alone makes. A path that resolves names no module loaded. A default that isn't
+    // finite is refused under names that are identifiers, `t`'s and `f`'s.
+    let chunks = [
+        "require(s)",
+        "require(\"./\" .. s)",
+        "gg.declare(s, {})",
+        "gg.declare(\"Wide\", { [s] = 0 })",
+        "gg.declare(\"Wide\", { x = 0 }, { on = s })",
+        "gg.declare(t, { [f] = 0 / 0 })",
+        "gg.declare(t, { [f] = vector.create(0 / 0, 0, 0) })",
+    ];
+    for chunk in chunks {
+        let text = format!(
+            "local s = string.rep(\"\\1\", 65536)\n\
+             local t, f = string.rep(\"T\", 65536), string.rep(\"f\", 65536)\n\
+             local ok, error = pcall(function() {chunk} end)\n\
+             return gg.declare(\"Late\", {{ n = if ok then 0 else #tostring(error) }})"
+        );
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        host.load(&mut world, "scripts/long.luau", text)
+            .expect("loads");
+        let Some(Value::F64(n)) = default(&world, "Late", "n") else {
+            panic!("{chunk}: no length")
+        };
+        assert!(n > 0.0 && n < 2048.0, "{chunk}: {n} bytes");
+    }
+}
+
+/// An error past the budget names the script's file by its path's first 64 bytes, as the engine's
+/// other errors name a file loading, though Luau's name of it holds 255.
+///
+/// Where it took Luau's name whole, it named the file by 255 bytes.
+#[test]
+fn an_error_past_the_budget_names_the_file_by_its_first_bytes() {
+    let path = format!("scripts/{}.luau", "q".repeat(1 << 16));
+    let mut host = Host::new(None).expect("Luau starts");
+    let mut world = World::default();
+    let loaded = host.load(&mut world, &path, "while true do end".to_owned());
+    let message = loaded.expect_err("past the budget").to_string();
+    let says = format!("{}:1: the call into the script ran past", &path[..64]);
+    let end = &message[message.len().saturating_sub(1 << 10)..];
+    assert!(message.contains(&says), "{end}");
+}
+
+/// Errors name the types and fields scripts declared by their first bytes, and list their first
+/// names, however many and however long scripts made them.
+///
+/// The world holds `W`, a type of a 64 KiB name, with `F`, a field of a 64 KiB name, and 200
+/// fields of 60 bytes; and 100 types of 1 KiB names, each with `F`. Each call fails on a game's
+/// VM, or on a mod's granted `read`, which writes nothing, or `write:W`, which reads nothing. So
+/// do a handle whose field the world no longer has, and a mod's cancel of a job that holds a `W`.
+#[test]
+fn errors_name_declared_types_and_fields_by_their_first_bytes() {
+    use crate::grant::Grant;
+
+    let long = |first: char| format!("{first}{}", "x".repeat((1 << 16) - 1));
+    let (wide, far) = (long('W'), long('f'));
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mut fields: Vec<_> = (0..200).map(|i| number(format!("f{i:059}"))).collect();
+    fields.push(number(far.clone()));
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
+    world.declare(&wide, "A test's.", fields).expect("declared");
+    for i in 0..100 {
+        let fields = vec![number(far.clone())];
+        world
+            .declare(&format!("T{i:01023}"), "A test's.", fields)
+            .expect("declared");
+    }
+    let mover = handle(world.spawn(Mover::new()).to_bits());
+    let widened = world.spawn(());
+    world.add_default(widened, &wide).expect("added");
+    let widened = handle(widened.to_bits());
+    let calls = [
+        "e[W[F]] = \"x\"",
+        "e[W[F]] = 1",
+        "local _ = e[W[F]]",
+        "local _ = m[W[F]]",
+        "local _ = W.nope",
+        "local _ = W[1]",
+        "gg.component(\"Nope\")",
+        "gg.add(m, \"Nope\")",
+        "gg.add(m, F)",
+        "gg.add(e, w)",
+        "gg.remove(m, w)",
+        "gg.has(m, \"Nope\")",
+        "gg.each(\"Nope\")",
+        "gg.spawn({ [w] = { nope = 1 } })",
+        "gg.spawn({ [w] = { [F] = \"x\" } })",
+        "gg.tween(e, W[F], \"x\", 1)",
+    ];
+    let held = |name: &str, grant: &str| {
+        let grant = Grant::parse([grant]).expect("a grant");
+        Host::new(Some((Held::new(name.to_owned(), grant), 1 << 26)))
+    };
+    let hosts = [
+        ("a game's", Host::new(None)),
+        ("a reader's", held("reader", "read")),
+        ("a writer's", held("writer", &format!("write:{wide}"))),
+    ];
+    let mut failed = std::collections::BTreeSet::new();
+    for (whose, host) in hosts {
+        let mut host = host.expect("Luau starts");
+        let globals = host.lua.globals();
+        globals.raw_set("m", mover).expect("a global");
+        globals.raw_set("e", widened).expect("a global");
+        globals.raw_set("w", wide.as_str()).expect("a global");
+        globals.raw_set("F", far.as_str()).expect("a global");
+        for call in calls {
+            let text = format!(
+                "local reached, W = pcall(gg.component, w)\n\
+                 if not reached then W = {{}} end\n\
+                 local ok, error = pcall(function() {call} end)\n\
+                 return ok, tostring(error)"
+            );
+            let ran = called::<(bool, String)>(&mut host, &mut world, &text, ());
+            let (ok, message) = ran.unwrap_or_else(|error| panic!("{whose} {call}: {error}"));
+            if ok {
+                continue;
+            }
+            failed.insert(call);
+            // Two lists of 2 KiB at most, and a few names of 64 bytes.
+            assert!(
+                message.len() < 5 << 10,
+                "{whose} {call}: {} bytes",
+                message.len()
+            );
+        }
+    }
+    let passed: Vec<&str> = calls
+        .into_iter()
+        .filter(|call| !failed.contains(call))
+        .collect();
+    assert!(passed.is_empty(), "these fail for none: {passed:?}");
+    // A handle whose field the world no longer has, as after a restore.
+    let mut host = Host::new(None).expect("Luau starts");
+    let globals = host.lua.globals();
+    globals.raw_set("e", widened).expect("a global");
+    globals.raw_set("w", wide.as_str()).expect("a global");
+    globals.raw_set("F", far.as_str()).expect("a global");
+    let kept = called::<()>(&mut host, &mut world, "W = gg.component(w)", ());
+    kept.expect("reached");
+    for field in host.shared.fields.get_mut() {
+        field.id = None;
+    }
+    let text = "local ok, error = pcall(function() e[W[F]] = 1 end)\nreturn ok, tostring(error)";
+    let ran = called::<(bool, String)>(&mut host, &mut world, text, ());
+    let (ok, message) = ran.expect("ran");
+    assert!(!ok && message.contains("as it was"), "{message}");
+    assert!(message.len() < 1 << 10, "{} bytes", message.len());
+    // A job whose entity holds a type the mod may not write, which its cancel would despawn.
+    let job = world.spawn(crate::Job::default());
+    world.add_default(job, &wide).expect("added");
+    let mut host = held("jobs", "write:Job").expect("Luau starts");
+    let job = handle(job.to_bits());
+    host.lua.globals().raw_set("j", job).expect("a global");
+    let text = "local ok, error = pcall(gg.cancel_job, j)\nreturn ok, tostring(error)";
+    let ran = called::<(bool, String)>(&mut host, &mut world, text, ());
+    let (ok, message) = ran.expect("ran");
+    assert!(!ok && message.contains("write:W"), "{message}");
+    assert!(message.len() < 1 << 10, "{} bytes", message.len());
 }
 
 /// Casts a ray, sphere and box down, and a ray past the first hit, keeping each result in its own
@@ -3417,4 +4814,420 @@ fn a_game_s_script_past_its_vm_s_memory_fails_and_the_next_tick_goes_on() {
     host.run(&mut world);
     host.run(&mut world);
     assert_eq!(ticks(&world), Value::F64(2.0), "the ticks after went on");
+}
+
+/// Prints how long a budget of each kind of library and engine work lasts, beside one of
+/// `while true do end`. The rates in [`hooks`] are set from it, in release:
+/// `cargo test -p gg-engine --release --lib charges_last -- --ignored --nocapture`.
+///
+/// Each case loops a call until the budget runs out, each call a small part of it: as a chunk
+/// loads, or in a tick for calls a chunk may not make. Each time is the least of three, because
+/// others' work on the machine only slows a run.
+#[test]
+#[ignore = "a measure, for release builds"]
+fn charges_last_about_a_loop_s_budget() {
+    use crate::{TileWorld, Transform};
+    use std::time::Instant;
+    let budget = |body: &str| {
+        let text = format!("{body}\nreturn gg.declare(\"Measured\", {{}})");
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let mut host = Host::new(None).expect("Luau starts");
+            let mut world = World::default();
+            let start = Instant::now();
+            let loaded = host.load(&mut world, "measured.luau", text.clone());
+            let took = start.elapsed().as_secs_f64();
+            let error = loaded.expect_err("it runs past its budget").to_string();
+            assert!(error.contains("ran past its budget"), "{body}: {error}");
+            least = least.min(took);
+        }
+        least
+    };
+    // A tick of an entity on a tile world, whose ground is flat and open everywhere.
+    let ticked = |body: &str| {
+        let text = format!(
+            "local Measured = gg.declare(\"Measured\", {{ text = \"\" }})\n\
+             function Measured.tick(entity, dt)\n{body}\nend\nreturn Measured"
+        );
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let logged = crate::testing::logged();
+            let mut host = Host::new(None).expect("Luau starts");
+            let mut world = World::default();
+            host.load(&mut world, "measured.luau", text.clone())
+                .expect("loads");
+            let entity = world.spawn((Transform::IDENTITY, TileWorld::default()));
+            world.add_default(entity, "Measured").expect("added");
+            let start = Instant::now();
+            host.run(&mut world);
+            let took = start.elapsed().as_secs_f64();
+            let codes: Vec<String> = logged.codes.try_iter().collect();
+            assert_eq!(codes, ["script.error"], "{body}: it runs past its budget");
+            least = least.min(took);
+        }
+        least
+    };
+    // Draws the next of a sequence of numbers in random order into `x`, in a chunk's own loop,
+    // because a function may not assign a chunk's local.
+    let shuffled = "local x = 1\n";
+    let next = "x = (x * 1103515245 + 12345) % 2147483648";
+    let lines = "local s = string.rep(string.rep(\"x\", 79) .. \"\\n\", 820)\n";
+    let cases = [
+        ("while true do end", "while true do end".to_owned()),
+        (
+            "FILLED: buffer.fill",
+            "local b = buffer.create(1048576) while true do buffer.fill(b, 0, 7) end".to_owned(),
+        ),
+        (
+            "FILLED: buffer.create",
+            "while true do local b = buffer.create(1048576) end".to_owned(),
+        ),
+        (
+            "COPIED: buffer.copy",
+            "local a, b = buffer.create(1048576), buffer.create(1048576)\n\
+             while true do buffer.copy(b, 0, a) end"
+                .to_owned(),
+        ),
+        (
+            "MADE: string.rep",
+            "while true do local s = string.rep(\"x\", 1048576) end".to_owned(),
+        ),
+        (
+            "MADE: buffer.tostring",
+            "local b = buffer.create(1048576) while true do local s = buffer.tostring(b) end"
+                .to_owned(),
+        ),
+        (
+            "MADE: string.unpack's string",
+            "local d = string.pack(\"s4\", string.rep(\"x\", 65536))\n\
+             while true do local v = string.unpack(\"s4\", d) end"
+                .to_owned(),
+        ),
+        (
+            "READ: string.lower",
+            "local s = string.rep(\"X\", 65536) while true do local t = s:lower() end".to_owned(),
+        ),
+        (
+            "READ: utf8.len",
+            "local s = string.rep(\"\\u{e9}\", 32768) while true do local n = utf8.len(s) end"
+                .to_owned(),
+        ),
+        (
+            "PARSED: string.pack",
+            "while true do local s = string.pack(\"c65536\", \"\") end".to_owned(),
+        ),
+        (
+            "PARSED: string.unpack's format",
+            "local f = string.rep(\" \", 32768) while true do local n = string.unpack(f, \"\") end"
+                .to_owned(),
+        ),
+        (
+            "PARSED: string.split",
+            "local s = string.rep(\"a\", 65536) while true do local t = s:split(\"b\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a plain find of a byte",
+            "local s = string.rep(\"a\", 65536) while true do local f = s:find(\"b\", 1, true) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a plain find of a period",
+            "local s, p = string.rep(\"a\", 65536), string.rep(\"a\", 63) .. \"b\"\n\
+             while true do local f = s:find(p, 1, true) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a find's pattern, read",
+            "local p = string.rep(\"a\", 65536) while true do local f = (\"\"):find(p) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a set's end, scanned",
+            "local p = \"[\" .. string.rep(\"a\", 65536) .. \"]\"\n\
+             while true do local m = (\"\"):match(p) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: string.split's pieces",
+            "local s = string.rep(\"ab,\", 21845) while true do local t = s:split(\",\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: string.split by a period",
+            "local s, p = string.rep(\"a\", 65536), string.rep(\"a\", 63) .. \"b\"\n\
+             while true do local t = s:split(p) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a set over a text",
+            "local s = string.rep(\"_\", 65536)\n\
+             while true do local f = s:find(\"^[%a%d_]*$\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a pattern's items",
+            "local s, p = string.rep(\"a\", 4096), string.rep(\"a\", 256) .. \".b\"\n\
+             while true do local f = s:find(p) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: %b",
+            "local s = string.rep(\"(\", 4096) while true do local f = s:find(\"%b()\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a match to its end",
+            "local s = string.rep(\"a\", 65536)\n\
+             while true do local m = s:match(\"^a*()\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: a match's copy",
+            "local s = string.rep(\"a\", 65536)\n\
+             while true do local m = s:match(\".*\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: gsub copying",
+            "local s = string.rep(\"a\", 65536) while true do local t = s:gsub(\"b\", \"x\") end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: gsub's replacement",
+            "local s, r = string.rep(\"a\", 256), string.rep(\"%0\", 128)\n\
+             while true do local t = s:gsub(\"\", r) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: gsub's calls",
+            "local s = string.rep(\"a\", 4096) while true do local t = s:gsub(\".\", tostring) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: gsub's table",
+            "local s, t = string.rep(\"a\", 4096), { a = \"b\" }\n\
+             while true do local r = s:gsub(\".\", t) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: lines by gmatch",
+            format!("{lines}while true do for line in s:gmatch(\"[^\\n]+\") do end end"),
+        ),
+        (
+            "SKIPPED: a utf8.codes step",
+            "local s = string.rep(\"\\x80\", 65536) local f = utf8.codes(s)\n\
+             while true do f(s, 1) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: utf8.offset",
+            "local s = \"a\" .. string.rep(\"\\x80\", 65536)\n\
+             while true do local n = utf8.offset(s, 2) end"
+                .to_owned(),
+        ),
+        (
+            "ELEMENTS: table.move",
+            "local a, b = table.create(65536, 1), table.create(65536, 0)\n\
+             while true do table.move(a, 1, 65536, 1, b) end"
+                .to_owned(),
+        ),
+        (
+            "ELEMENTS: table.move within a hash",
+            "local a, b = table.create(65536, 1), {}\n\
+             table.move(a, 1, 65536, 1000001, b)\n\
+             while true do table.move(a, 1, 65536, 1000001, b) end"
+                .to_owned(),
+        ),
+        (
+            "ELEMENTS: table.find",
+            "local t = table.create(65536, 1) while true do local f = table.find(t, 2) end"
+                .to_owned(),
+        ),
+        (
+            "SLOTS: table.create",
+            "while true do local t = table.create(65536, 1) end".to_owned(),
+        ),
+        (
+            "COMPARED: numbers",
+            format!(
+                "{shuffled}local t = table.create(2000, 0)\n\
+                 while true do for j = 1, 2000 do {next} t[j] = x end table.sort(t) end"
+            ),
+        ),
+        (
+            "SORTED: short strings",
+            format!(
+                "{shuffled}local t = {{}}\n\
+                 for j = 1, 2000 do {next} t[j] = tostring(x) end\n\
+                 local s = table.clone(t)\n\
+                 while true do table.move(s, 1, 2000, 1, t) table.sort(t) end"
+            ),
+        ),
+        (
+            "SORTED: 4 KiB strings that differ early",
+            format!(
+                "{shuffled}local p, t = string.rep(\"x\", 4096), {{}}\n\
+                 for j = 1, 2000 do {next} t[j] = x .. p end\n\
+                 local s = table.clone(t)\n\
+                 while true do table.move(s, 1, 2000, 1, t) table.sort(t) end"
+            ),
+        ),
+        (
+            "SORTED: strings in order",
+            "local t = {} for j = 1, 2000 do t[j] = string.format(\"%05d\", j) end\n\
+             while true do table.sort(t) end"
+                .to_owned(),
+        ),
+        (
+            "SORTED: alike strings",
+            "local t = table.create(2000, string.rep(\"x\", 4096))\n\
+             while true do table.sort(t) end"
+                .to_owned(),
+        ),
+        (
+            "STRING_COMPARED: 4 KiB strings",
+            format!(
+                "{shuffled}local p, t = string.rep(\"x\", 4096), {{}}\n\
+                 for j = 1, 200 do {next} t[j] = p .. x end\n\
+                 local s = table.clone(t)\n\
+                 while true do table.move(s, 1, 200, 1, t) table.sort(t) end"
+            ),
+        ),
+        (
+            "STRING_COMPARED: 400 B strings",
+            format!(
+                "{shuffled}local p, t = string.rep(\"x\", 396), {{}}\n\
+                 for j = 1, 2000 do {next} t[j] = p .. x % 10000 end\n\
+                 local s = table.clone(t)\n\
+                 while true do table.move(s, 1, 2000, 1, t) table.sort(t) end"
+            ),
+        ),
+        (
+            "ORDERED: a mixed list's comparisons",
+            "local t = {} for j = 1, 2001 do t[j] = tostring(j) end t[900] = 1\n\
+             while true do pcall(table.sort, t) end"
+                .to_owned(),
+        ),
+        (
+            "ORDERED: a mixed list's alike strings",
+            "local t = table.create(2001, string.rep(\"x\", 4096)) t[900] = 1\n\
+             while true do pcall(table.sort, t) end"
+                .to_owned(),
+        ),
+        (
+            "STEPPED: back-references",
+            "local p = \"(a*)\" .. string.rep(\"%1\", 4096)\n\
+             while true do local m = (\"x\"):match(p) end"
+                .to_owned(),
+        ),
+        (
+            "HANDLED: gg.component of 1 field",
+            "local Wide = gg.declare(\"Wide\", { f = 0 })\n\
+             while true do local w = gg.component(\"Wide\") end"
+                .to_owned(),
+        ),
+        (
+            "HANDLED: gg.component of 16 fields",
+            "local t = {} for i = 1, 16 do t[\"f\" .. i] = 0 end\n\
+             local Wide = gg.declare(\"Wide\", t)\n\
+             while true do local w = gg.component(\"Wide\") end"
+                .to_owned(),
+        ),
+        (
+            "HANDLED: gg.component of 256 fields",
+            "local t = {} for i = 1, 256 do t[\"f\" .. i] = 0 end\n\
+             local Wide = gg.declare(\"Wide\", t)\n\
+             while true do local w = gg.component(\"Wide\") end"
+                .to_owned(),
+        ),
+        (
+            "TEXT: gg.component's list of types",
+            "local Long = gg.declare(string.rep(\"T\", 65536), {})\n\
+             while true do pcall(gg.component, \"Nope\") end"
+                .to_owned(),
+        ),
+        (
+            "an error caught",
+            "while true do pcall(error, \"x\") end".to_owned(),
+        ),
+        (
+            "DIGIT: %f of 1e300",
+            "local t, f = table.create(20, 1e300), string.rep(\"%f\", 20)\n\
+             while true do local s = string.format(f, unpack(t)) end"
+                .to_owned(),
+        ),
+        (
+            "TEXT: gg.hex",
+            "local s = string.rep(\"#\", 1048576) while true do pcall(gg.hex, s) end".to_owned(),
+        ),
+        (
+            "TEXT: gg.component",
+            "local s = string.rep(\"C\", 1048576) while true do pcall(gg.component, s) end"
+                .to_owned(),
+        ),
+        (
+            "TEXT: gg.data",
+            "local s = string.rep(\"k\", 1048576) while true do local d = gg.data(s, s) end"
+                .to_owned(),
+        ),
+        (
+            "TEXT: a table of handles' names",
+            "local Long = gg.declare(\"Long\", { [string.rep(\"f\", 65536)] = 0 })\n\
+             while true do pcall(function() return Long.missing end) end"
+                .to_owned(),
+        ),
+        (
+            "SHOWN: print",
+            "local t = table.create(4096, 1.5) while true do print(unpack(t)) end".to_owned(),
+        ),
+    ];
+    let ticks = [
+        (
+            "TEXT: a field's write",
+            "local s = string.rep(\"w\", 1048576)\n\
+             while true do entity[Measured.text] = s end"
+                .to_owned(),
+        ),
+        (
+            "MADE: a field's read",
+            "entity[Measured.text] = string.rep(\"r\", 65536)\n\
+             while true do local n = #entity[Measured.text] end"
+                .to_owned(),
+        ),
+        (
+            "ENTRY: gg.send's fields",
+            "local t = {} for i = 1, 256 do t[\"k\" .. i] = i end\n\
+             while true do gg.send(entity, \"e\", t) end"
+                .to_owned(),
+        ),
+        (
+            "ENTRY: gg.spawn's fields",
+            "local t = {} for i = 1, 256 do t[\"k\" .. i] = i end\n\
+             while true do pcall(gg.spawn, { Big = t }) end"
+                .to_owned(),
+        ),
+        (
+            "TILE: gg.fits on a tile world",
+            "local at = vector.create(0.5, -0.5, 0)\n\
+             while true do local fits = gg.fits(at, 64, 64) end"
+                .to_owned(),
+        ),
+    ];
+    // The first runs warm the machine up, which would make the loop's budget look long.
+    budget(&cases[0].1);
+    let looped = budget(&cases[0].1);
+    let show = |name: &str, took: f64| {
+        let times = took / looped;
+        eprintln!(
+            "{name:36} {:8.3} ms  {times:5.2} times a loop's",
+            took * 1e3
+        );
+    };
+    for (name, body) in &cases {
+        show(name, budget(body));
+    }
+    for (name, body) in &ticks {
+        show(name, ticked(body));
+    }
 }
