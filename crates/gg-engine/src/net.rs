@@ -282,7 +282,8 @@ const LOST: Duration = Duration::from_secs(10);
 
 /// How long a link accepted by a host or server waits for the other's hello before it's lost.
 ///
-/// So a connection that never says hello doesn't hold a joiner's place.
+/// So a connection that never says hello doesn't hold a joiner's place. It is also how long a
+/// connection's handshake and first frame may take together, before its link is made ([`listen`]).
 const HELLO: Duration = Duration::from_secs(5);
 
 /// A ticket for an offered edit or patch. Its result comes back with it ([`Lockstep::done`]).

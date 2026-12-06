@@ -16,7 +16,7 @@ use tracing_subscriber::layer::SubscriberExt;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
 
-use super::handshake::{Answer, executable};
+use super::handshake::{Answer, PER_ADDRESS, executable};
 use super::link::{DIRECT, KEEP, Trip, read_line};
 use super::lockstep::LOCKSTEP;
 #[cfg(feature = "dev")]
@@ -2196,6 +2196,79 @@ impl Drop for Unpunched {
     }
 }
 
+thread_local! {
+    /// How long the hosts and servers this thread starts give a connection's handshake and first
+    /// frame, in place of [`HELLO`], if set.
+    pub(super) static SHAKE: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Sets [`SHAKE`] for the hosts and servers this thread starts until dropped.
+struct Shake;
+
+impl Shake {
+    fn new(within: Duration) -> Self {
+        SHAKE.set(Some(within));
+        Self
+    }
+}
+
+impl Drop for Shake {
+    fn drop(&mut self) {
+        SHAKE.set(None);
+    }
+}
+
+thread_local! {
+    /// Whether the hangups this thread makes for its links fail, as with no descriptors left.
+    pub(super) static HANGUPS_FAIL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets [`HANGUPS_FAIL`] for this thread until dropped.
+pub(super) struct HangupsFail;
+
+impl HangupsFail {
+    pub(super) fn new() -> Self {
+        HANGUPS_FAIL.set(true);
+        Self
+    }
+}
+
+impl Drop for HangupsFail {
+    fn drop(&mut self) {
+        HANGUPS_FAIL.set(false);
+    }
+}
+
+/// Takes the next connection `listener` accepts, as the end that took it, with the session's code.
+///
+/// Turns with `turn` until one comes, and fails after 5 s. Returns it once the handshake is done,
+/// with what seals writes.
+pub(super) fn taken(
+    listener: &std::net::TcpListener,
+    mut turn: impl FnMut(),
+) -> (TcpStream, Sealer) {
+    listener.set_nonblocking(true).expect("nonblocking");
+    let start = Instant::now();
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => panic!("can't accept: {error}"),
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "nothing connected"
+        );
+        turn();
+        thread::sleep(Duration::from_millis(1));
+    };
+    // An accepted stream may take the listener's nonblocking.
+    stream.set_nonblocking(false).expect("blocking");
+    stream.set_read_timeout(Some(LOST)).expect("a timeout");
+    let keys = secure::handshake(&mut stream, &TESTED, true).expect("a handshake");
+    (stream, Sealer::new(Arc::new(keys)))
+}
+
 fn relay() -> (gg_relay::Relay, String) {
     let relay = gg_relay::serve("127.0.0.1:0", gg_relay::Limits::default()).expect("a relay");
     let at = relay.address().to_string();
@@ -2691,6 +2764,12 @@ fn a_link_s_stream_holds_none_of_its_lines() {
 /// Returns its stream once the handshake is done (the host turning meanwhile), and what seals
 /// writes.
 fn stranger(host: &mut Peer) -> (TcpStream, Sealer) {
+    let (stream, keys) = keyed_stranger(host);
+    (stream, Sealer::new(keys))
+}
+
+/// Like [`stranger`], returning the handshake's keys.
+fn keyed_stranger(host: &mut Peer) -> (TcpStream, Arc<secure::Keys>) {
     let address = host.net().listening.expect("listening");
     let made = thread::spawn(move || {
         let mut stream = TcpStream::connect(address)?;
@@ -2701,7 +2780,7 @@ fn stranger(host: &mut Peer) -> (TcpStream, Sealer) {
         thread::sleep(Duration::from_millis(1));
     }
     let (stream, keys) = made.join().expect("made").expect("a handshake");
-    (stream, Sealer::new(Arc::new(keys)))
+    (stream, Arc::new(keys))
 }
 
 /// A joiner's first handshake message, as one on its way records it.
@@ -2774,6 +2853,527 @@ fn a_first_handshake_message_played_again_takes_no_joiner_s_place() {
     join(&mut host, &mut joiner);
     assert!(start.elapsed() < HELLO, "the joiner waited out a replay");
     drop(replays);
+}
+
+/// Writes `bytes` to `stream` a byte at a time, `every` apart, reading between them, until the
+/// other end closes the connection.
+///
+/// Returns how long after `start` that was, or `None` if the connection was still open `most` after
+/// it.
+fn trickle(
+    mut stream: TcpStream,
+    bytes: &[u8],
+    every: Duration,
+    most: Duration,
+    start: Instant,
+) -> Option<Duration> {
+    use std::io::Write as _;
+    stream.set_read_timeout(Some(every)).expect("a timeout");
+    let mut answer = [0; 64];
+    let mut sent = 0;
+    while start.elapsed() < most {
+        if stream.write_all(&[bytes[sent % bytes.len()]]).is_err() {
+            return Some(start.elapsed());
+        }
+        sent += 1;
+        match stream.read(&mut answer) {
+            Ok(0) => return Some(start.elapsed()),
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return Some(start.elapsed()),
+        }
+    }
+    None
+}
+
+/// The handshakes under way at `host`: direct, and through its relay.
+fn under_way(host: &mut Peer) -> [usize; 2] {
+    match &host.net().find {
+        super::lockstep::Find::Host(accepted) => accepted.under_way(),
+        super::lockstep::Find::Join { .. } => panic!("a host"),
+    }
+}
+
+/// Turns `host` until it has no handshakes under way. Fails after 2 s.
+fn until_none_under_way(host: &mut Peer) {
+    let start = Instant::now();
+    while under_way(host) != [0, 0] {
+        let held = under_way(host);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{held:?} under way"
+        );
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Turns with `turn` until the other end of `stream` closes its sending side, reading what comes
+/// meanwhile, such as a refusal. Fails after 5 s.
+pub(super) fn until_closed(mut stream: &TcpStream, mut turn: impl FnMut()) {
+    let start = Instant::now();
+    stream
+        .set_read_timeout(Some(Duration::from_millis(1)))
+        .expect("a timeout");
+    loop {
+        match stream.read(&mut [0; 64]) {
+            Ok(0) => return,
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return,
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never closed");
+        turn();
+    }
+}
+
+/// Whether a write to `stream` fails within `time`, writing a frame that never ends a byte every
+/// 20 ms.
+///
+/// The other end has closed its sending side. A write fails once the other end resets the
+/// connection, which it does only once it no longer reads it.
+pub(super) fn resets(mut stream: &TcpStream, time: Duration) -> bool {
+    use std::io::Write as _;
+    let frame = [[0xff, 0xff].as_slice(), &[0; 64]].concat();
+    let start = Instant::now();
+    let mut sent = 0;
+    loop {
+        if stream.write_all(&frame[sent % frame.len()..][..1]).is_err() {
+            return true;
+        }
+        if start.elapsed() >= time {
+            return false;
+        }
+        sent += 1;
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Whether the other end of `stream` closes it within `time`. What comes meanwhile is read.
+fn closes(mut stream: &TcpStream, time: Duration) -> bool {
+    let start = Instant::now();
+    let mut bytes = [0; 64];
+    while let Some(left) = time
+        .checked_sub(start.elapsed())
+        .filter(|left| !left.is_zero())
+    {
+        stream.set_read_timeout(Some(left)).expect("a timeout");
+        match stream.read(&mut bytes) {
+            Ok(0) => return true,
+            Ok(_) => {}
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+/// Connections that trickle bytes are closed by one deadline on the handshake and first frame.
+///
+/// A timeout on each read alone would let a byte at a time hold a connection's handshake for
+/// minutes, and its first frame for days. Strangers trickle a first message that never ends, or
+/// play a recorded one again and trickle the first frame. Others trickle the recorded message over
+/// 0.6 of the deadline, then the frame, and are closed as early: a deadline for each would let them
+/// last 1.6 times as long. A joiner joins after.
+#[test]
+fn connections_that_trickle_bytes_are_closed_by_their_deadline() {
+    let _real_time = crate::testing::real_time();
+    let within = Duration::from_secs(2);
+    let _shake = Shake::new(within);
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening");
+    let first = recorded_first_message();
+    let frame = [[0xff, 0xff].as_slice(), &[0; 64]].concat();
+    // A first message's frame of 48 bytes that come too slowly to end in time.
+    let endless = [[0, 48].as_slice(), &[0; 48]].concat();
+    let (slowly, most) = (within / 8, within + Duration::from_secs(4));
+    // The recorded message ends after 0.6 of the deadline.
+    let briskly = within.mul_f64(0.6) / first.len() as u32;
+    let tricklers: Vec<_> = (0..6)
+        .map(|at| {
+            let (first, frame, endless) = (first.clone(), frame.clone(), endless.clone());
+            thread::spawn(move || {
+                // Before connecting, so the host's deadline starts after it, however slow the
+                // machine.
+                let start = Instant::now();
+                match at % 3 {
+                    0 => {
+                        let stream = TcpStream::connect(address).expect("connected");
+                        trickle(stream, &endless, slowly, most, start)
+                    }
+                    1 => trickle(played_again(address, &first), &frame, slowly, most, start),
+                    _ => {
+                        let stream = TcpStream::connect(address).expect("connected");
+                        trickle(stream, &[first, frame].concat(), briskly, most, start)
+                    }
+                }
+            })
+        })
+        .collect();
+    while tricklers.iter().any(|trickler| !trickler.is_finished()) {
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    for trickler in tricklers {
+        let closed = trickler.join().expect("trickled").expect("closed in time");
+        let deadline = within.mul_f64(0.9)..within + within.mul_f64(0.3);
+        assert!(deadline.contains(&closed), "closed after {closed:?}");
+    }
+    until_none_under_way(&mut host);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+}
+
+/// A run takes at most [`PER_ADDRESS`] handshakes from one address at once, and closes the rest
+/// as they come.
+///
+/// First messages played again fill the address's places. Each holds its place no longer than the
+/// deadline, because none can seal a first frame. Once the places are free, a joiner joins.
+#[test]
+fn a_run_takes_at_most_its_cap_of_handshakes_from_one_address() {
+    let _real_time = crate::testing::real_time();
+    let within = Duration::from_secs(4);
+    let _shake = Shake::new(within);
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening");
+    let first = recorded_first_message();
+    let held: Vec<TcpStream> = (0..PER_ADDRESS)
+        .map(|_| played_again(address, &first))
+        .collect();
+    for _ in 0..4 {
+        let past = TcpStream::connect(address).expect("connected");
+        let closed = closes(&past, Duration::from_millis(500));
+        assert!(closed, "a connection past the cap was taken");
+    }
+    assert_eq!(under_way(&mut host), [PER_ADDRESS, 0]);
+    for replay in &held {
+        let closed = closes(replay, within + Duration::from_secs(2));
+        assert!(closed, "a replay held its place past its time");
+    }
+    until_none_under_way(&mut host);
+    let start = Instant::now();
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    assert!(start.elapsed() < HELLO, "the joiner waited");
+}
+
+/// A joiner refused at the cap of handshakes joins once the places are free.
+///
+/// Its host closes its connection as it comes, as for a run without the code. The joiner tries
+/// again after [`REFUSED`], by when the silent connections that held the places have had their
+/// time.
+#[test]
+fn a_joiner_refused_at_the_cap_joins_once_places_free() {
+    let _real_time = crate::testing::real_time();
+    let within = Duration::from_millis(1500);
+    let _shake = Shake::new(within);
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening");
+    let silent: Vec<TcpStream> = (0..PER_ADDRESS)
+        .map(|_| TcpStream::connect(address).expect("connected"))
+        .collect();
+    let mut joiner = Peer::joiner(&mut host);
+    let start = Instant::now();
+    while !matches!(joiner.phase(), Some(SessionPhase::Refused { .. })) {
+        assert!(
+            start.elapsed() < within,
+            "the joiner was taken past the cap"
+        );
+        host.turn();
+        joiner.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    join(&mut host, &mut joiner);
+    drop(silent);
+}
+
+/// A flood of connections that close at once logs their refusals at a bounded rate.
+///
+/// So connecting and closing in a loop can't grow the log to its end.
+#[test]
+fn a_flood_of_failed_handshakes_logs_within_a_rate() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening");
+    let start = Instant::now();
+    for _ in 0..200 {
+        drop(TcpStream::connect(address).expect("connected"));
+        host.turn();
+    }
+    let flooded = Instant::now();
+    while flooded.elapsed() < Duration::from_millis(500) {
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let refused = logged.codes.try_iter().filter(|code| code == "net.refused");
+    let refused = refused.count();
+    let most = 11 + start.elapsed().as_secs() as usize;
+    assert!(
+        (1..=most).contains(&refused),
+        "{refused} refusals logged, of at most {most}"
+    );
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+}
+
+/// A second joiner the host refuses keeps none of its threads, however it trickles bytes.
+///
+/// A refused link's reading thread reads until the other end closes, or until nothing comes for
+/// twice [`LOST`]. The host shuts the connection once the refusal is written. So a first frame that
+/// ends no line, then bytes now and then, draw a reset instead of keeping a thread and a socket of
+/// the host's.
+#[test]
+fn a_second_joiner_refused_keeps_none_of_the_host_s_threads() {
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let (mut taken, mut sealer) = stranger(&mut host);
+    sealer.write(&mut taken, b"k\n").expect("said it's there");
+    until_taken(&mut host);
+    let (mut refused, mut sealer) = stranger(&mut host);
+    sealer.write(&mut refused, b"k").expect("began a line");
+    until_closed(&refused, || host.turn());
+    let reset = resets(&refused, Duration::from_secs(2));
+    assert!(reset, "the host kept reading a joiner it refused");
+}
+
+/// Turns `host` until it has taken a connection as its joiner's link. Fails after 10 s.
+fn until_taken(host: &mut Peer) {
+    let start = Instant::now();
+    while host.net().link.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never taken");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A joiner the host loses keeps none of the host's threads or sockets, however it trickles bytes.
+///
+/// Here it says no hello in time. The host shuts the connection as it loses the joiner, so bytes
+/// after draw a reset.
+#[test]
+fn a_lost_joiner_keeps_none_of_its_host_s_threads() {
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let (mut joiner, mut sealer) = stranger(&mut host);
+    sealer.write(&mut joiner, b"k\n").expect("said it's there");
+    until_taken(&mut host);
+    // As though its hello's time had gone by since the host took it.
+    let link = host.net().link.as_mut().expect("a link");
+    link.unhello = Instant::now().checked_sub(HELLO);
+    until_closed(&joiner, || host.turn());
+    assert!(host.net().link.is_none(), "the host kept the joiner");
+    let reset = resets(&joiner, Duration::from_secs(2));
+    assert!(reset, "the host kept reading a joiner it lost");
+}
+
+/// A joiner whose hello the host refuses reads why, and keeps none of the host's threads.
+///
+/// The host shuts only the reading side of a joiner it refuses. Its link's writing thread writes
+/// what was sent before, then the refusal, then shuts the sending side. Here 16 MiB were sent
+/// before the hello, more than the connection holds unread. So the writing thread is still writing
+/// as the host refuses the joiner, and shutting both sides would lose the refusal.
+#[test]
+fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
+    use std::io::BufReader;
+
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let (mut joiner, keys) = keyed_stranger(&mut host);
+    let mut sealer = Sealer::new(Arc::clone(&keys));
+    sealer.write(&mut joiner, b"k\n").expect("said it's there");
+    until_taken(&mut host);
+    let line = format!("{}\n", "x".repeat((1 << 16) - 1));
+    for _ in 0..256 {
+        host.net().send(line.clone());
+    }
+    let net = host.net();
+    let said = hello(
+        net.protocol(),
+        net.app,
+        "another-build",
+        &net.layers,
+        &net.data,
+        9,
+    );
+    sealer
+        .write(&mut joiner, said.as_bytes())
+        .expect("said hello");
+    let start = Instant::now();
+    while host.net().link.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    joiner.set_read_timeout(Some(LOST)).expect("a timeout");
+    let mut reading = Opened::new(BufReader::new(&joiner), keys);
+    let mut last = String::new();
+    while let Ok(Some(line)) = read_line(&mut reading) {
+        last = line;
+    }
+    let shown = &last[..last.len().min(40)];
+    assert!(last.starts_with("refused "), "the last line came: {shown}");
+    let reset = resets(&joiner, Duration::from_secs(2));
+    assert!(reset, "the host kept reading a joiner it refused");
+}
+
+/// A joiner that says hello again is lost, and keeps none of the host's threads, however slowly it
+/// reads.
+///
+/// A joiner says hello once a link. So no refusal follows the world its host queued: a refused
+/// link's writing thread writes all that was queued, for as long as the joiner reads. Nor does a
+/// hello of the host's own build queue the world again. Here 32 MiB wait to be written. Once its
+/// host has lost it, the joiner reads 64 KiB, waits a second, then reads all that comes: only what
+/// the connection held as the host shut it.
+#[test]
+fn a_joiner_that_says_hello_again_keeps_none_of_its_host_s_threads() {
+    let _real_time = crate::testing::real_time();
+    let queued = 32 << 20;
+    for build in ["another-build", BUILD] {
+        let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+        let (mut joiner, keys) = keyed_stranger(&mut host);
+        let net = host.net();
+        let said = |build: &str| hello(net.protocol(), net.app, build, &net.layers, &net.data, 9);
+        let (first, again) = (said(&net.build), said(build));
+        let mut sealer = Sealer::new(keys);
+        sealer
+            .write(&mut joiner, first.as_bytes())
+            .expect("said hello");
+        let start = Instant::now();
+        while host.net().from.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "no world went");
+            host.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Stands for a large world, queued faster than the joiner reads.
+        let line = format!("{}\n", "x".repeat((1 << 16) - 1));
+        for _ in 0..queued >> 16 {
+            host.net().send(line.clone());
+        }
+        sealer
+            .write(&mut joiner, again.as_bytes())
+            .expect("said hello again");
+        let start = Instant::now();
+        while host.net().link.is_some() {
+            let kept = start.elapsed() >= Duration::from_secs(5);
+            assert!(
+                !kept,
+                "the host kept a joiner that said hello again, of {build}"
+            );
+            host.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        joiner
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a timeout");
+        let mut bytes = vec![0; 1 << 16];
+        let mut read = joiner.read(&mut bytes).unwrap_or(0);
+        thread::sleep(Duration::from_secs(1));
+        let start = Instant::now();
+        loop {
+            match joiner.read(&mut bytes) {
+                Ok(0) => break,
+                Ok(size) => read += size,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                {
+                    panic!("the host's end stayed open, of {build}");
+                }
+                Err(_) => break,
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "{read} bytes came"
+            );
+        }
+        assert!(
+            read < queued,
+            "the host wrote {read} bytes to a joiner it lost, of {build}"
+        );
+    }
+}
+
+/// A host the joiner loses keeps none of the joiner's threads or sockets, however it trickles
+/// bytes.
+///
+/// Here a host answers the hello with a world line that names nothing, then sends a byte now and
+/// then. The joiner shuts the connection as it loses the host, so those bytes draw a reset. It
+/// connects again at once, so each link it kept would add a thread and a socket.
+#[test]
+fn a_lost_host_keeps_none_of_its_joiner_s_threads() {
+    let _real_time = crate::testing::real_time();
+    let (listener, mut joiner) = joining();
+    let (mut stream, mut sealer) = taken(&listener, || {
+        joiner.turn(0);
+    });
+    sealer.write(&mut stream, b"world\n").expect("written");
+    until_closed(&stream, || {
+        joiner.turn(0);
+    });
+    assert!(joiner.link.is_none(), "the joiner kept its host");
+    let reset = resets(&stream, Duration::from_secs(2));
+    assert!(reset, "the joiner kept reading a host it lost");
+}
+
+/// A listener for a test's own host, and a joiner of it.
+fn joining() -> (std::net::TcpListener, Lockstep) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
+    let at = listener.local_addr().expect("an address").to_string();
+    let net = Net::Join(Endpoint::Address(at));
+    let joiner = Lockstep::start(&net, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+    (listener, joiner)
+}
+
+/// A host that can't make a link's hangup, such as with no descriptors left, takes no link.
+///
+/// It drops the connection with `net.link`, as a server does. So no link's threads outlast the
+/// link unshut. A joiner joins once hangups can be made.
+#[test]
+fn a_host_that_can_t_make_a_hangup_takes_no_link() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let failing = HangupsFail::new();
+    let (mut stranger, mut sealer) = stranger(&mut host);
+    sealer
+        .write(&mut stranger, b"k\n")
+        .expect("said it's there");
+    until_closed(&stranger, || host.turn());
+    assert!(host.net().link.is_none(), "taken without a hangup");
+    assert!(logged.codes.try_iter().any(|code| code == "net.link"));
+    drop(failing);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+}
+
+/// A joiner that can't make its link's hangup, such as with no descriptors left, takes no link.
+///
+/// It drops the connection with `net.link`, and connects again.
+#[test]
+fn a_joiner_that_can_t_make_a_hangup_takes_no_link() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (listener, mut joiner) = joining();
+    let failing = HangupsFail::new();
+    let (stream, _) = taken(&listener, || {
+        joiner.turn(0);
+    });
+    until_closed(&stream, || {
+        joiner.turn(0);
+    });
+    assert!(joiner.link.is_none(), "taken without a hangup");
+    assert!(logged.codes.try_iter().any(|code| code == "net.link"));
+    drop(failing);
+    let (stream, _) = taken(&listener, || {
+        joiner.turn(0);
+    });
+    let start = Instant::now();
+    while joiner.link.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+        joiner.turn(0);
+        thread::sleep(Duration::from_millis(1));
+    }
+    drop(stream);
 }
 
 /// A line as long as [`MAX_LINE`] is read.

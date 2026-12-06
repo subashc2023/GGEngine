@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, error, info, warn};
 
+use super::handshake::{Hangup, Warnings};
 use super::server::{KEPT, PART, PROTOCOL};
 use super::states::rebuild;
 use super::{
@@ -73,6 +74,21 @@ const SAMPLES: usize = 16;
 /// How many of the latest states still coming the client gathers the parts of at once.
 const GATHERED: usize = 4;
 
+/// The most bytes a client holds of its server's states at each stage: 64 MiB.
+///
+/// It bounds each of these apart: the texts kept together, the parts gathered together, the state
+/// whole that waits for the turn's end, and a state's text decompressed, then rebuilt. So while a
+/// state decodes, a client holds about 5 × `MAX_STATE`, 320 MiB. A rebuild checks the bound after
+/// each line or kept part it copies, so its text can pass the bound by a kept part, up to another
+/// `MAX_STATE`. Its buffer doubles as it grows, and holds the old one meanwhile: about 7 × at most,
+/// 448 MiB.
+///
+/// A server is a stranger to its clients (ARCHITECTURE.md's Trust), and zstd packs a run of one
+/// byte into a few packets. So past the bound, a client drops a state (`net.bad_state`), and
+/// corrects toward none until one fits. No served demo nears it: a client reads each state whole
+/// into its world.
+const MAX_STATE: usize = 64 << 20;
+
 pub(crate) struct Client {
     /// Where the server is, and the session's code. The client connects by them again each time
     /// the link is lost.
@@ -91,6 +107,9 @@ pub(crate) struct Client {
     pub(super) conditions: Option<Conditions>,
     pub(super) random: u64,
     link: Option<Link>,
+    /// What shuts the link's connection ([`Hangup`]). It drops after `link`, so the link's threads
+    /// end whatever the server does.
+    hangup: Option<Hangup>,
     /// When the hello went, kept until the server's world came. Then the round trip, and when the
     /// world came.
     hello: Option<Instant>,
@@ -115,12 +134,21 @@ pub(crate) struct Client {
     ///
     /// Their bytes together stay within `most_kept`: the oldest go first, but never the latest.
     texts: BTreeMap<u64, String>,
-    /// The most bytes `texts` holds together, [`MAX_WORLD`] but in tests.
-    ///
-    /// A server may claim any state up to [`MAX_WORLD`] bytes, and zstd packs a run of one byte
-    /// into a few packets. Without this bound, [`KEPT`] such states would all be kept.
+    /// The most bytes of each stage [`MAX_STATE`] bounds, such as `parts` together and `texts`
+    /// together: [`MAX_STATE`] but in tests.
     most_kept: usize,
+    /// The parts of at most [`GATHERED`] states still coming, by tick.
+    ///
+    /// `whole` is the newest state whose parts all came this turn, read as the turn ends
+    /// ([`read_whole`](Self::read_whole)). `dropped` is the latest state dropped before its parts
+    /// gathered. Its other parts are dropped unsaid.
     parts: BTreeMap<u64, Parts>,
+    whole: Option<(Header, Vec<u8>)>,
+    dropped: Option<u64>,
+    /// The bucket the client's `net.bad_state` warnings log by
+    /// ([`WARNINGS`](super::handshake::WARNINGS)). So the states it drops warn at a bounded rate,
+    /// however many a server sends.
+    bad_states: Warnings,
     /// The latest state whole, until it's taken between ticks.
     state: Option<Header>,
     /// The server's world, as the latest state taken has it.
@@ -170,13 +198,14 @@ struct Header {
     size: usize,
 }
 
-/// The parts of a state that have come, by number, and how many parts it has.
+/// The parts of a state that have come, by number, how many parts it has, and their bytes together.
 ///
-/// Parts are kept as they come. Anyone at the server's address can forge a state's line, so the
-/// line holds no memory except what came.
+/// Parts are kept as they come. Packets are sealed, so only the server can send a state. A server
+/// is a stranger, so a state's line holds no memory except what came, within [`MAX_STATE`].
 struct Parts {
     of: usize,
     come: BTreeMap<usize, Vec<u8>>,
+    bytes: usize,
 }
 
 /// The transforms of the other players' entities in a state, by ID, and the tick it's after.
@@ -209,6 +238,7 @@ impl Client {
             conditions: None,
             random: 0,
             link: None,
+            hangup: None,
             hello: None,
             trip: Duration::ZERO,
             came: Instant::now(),
@@ -220,8 +250,11 @@ impl Client {
             tagged: 0,
             local: 0,
             texts: BTreeMap::new(),
-            most_kept: MAX_WORLD,
+            most_kept: MAX_STATE,
             parts: BTreeMap::new(),
+            whole: None,
+            dropped: None,
+            bad_states: Warnings::default(),
             state: None,
             world: World::default(),
             hashes: BTreeMap::new(),
@@ -271,7 +304,7 @@ impl Client {
     ///
     /// - Connects if it hasn't, saying hello.
     /// - Takes the lines and packets come since the last turn (`--link` holds them until due).
-    ///   Gathers each state's parts and reads the latest whole.
+    ///   Gathers each state's parts, and reads the newest state that came whole.
     /// - Returns the server's world once it has come whole.
     /// - Sends its packets again a tick's time after it last did.
     /// - Logs the server lost or refusing.
@@ -299,6 +332,7 @@ impl Client {
                 self.lose("the server sent a packet that isn't one");
             }
         }
+        self.read_whole(now);
         if let Some(why) = lost
             && self.link.is_some()
         {
@@ -315,7 +349,9 @@ impl Client {
 
     /// Without a link, connects in the background and says hello.
     ///
-    /// Logs a handshake that didn't hold as refused, and tries again after [`REFUSED`].
+    /// Logs a handshake that didn't hold as refused, and tries again after [`REFUSED`]. Makes the
+    /// link with its [`Hangup`], or logs `net.link` and connects again, such as with no
+    /// descriptors left.
     fn find(&mut self, now: Instant) {
         if self.link.is_some() {
             return;
@@ -351,16 +387,20 @@ impl Client {
         };
         let (build, layers, data) = (&self.build, &self.layers, &self.data);
         let hello = |link: &Link| hello(PROTOCOL, self.app, build, layers, data, link.port());
-        let link = Link::new(
-            shaken.stream,
-            shaken.first,
-            shaken.keys,
-            false,
-            shaken.relayed,
-            Clock::default(),
-        );
-        match link.and_then(|mut link| link.send(hello(&link)).map(|()| link)) {
-            Ok(link) => {
+        let linked = Hangup::of(&shaken.stream).and_then(|hangup| {
+            let mut link = Link::new(
+                shaken.stream,
+                shaken.first,
+                shaken.keys,
+                false,
+                shaken.relayed,
+                Clock::default(),
+            )?;
+            link.send(hello(&link))?;
+            Ok((link, hangup))
+        });
+        match linked {
+            Ok((link, hangup)) => {
                 match &self.endpoint {
                     Endpoint::Address(address) => {
                         info!(address = %address, "Connected to the server")
@@ -369,7 +409,7 @@ impl Client {
                         info!(relay = %relay, "Connected to the server through its relay");
                     }
                 }
-                self.link = Some(link);
+                (self.link, self.hangup) = (Some(link), Some(hangup));
                 self.hello = Some(now);
             }
             Err(error) => warn!(code = "net.link", "Can't reach the server: {error}"),
@@ -469,6 +509,7 @@ impl Client {
         self.ours.clear();
         self.texts.clear();
         self.parts.clear();
+        (self.whole, self.dropped) = (None, None);
         self.state = None;
         self.hashes.clear();
         self.played.clear();
@@ -555,69 +596,132 @@ impl Client {
         self.hashes.insert(tick, world.hash());
     }
 
-    /// Takes `packet`, a part of a state, and reads the state once whole.
+    /// Takes `packet`, a part of a state, and keeps the state once whole for the turn's end
+    /// ([`read_whole`](Self::read_whole)).
     ///
-    /// It takes the part only if the state's tick is later than the latest whole state's, and the
-    /// server can have run it by `now`. `None` for a packet that isn't one.
+    /// - It takes the part only if the state's tick is later than the latest whole state's, and the
+    ///   server can have run it by `now`.
+    /// - It drops the state if it can't be one the client takes ([`unfit`](Self::unfit)), and the
+    ///   state's parts that follow.
+    /// - Past `most_kept` bytes gathered together, the oldest state's parts go first.
+    /// - A state past the ticks the server can have run, and an unfit one, warn `net.bad_state`.
+    ///   Those warnings, and a state's that doesn't decode, all go through `bad_states`: in a burst
+    ///   of up to 10, then once a second ([`WARNINGS`](super::handshake::WARNINGS)). The other
+    ///   drops go unsaid.
+    ///
+    /// `None` for a packet that isn't one.
     fn read_packet(&mut self, packet: &[u8], now: Instant) -> Option<()> {
         let split = packet.iter().position(|&byte| byte == b'\n')?;
         let header = header(std::str::from_utf8(&packet[..split]).ok()?)?;
         let latest = self.texts.last_key_value().map(|(&tick, _)| tick);
-        if header.tick < self.since || latest.is_some_and(|latest| header.tick <= latest) {
+        let latest = latest.max(self.whole.as_ref().map(|(whole, _)| whole.tick));
+        if header.tick < self.since
+            || latest.is_some_and(|latest| header.tick <= latest)
+            || self.dropped == Some(header.tick)
+        {
             return Some(());
         }
         // Drops a state past the ticks the server can have run. That bound is the real time since
         // its world's tick, plus half a second. The time counts from the round trip before its
-        // world came, by the server's clock, at most a 256th faster than this one's. Such a packet
-        // is from elsewhere, because only the server's address vouches for it. It would hold back
-        // the server's states until their ticks passed its tick.
+        // world came, by the server's clock, at most a 256th faster than this one's. Such a state
+        // would hold back the server's later states until their ticks passed its tick.
         let ran = now.saturating_duration_since(self.came) + self.trip;
         let ran = (ran.as_secs_f64() / Tick::DT.as_secs_f64()) as u64;
         if header.tick > self.since + ran + ran / 256 + WINDOW {
-            warn!(
-                code = "net.bad_state",
-                tick = header.tick,
-                "Dropped a state after tick {}, which the server can't have run yet",
-                header.tick
-            );
+            if let Some(unlogged) = self.bad_states.log(now) {
+                warn!(
+                    code = "net.bad_state",
+                    tick = header.tick,
+                    unlogged,
+                    "Dropped a state after tick {}, which the server can't have run yet",
+                    header.tick
+                );
+            }
+            return Some(());
+        }
+        let bytes = &packet[split + 1..];
+        if let Some(why) = self.unfit(&header, bytes.len()) {
+            let tick = header.tick;
+            if let Some(unlogged) = self.bad_states.log(now) {
+                warn!(
+                    code = "net.bad_state",
+                    tick, unlogged, "Dropped the server's state after tick {tick}: {why}"
+                );
+            }
+            self.dropped = Some(tick);
+            self.parts.remove(&tick);
             return Some(());
         }
         let parts = self.parts.entry(header.tick);
         let parts = parts.or_insert_with(|| Parts {
             of: header.parts,
             come: BTreeMap::new(),
+            bytes: 0,
         });
         if parts.of != header.parts {
             return None;
         }
-        (parts.come).insert(header.part, packet[split + 1..].to_vec());
+        if let Some(again) = parts.come.insert(header.part, bytes.to_vec()) {
+            parts.bytes -= again.len();
+        }
+        parts.bytes += bytes.len();
         if parts.come.len() == parts.of {
             let parts = self.parts.remove(&header.tick)?;
             self.parts = self.parts.split_off(&header.tick);
-            self.decode(header, parts.come.into_values().flatten().collect(), now);
+            self.whole = Some((header, parts.come.into_values().flatten().collect()));
         }
-        while self.parts.len() > GATHERED {
+        let gathered = |parts: &BTreeMap<u64, Parts>| -> usize {
+            parts.values().map(|parts| parts.bytes).sum()
+        };
+        while self.parts.len() > GATHERED || gathered(&self.parts) > self.most_kept {
             self.parts.pop_first();
         }
         Some(())
     }
 
+    /// Why the client can't take the state `header` heads, given a part of it of `bytes` bytes.
+    ///
+    /// That's a part past [`PART`] bytes, a state claiming more than `most_kept` bytes, or one
+    /// claiming more parts than its bytes compress into at most. A server never writes the first
+    /// or the last.
+    fn unfit(&self, header: &Header, bytes: usize) -> Option<String> {
+        let (size, most) = (header.size, self.most_kept);
+        if bytes > PART {
+            return Some(format!(
+                "it has a part of {bytes} bytes, past a part's {PART}"
+            ));
+        }
+        if size > most {
+            return Some(format!(
+                "it claims {size} bytes, past the {most} a client takes"
+            ));
+        }
+        let parts = zstd::compress_bound(size).div_ceil(PART);
+        (header.parts > parts).then(|| {
+            format!(
+                "it claims {} parts, past the {parts} its {size} bytes compress into at most",
+                header.parts
+            )
+        })
+    }
+
+    /// Reads the newest state that came whole this turn ([`decode`](Self::decode)).
+    ///
+    /// The states that came whole before it in the turn are dropped unread. So a turn decompresses
+    /// and rebuilds at most one state, however many come.
+    fn read_whole(&mut self, now: Instant) {
+        if let Some((header, bytes)) = self.whole.take() {
+            self.decode(header, bytes, now);
+        }
+    }
+
     /// Reads the bytes of the state `header` heads, come whole at `now`.
     ///
-    /// The bytes are the text of the world after its tick, against the state it names. The text is
-    /// [rebuilt](rebuild) whole and kept as the latest whole state.
+    /// The bytes are the text of the world after its tick, against the state it names. The text,
+    /// at most `most_kept` bytes as its line claims ([`unfit`](Self::unfit)), is [rebuilt](rebuild)
+    /// whole within as many, and kept as the latest whole state.
     fn decode(&mut self, header: Header, bytes: Vec<u8>, now: Instant) {
         let tick = header.tick;
-        if header.size > self.most_kept {
-            warn!(
-                code = "net.bad_state",
-                tick,
-                size = header.size,
-                most = self.most_kept,
-                "The server's state after tick {tick} claims more bytes than a client keeps"
-            );
-            return;
-        }
         let base = match header.base {
             Some(base) => {
                 let Some(base) = self.texts.get(&base) else {
@@ -634,7 +738,7 @@ impl Client {
         let text = decompress(&bytes, base.map(str::as_bytes), header.size)
             .map_err(|error| error.to_string())
             .and_then(|text| String::from_utf8(text).map_err(|error| error.to_string()))
-            .and_then(|text| rebuild(base.unwrap_or(""), &text));
+            .and_then(|text| rebuild(base.unwrap_or(""), &text, self.most_kept));
         match text {
             Ok(text) => {
                 self.texts.insert(tick, text);
@@ -648,10 +752,14 @@ impl Client {
                 self.arrived = Some(now);
                 self.corrected[3] += 1;
             }
-            Err(error) => warn!(
-                code = "net.bad_state",
-                tick, "The server's state after tick {tick} isn't one: {error}"
-            ),
+            Err(error) => {
+                if let Some(unlogged) = self.bad_states.log(now) {
+                    warn!(
+                        code = "net.bad_state",
+                        tick, unlogged, "The server's state after tick {tick} isn't one: {error}"
+                    );
+                }
+            }
         }
     }
 
@@ -893,12 +1001,14 @@ impl Client {
 
     /// Loses the server for `why`, logging the link ([`Link::ended`]) and ending any stall.
     ///
-    /// The world stands still until it has the server's again.
+    /// It shuts the connection once the link has dropped ([`Hangup`]), so the link's threads end
+    /// whatever the server does. The world stands still until it has the server's again.
     pub(crate) fn lose(&mut self, why: &str) {
         if let Some(link) = self.link.take() {
             warn!(code = "net.lost", "Lost the server: {why}");
             link.ended("the server");
         }
+        self.hangup = None;
         self.stalls.end(Instant::now());
         self.coming = None;
         self.hello = None;
@@ -1026,9 +1136,48 @@ mod tests {
         found.expect("drawn").1.translation.x as f32
     }
 
+    /// A client of tests at a server that never answers, its world come at tick 100 at `now`.
+    fn tested(now: Instant) -> Client {
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        (client.since, client.came) = (100, now);
+        client
+    }
+
+    /// A packet of the part `part` of `parts` of a state after `tick` claiming `size` bytes,
+    /// carrying `bytes`.
+    fn part(tick: u64, part: usize, parts: usize, size: usize, bytes: &[u8]) -> Vec<u8> {
+        let line = format!("s {tick} - 0 0 0 0 {part} {parts} {size}\n");
+        [line.as_bytes(), bytes].concat()
+    }
+
+    /// The packet of a whole state after `tick` whose text is `text`.
+    fn whole(tick: u64, text: &str) -> Vec<u8> {
+        let bytes = zstd::bulk::compress(text.as_bytes(), 3).expect("compressed");
+        part(tick, 0, 1, text.len(), &bytes)
+    }
+
+    /// Takes `packet` as a turn's only packet, reading its state if it came whole.
+    fn took(client: &mut Client, packet: &[u8], now: Instant) -> Option<()> {
+        let taken = client.read_packet(packet, now);
+        client.read_whole(now);
+        taken
+    }
+
+    /// The bytes the client holds gathered of states still coming.
+    fn gathered(client: &Client) -> usize {
+        let parts = client.parts.values().flat_map(|parts| parts.come.values());
+        parts.map(Vec::len).sum()
+    }
+
     /// A state after a tick the server can't have run yet is dropped, however far on.
     ///
-    /// A packet from elsewhere may name such a tick. The server's own states after it are taken.
+    /// A hostile server may name such a tick. The server's states after it are taken.
     #[test]
     fn a_state_the_server_cant_have_run_yet_is_dropped() {
         let mut client = Client::start(
@@ -1051,40 +1200,29 @@ mod tests {
         }
         assert!(client.texts.is_empty());
         assert!(!client.ready(101), "not joined");
-        client.read_packet(&state(101), now).expect("a state");
+        took(&mut client, &state(101), now).expect("a state");
         assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [101]);
     }
 
-    /// A forged state line holds the client to no more memory than its packets bring.
+    /// A state's line holds the client to no more memory than its packets bring.
     ///
-    /// That holds however many parts and bytes the line claims. Parts are kept as they come, and
-    /// bytes are read as they decompress. A state whose bytes come to more or fewer than its line
-    /// says is dropped.
+    /// That holds however many parts and bytes the line claims, within what a client takes. Parts
+    /// are kept as they come, and bytes are read as they decompress. A state whose bytes come to
+    /// more or fewer than its line says is dropped.
     #[test]
-    fn a_forged_state_s_line_holds_no_memory_but_what_came() {
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
-            "Tested",
-            BUILD,
-            &[],
-        );
+    fn a_state_s_line_holds_no_memory_but_what_came() {
         let now = Instant::now();
-        (client.since, client.came) = (100, now);
+        let mut client = tested(now);
         let text = "gg-snapshot 2\n";
         let bytes = zstd::bulk::compress(text.as_bytes(), 3).expect("compressed");
-        let state = |tick: u64, part: usize, parts: usize, size: usize| {
-            let line = format!("s {tick} - 0 0 0 0 {part} {parts} {size}\n");
-            [line.as_bytes(), &bytes].concat()
-        };
-        let most = MAX_WORLD / PART;
-        client.read_packet(&state(101, 7, most, MAX_WORLD), now);
+        let most = zstd::compress_bound(MAX_STATE).div_ceil(PART);
+        took(&mut client, &part(101, 7, most, MAX_STATE, &bytes), now);
         assert_eq!(client.parts[&101].come.len(), 1);
-        for size in [MAX_WORLD, text.len() + 1, text.len() - 1] {
-            client.read_packet(&state(102, 0, 1, size), now);
+        for size in [MAX_STATE, text.len() + 1, text.len() - 1] {
+            took(&mut client, &part(102, 0, 1, size, &bytes), now);
             assert!(client.texts.is_empty(), "{size}");
         }
-        client.read_packet(&state(103, 0, 1, text.len()), now);
+        took(&mut client, &part(103, 0, 1, text.len(), &bytes), now);
         assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [103]);
         let base = Some(text.as_bytes());
         let against = zstd::bulk::Compressor::with_dictionary(3, text.as_bytes())
@@ -1117,18 +1255,196 @@ mod tests {
         let text = "gg-snapshot 2\n";
         client.most_kept = 3 * text.len();
         for tick in 101..106 {
-            client.read_packet(&state(tick, text), now);
+            took(&mut client, &state(tick, text), now);
         }
         assert_eq!(
             client.texts.keys().copied().collect::<Vec<_>>(),
             [103, 104, 105]
         );
         let long = format!("{text}{}", "x".repeat(text.len()));
-        client.read_packet(&state(106, &long), now);
+        took(&mut client, &state(106, &long), now);
         assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [105, 106]);
         let past = "x".repeat(3 * text.len() + 1);
-        client.read_packet(&state(107, &past), now);
+        took(&mut client, &state(107, &past), now);
         assert!(!client.texts.contains_key(&107), "past the most");
+    }
+
+    /// A state that can't be one the client takes is dropped before its parts gather.
+    ///
+    /// That's a part past [`PART`] bytes, a state claiming more bytes than the client takes
+    /// ([`MAX_STATE`]), and a state claiming more parts than its bytes compress into at most. Each
+    /// warns `net.bad_state`, and the dropped state's next part doesn't. A fair state is taken
+    /// after.
+    #[test]
+    fn a_state_past_what_a_client_takes_gathers_nothing() {
+        let logged = crate::testing::logged();
+        let now = Instant::now();
+        let mut client = tested(now);
+        assert_eq!(client.most_kept, MAX_STATE);
+        client.most_kept = 1 << 16;
+        let most = client.most_kept;
+        let parts = zstd::compress_bound(most).div_ceil(PART);
+        for (packet, what) in [
+            (
+                part(101, 0, 2, most, &[0; PART + 1]),
+                "a part past the most",
+            ),
+            (part(102, 0, 2, most + 1, &[0; 8]), "a state past the most"),
+            (
+                part(103, 0, parts + 1, most, &[0; 8]),
+                "more parts than it compresses into",
+            ),
+            (
+                part(103, 1, parts + 1, most, &[0; 8]),
+                "a dropped state's other part",
+            ),
+        ] {
+            assert_eq!(client.read_packet(&packet, now), Some(()), "{what}");
+            assert!(client.parts.is_empty(), "{what}");
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let bad = codes.iter().filter(|&code| code == "net.bad_state");
+        assert_eq!(bad.count(), 3, "{codes:?}");
+        took(&mut client, &whole(104, "gg-snapshot 2\n"), now);
+        assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [104]);
+    }
+
+    /// The parts gathered of states still coming hold at most `most_kept` bytes together.
+    ///
+    /// The oldest state's parts go first, so states whose parts never all come hold no more. A fair
+    /// state is taken after.
+    #[test]
+    fn the_parts_gathered_hold_a_most_in_bytes_together() {
+        let now = Instant::now();
+        let mut client = tested(now);
+        client.most_kept = 3 * PART + PART / 2;
+        for tick in 101..105 {
+            took(&mut client, &part(tick, 0, 2, 2 * PART, &[0; PART]), now);
+            assert!(
+                gathered(&client) <= client.most_kept,
+                "{}",
+                gathered(&client)
+            );
+        }
+        let ticks: Vec<u64> = client.parts.keys().copied().collect();
+        assert_eq!(ticks, [102, 103, 104]);
+        took(&mut client, &whole(105, "gg-snapshot 2\n"), now);
+        assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [105]);
+        assert_eq!(gathered(&client), 0);
+    }
+
+    /// Of the states that come whole in a turn, the client reads only the newest.
+    ///
+    /// Reading a state costs its decompression and its rebuild. So a server can't make one turn
+    /// read many.
+    #[test]
+    fn of_the_states_whole_in_a_turn_only_the_newest_is_read() {
+        let now = Instant::now();
+        let mut client = tested(now);
+        for tick in 101..104 {
+            client.read_packet(&whole(tick, "gg-snapshot 2\n"), now);
+        }
+        client.read_whole(now);
+        assert_eq!(client.texts.keys().copied().collect::<Vec<_>>(), [103]);
+    }
+
+    /// The states a client drops warn `net.bad_state` at a bounded rate, however a server sends
+    /// them.
+    ///
+    /// A server may send, in every packet, unfit states of two ticks in turn, each dropped anew,
+    /// states after ticks it can't have run yet, and whole states that don't open. Their warnings
+    /// all come from one bucket.
+    #[test]
+    fn the_states_a_client_drops_warn_at_a_bounded_rate() {
+        use super::super::handshake::WARNING_BURST;
+
+        let logged = crate::testing::logged();
+        let now = Instant::now();
+        let mut client = tested(now);
+        let too_long = |tick| part(tick, 0, 2, MAX_STATE + 1, &[0; 8]);
+        for _ in 0..20 {
+            for packet in [
+                too_long(101),
+                too_long(102),
+                whole(100 + 10_000, "gg-snapshot 2\n"),
+                part(103, 0, 1, 14, b"not zstd's"),
+            ] {
+                took(&mut client, &packet, now);
+            }
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let bad = codes.iter().filter(|&code| code == "net.bad_state").count();
+        assert_eq!(bad, WARNING_BURST as usize, "{codes:?}");
+        // A second on, the bucket has a warning again.
+        let later = now + Duration::from_secs(1);
+        took(&mut client, &too_long(104), later);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes, ["net.bad_state"]);
+    }
+
+    /// A server the client loses keeps none of the client's threads or sockets, however it
+    /// trickles bytes.
+    ///
+    /// Here a hostile server answers the hello with a line that isn't one, then sends a byte now
+    /// and then. The client shuts the connection as it loses the server, so those bytes draw a
+    /// reset. It reconnects at once, so each link it kept would add a thread and a socket.
+    #[test]
+    fn a_lost_server_keeps_none_of_the_client_s_threads() {
+        use super::super::tests::{resets, taken, until_closed};
+
+        let _real_time = crate::testing::real_time();
+        let (listener, mut client) = connecting();
+        let (mut stream, mut sealer) = taken(&listener, || {
+            client.turn();
+        });
+        sealer.write(&mut stream, b"x\n").expect("written");
+        until_closed(&stream, || {
+            client.turn();
+        });
+        assert!(client.link.is_none(), "the client kept the server");
+        let reset = resets(&stream, Duration::from_secs(2));
+        assert!(reset, "the client kept reading a server it lost");
+    }
+
+    /// A listener for a test's own server, and a client of it.
+    fn connecting() -> (std::net::TcpListener, Client) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
+        let at = listener.local_addr().expect("an address").to_string();
+        let client = Client::start(&Endpoint::Address(at), TESTED, "Tested", BUILD, &[]);
+        (listener, client)
+    }
+
+    /// A client that can't make its link's hangup, such as with no descriptors left, takes no
+    /// link.
+    ///
+    /// It drops the connection with `net.link`, and connects again.
+    #[test]
+    fn a_client_that_can_t_make_a_hangup_takes_no_link() {
+        use super::super::tests::{HangupsFail, taken, until_closed};
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let (listener, mut client) = connecting();
+        let failing = HangupsFail::new();
+        let (stream, _) = taken(&listener, || {
+            client.turn();
+        });
+        until_closed(&stream, || {
+            client.turn();
+        });
+        assert!(client.link.is_none(), "taken without a hangup");
+        assert!(logged.codes.try_iter().any(|code| code == "net.link"));
+        drop(failing);
+        let (stream, _) = taken(&listener, || {
+            client.turn();
+        });
+        let start = Instant::now();
+        while client.link.is_none() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+            client.turn();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        drop(stream);
     }
 
     /// A state rebuilds whole against its base, and is kept for the next.
@@ -1157,12 +1473,12 @@ mod tests {
             [line.as_bytes(), &bytes.expect("compressed")].concat()
         };
         let base = "stream 1\ntable A\nrow 0 1 [Int(1)]\nresource Cells in\n";
-        client.read_packet(&state(101, None, base), now);
+        took(&mut client, &state(101, None, base), now);
         let kept = "stream 2\nkept tables 1\nkept resource Cells\n";
-        client.read_packet(&state(102, Some((101, base)), kept), now);
+        took(&mut client, &state(102, Some((101, base)), kept), now);
         assert_eq!(client.texts[&102], base.replace("stream 1", "stream 2"));
         for (tick, bad) in [(103, "kept tables 2\n"), (104, "kept resource Audio\n")] {
-            client.read_packet(&state(tick, Some((101, base)), bad), now);
+            took(&mut client, &state(tick, Some((101, base)), bad), now);
             assert!(!client.texts.contains_key(&tick), "{bad}");
         }
         let codes: Vec<String> = logged.codes.try_iter().collect();

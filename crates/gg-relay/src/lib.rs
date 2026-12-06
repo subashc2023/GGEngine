@@ -49,7 +49,7 @@ use std::process::ExitCode;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-pub use relay::{Relay, serve};
+pub use relay::{Relay, key, serve};
 
 /// What logs call a pair's ends, by side.
 const ENDS: [&str; 2] = ["joiner", "host"];

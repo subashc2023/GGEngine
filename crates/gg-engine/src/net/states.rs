@@ -415,9 +415,10 @@ impl View {
         })?;
         // The state's own base holds what each `kept` line names. So only a text past `MAX_WORLD`
         // fails, and no client would take such a text.
-        let whole = rebuild(base.map_or("", |base| &base.text), &text).map_err(|why| {
-            Error::new("net.link", format!("can't write a client's state: {why}"))
-        })?;
+        let whole =
+            rebuild(base.map_or("", |base| &base.text), &text, MAX_WORLD).map_err(|why| {
+                Error::new("net.link", format!("can't write a client's state: {why}"))
+            })?;
         Ok(State {
             bytes,
             size: text.len(),
@@ -451,8 +452,8 @@ fn resource<'t>(text: &'t str, name: &str) -> Option<&'t str> {
 ///
 /// - a `kept tables` that names more tables than `base` holds after those before;
 /// - a `kept resource` that names a resource `base` hasn't;
-/// - a text past [`MAX_WORLD`] bytes.
-pub(super) fn rebuild(base: &str, state: &str) -> std::result::Result<String, String> {
+/// - a text past `most` bytes: [`MAX_WORLD`] on the server, less on a client.
+pub(super) fn rebuild(base: &str, state: &str, most: usize) -> std::result::Result<String, String> {
     let sections = Sections::of(base);
     let mut out = String::with_capacity(base.len().max(state.len()));
     let mut table = 0usize;
@@ -487,8 +488,8 @@ pub(super) fn rebuild(base: &str, state: &str) -> std::result::Result<String, St
             }
             out.push_str(line);
         }
-        if out.len() > MAX_WORLD {
-            return Err(format!("its text whole is past {MAX_WORLD} bytes"));
+        if out.len() > most {
+            return Err(format!("its text whole is past {most} bytes"));
         }
     }
     Ok(out)
@@ -604,7 +605,7 @@ mod tests {
         let state = &written.state;
         let text = read(state, base.as_ref().map(|(_, base)| &**base));
         let against = base.as_ref().map_or("", |(_, base)| &base.text);
-        let rebuilt = rebuild(against, &text).expect("rebuilt");
+        let rebuilt = rebuild(against, &text, MAX_WORLD).expect("rebuilt");
         assert_eq!(rebuilt, whole(world));
         assert_eq!(rebuilt, state.whole.text);
         let mut loaded = world.clone();
@@ -836,15 +837,15 @@ kept children
 resource Physics2D moved
 kept resource Cells
 ";
-        let whole = rebuild(BASE, state).expect("it rebuilds");
+        let whole = rebuild(BASE, state, MAX_WORLD).expect("it rebuilds");
         let expected = BASE
             .replace("0001", "0002")
             .replace("Int(2), Int(3)]\nopaque 1 x", "Int(5), Int(3)]")
             .replace("bodies", "moved");
         assert_eq!(whole, expected);
         // A whole text rebuilds to itself.
-        assert_eq!(rebuild("", BASE).as_deref(), Ok(BASE));
-        assert_eq!(rebuild(BASE, BASE).as_deref(), Ok(BASE));
+        assert_eq!(rebuild("", BASE, MAX_WORLD).as_deref(), Ok(BASE));
+        assert_eq!(rebuild(BASE, BASE, MAX_WORLD).as_deref(), Ok(BASE));
         for bad in [
             "kept tables 4\n",
             "table A\nkept tables 3\n",
@@ -852,10 +853,10 @@ kept resource Cells
             "kept tables x\n",
             "kept resource Audio\n",
         ] {
-            assert!(rebuild(BASE, bad).is_err(), "{bad}");
+            assert!(rebuild(BASE, bad, MAX_WORLD).is_err(), "{bad}");
         }
-        assert!(rebuild("", "kept tables 1\n").is_err());
-        assert_eq!(rebuild("", "kept children\n").as_deref(), Ok(""));
+        assert!(rebuild("", "kept tables 1\n", MAX_WORLD).is_err());
+        assert_eq!(rebuild("", "kept children\n", MAX_WORLD).as_deref(), Ok(""));
     }
 
     #[test]

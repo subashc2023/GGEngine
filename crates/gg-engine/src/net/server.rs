@@ -73,6 +73,7 @@ use std::time::Instant;
 use gg_core::Result;
 use tracing::{info, warn};
 
+use super::handshake::{Hangup, Slot};
 use super::states::{Base, States, Wanted, Written};
 use super::{
     AHEAD, Accepted, Clock, Code, Link, MAX_PACKET_TEXT, Merged, Queued, Turn, engine, input_bytes,
@@ -142,12 +143,18 @@ pub(crate) struct Server {
 struct Remote {
     /// Which client this is among those that connected. The states thread names it by this number.
     number: u64,
+    /// The link, and what shuts its connection once it has dropped, so its threads end whatever the
+    /// client does. `hangup` drops after `link`, as declared.
     link: Link,
+    hangup: Hangup,
     /// Whether the client's hello has been taken.
     ///
     /// After the hello, the client has a player, unless the server has none left. It is also owed
     /// its world.
     hello: bool,
+    /// The connection's place among the handshakes under way, kept until the hello comes. So links
+    /// before their hellos count against the caps ([`DIRECT`](super::handshake::DIRECT)).
+    slot: Option<Slot>,
     player: Option<u8>,
     owed: bool,
     /// The client's inputs that came whole, by tick, from `next`, the first tick not applied.
@@ -217,7 +224,8 @@ impl Server {
     /// Runs between ticks, as a frame starts; `next` is the next tick to run.
     ///
     /// - First sends the states the states thread has written since.
-    /// - Takes the connections whose handshakes held, and refuses the rest.
+    /// - Takes the connections whose handshakes held, and refuses the rest, logging them at a
+    ///   bounded rate ([`Accepted::refused`]).
     /// - Takes the lines and packets each link has, as `--link` holds them.
     /// - Refuses a hello of another protocol, app, engine, build or layers. Gives a client whose
     ///   hello it took the least player no other client has.
@@ -232,24 +240,32 @@ impl Server {
             let shaken = match handshaken {
                 Ok(shaken) => shaken,
                 Err(why) => {
-                    warn!(code = "net.refused", "Refused a client: {why}");
+                    if let Some(unlogged) = self.accepted.refused() {
+                        warn!(code = "net.refused", unlogged, "Refused a client: {why}");
+                    }
                     continue;
                 }
             };
             let number = self.numbered;
             self.numbered += 1;
-            match Link::new(
-                shaken.stream,
-                shaken.first,
-                shaken.keys,
-                true,
-                shaken.relayed,
-                Clock::default(),
-            ) {
-                Ok(link) => self.clients.push(Remote {
+            let made = Hangup::of(&shaken.stream).and_then(|hangup| {
+                let link = Link::new(
+                    shaken.stream,
+                    shaken.first,
+                    shaken.keys,
+                    true,
+                    shaken.relayed,
+                    Clock::default(),
+                )?;
+                Ok((link, hangup))
+            });
+            match made {
+                Ok((link, hangup)) => self.clients.push(Remote {
                     number,
                     link,
+                    hangup,
                     hello: false,
+                    slot: shaken.slot,
                     player: None,
                     owed: false,
                     inputs: BTreeMap::new(),
@@ -319,6 +335,7 @@ impl Server {
                         let why = "the server has as many players as it can";
                         warn!(code = "net.refused", "Refused a client: {why}");
                         let _ = clients[at].link.send(format!("refused {why}\n"));
+                        clients[at].hangup.refused = true;
                         clients[at].owed = false;
                         clients[at].ended();
                     }
@@ -640,12 +657,14 @@ impl Remote {
                     self.link.hello_came();
                     self.link.packets_from(port);
                     self.hello = true;
+                    self.slot = None;
                     self.owed = true;
                     Ok(())
                 }
                 Err(why) => {
                     warn!(code = "net.refused", "Refused a client: {why}");
                     let _ = self.link.send(format!("refused {why}\n"));
+                    self.hangup.refused = true;
                     Err(None)
                 }
             },
@@ -898,13 +917,16 @@ mod tests {
         let logged = crate::testing::logged();
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
         let mut link =
             Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
         let mut client = Remote {
             number: 0,
             link,
+            hangup,
             hello: true,
+            slot: None,
             player: Some(0),
             owed: false,
             inputs: BTreeMap::new(),
@@ -988,6 +1010,157 @@ mod tests {
         }
     }
 
+    /// A server's links keep their places among the handshakes under way until their hellos come.
+    ///
+    /// Clients hold the code, and are strangers. So the links they make without saying hello hold
+    /// no more than handshakes do. A connection past the cap finds itself closed in its handshake.
+    #[test]
+    fn a_server_s_links_hold_their_places_until_their_hellos() {
+        use std::io::{ErrorKind, Write as _};
+        use std::net::TcpStream;
+
+        use super::super::handshake::PER_ADDRESS;
+        use super::super::secure::Sealer;
+
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        // Each says it's there, as its first frame, and nothing more.
+        let mut unhello: Vec<(TcpStream, Sealer)> = (0..PER_ADDRESS)
+            .map(|_| {
+                let mut stream = TcpStream::connect(address).expect("connected");
+                let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+                let mut sealer = Sealer::new(Arc::new(keys));
+                sealer.write(&mut stream, b"k\n").expect("said it's there");
+                (stream, sealer)
+            })
+            .collect();
+        let start = Instant::now();
+        let mut next = 0;
+        while server.clients.len() < PER_ADDRESS {
+            assert!(start.elapsed() < Duration::from_secs(5), "never taken");
+            server.turn(next);
+            next += 1;
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(server.accepted.under_way(), [PER_ADDRESS, 0]);
+        let mut past = TcpStream::connect(address).expect("connected");
+        let refused = secure::handshake(&mut past, &TESTED, false).expect_err("past the cap");
+        // Closing a connection with its first message unread resets it on some OSes.
+        let closed = matches!(
+            refused.kind(),
+            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+        );
+        assert!(closed, "{refused}");
+        // A hello gives its link's place back.
+        let (stream, sealer) = &mut unhello[0];
+        let said = super::super::hello(PROTOCOL, "Tested", BUILD, "", "-", 1);
+        sealer.write(stream, said.as_bytes()).expect("said hello");
+        stream.flush().expect("flushed");
+        while !server.clients.iter().any(|client| client.hello) {
+            assert!(start.elapsed() < Duration::from_secs(5), "no hello came");
+            server.turn(next);
+            next += 1;
+            thread::sleep(Duration::from_millis(1));
+        }
+        let hello = server.clients.iter().find(|client| client.hello);
+        assert!(hello.is_some_and(|client| client.slot.is_none()));
+        assert!(server.accepted.under_way()[0] < PER_ADDRESS);
+    }
+
+    /// A client the server drops keeps none of its threads or sockets, however it trickles bytes.
+    ///
+    /// A dropped link's reading thread reads until the other end closes, or until nothing comes for
+    /// twice [`LOST`](super::super::LOST). The server shuts each connection as it drops its client.
+    /// So a client that sends a line that isn't one, then a byte now and then, draws a reset instead
+    /// of keeping a thread and a socket of the server's, once each time it connects.
+    #[test]
+    fn a_dropped_client_keeps_none_of_the_server_s_threads() {
+        use std::net::TcpStream;
+
+        use super::super::secure::Sealer;
+        use super::super::tests::{resets, until_closed};
+
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let mut stream = TcpStream::connect(address).expect("connected");
+        let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+        // Its first frame, a line that isn't one, has the server drop it.
+        let mut sealer = Sealer::new(Arc::new(keys));
+        sealer.write(&mut stream, b"x\n").expect("written");
+        let mut next = 0;
+        until_closed(&stream, || {
+            server.turn(next);
+            next += 1;
+        });
+        let reset = resets(&stream, Duration::from_secs(2));
+        assert!(reset, "the server kept reading a client it dropped");
+    }
+
+    /// A client whose hello the server refuses reads why, and keeps none of the server's threads.
+    ///
+    /// The server shuts only the reading side of a client it refuses. Its link's writing thread
+    /// writes what was sent before, then the refusal, then shuts the sending side. Here 16 MiB were
+    /// sent before the hello, more than the connection holds unread. So the writing thread is still
+    /// writing as the server refuses the client, and shutting both sides would lose the refusal.
+    #[test]
+    fn a_refused_client_reads_why_and_keeps_none_of_the_server_s_threads() {
+        use std::io::BufReader;
+        use std::net::TcpStream;
+
+        use super::super::link::read_line;
+        use super::super::secure::{Opened, Sealer};
+        use super::super::tests::resets;
+
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let mut stream = TcpStream::connect(address).expect("connected");
+        let keys = secure::handshake(&mut stream, &TESTED, false).expect("a handshake");
+        let keys = Arc::new(keys);
+        let mut sealer = Sealer::new(Arc::clone(&keys));
+        sealer.write(&mut stream, b"k\n").expect("said it's there");
+        let start = Instant::now();
+        let mut next = 0;
+        let mut turn = |server: &mut Server| {
+            server.turn(next);
+            next += 1;
+            thread::sleep(Duration::from_millis(1));
+        };
+        while server.clients.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never taken");
+            turn(&mut server);
+        }
+        let line = format!("{}\n", "x".repeat((1 << 16) - 1));
+        for _ in 0..256 {
+            server.clients[0].link.send(line.clone()).expect("sent");
+        }
+        let said = super::super::hello(PROTOCOL, "Tested", "another-build", "", "-", 1);
+        sealer
+            .write(&mut stream, said.as_bytes())
+            .expect("said hello");
+        while !server.clients.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "never refused");
+            turn(&mut server);
+        }
+        stream
+            .set_read_timeout(Some(super::super::LOST))
+            .expect("a timeout");
+        let mut reading = Opened::new(BufReader::new(&stream), keys);
+        let mut last = String::new();
+        while let Ok(Some(line)) = read_line(&mut reading) {
+            last = line;
+        }
+        let shown = &last[..last.len().min(40)];
+        assert!(last.starts_with("refused "), "the last line came: {shown}");
+        let reset = resets(&stream, Duration::from_secs(2));
+        assert!(reset, "the server kept reading a client it refused");
+    }
+
     /// The server counts a client's inputs that apply after their tick, and the most ticks after.
     ///
     /// Inputs applied at their tick aren't late.
@@ -997,6 +1170,7 @@ mod tests {
         let listen = crate::args::Listen::at("127.0.0.1:0");
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let [_other, (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
         let mut link =
             Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
@@ -1004,7 +1178,9 @@ mod tests {
         server.clients.push(Remote {
             number: 0,
             link,
+            hangup,
             hello: true,
+            slot: None,
             player: Some(0),
             owed: false,
             inputs: inputs.collect(),

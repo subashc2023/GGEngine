@@ -1292,6 +1292,21 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Why not QUIC: it would rewrite every link for congestion control and migration, which the
     engine doesn't need yet.
   - Why not a MAC only: it would leave a server's states readable on the path.
+- **A listening run holds each connection to one deadline, and caps the handshakes under way.**
+  - A connection's handshake and first frame must end within 5 s together, whatever it sends.
+  - A run has at most 64 handshakes under way direct, 8 of them from one address, and 16 through
+    its relay. An IPv6 /64 counts as one address.
+  - A handshake keeps its place until the main thread takes its end, failed or not. A server's
+    link keeps it until its hello comes, because its clients are strangers too.
+  - Past a cap, the run closes a connection as it comes, or skips a joiner its relay sends.
+    Refused connections and handshakes log at a bounded rate (`net.refused`).
+  - So strangers without the code hold at most 80 threads and 10 MiB of a run, however many
+    connections they open, even while it draws no frames.
+  - A run shuts a link's connection as it drops the link: a server's to a client, a client's to
+    its server, and a lockstep peer's to the other, refused ones included. So the link's threads
+    end whatever the other end sends.
+  - A hello comes once a link, and a second loses the link. A run refuses a link only before its
+    world is sent, so a refused link has only a few short lines to write, its refusal last.
 - **Runs behind routers meet through a relay** (`gg-relay`). Each run connects out to it.
   - The host's room on the relay is an HMAC of the code.
   - The relay sees the room. It can't find the code, nor read or forge what it carries.

@@ -162,7 +162,8 @@ impl Link {
         stream.set_nodelay(true)?;
         stream.set_write_timeout(Some(LOST))?;
         // Past the link's silence, so the link is lost for silence first. A dropped link's reading
-        // thread reads until the other end closes. The timeout ends it even if that never happens.
+        // thread ends as the run's hangup shuts the connection (handshake.rs's `Hangup`). Without
+        // one, it reads until the other end closes, and the timeout ends it once nothing comes.
         stream.set_read_timeout(Some(LOST * 2))?;
         let peer = stream.peer_addr().ok();
         let keys = Arc::new(keys);
@@ -713,10 +714,13 @@ struct Presence {
 ///
 /// Once the channel closes (the link dropped) and what was sent is written, it shuts the
 /// connection's sending side. The other end reads what was sent, such as a refusal's why, then the
-/// end. It closes its side, and that ends the thread reading this one. Shutting the receiving side
-/// too would have Windows reset the connection at what came unread, such as a joiner's hello the
-/// host refuses. The other end would then lose what was sent. At a failed write, such as one that
-/// can't go on for [`LOST`], it shuts both sides.
+/// end. At a failed write, such as one that can't go on for [`LOST`], it shuts both sides.
+///
+/// As the link drops, the run's hangup shuts the connection ([`Hangup`](super::handshake::Hangup)).
+/// It shuts both sides, so what this thread has left to write fails, and the thread ends. A
+/// refused link's hangup shuts only the receiving side, so this thread still writes the refusal.
+/// On Windows, what comes after the receiving side shuts resets the connection, such as a relayed
+/// joiner's `at` line, and the other end may then lose the refusal.
 fn write_from(
     stream: TcpStream,
     keys: Arc<Keys>,

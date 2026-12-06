@@ -294,11 +294,12 @@ impl Bucket {
     }
 }
 
-/// What a connection from `ip` counts as toward [`Limits::per_address`].
+/// What a connection from `ip` counts as toward a cap per address, such as
+/// [`Limits::per_address`].
 ///
 /// That's an IPv4 address, mapped or not, or an IPv6 address's /64, because one host holds a whole
 /// /64.
-pub(crate) fn key(ip: IpAddr) -> IpAddr {
+pub fn key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(ip) => match ip.to_ipv4_mapped() {

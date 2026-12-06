@@ -18,7 +18,7 @@ use tracing::{debug, error, info, warn};
 #[cfg(doc)]
 use super::handshake::Heard;
 use super::handshake::{
-    Accepted, Answer, Handshaken, Looking, connect, engine, hello, listen, port_of,
+    Accepted, Answer, Handshaken, Hangup, Looking, connect, engine, hello, listen, port_of,
 };
 use super::link::Link;
 #[cfg(doc)]
@@ -132,6 +132,9 @@ pub(crate) struct Lockstep {
     /// The mods' data as the hello names it ([`Session::name_data`](super::Session::name_data)).
     pub(super) data: String,
     pub(super) link: Option<Link>,
+    /// What shuts the link's connection ([`Hangup`]). It drops after `link`, so the link's threads
+    /// end whatever the other peer does.
+    hangup: Option<Hangup>,
     /// The joiner's world as it comes: its tick, its text's bytes, and its packed lines so far.
     coming: Option<(u64, usize, String)>,
     /// Set while the host owes its joiner its world, as it joins or after a desync.
@@ -338,6 +341,7 @@ impl Lockstep {
             layers: layers.join(" "),
             data: "-".to_owned(),
             link: None,
+            hangup: None,
             coming: None,
             owed: false,
             parted: false,
@@ -534,7 +538,9 @@ impl Lockstep {
 
     /// Takes a connection whose handshake held, and logs one whose handshake didn't.
     ///
-    /// A refused joiner tries again after [`REFUSED`] ([`Find::again`]).
+    /// A refused joiner tries again after [`REFUSED`] ([`Find::again`]). Each link is made with its
+    /// [`Hangup`]. Where it can't be, such as with no descriptors left, the connection is dropped
+    /// with `net.link`, and a joiner connects again.
     fn find_peer(&mut self) {
         let made = match &mut self.find {
             Find::Host(accepted) => {
@@ -542,23 +548,37 @@ impl Lockstep {
                     let shaken = match handshaken {
                         Ok(shaken) => shaken,
                         Err(why) => {
-                            warn!(code = "net.refused", "Refused a lockstep peer: {why}");
+                            if let Some(unlogged) = accepted.refused() {
+                                warn!(
+                                    code = "net.refused",
+                                    unlogged, "Refused a lockstep peer: {why}"
+                                );
+                            }
                             continue;
                         }
                     };
-                    match Link::new(
-                        shaken.stream,
-                        shaken.first,
-                        shaken.keys,
-                        true,
-                        shaken.relayed,
-                        self.clock.clone(),
-                    ) {
-                        Ok(link) if self.link.is_none() => self.link = Some(link),
-                        // A second joiner, refused before its hello.
-                        Ok(mut link) => {
+                    let linked = Hangup::of(&shaken.stream).and_then(|hangup| {
+                        let link = Link::new(
+                            shaken.stream,
+                            shaken.first,
+                            shaken.keys,
+                            true,
+                            shaken.relayed,
+                            self.clock.clone(),
+                        )?;
+                        Ok((link, hangup))
+                    });
+                    match linked {
+                        Ok((link, hangup)) if self.link.is_none() => {
+                            (self.link, self.hangup) = (Some(link), Some(hangup));
+                        }
+                        // A second joiner, refused before its hello. Its connection shuts once the
+                        // refusal is written, so the link's threads end whatever it sends.
+                        Ok((mut link, mut hangup)) => {
                             let why = "refused the session has its two players\n";
                             let _ = link.send(why.to_owned());
+                            hangup.refused = true;
+                            drop(link);
                         }
                         Err(error) => warn!(code = "net.link", "Can't take a peer: {error}"),
                     }
@@ -600,17 +620,20 @@ impl Lockstep {
         let protocol = self.protocol();
         let (build, layers, data) = (&self.build, &self.layers, &self.data);
         let hello = |link: &Link| hello(protocol, self.app, build, layers, data, link.port());
-        let link = Link::new(
-            shaken.stream,
-            shaken.first,
-            shaken.keys,
-            false,
-            shaken.relayed,
-            self.clock.clone(),
-        )
-        .and_then(|mut link| link.send(hello(&link)).map(|()| link));
-        match link {
-            Ok(link) => {
+        let linked = Hangup::of(&shaken.stream).and_then(|hangup| {
+            let mut link = Link::new(
+                shaken.stream,
+                shaken.first,
+                shaken.keys,
+                false,
+                shaken.relayed,
+                self.clock.clone(),
+            )?;
+            link.send(hello(&link))?;
+            Ok((link, hangup))
+        });
+        match linked {
+            Ok((link, hangup)) => {
                 match endpoint {
                     Endpoint::Address(address) => {
                         info!(address = %address, "Connected to the lockstep host");
@@ -619,7 +642,7 @@ impl Lockstep {
                         info!(relay = %relay, "Connected to the lockstep host through its relay");
                     }
                 }
-                self.link = Some(link);
+                (self.link, self.hangup) = (Some(link), Some(hangup));
             }
             Err(error) => warn!(code = "net.link", "Can't reach the host: {error}"),
         }
@@ -874,7 +897,20 @@ impl Lockstep {
     ///
     /// The hello is refused unless it names this protocol, app, engine, build and layers. Once it's
     /// taken, the host owes the joiner its world.
+    ///
+    /// A joiner says hello once a link, as a server's client does, so a second is a line that isn't
+    /// one. Otherwise a refusal could follow the world queued for the joiner, and the link's writing
+    /// thread would write it all for as long as the joiner reads ([`Hangup`]). A hello of this
+    /// build would queue the world again.
     fn hello(&mut self, line: &str) {
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|link| link.unhello.is_none())
+        {
+            self.bad_line(line);
+            return;
+        }
         let engine = engine();
         let ours = [
             self.protocol(),
@@ -896,6 +932,11 @@ impl Lockstep {
                 warn!(code = "net.refused", "Refused a lockstep peer: {why}");
                 if let Some(link) = &mut self.link {
                     let _ = link.send(format!("refused {why}\n"));
+                }
+                // The writing thread still writes the refusal, then shuts the sending side. Before
+                // the first hello, the link has been sent no more than a few short lines.
+                if let Some(hangup) = &mut self.hangup {
+                    hangup.refused = true;
                 }
                 self.drop_link();
             }
@@ -1690,10 +1731,14 @@ impl Lockstep {
     }
 
     /// Lets go of the link, logging its traffic ([`Link::ended`]), and of what came by it.
+    ///
+    /// It shuts the connection once the link has dropped ([`Hangup`]), so the link's threads end
+    /// whatever the other peer does.
     fn drop_link(&mut self) {
         if let Some(link) = self.link.take() {
             link.ended("the other peer");
         }
+        self.hangup = None;
         self.stalls.end(self.clock.now());
         self.coming = None;
         self.parting = None;

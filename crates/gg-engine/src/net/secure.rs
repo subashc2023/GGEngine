@@ -188,7 +188,8 @@ pub(super) type Keys = StatelessTransportState;
 ///
 /// - `InvalidData` at a first message that doesn't open, from a run of another session or from
 ///   something that isn't a run, or at an answer that doesn't open;
-/// - `UnexpectedEof` where the other end closed the connection, like an end that refuses this one;
+/// - `UnexpectedEof` where the other end closed the connection, like an end that refuses this one
+///   or has the most handshakes under way it takes;
 /// - the stream's errors.
 pub(super) fn handshake<S: Read + Write>(
     stream: &mut S,
@@ -227,7 +228,10 @@ pub(super) fn handshake<S: Read + Write>(
             .map_err(io::Error::other)?;
         write_frame(stream, &message[..size])?;
         let size = read_frame(stream, &mut message)?.ok_or_else(|| {
-            closed("it closed the connection, as it does a run without the session's code")
+            closed(
+                "it closed the connection, as it does a run without the session's code, or one \
+                 past the most handshakes it takes at once",
+            )
         })?;
         state
             .read_message(&message[..size], &mut payload)
