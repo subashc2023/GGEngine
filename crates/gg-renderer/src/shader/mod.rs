@@ -562,6 +562,19 @@ impl Shaders {
         self.lazy[..3].contains(&Some(index))
     }
 
+    /// The bytes of parameters shader `index` takes, if it's a game's: one of
+    /// [`sources`](Self::sources).
+    pub(crate) fn game_params(&self, index: u32) -> Option<usize> {
+        // Sources stay in the order added, so in order of index.
+        let at = (self.sources).binary_search_by_key(&index, |source| source.index);
+        at.ok().map(|at| self.sources[at].types.params_size)
+    }
+
+    /// Whether shader `index` was removed.
+    pub(crate) fn is_removed(&self, index: u32) -> bool {
+        self.removed.contains(&index)
+    }
+
     /// Adds the engine's model shader for each alpha mode not yet asked for.
     ///
     /// [`MeshDraw::with_material`](crate::MeshDraw::with_material) does the same on first use.

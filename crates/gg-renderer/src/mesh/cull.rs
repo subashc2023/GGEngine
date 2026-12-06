@@ -7,6 +7,8 @@
 //! levels of detail, and `shaders/meshlets.slang` culls kept instances' meshlets. Each view draws
 //! what it keeps indirectly: a draw per run and level, or one of a run's kept meshlets.
 
+use std::sync::atomic::AtomicBool;
+
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::label;
@@ -18,9 +20,9 @@ use gg_gpu::{
 
 use super::draw::{LodView, Uploaded};
 use super::scene::SceneRun;
-use super::{GpuMesh, GpuShader, Held, MAX_LEVELS, MeshPass, PlacedMeshlets, Push, Way};
+use super::{GpuMesh, GpuShader, Held, MAX_LEVELS, MeshPass, PlacedMeshlets, Push, Way, drawable};
 use crate::shadow::{CASCADES, OUTLINE};
-use crate::{Draws, MeshDraw, halves};
+use crate::{Draws, halves};
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cull.spv"));
 pub(crate) static GATHER_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/gather.spv"));
@@ -892,12 +894,13 @@ impl MeshPass {
         culling.meshlets_pushed = None;
         culling.meshlet_budget = plan.bounds.meshlet_words;
         let mut totals = Totals::default();
+        let (registered, warned) = ((&*self.meshes, &*self.shaders), &self.misfit_warned);
         // The scene's runs come first, so that its instances' gathered places don't move as the
         // draws change. Those places keep what was unhidden.
         for run in self.scene.runs() {
             let source = Source::Scene { first: run.first };
             let count = run.count as usize;
-            let culled = culling.add(&self.meshes, &self.shaders, run, count, source, &mut totals);
+            let culled = culling.add(registered, warned, run, count, source, &mut totals);
             culling.of_scene.push(culled);
         }
         for run in &draws.runs {
@@ -906,7 +909,7 @@ impl MeshPass {
                 params: (run.params.start / 4) as u32,
             };
             let count = run.instances.len();
-            let culled = culling.add(&self.meshes, &self.shaders, run, count, source, &mut totals);
+            let culled = culling.add(registered, warned, run, count, source, &mut totals);
             culling.of_run.push(culled);
         }
         let Totals {
@@ -1230,6 +1233,8 @@ trait Culled {
     fn mesh(&self) -> u32;
     fn shader(&self) -> u32;
     fn faces(&self) -> Faces;
+    /// Its bytes of parameters and its instances, as [`drawable`] takes them.
+    fn params(&self) -> Option<(usize, usize)>;
 }
 
 impl Culled for crate::draws::Run {
@@ -1244,6 +1249,10 @@ impl Culled for crate::draws::Run {
     fn faces(&self) -> Faces {
         self.faces
     }
+
+    fn params(&self) -> Option<(usize, usize)> {
+        Some((self.params.len(), self.instances.len()))
+    }
 }
 
 impl Culled for SceneRun {
@@ -1257,6 +1266,10 @@ impl Culled for SceneRun {
 
     fn faces(&self) -> Faces {
         self.faces
+    }
+
+    fn params(&self) -> Option<(usize, usize)> {
+        None
     }
 }
 
@@ -1290,27 +1303,24 @@ impl Culling {
 
     /// Adds `run` to the culled runs, with its blocks and copies, and returns its index.
     ///
-    /// The run has `count` instances at `source`. It's added only if its mesh is drawable and its
-    /// shader opaque; else this returns `None`. If its mesh has meshlets and its shader draws them,
-    /// the run is drawn by meshlets, given room the frame planned.
+    /// The run has `count` instances at `source`. It's added only if it's [`drawable`] (warning
+    /// through `warned`) and its shader opaque; else this returns `None`. If its mesh has meshlets
+    /// and its shader draws them, the run is drawn by meshlets, given room the frame planned.
     ///
     /// # Panics
     ///
     /// - If its instances don't fit Vulkan's 32-bit count.
-    /// - If the scene's instances take more parameters than a [`MeshDraw`] holds.
     fn add(
         &mut self,
-        meshes: &[Held<GpuMesh>],
-        shaders: &[Option<GpuShader>],
+        registered: (&[Held<GpuMesh>], &[Option<GpuShader>]),
+        warned: &AtomicBool,
         run: &impl Culled,
         count: usize,
         source: Source,
         totals: &mut Totals,
     ) -> Option<u32> {
-        let mesh = meshes.get(run.mesh() as usize).and_then(Held::ready)?;
-        let shader = shaders
-            .get(run.shader() as usize)
-            .and_then(Option::as_ref)?;
+        let parts = (run.mesh(), run.shader());
+        let (mesh, shader) = drawable(registered, warned, parts, run.params())?;
         if !shader.writes_depth {
             return None;
         }
@@ -1337,14 +1347,8 @@ impl Culling {
             self.blocks.push([run_index, first]);
             let (source, source_params) = match source {
                 Source::Frame { first: at, params } => (at + first, params + first * words),
-                Source::Scene { first: at } => {
-                    assert!(
-                        shader.params_size <= MeshDraw::MAX_PARAMS,
-                        "a scene's instance takes parameters of up to {} bytes",
-                        MeshDraw::MAX_PARAMS
-                    );
-                    (at + first, SCENE)
-                }
+                // Its shader takes no more than an instance holds, as `drawable` checked.
+                Source::Scene { first: at } => (at + first, SCENE),
             };
             self.copies.push(GpuCopy {
                 dest: instances + first,

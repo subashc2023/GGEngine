@@ -7,7 +7,7 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Format;
 use gg_gpu::{Faces, Frame, Pass};
 
-use super::{CullPlan, FIRST, GpuMesh, Lods, MeshPass};
+use super::{CullPlan, FIRST, GpuMesh, Lods, MeshPass, drawable};
 use crate::draws::Run;
 use crate::particles::ParticleDraws;
 use crate::{DrawCounts, Draws};
@@ -49,13 +49,12 @@ impl MeshPass {
     /// - A culled run draws what its view kept, a draw per level.
     /// - Any other run is one instanced draw, or one draw per stretch of instances at one level.
     /// - The scene's runs draw only culled.
-    /// - Runs of undrawable or removed meshes or shaders draw nothing.
+    /// - Runs of undrawable or removed meshes or shaders draw nothing, as do runs that aren't
+    ///   [`drawable`].
     /// - Particles draw in their place where the pass shades.
     ///
     /// # Panics
     ///
-    /// - If a mesh or shader isn't the pass's.
-    /// - If vertices or parameters aren't the size the shader reads.
     /// - If a run has more instances than Vulkan's 32-bit count.
     /// - If the target isn't what `way` draws into: a [`Format::HDR`] image or a visibility buffer,
     ///   with IDs and depth, or only depth.
@@ -121,17 +120,11 @@ impl MeshPass {
             if culled_run.is_some() != culling || (run.is_none() && culled_run.is_none()) {
                 continue;
             }
-            let mesh_index = mesh;
-            let mesh = self
-                .meshes
-                .get(mesh as usize)
-                .expect("a mesh of the renderer's `Meshes`");
-            let shader_index = shader;
-            let shader = self
-                .shaders
-                .get(shader as usize)
-                .expect("a shader of the renderer's `Shaders`");
-            let (Some(mesh), Some(shader)) = (mesh.ready(), shader) else {
+            let (mesh_index, shader_index) = (mesh, shader);
+            let registered = (self.meshes.as_slice(), self.shaders.as_slice());
+            let params = run.map(|run| (run.params.len(), run.instances.len()));
+            let warned = &self.misfit_warned;
+            let Some((mesh, shader)) = drawable(registered, warned, (mesh, shader), params) else {
                 continue;
             };
             // The run's clip as a scissor. A run whose clip the view doesn't show draws nothing.
@@ -206,17 +199,6 @@ impl MeshPass {
                 (Way::Visibility, Some(visible)) => visible,
                 (Way::Visibility, None) => continue,
             };
-            // A draw pairs a mesh and parameters with a shader for their types, but handles from
-            // another `Meshes` or `Shaders` could pair them with one that reads past them.
-            let params =
-                run.map(|run| (run.params.len(), shader.params_size * run.instances.len()));
-            let (has, takes) = params.unwrap_or_default();
-            assert_eq!(
-                (mesh.vertex_size, has),
-                (shader.vertex_size, takes),
-                "a mesh draws with a shader for its vertex type, and the parameters that shader \
-                 takes, from the renderer's `Meshes` and `Shaders`"
-            );
             if bound != Some((shader_index, by_meshlets)) {
                 pass.set_pipeline(pipeline);
                 bound = Some((shader_index, by_meshlets));

@@ -86,6 +86,9 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - A leaked frame or pass fails the next call.
   - GPU-side inputs (SPIR-V, addresses, texture indices) are trusted. A bad one can fault the
     device. So gg-renderer validates games' shaders and makes every address a draw reads.
+  - A world's draw draws only through a game's or a model shader, and only with a mesh, sizes and
+    model material that fit what the run holds. Any other draws nothing (`renderer.bad_draw`).
+    What a game's shader's parameters name goes unchecked.
 - **`gg-renderer`:** the frame's passes, materials, lighting and post-processing. It owns the GPU
   resources and hands out handles to them.
 - **`gg-engine`:** what apps and games build on ([its root](crates/gg-engine/src/lib.rs)). It adds

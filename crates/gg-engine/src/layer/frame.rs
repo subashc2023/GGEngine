@@ -672,10 +672,11 @@ impl Context {
         let (made, meshes, draws) = (&self.loaded.made, &mut self.meshes, &mut self.draws);
         (self.skins).find(&self.world, &self.placed, made, meshes, draws);
         let origin = self.origin;
+        let materials = self.materials.count();
         (self.opaque).hold(
             &self.world,
             &self.placed,
-            (&self.skins, &self.shaders),
+            (&self.skins, &self.shaders, materials),
             &mut self.scene,
             origin,
         );
@@ -706,6 +707,7 @@ impl Context {
         let (draws, shaders, fonts) = (&mut self.draws, &mut self.shaders, &mut self.fonts);
         let scratch = &mut self.scratch;
         scratch.fogs.shown = !self.stopped;
+        scratch.materials = materials;
         let drawn = (alpha, self.origin);
         // Parallax scrolls by the game's own view, not a development viewport's.
         let view = (self.viewpoint.or(self.seen.map(|(_, seen)| seen))).map(|view| view.position);

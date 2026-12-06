@@ -1297,7 +1297,10 @@ fn reflections_parts(reflections: &Reflections) -> [&dyn Reflect; 3] {
 ///
 /// An example is `1 2 true false x0a0b`. A restart takes the snapshot back into a run whose layers
 /// added the same assets in the same order, so the indices name the same assets. The snapshot's
-/// `asset` lines check that.
+/// `asset` lines check that. Text from a peer, a server or a file can name anything. So the engine
+/// draws a world's draw only through a game's or a model shader, with parts that fit what the run
+/// holds ([`MeshDraw::check`]); any other draws nothing (`renderer.bad_draw`). A layer that pushes
+/// a world's draw into its own draws skips that check, and must make it itself.
 impl Component for MeshDraw {
     fn save_opaque(&self) -> Option<String> {
         let (mesh, shader, opaque, culls, params) = self.parts();

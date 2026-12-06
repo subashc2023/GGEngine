@@ -4,8 +4,11 @@
 //! slot is set as the entity's draw, place, tint, emissive or table changes, and cleared as the entity
 //! goes.
 
+use std::mem;
+
 use gg_core::math::DVec3;
 use gg_renderer::{MeshDraw, Scene, Shaders};
+use tracing::warn;
 
 use crate::ecs::ComponentId;
 use crate::placed::Placed;
@@ -37,16 +40,24 @@ pub(crate) struct OpaqueMeshes {
     /// By slot: the last pass that set the slot, so a pass sets each slot once.
     set_in: Vec<u32>,
     pass: u32,
+    /// Whether a draw that doesn't check was warned of ([`checked`]). Only the first is.
+    warned: bool,
+    /// What the draws held were checked by: the shaders handed out and the run's materials, as
+    /// counted. Once either differs, every draw is checked again.
+    checked_by: Option<(u32, u32)>,
 }
 
 impl OpaqueMeshes {
     /// Has `scene` hold `world`'s opaque meshes as `placed` has them draw this frame.
     ///
     /// A skinned entity draws with `skins`' mesh of its own. Meshes are tinted and emissive as `placed`
-    /// says, through `shaders`' model shaders. It sets and removes only what changed since the last call.
-    /// In another world, that is everything. Else it is each entity that:
+    /// says, through `shaders`' model shaders. A mesh whose draw doesn't check against `shaders` and
+    /// the run's count of `materials` isn't held ([`checked`]). It sets and removes only what changed
+    /// since the last call. In another world, that is everything. Else it is each entity that:
     ///
     /// - had its mesh change, or joined a table (spawned, or given a mesh or transform);
+    /// - has a mesh whose check changed, looked for over all meshes once `shaders` handed out more
+    ///   or `materials` grew;
     /// - `placed` placed again (its shade is among what it places), or draws between ticks, or did
     ///   last frame and doesn't now;
     /// - `skins` gave a mesh of its own this frame;
@@ -59,7 +70,7 @@ impl OpaqueMeshes {
         &mut self,
         world: &World,
         placed: &Placed,
-        (skins, shaders): (&Skins, &Shaders),
+        (skins, shaders, materials): (&Skins, &Shaders, u32),
         scene: &mut Scene,
         origin: DVec3,
     ) {
@@ -72,6 +83,8 @@ impl OpaqueMeshes {
         self.seen = Some((serial, version, world.change_tick()));
         let pass = self.next_pass(world);
         let drawn = (skins, shaders);
+        let checked_by = Some((shaders.count(), materials));
+        let recheck = mem::replace(&mut self.checked_by, checked_by) != checked_by;
         let moved_origin = self.origin != origin;
         self.origin = origin;
         if since.is_none() {
@@ -120,18 +133,25 @@ impl OpaqueMeshes {
             let entities = table.entities();
             let marks = [table.changed(mesh).expect("it has meshes"), table.joined()];
             let since = since.map(|(_, tick)| tick);
-            if since.is_some_and(|tick| marks.iter().all(|marks| !marks.since(tick))) {
+            let marked = |tick| marks.iter().any(|marks| marks.since(tick));
+            if !recheck && !since.is_none_or(marked) {
                 continue;
             }
             for (row, &entity) in entities.iter().enumerate() {
-                let changed = |tick| marks.iter().any(|marks| marks.row(row) > tick);
-                if !since.is_none_or(changed) {
+                let changed =
+                    since.is_none_or(|tick| marks.iter().any(|marks| marks.row(row) > tick));
+                if !changed && !recheck {
                     continue;
                 }
-                let slot = entity.slot();
-                if meshes[row].batch().is_some() {
-                    self.set(world, placed, drawn, scene, entity, &meshes[row], pass);
-                } else if self.held[slot] == entity {
+                let (slot, draw) = (entity.slot(), &meshes[row]);
+                let run = (shaders, materials);
+                let held = self.held[slot] == entity;
+                if draw.batch().is_some() && checked(world, entity, draw, run, &mut self.warned) {
+                    // Checked again, a held draw is set again only if it changed.
+                    if changed || !held {
+                        self.set(world, placed, drawn, scene, entity, draw, pass);
+                    }
+                } else if held {
                     scene.remove(slot as u32);
                     self.release(slot);
                 }
@@ -219,6 +239,32 @@ impl OpaqueMeshes {
 /// Not held, in [`OpaqueMeshes::at`].
 const NONE: u32 = u32::MAX;
 
+/// Whether `entity`'s `draw` names only what a world's draw may ([`MeshDraw::check`]), by the run's
+/// shaders and its count of materials.
+///
+/// A world's text, from a peer, a server or a snapshot, can name any shader and material. A draw
+/// that doesn't check draws nothing, held or pushed. The first is warned of, setting `warned`.
+pub(crate) fn checked(
+    world: &World,
+    entity: Entity,
+    draw: &MeshDraw,
+    (shaders, materials): (&Shaders, u32),
+    warned: &mut bool,
+) -> bool {
+    let Err(error) = draw.check(shaders, materials) else {
+        return true;
+    };
+    if !mem::replace(warned, true) {
+        let id = world.id(entity).expect("a row's entity is alive");
+        warn!(
+            code = error.code(),
+            entity = %id,
+            "Entity {id}'s MeshDraw draws nothing: {error:#}. Later draws like it aren't warned of"
+        );
+    }
+    false
+}
+
 /// `entity`'s mesh, if alive with a transform and a shader that writes depth.
 ///
 /// It finds them by the component ids `(mesh, transform)`, so it hashes nothing.
@@ -239,9 +285,10 @@ fn opaque(
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::path::Path;
 
     use gg_core::math::{DAffine3, Mat4, Vec3, Vec4};
-    use gg_renderer::{AlphaMode, Uploads};
+    use gg_renderer::{AlphaMode, Blend, Uploads};
 
     use super::*;
     use crate::interpolation::{self, Past};
@@ -250,9 +297,20 @@ mod tests {
     use crate::transform::from_origin;
     use crate::{Emissive, Tint};
 
-    /// A draw that writes depth if `opaque`, else blends.
+    /// A draw through [`shaders`]' game shader that writes depth if `opaque`, else blends.
     fn draw(opaque: bool) -> MeshDraw {
-        MeshDraw::from_parts(0, 0, opaque, false, &[1, 2, 3, 4]).expect("four bytes")
+        MeshDraw::from_parts(0, 1, opaque, false, &[1; 16]).expect("16 bytes")
+    }
+
+    /// Shaders with a game's shader after the sprite shader, taking 16 bytes, which [`draw`]'s
+    /// draws name. A world's draws draw only through a game's shader or a model shader.
+    fn shaders() -> Shaders {
+        let mut shaders = Shaders::default();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
+        let flat = shaders.add::<[f32; 3], Vec4>("flat color", &fixture, Blend::Opaque);
+        flat.expect("the shader compiles");
+        assert_eq!(shaders.count(), 2, "the sprite shader's and the game's");
+        shaders
     }
 
     /// What a scene holds: each slot's transform, ID and draw.
@@ -270,7 +328,8 @@ mod tests {
     ) -> Vec<u32> {
         placed.place(world, world.component::<MeshDraw>());
         placed.draw(world, past, alpha, started, world.component::<MeshDraw>());
-        let drawn = (&Skins::default(), &*shaders);
+        // The material of `model_draw`'s draws.
+        let drawn = (&Skins::default(), &*shaders, 1);
         opaque.hold(world, placed, drawn, scene, DVec3::ZERO);
         world.advance();
         let mut changed = Vec::new();
@@ -312,7 +371,7 @@ mod tests {
             Placed::default(),
             OpaqueMeshes::default(),
             Scene::default(),
-            Shaders::default(),
+            shaders(),
         );
         let mut held = Held::new();
         let past = Past::default();
@@ -395,7 +454,7 @@ mod tests {
     /// Untinted draws stay white. A draw through another shader takes no tint or emissive.
     #[test]
     fn model_draws_take_the_tints_and_glows_they_inherit() {
-        let mut shaders = Shaders::default();
+        let mut shaders = shaders();
         let model = model_draw(&mut shaders, AlphaMode::Opaque);
         let mut state = (
             Placed::default(),
@@ -483,7 +542,7 @@ mod tests {
             Placed::default(),
             OpaqueMeshes::default(),
             Scene::default(),
-            Shaders::default(),
+            shaders(),
         );
         let mut held = Held::new();
         let still = (&Past::default(), 1.0, 0);
@@ -536,12 +595,12 @@ mod tests {
         world.set_parent(b, Some(a)).expect("no cycle");
         let (mut placed, mut opaque) = (Placed::default(), OpaqueMeshes::default());
         let mut scene = Scene::default();
-        let past = Past::default();
+        let (past, shaders) = (Past::default(), shaders());
         // The slots the frame from `origin` sets, with their transforms.
         let mut hold = |world: &mut World, origin: DVec3| {
             placed.place(world, world.component::<MeshDraw>());
             placed.draw(world, &past, 1.0, 0, world.component::<MeshDraw>());
-            let drawn = (&Skins::default(), &Shaders::default());
+            let drawn = (&Skins::default(), &shaders, 0);
             opaque.hold(world, &placed, drawn, &mut scene, origin);
             world.advance();
             let changes = scene.changes();

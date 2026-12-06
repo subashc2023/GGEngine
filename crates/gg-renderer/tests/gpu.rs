@@ -182,6 +182,8 @@ fn main() -> ExitCode {
         picks_see_through_the_grid,
         a_scaled_view_upscales_under_its_canvas,
         removed_assets_draw_nothing_or_their_stand_in,
+        frame_draws_that_dont_fit_draw_nothing,
+        scene_instances_that_dont_fit_draw_nothing,
         antialiasing_smooths_edges_frame_by_frame,
         antialiasing_follows_what_moves,
         a_far_scene_draws_as_at_the_origin_through_its_origins_move,
@@ -3452,6 +3454,105 @@ fn removed_assets_draw_nothing_or_their_stand_in() {
         &draws,
     );
     assert_eq!(shown(&mut renderer)[3], blue, "the replacement");
+    shut_down(renderer);
+}
+
+/// The sides of [`misfit_draws`]' frames.
+const MISFIT_SIDE: u32 = 64;
+
+/// What `renderer` shows of a gray square at the top left and of a draw at the top right that
+/// `put` puts there, as `stores` add them.
+///
+/// `put` takes the draw's transform. The square is `square` drawn with `flat`.
+fn misfit_draws(
+    renderer: &mut Renderer,
+    stores: &mut Stores,
+    (square, flat): (Mesh<[f32; 3]>, Shader<[f32; 3], Vec4>),
+    put: impl FnOnce(&mut Stores, &mut Draws, Mat4),
+) -> [[u8; 4]; 2] {
+    let place = |x: f32| Mat4::from_translation(Vec3::new(x, 0.5, 0.0));
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    draws.push(square, flat, place(-0.5), Vec4::new(0.5, 0.5, 0.5, 1.0));
+    put(stores, &mut draws, place(0.5));
+    let viewport = filling([MISFIT_SIDE; 2]);
+    settle(renderer, stores, viewport, Viewpoint::default(), &draws);
+    let frame = frame_pixels(renderer);
+    [[16, 16], [48, 16]].map(|at| pixel_at(&frame, MISFIT_SIDE, at))
+}
+
+/// A frame's draw of parts this renderer doesn't hold, or that don't fit each other, draws nothing.
+///
+/// Each is what a world's text could hold: a mesh or shader past those handed out, a mesh of
+/// another vertex type than its shader's, or parameters of another size than its shader takes. A
+/// square beside it draws as ever. That square is a mesh of its own, because a run that doesn't fit
+/// leaves out each of its draws.
+fn frame_draws_that_dont_fit_draw_nothing() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let (square, other) = (square(&mut stores.meshes), square(&mut stores.meshes));
+    let wide = (stores.meshes)
+        .add("wide square", &[[0.0f32; 5]; 4], &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let red = MeshDraw::new(other, flat, Vec4::new(1.0, 0.0, 0.0, 1.0));
+    let (mesh, shader, opaque, culls, params) = red.parts();
+    let (past, wide) = (4_000_000_000, wide.index());
+    let cases = [
+        ("a mesh past the meshes", past, shader, params),
+        ("a shader past the shaders", mesh, past, params),
+        ("a mesh of another vertex type", wide, shader, params),
+        ("parameters of another size", mesh, shader, &params[..4]),
+    ];
+    for (what, mesh, shader, params) in cases {
+        let draw = MeshDraw::from_parts(mesh, shader, opaque, culls, params).expect("parts");
+        let put = |_: &mut Stores, draws: &mut Draws, at| draws.push_draw(at, &draw, 1);
+        let shown = misfit_draws(&mut renderer, &mut stores, (square, flat), put);
+        let gray = [188, 188, 188, 255];
+        assert!(
+            close(shown[0], gray) && close(shown[1], CLEARED),
+            "{what}: {shown:?}"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// A scene's instance whose parts don't fit each other draws nothing.
+///
+/// One is a mesh of another vertex type than its shader's. The other names a shader taking more
+/// parameters than an instance holds ([`MeshDraw::MAX_PARAMS`]). A square beside it draws as ever.
+fn scene_instances_that_dont_fit_draw_nothing() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let wide = (stores.meshes)
+        .add("wide square", &[[0.0f32; 5]; 4], &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let red = MeshDraw::new(square, flat, Vec4::new(1.0, 0.0, 0.0, 1.0));
+    let (_, flat_index, opaque, culls, params) = red.parts();
+    (stores.shaders)
+        .add::<[f32; 3], [Vec4; 5]>("wide params", &shader("wide_params.slang"), Blend::Opaque)
+        .expect("a shader");
+    // The last added, which no `MeshDraw` can hold.
+    let wide_params = stores.shaders.count() - 1;
+    let cases = [
+        ("a mesh of another vertex type", wide.index(), flat_index),
+        ("a shader of wide parameters", square.index(), wide_params),
+    ];
+    for (what, mesh, shader) in cases {
+        let draw = MeshDraw::from_parts(mesh, shader, opaque, culls, params).expect("parts");
+        let put = |stores: &mut Stores, _: &mut Draws, at| {
+            stores.scene.clear();
+            stores.scene.set(0, at, &draw, 1);
+        };
+        let shown = misfit_draws(&mut renderer, &mut stores, (square, flat), put);
+        let gray = [188, 188, 188, 255];
+        assert!(
+            close(shown[0], gray) && close(shown[1], CLEARED),
+            "{what}: {shown:?}"
+        );
+    }
     shut_down(renderer);
 }
 

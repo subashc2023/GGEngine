@@ -3,6 +3,7 @@
 mod chunks;
 mod map;
 
+use std::mem;
 use std::ops::Range;
 
 use gg_core::math::{DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -17,6 +18,7 @@ use crate::font::Fonts;
 use crate::interpolation::{self, Past};
 use crate::jobs;
 use crate::motor_juice::{self, Squashes};
+use crate::opaque::checked;
 use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
 use crate::placed::Placed;
@@ -52,10 +54,18 @@ pub(crate) struct Scratch {
     groups: Vec<Group>,
     /// The world and its version when `items` were sorted.
     sorted: Option<(u64, u64)>,
-    /// By table: its row count and the rows whose meshes blend. Both are as of the change tick in
-    /// `meshes_seen`, of the world whose serial `meshes_seen` holds.
+    /// By table: its row count and the rows whose meshes blend and check ([`checked`]). Both are
+    /// as of the change tick in `meshes_seen`, of the world whose serial `meshes_seen` holds, and
+    /// checked by `checked_by`.
     blending: Vec<(usize, Vec<u32>)>,
     meshes_seen: Option<(u64, u64)>,
+    /// How many materials the run holds, which meshes' draws are checked by. The frame sets it.
+    pub(crate) materials: u32,
+    /// The counts of shaders handed out and of `materials` that `blending` was checked by. Once
+    /// either differs, every table's blending rows are found again.
+    checked_by: Option<(u32, u32)>,
+    /// Whether a mesh's draw that doesn't check was warned of. Only the first is.
+    warned: bool,
     emitters: Emitters,
     shifts: Shifts,
     /// The squash and stretch of juiced motors this frame ([`MotorJuice`]).
@@ -177,8 +187,9 @@ struct Group {
 /// - Particles come from `scratch`'s emitters, `alpha` of the way through the latest of `ticks`
 ///   ticks. See [`Emitters::emit`]. Emitters gone since an earlier frame draw their particles
 ///   last, until they die ([`Emitters::finish`]).
-/// - Only a table's blending meshes are looked at. They are found again when the table's meshes or
-///   rows change.
+/// - Only a table's blending meshes are looked at. A mesh whose draw doesn't check against
+///   `shaders` and `scratch`'s count of materials draws nothing ([`checked`]). They are found again
+///   when the table's meshes or rows change, or once `shaders` hands out more or the count grows.
 /// - `shaders` adds the circle and text shaders on first use. Text is laid out in its font of
 ///   `fonts`. See [`Fonts::lay_out`].
 /// - Between ticks, each entity draws `alpha` of the way from what `past` has it draw from to where
@@ -241,7 +252,7 @@ pub(crate) fn draw_world(
     if let Some(drawn_transforms) = DrawnTransforms::new(world, past, placed, alpha, origin) {
         let columns = Columns::of(world);
         scratch.cull(&drawn_transforms, columns);
-        scratch.find(&drawn_transforms, columns);
+        scratch.find(&drawn_transforms, columns, shaders);
         scratch.shifts.find(&drawn_transforms, view);
         scratch.squashes.find(&drawn_transforms);
         scratch.fogs.find(&drawn_transforms);
@@ -279,7 +290,14 @@ impl Scratch {
     }
 
     /// Finds the drawn runs as `segments` and blends the roots' matrices into `blended`.
-    fn find(&mut self, drawn_transforms: &DrawnTransforms<'_>, columns: Columns) {
+    ///
+    /// A blending mesh is drawn only if its draw checks against `shaders` and the run's materials.
+    fn find(
+        &mut self,
+        drawn_transforms: &DrawnTransforms<'_>,
+        columns: Columns,
+        shaders: &Shaders,
+    ) {
         let (world, placed, alpha, origin) = (
             drawn_transforms.world,
             drawn_transforms.placed,
@@ -307,6 +325,9 @@ impl Scratch {
             blends,
             blending,
             meshes_seen,
+            materials,
+            checked_by,
+            warned,
             facing,
             chunks,
             listed,
@@ -321,6 +342,8 @@ impl Scratch {
             _ => None,
         };
         *meshes_seen = Some((world.serial(), world.change_tick()));
+        let checking = Some((shaders.count(), *materials));
+        let recheck = mem::replace(checked_by, checking) != checking;
         blending.resize_with(world.tables().len(), Default::default);
         // How many of `blended`'s matrices this frame's roots take.
         let mut blended_len = 0;
@@ -329,15 +352,21 @@ impl Scratch {
                 continue;
             };
             let meshes = mesh.and_then(|id| rows.column::<MeshDraw>(id));
-            // The rows whose meshes blend. They are found again when the table's meshes or rows
-            // change. A row joining marks the table; a row leaving only shortens it.
+            // The rows whose meshes blend and check. They are found again when the table's meshes
+            // or rows change, or what they're checked by. A row joining marks the table; a row
+            // leaving only shortens it.
             let (had, blending_rows) = &mut blending[index];
             match (meshes, mesh) {
                 (Some(meshes), Some(id)) => {
                     let marks = [rows.changed(id).expect("it has meshes"), rows.joined()];
                     let marked = |tick| marks.iter().any(|marks| marks.since(tick));
-                    if *had != meshes.len() || since.is_none_or(marked) {
-                        let blends = (0..).zip(meshes).filter(|(_, draw)| draw.batch().is_none());
+                    if *had != meshes.len() || since.is_none_or(marked) || recheck {
+                        let entities = rows.entities();
+                        let run = (shaders, *materials);
+                        let blends = (0..).zip(meshes).filter(|&(row, draw)| {
+                            let entity = entities[row as usize];
+                            draw.batch().is_none() && checked(world, entity, draw, run, warned)
+                        });
                         blending_rows.clear();
                         blending_rows.extend(blends.map(|(row, _)| row));
                         *had = meshes.len();
@@ -1500,6 +1529,9 @@ mod tests {
             sorted: _,
             blending,
             meshes_seen: _,
+            materials: _,
+            checked_by: _,
+            warned: _,
             emitters: _,
             shifts: _,
             fogs: _,
@@ -1543,9 +1575,10 @@ mod tests {
         triangle.expect("a mesh")
     }
 
-    /// A triangle and a blending color shader: a mesh that draws back to front by z, like sprites.
-    fn flat_triangle() -> (Mesh<[f32; 3]>, Shader<[f32; 3], Vec4>) {
-        let flat = flat_color(&mut Shaders::default(), Blend::Alpha);
+    /// A triangle and a blending color shader of `shaders`: a mesh that draws back to front by z,
+    /// like sprites. A world's draw draws only through the shaders it's drawn with.
+    fn flat_triangle(shaders: &mut Shaders) -> (Mesh<[f32; 3]>, Shader<[f32; 3], Vec4>) {
+        let flat = flat_color(shaders, Blend::Alpha);
         (add_triangle(&mut Meshes::default()), flat)
     }
 
@@ -1561,7 +1594,8 @@ mod tests {
     /// table or row to show.
     #[test]
     fn the_world_draws_back_to_front_by_z() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         // Each draw is told apart by its x and its color.
         let mut next = 0.0;
         let mut new = |z: f32| {
@@ -1637,7 +1671,7 @@ mod tests {
             Quat::IDENTITY,
             0,
             &mut draws,
-            &mut Shaders::default(),
+            &mut shaders,
             &mut Fonts::new(&mut Textures::default()),
             &mut Scratch::default(),
         );
@@ -1648,7 +1682,8 @@ mod tests {
     /// order. A sign-only change changes nothing, in a kept scratch too.
     #[test]
     fn both_zeros_are_one_z() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         let mut world = World::default();
         let (mut sprites, mut meshes) = (Vec::new(), Vec::new());
         // Each told apart by its x and its color.
@@ -1674,9 +1709,9 @@ mod tests {
         for &(entity, at, mesh) in &meshes {
             want.push_draw(at.matrix_from(DVec3::ZERO), &mesh, id(entity).get());
         }
-        let drawn = |world: &World, scratch: &mut Scratch| {
+        let mut drawn = |world: &World, scratch: &mut Scratch| {
             let mut draws = Draws::default();
-            let shaders = &mut Shaders::default();
+            let shaders = &mut shaders;
             draw_world(
                 world,
                 &Past::default(),
@@ -1713,7 +1748,8 @@ mod tests {
     /// Drawing again in the same scratch takes no more memory.
     #[test]
     fn children_draw_where_their_ancestors_carry_them() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         let placed = |x: f32, z: f32, turn: f32, scale: [f32; 2]| Transform {
             translation: Vec3::new(x, 0.25 * x, z).as_dvec3(),
             rotation: Quat::from_rotation_z(turn),
@@ -1808,7 +1844,7 @@ mod tests {
         );
         let mut scratch = Scratch::default();
         let mut draws = Draws::default();
-        let shaders = &mut Shaders::default();
+        let shaders = &mut shaders;
         draw_world(
             &world,
             &Past::default(),
@@ -1856,7 +1892,9 @@ mod tests {
     /// - Only a spawn and a despawn.
     #[test]
     fn a_kept_scratch_draws_as_a_fresh_one_does() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
+        let opaque = flat_color(&mut shaders, Blend::Opaque);
         // Each told apart by its x and its color.
         let mut n = 0.0;
         let mut spawn = |world: &mut World, meshed: bool, marked: bool| {
@@ -1886,9 +1924,9 @@ mod tests {
         let mut world = World::default();
         populate(&mut world);
         // Each frame moves the world's change tick on, like the engine's frames do.
-        let step = |world: &mut World, kept: &mut Scratch, what: &str| {
+        let mut step = |world: &mut World, kept: &mut Scratch, what: &str| {
             let mut draws = Draws::default();
-            let shaders = &mut Shaders::default();
+            let shaders = &mut shaders;
             draw_world(
                 world,
                 &Past::default(),
@@ -1912,7 +1950,7 @@ mod tests {
                 Quat::IDENTITY,
                 0,
                 &mut fresh,
-                &mut Shaders::default(),
+                shaders,
                 &mut Fonts::new(&mut Textures::default()),
                 &mut Scratch::default(),
             );
@@ -1964,7 +2002,6 @@ mod tests {
         // Two meshes are made opaque, so they draw first, by their meshes. One is set to another
         // mesh, swapping them without moving a row or changing a z. Its z is set, changing nothing.
         // Then it is set to blend again.
-        let opaque = flat_color(&mut Shaders::default(), Blend::Opaque);
         let mut meshes = Meshes::default();
         let others: [_; 3] = std::array::from_fn(|_| add_triangle(&mut meshes));
         let set = |world: &mut World, entity, draw| {
@@ -2064,7 +2101,7 @@ mod tests {
             Quat::IDENTITY,
             0,
             &mut draws,
-            &mut Shaders::default(),
+            &mut shaders,
             &mut Fonts::new(&mut Textures::default()),
             &mut Scratch::default(),
         );
@@ -2104,6 +2141,11 @@ mod tests {
             want.push_draw(from_origin(matrix, DVec3::ZERO), &draw, id(entity));
         }
         let mut draws = Draws::default();
+        // The material of `model_draw`'s draws.
+        let mut scratch = Scratch {
+            materials: 1,
+            ..Scratch::default()
+        };
         draw_world(
             &world,
             &Past::default(),
@@ -2115,7 +2157,7 @@ mod tests {
             &mut draws,
             &mut shaders,
             &mut Fonts::new(&mut Textures::default()),
-            &mut Scratch::default(),
+            &mut scratch,
         );
         assert_eq!(draws, want);
     }
@@ -2265,7 +2307,8 @@ mod tests {
     /// carry them.
     #[test]
     fn circles_draw_over_sprites_and_under_meshes() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         let circle = |n: f32| Circle {
             color: Vec4::splat(n),
             ..Circle::default()
@@ -2287,7 +2330,6 @@ mod tests {
         let id = |entity: Entity| world.id(entity).expect("alive");
         let mut pair = [(all, 2.0), (near, 3.0)].map(|(entity, x)| (id(entity), x));
         pair.sort_by_key(|&(id, _)| id);
-        let mut shaders = Shaders::default();
         let mut want = Draws::default();
         want.draw_scene();
         let carried = at_x(10.0, 0.0).matrix() * at_x(4.0, 0.3).matrix();
@@ -2321,7 +2363,7 @@ mod tests {
             Quat::IDENTITY,
             0,
             &mut draws,
-            &mut Shaders::default(),
+            &mut shaders,
             &mut Fonts::new(&mut Textures::default()),
             &mut Scratch::default(),
         );
@@ -2547,7 +2589,8 @@ mod tests {
     /// context keeps for it.
     #[test]
     fn text_draws_over_circles_and_under_meshes() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         let mesh = MeshDraw::new(triangle, flat, Vec4::ONE);
         let text = Text {
             text: "Hi".to_owned(),
@@ -2559,7 +2602,6 @@ mod tests {
         let id = |entity: Entity| world.id(entity).expect("alive").get();
         let mut textures = Textures::default();
         let mut fonts = Fonts::new(&mut textures);
-        let mut shaders = Shaders::default();
         let mut want = Draws::default();
         want.draw_scene();
         let glyphs = |fonts: &mut Fonts, at: Transform, entity| {
@@ -2604,7 +2646,7 @@ mod tests {
             Quat::IDENTITY,
             0,
             &mut draws,
-            &mut Shaders::default(),
+            &mut shaders,
             &mut fonts,
             scratch,
         );
@@ -2618,7 +2660,14 @@ mod tests {
         }
     }
 
-    fn between_ticks(world: &World, past: &mut Past, alpha: f32, scratch: &mut Scratch) -> Draws {
+    /// What `world` draws `alpha` of the way between ticks, through `shaders`.
+    fn between_ticks(
+        world: &World,
+        past: &mut Past,
+        alpha: f32,
+        scratch: &mut Scratch,
+        shaders: &mut Shaders,
+    ) -> Draws {
         past.resolve(world);
         let mut draws = Draws::default();
         draw_world(
@@ -2630,7 +2679,7 @@ mod tests {
             Quat::IDENTITY,
             0,
             &mut draws,
-            &mut Shaders::default(),
+            shaders,
             &mut Fonts::new(&mut Textures::default()),
             scratch,
         );
@@ -2669,10 +2718,12 @@ mod tests {
             );
         }
         let bits = |draws: &Draws| format!("{draws:?}");
-        let one = between_ticks(&world, &mut past, 0.3, &mut Scratch::default());
+        let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
+        let one = between_ticks(&world, &mut past, 0.3, scratch, shaders);
         assert_eq!(bits(&one), bits(&want), "outside a pool");
         let four = jobs::on_threads(4, || {
-            between_ticks(&world, &mut past, 0.3, &mut Scratch::default())
+            let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
+            between_ticks(&world, &mut past, 0.3, scratch, shaders)
         });
         assert_eq!(bits(&four), bits(&want), "on four threads");
     }
@@ -2692,7 +2743,8 @@ mod tests {
         past.capture(&mut world);
         let turned = Quat::from_rotation_z(FRAC_PI_2);
         world.get_mut::<Transform>(pivot).expect("alive").rotation = turned;
-        let draws = between_ticks(&world, &mut past, 0.5, &mut Scratch::default());
+        let (scratch, shaders) = (&mut Scratch::default(), &mut Shaders::default());
+        let draws = between_ticks(&world, &mut past, 0.5, scratch, shaders);
         let halfway = Transform {
             rotation: Quat::IDENTITY.lerp(turned, 0.5),
             ..Transform::IDENTITY
@@ -2720,7 +2772,8 @@ mod tests {
     /// - A kept scratch draws as a fresh one.
     #[test]
     fn blending_keeps_the_order_the_ticks_sorted() {
-        let (triangle, flat) = flat_triangle();
+        let mut shaders = Shaders::default();
+        let (triangle, flat) = flat_triangle(&mut shaders);
         let sprite = |n: f32| Sprite {
             color: Vec4::splat(n),
             ..Sprite::default()
@@ -2833,9 +2886,10 @@ mod tests {
             );
             let meshed_at = at(lerp(0.0, 4.0, alpha), f64::from(0.9f32));
             want.push_draw(meshed_at.matrix_from(DVec3::ZERO), &mesh, id(meshed).get());
-            let draws = between_ticks(&world, &mut past, alpha, &mut kept);
+            let draws = between_ticks(&world, &mut past, alpha, &mut kept, &mut shaders);
             assert_eq!(bits(&draws), bits(&want), "at {alpha}, a scratch kept");
-            let draws = between_ticks(&world, &mut past, alpha, &mut Scratch::default());
+            let fresh = &mut Scratch::default();
+            let draws = between_ticks(&world, &mut past, alpha, fresh, &mut shaders);
             assert_eq!(bits(&draws), bits(&want), "at {alpha}");
         }
     }

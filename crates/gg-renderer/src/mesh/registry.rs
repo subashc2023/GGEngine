@@ -97,7 +97,7 @@ impl MeshDraw {
 
     /// The same draw, of `mesh` instead, such as a skinned instance's copy of its model's mesh.
     ///
-    /// `mesh` must have the same vertex type, or its draws panic.
+    /// `mesh` must have the same vertex type, or its draws draw nothing.
     pub fn with_mesh<V>(self, mesh: Mesh<V>) -> Self {
         Self {
             mesh: mesh.index,
@@ -129,8 +129,10 @@ impl MeshDraw {
     /// A draw from [`parts`](Self::parts), for a renderer given the same meshes and shaders in the
     /// same order.
     ///
-    /// In another renderer it draws another mesh, or panics on a mismatch. `None` for parameters
-    /// over [`MAX_PARAMS`](Self::MAX_PARAMS) bytes.
+    /// Nothing is checked. In another renderer it draws another mesh, or nothing where its mesh,
+    /// shader and parameters don't fit each other. A draw from untrusted parts must pass
+    /// [`check`](Self::check) before it's drawn, because its shader and what its parameters name
+    /// are trusted. `None` for parameters over [`MAX_PARAMS`](Self::MAX_PARAMS) bytes.
     #[doc(hidden)]
     pub fn from_parts(
         mesh: u32,

@@ -925,6 +925,163 @@ fn a_skinned_copy_of_an_entity_still_alive_goes_rather_than_being_spare() {
     assert_eq!(cx.meshes.kept(), kept);
 }
 
+/// A world's model draw naming a material past the run's draws nothing, and is warned of once.
+///
+/// Text from a peer, a server or a snapshot can hold such a draw. An opaque one isn't held in the
+/// scene, and a blending one isn't pushed. The run's own model draws beside them draw as ever.
+#[test]
+fn model_draws_naming_materials_the_run_lacks_draw_nothing() {
+    use gg_core::math::Vec4;
+    use gg_renderer::{AlphaMode, Material, ModelMesh, ModelVertex};
+
+    let logged = crate::testing::logged();
+    let mut cx = Context::seeded(1);
+    let corner = ModelVertex {
+        position: Vec3::ZERO,
+        uv: Vec2::ZERO,
+        color: Vec4::ONE,
+        normal: Vec3::Z,
+        tangent: Vec4::X,
+    };
+    let packed = ModelMesh::pack("triangle", &[corner; 3], vec![0, 1, 2], Vec::new());
+    let mesh = (cx.meshes)
+        .add_model("triangle", &packed.expect("a mesh"))
+        .expect("a mesh");
+    let mut draw = |alpha| {
+        let material = cx.materials.add(&Material {
+            alpha,
+            ..Material::default()
+        });
+        MeshDraw::with_material(mesh, material, &cx.materials, &mut cx.shaders)
+    };
+    let (opaque, blended) = (draw(AlphaMode::Opaque), draw(AlphaMode::Blend));
+    let past = |draw: MeshDraw| {
+        let (mesh, shader, opaque, culls, params) = draw.parts();
+        let mut params = params.to_vec();
+        params[..4].copy_from_slice(&4_000_000_000u32.to_ne_bytes());
+        MeshDraw::from_parts(mesh, shader, opaque, culls, &params).expect("parts")
+    };
+    let held = cx.world_mut().spawn((Transform::IDENTITY, opaque));
+    cx.world_mut().spawn((Transform::IDENTITY, past(opaque)));
+    cx.world_mut().spawn((Transform::IDENTITY, blended));
+    cx.draw_world(1.0, 0.0, 0);
+    let set: Vec<u32> = (cx.scene.changes().flatten())
+        .filter_map(|(slot, set)| set.map(|_| slot))
+        .collect();
+    assert_eq!(set, [held.slot() as u32], "only the opaque draw in reach");
+    let pushed = cx.draws.len();
+    cx.world_mut().spawn((Transform::IDENTITY, past(blended)));
+    for _ in 0..2 {
+        cx.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+        assert_eq!(cx.draws.len(), pushed, "only the blending draw in reach");
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let warned = codes.iter().filter(|code| *code == "renderer.bad_draw");
+    assert_eq!(warned.count(), 2, "each of the two, once: {codes:?}");
+}
+
+/// A world's draw through the engine's sprite shader draws nothing, and is warned of.
+///
+/// The sprite shader reads texture and sampler indices from its parameters, so text from a peer,
+/// a server or a snapshot could have it index past the bindless set. Only the engine draws through
+/// it, never from a world. The run's own sprite draws as ever.
+#[test]
+fn world_draws_through_the_sprite_shader_draw_nothing() {
+    let logged = crate::testing::logged();
+    let mut cx = Context::seeded(1);
+    cx.world_mut()
+        .spawn((Transform::IDENTITY, Sprite::default()));
+    cx.draw_world(1.0, 0.0, 0);
+    let pushed = cx.draws.len();
+    // A sprite's parameters, of the quad's mesh, with a sampler past every sampler.
+    let mut params = [0; 52];
+    params[36..40].copy_from_slice(&0xffff_fff0_u32.to_ne_bytes());
+    let draw = MeshDraw::from_parts(0, 0, false, false, &params).expect("parts");
+    cx.world_mut().spawn((Transform::IDENTITY, draw));
+    for _ in 0..2 {
+        cx.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+        assert_eq!(cx.draws.len(), pushed, "only the sprite");
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let warned = codes.iter().filter(|code| *code == "renderer.bad_draw");
+    assert_eq!(warned.count(), 1, "{codes:?}");
+}
+
+/// A world's draws are checked again once the run hands out more shaders or materials.
+///
+/// A world can come before the model whose draws it holds loads. A draw naming a shader not yet
+/// handed out draws nothing. Once the model's shaders and materials come, a draw naming them
+/// draws, opaque or blending. One naming a material past the run's still draws nothing, though
+/// its shader, when first checked, was none of the model shaders.
+#[test]
+fn world_draws_are_checked_again_as_the_run_adds_shaders_and_materials() {
+    use gg_core::math::Vec4;
+    use gg_renderer::{AlphaMode, Material, ModelMesh, ModelVertex, Uploads};
+
+    let logged = crate::testing::logged();
+    let mut cx = Context::seeded(1);
+    let corner = ModelVertex {
+        position: Vec3::ZERO,
+        uv: Vec2::ZERO,
+        color: Vec4::ONE,
+        normal: Vec3::Z,
+        tangent: Vec4::X,
+    };
+    let packed = ModelMesh::pack("triangle", &[corner; 3], vec![0, 1, 2], Vec::new());
+    let mesh = (cx.meshes)
+        .add_model("triangle", &packed.expect("a mesh"))
+        .expect("a mesh");
+    // The model shaders come next, opaque, masked, then blended, as a model's load adds them.
+    let (opaque, blended) = (cx.shaders.count(), cx.shaders.count() + 2);
+    // An untinted model draw of `material` through `shader`, as a world's text holds it.
+    let draw = |shader, writes_depth, material: u32| {
+        let mut params = material.to_ne_bytes().to_vec();
+        let floats = [1.0f32, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+        params.extend(floats.iter().flat_map(|float| float.to_ne_bytes()));
+        MeshDraw::from_parts(mesh.index(), shader, writes_depth, true, &params).expect("parts")
+    };
+    let past = 4_000_000_000;
+    let held = (cx.world_mut()).spawn((Transform::IDENTITY, draw(opaque, true, 0)));
+    (cx.world_mut()).spawn((Transform::IDENTITY, draw(opaque, true, past)));
+    (cx.world_mut()).spawn((Transform::IDENTITY, draw(blended, false, 1)));
+    (cx.world_mut()).spawn((Transform::IDENTITY, draw(blended, false, past)));
+    // The scene's slots set, and how many draws were pushed.
+    let frame = |cx: &mut Context| {
+        cx.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+        let set: Vec<u32> = (cx.scene.changes().flatten())
+            .filter_map(|(slot, set)| set.map(|_| slot))
+            .collect();
+        Uploads::default().take_scene(&mut cx.scene);
+        (set, cx.draws.len())
+    };
+    let (set, pushed) = frame(&mut cx);
+    assert_eq!(set, [0; 0], "no model shader yet");
+    // The model loads.
+    cx.shaders.add_model_shaders();
+    for alpha in [AlphaMode::Opaque, AlphaMode::Blend] {
+        let material = cx.materials.add(&Material {
+            alpha,
+            ..Material::default()
+        });
+        let own = MeshDraw::with_material(mesh, material, &cx.materials, &mut cx.shaders);
+        assert_eq!(own.parts().1, [opaque, blended][material.index() as usize]);
+    }
+    let (set, now) = frame(&mut cx);
+    assert_eq!(set, [held.slot() as u32], "only the opaque draw in reach");
+    assert_eq!(now, pushed + 1, "only the blending draw in reach");
+    assert_eq!(frame(&mut cx), (Vec::new(), now), "nothing more");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let warned = codes.iter().filter(|code| *code == "renderer.bad_draw");
+    assert_eq!(
+        warned.count(),
+        2,
+        "the scene's and the draws', once each: {codes:?}"
+    );
+}
+
 /// Records each call by layer name; handles events if `handles`.
 struct Probe {
     name: &'static str,

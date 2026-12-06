@@ -6,6 +6,7 @@
 
 use bytemuck::NoUninit;
 use gg_core::math::{Vec2, Vec3, Vec4};
+use gg_core::{Error, Result};
 use gg_gpu::{Sampler, Wrap};
 
 use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture};
@@ -493,6 +494,64 @@ impl MeshDraw {
         draw
     }
 
+    /// Checks that a world's draw names only what a world may: a game's or a model shader of
+    /// `shaders`, with the parameters it takes, and for a model draw, one of the `materials` a
+    /// run's [`Materials`] handed out ([`Materials::count`]).
+    ///
+    /// A world's text, from a peer, a server or a snapshot, can name any shader and parameters.
+    /// The engine's other shaders, such as the sprite shader, read texture and sampler indices from
+    /// their parameters, and the model shaders read a material, all unchecked on the GPU. So a
+    /// world's draw must pass this before it's drawn. Only the engine draws through its other
+    /// shaders, never from a world.
+    ///
+    /// - A draw through a removed shader passes, because it draws nothing.
+    /// - What a game's shader's parameters name goes unchecked.
+    /// - The renderer checks the rest: a run whose mesh it wasn't given, or whose sizes don't fit,
+    ///   draws nothing.
+    /// - Only more shaders handed out ([`Shaders::count`]), more `materials` and removals change the
+    ///   answer. A removal changes nothing drawn, so a draw kept as checked is checked again only
+    ///   as either count grows.
+    ///
+    /// # Errors
+    ///
+    /// - `renderer.bad_draw`: its shader isn't one `shaders` handed out, or is one of the engine's
+    ///   other than the model shaders; its parameters aren't the size its shader takes; or it's a
+    ///   model draw naming a material past `materials`.
+    pub fn check(&self, shaders: &Shaders, materials: u32) -> Result<()> {
+        let shader = self.shader;
+        let bad = |problem: String| {
+            let message = format!("its shader, {shader}, {problem}");
+            Error::new("renderer.bad_draw", message)
+        };
+        let model = shaders.is_model(shader);
+        let takes = match shaders.game_params(shader) {
+            _ if model => size_of::<Params>(),
+            Some(takes) => takes,
+            None if shaders.is_removed(shader) => return Ok(()),
+            None if shader >= shaders.count() => {
+                return Err(bad("isn't one the run has handed out".to_owned()));
+            }
+            None => {
+                return Err(bad(
+                    "is one of the engine's own, which no world's draw names".to_owned(),
+                ));
+            }
+        };
+        let len = usize::from(self.len);
+        if len != takes {
+            return Err(bad(format!(
+                "takes {takes} bytes of parameters, not the draw's {len}"
+            )));
+        }
+        let material = model.then(|| model_draw(self.params()).material);
+        if let Some(material) = material.filter(|&material| material >= materials) {
+            return Err(bad(format!(
+                "reads material {material}, past the run's {materials}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Whether it draws through one of `shaders`' model shaders, with their parameters.
     fn is_model(&self, shaders: &Shaders) -> bool {
         shaders.is_model(self.shader) && usize::from(self.len) == size_of::<Params>()
@@ -621,6 +680,76 @@ mod tests {
         let own = MeshDraw::new(mesh, other, [2.0; 8]);
         assert_eq!(own.tinted(red, &shaders), own);
         assert_eq!(own.emitting(orange, &shaders), own);
+    }
+
+    /// A model draw passes the check only with a model draw's parameters naming one of the run's
+    /// materials.
+    #[test]
+    fn model_draws_check_their_materials_against_the_runs() {
+        let mut meshes = Meshes::default();
+        let mut shaders = Shaders::default();
+        let mut materials = Materials::default();
+        let packed = crate::ModelMesh::pack("a", &[corner(); 3], vec![0, 1, 2], Vec::new());
+        let mesh = meshes.add_model("a", &packed.unwrap()).unwrap();
+        let material = materials.add(&Material::default());
+        let draw = MeshDraw::with_material(mesh, material, &materials, &mut shaders);
+        assert!(draw.check(&shaders, 1).is_ok());
+        let (mesh, shader, opaque, culls, params) = draw.parts();
+        let past = |material: u32| {
+            let mut params = params.to_vec();
+            params[..4].copy_from_slice(&material.to_ne_bytes());
+            MeshDraw::from_parts(mesh, shader, opaque, culls, &params).unwrap()
+        };
+        let short = MeshDraw::from_parts(mesh, shader, opaque, culls, &params[..4]).unwrap();
+        let bad = [past(1), past(u32::MAX), short];
+        for draw in bad {
+            let error = draw.check(&shaders, 1).unwrap_err();
+            assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
+        }
+        assert!(past(1).check(&shaders, 2).is_ok(), "once the run has two");
+    }
+
+    /// A world's draw passes the check only through a game's shader or a model shader, with the
+    /// parameters that shader takes.
+    ///
+    /// The engine's other shaders read texture and sampler indices from their parameters, so a
+    /// draw through one of them fails whatever its bytes. So does one through a shader not handed
+    /// out. One through a game's shader that was removed passes, because it draws nothing.
+    #[test]
+    fn world_draws_name_only_games_and_model_shaders() {
+        use std::path::Path;
+
+        use gg_gpu::Blend;
+
+        use crate::shader::Shader;
+
+        let mut shaders = Shaders::default();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/flat_color.slang");
+        let flat = shaders.add::<[f32; 3], Vec4>("flat", &fixture, Blend::Opaque);
+        let flat = flat.expect("the shader compiles");
+        // Each as wide as its shader takes, of bytes that index past every table.
+        fn through<V, P>(shader: Shader<V, P>) -> MeshDraw {
+            let params = vec![0xff; size_of::<P>()];
+            MeshDraw::from_parts(0, shader.index, false, false, &params).expect("64 bytes at most")
+        }
+        let engine = [
+            through(crate::sprite::SHADER),
+            through(shaders.circle()),
+            through(shaders.line()),
+            through(shaders.grid()),
+            through(shaders.text()),
+            through(shaders.sprite_cut()),
+        ];
+        let unknown = MeshDraw::from_parts(0, shaders.count(), false, false, &[]).unwrap();
+        let narrow = MeshDraw::from_parts(0, flat.index, false, false, &[0; 4]).unwrap();
+        for draw in engine.into_iter().chain([unknown, narrow]) {
+            let error = draw.check(&shaders, u32::MAX).unwrap_err();
+            assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
+        }
+        let game = MeshDraw::new(Mesh::new(0), flat, Vec4::ONE);
+        assert!(game.check(&shaders, 0).is_ok(), "a game's shader's");
+        shaders.remove(flat);
+        assert!(narrow.check(&shaders, 0).is_ok(), "a removed shader's");
     }
 
     /// Each material's entry is written when added and replaced.

@@ -2,7 +2,9 @@
 
 use std::collections::VecDeque;
 use std::ffi::CString;
+use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use gg_core::math::{Mat4, Vec3, Vec4};
@@ -10,6 +12,7 @@ use gg_core::{Error, Result};
 #[cfg(doc)]
 use gg_gpu::Format;
 use gg_gpu::{ComputePipeline, Device, Faces, GpuBuffer, Pipeline};
+use tracing::warn;
 
 use crate::{Draws, model, parallel, shader};
 
@@ -81,6 +84,78 @@ pub(crate) struct MeshPass {
     /// The regions of a written texture's writes this frame, kept so writes allocate nothing once
     /// grown.
     regions: Vec<([u32; 2], [u32; 2])>,
+    /// Whether a run that doesn't fit was warned of ([`drawable`]). Only the first is.
+    misfit_warned: AtomicBool,
+}
+
+/// A run's mesh and shader, if both are drawable and fit each other.
+///
+/// A world's text, from a peer, a server or a snapshot, can name any mesh, shader and parameters.
+/// So the renderer checks each run, of the draws or the scene, before anything reads it:
+///
+/// - Its mesh and shader are among `meshes` and `shaders`, the renderer's.
+/// - Its mesh is of its shader's vertex type, by size.
+/// - Its parameters are what its shader takes. `params` holds the frame's run's bytes of
+///   parameters and its instances. For the scene's run, it's `None`: each instance holds up to
+///   [`MeshDraw::MAX_PARAMS`] bytes, zero-padded, so its shader may take no more.
+///
+/// A run that fails draws nothing, not even its draws that fit, and the first is warned of with
+/// `renderer.bad_draw`, setting `warned`. A run of a streaming or removed mesh, or of a removed
+/// shader, draws nothing unwarned.
+///
+/// The engine checks each of a world's draws itself ([`MeshDraw::check`]) where it hands them to
+/// the renderer: its opaque meshes into the scene and its blending meshes into the draws. That
+/// check refuses draws through the engine's other shaders, draws whose parameters aren't their
+/// shader's size, and model draws naming materials past the run's. A frame's run is checked here
+/// only by its total bytes of parameters.
+fn drawable<'a>(
+    (meshes, shaders): (&'a [Held<GpuMesh>], &'a [Option<GpuShader>]),
+    warned: &AtomicBool,
+    (mesh, shader): (u32, u32),
+    params: Option<(usize, usize)>,
+) -> Option<(&'a GpuMesh, &'a GpuShader)> {
+    let misfit = |problem: fmt::Arguments<'_>| {
+        if !warned.swap(true, Ordering::Relaxed) {
+            warn!(
+                code = "renderer.bad_draw",
+                mesh,
+                shader,
+                "A run of mesh {mesh} with shader {shader} {problem}, so it draws nothing. Later \
+                 runs that don't fit aren't warned of"
+            );
+        }
+    };
+    let found = (meshes.get(mesh as usize), shaders.get(shader as usize));
+    let (Some(held), Some(added)) = found else {
+        misfit(format_args!("names one the renderer wasn't given"));
+        return None;
+    };
+    let (gpu_mesh, gpu_shader) = (held.ready()?, added.as_ref()?);
+    let (vertex, takes) = (gpu_mesh.vertex_size, gpu_shader.vertex_size);
+    if vertex != takes {
+        misfit(format_args!(
+            "has vertices of {vertex} bytes, where the shader reads {takes}"
+        ));
+        return None;
+    }
+    let takes = gpu_shader.params_size;
+    match params {
+        Some((bytes, instances)) if bytes != takes * instances => {
+            misfit(format_args!(
+                "has {bytes} bytes of parameters for {instances} draws, where the shader takes \
+                 {takes} each"
+            ));
+            None
+        }
+        None if takes > MeshDraw::MAX_PARAMS => {
+            misfit(format_args!(
+                "holds {} bytes of parameters an instance, where the shader takes {takes}",
+                MeshDraw::MAX_PARAMS
+            ));
+            None
+        }
+        _ => Some((gpu_mesh, gpu_shader)),
+    }
 }
 
 struct GpuShader {
@@ -185,6 +260,7 @@ impl MeshPass {
             skinned_set: Vec::new(),
             uploaded: false,
             regions: Vec::new(),
+            misfit_warned: AtomicBool::new(false),
         })
     }
 
@@ -275,6 +351,10 @@ impl MeshPass {
             let Some(shader) = traced(run.shader) else {
                 continue;
             };
+            // A run of other parameters draws nothing ([`drawable`]), so it isn't traced either.
+            if run.params.len() != shader.params_size * run.instances.len() {
+                continue;
+            }
             let params = &draws.params[run.params.clone()];
             for (i, &transform) in draws.transforms[run.instances.clone()].iter().enumerate() {
                 let at = i * shader.params_size;
