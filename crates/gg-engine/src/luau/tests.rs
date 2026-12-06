@@ -2770,6 +2770,49 @@ fn a_restore_loads_a_script_that_fails_as_its_snapshot_held_it() {
     assert_eq!(cx.world().get::<Mover>(mover).expect("a mover").steps, 106);
 }
 
+/// A restore that takes a module's text from its snapshot runs again each module that required the
+/// file's text. So the script runs on the snapshot's module, and what it keeps of that module is
+/// checked against the text that made it.
+#[test]
+fn a_restore_runs_again_what_required_a_module_it_takes_from_the_snapshot() {
+    let dir = Scratch::new("luau-module-restore-again");
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(&scripts).expect("a directory");
+    // The file's `step` is function 0 of `b.luau`. The snapshot's function 0 is a counter's body,
+    // which assigns the `n` its closure holds.
+    let file = "return { step = function(steps) return steps + 1 end }\n";
+    let snapshot = "local function counter()\nlocal n = 0\n\
+            return function() n += 1 return n end\nend\n\
+            return { step = function(steps) return steps + 100 end, counter = counter }\n";
+    let stepped = "local A = require(\"./a\")\n\
+            local _B = require(\"./b\")\n\
+            local Mover = gg.component(\"Mover\")\n\
+            local Stepped = gg.declare(\"Stepped\", {})\n\
+            function Stepped.tick(entity, dt)\n\
+                entity[Mover.steps] = A.step(entity[Mover.steps])\n\
+            end\n\
+            return Stepped\n";
+    let a = "local B = require(\"./b\")\nreturn { step = B.step }\n";
+    fs::write(scripts.join("a.luau"), a).expect("written");
+    fs::write(scripts.join("b.luau"), file).expect("written");
+    // Runs both modules from their files, then fails.
+    let broken = "local _A = require(\"./a\")\nlocal _B = require(\"./b\")\nerror(\"broken\")\n";
+    fs::write(scripts.join("stepped.luau"), broken).expect("written");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let applied = [("b", snapshot), ("stepped", stepped)];
+    let applied = applied.map(|(name, text)| (format!("scripts/{name}.luau"), text.to_owned()));
+    cx.hosts.keep(&applied);
+    let mut host = Scripts::new().expect("Luau starts");
+    let loaded = host.load(&mut cx, scripts.join("stepped.luau"));
+    cx.hosts.keep(&[]);
+    loaded.expect("loaded as the snapshot held it");
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Stepped").expect("added");
+    host.run(cx.world_mut());
+    let steps = cx.world().get::<Mover>(mover).expect("a mover").steps;
+    assert_eq!(steps, 100, "the snapshot's module");
+}
+
 /// Reads and writes a mover's string and enum, and keeps strings of its own.
 const MOOD: &str = r#"
 local Mover = gg.component("Mover")

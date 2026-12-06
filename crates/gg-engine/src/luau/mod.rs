@@ -1093,6 +1093,13 @@ fn preload(cx: &mut Context, name: &str, path: &Path, text: &str, kept: bool) ->
                 Error::new("script.no_module", what)
             })?,
         };
+        // A snapshot's text in place of the file's: each VM forgets the module and those that
+        // required it, as a reload does, so none runs on the text replaced.
+        if stored.is_some() {
+            for host in cx.hosts.hosts() {
+                host.borrow().forget(&module);
+            }
+        }
         (cx.hosts.store.borrow_mut()).insert(module.clone(), text.clone());
         preload(cx, &module, &at, &text, kept)?;
         #[cfg(feature = "dev")]

@@ -64,6 +64,8 @@ Lifecycle, in order:
        a function made: `local next_id = counter()`.
    - A function may assign a local that lives only for one call. So a tick may make a counter and
      use it, and the chunk may keep `counter` itself.
+   - The check errs toward refusing. A kept function that assigns a local it holds is refused even
+     if it assigns before it reads, as scratch. Give it a local of its own instead.
    - Keep state in components' fields.
 3. **Hooks.** A script assigns its hooks to its component's table. Each is optional, and anything
    but a function is `script.bad`.
@@ -1049,7 +1051,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.header` | the text sets `--!optimize` or `--!native` |
 | `script.bad` | it doesn't compile, fails as its chunk runs, declares none or two components, returns other than its component, or has a bad hook or field; a module declares a component |
 | `script.state` | a function assigns a local of the chunk, or the chunk keeps a coroutine, a buffer, a `string.gmatch` iterator, or a function that assigns a local it holds |
-| `script.vm` | Luau can't start, or its bytecode can't be read |
+| `script.vm` | Luau can't start, its bytecode can't be read, or a chunk keeps a function of a chunk the VM didn't run, which only an engine bug gives |
 | `script.renamed` | a reload declares another component name |
 | `script.unknown` | a save of a script at a path no layer loaded, nor a folder holding it |
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |

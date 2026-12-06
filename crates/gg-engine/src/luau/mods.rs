@@ -507,8 +507,11 @@ fn manifest(text: &str) -> Result<Manifest> {
             format!("a mod's `mod.ron` doesn't read as one: {error}"),
         )
     })?;
+    // Compared by parts, because `s//x.luau`, `s/./x.luau` and `s/x.luau/` all name `s/x.luau`.
     let mut listed = BTreeSet::new();
-    if let Some(path) = manifest.files().find(|path| !listed.insert(*path)) {
+    let twice = (manifest.files())
+        .find(|path| !listed.insert(Path::new(*path).components().collect::<Vec<_>>()));
+    if let Some(path) = twice {
         let what = format!("mod `{}` lists `{path}` twice", manifest.name);
         return Err(Error::new("mod.bad", what));
     }
@@ -1200,5 +1203,22 @@ mod tests {
             .filter(|code| code.starts_with("mod."))
             .collect();
         assert_eq!(codes, ["mod.bad", "mod.unreadable"]);
+    }
+
+    /// A manifest lists a file twice however it spells it: `s//x.luau`, `s/./x.luau` and
+    /// `s/x.luau/` name `s/x.luau` on every platform.
+    #[test]
+    fn a_manifest_lists_a_file_twice_by_its_parts() {
+        let listing = |data: &str, script: &str| {
+            manifest(&format!(
+                "(name: \"m\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+                 data: [\"{data}\"], scripts: [\"{script}\"])"
+            ))
+        };
+        assert!(listing("s/x.luau", "s/y.luau").is_ok());
+        for alias in ["s/x.luau", "s//x.luau", "s/./x.luau", "s/x.luau/"] {
+            let refused = listing("s/x.luau", alias).err().map(|error| error.code());
+            assert_eq!(refused, Some("mod.bad"), "{alias}");
+        }
     }
 }

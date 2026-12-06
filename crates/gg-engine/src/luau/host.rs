@@ -962,11 +962,18 @@ fn last(
 /// through keys, values, metatables and function upvalues.
 ///
 /// `path` is the chunk's. `held` says where a closure of each of the chunk's functions keeps state,
-/// as [`Compiled`] has it. For a module's function, the module that `shared` ran says.
+/// as [`Compiled`] has it. For a module's function, the module that `shared` ran at that path says.
+/// It ran the text the function is of, because a reload or restore that changes a module's text
+/// first forgets the module and those that require it ([`Host::forget`]).
 ///
-/// Fails with `script.state` if they reach a coroutine, a buffer, a `string.gmatch` iterator, or a
-/// Lua function that assigns a local it holds, or makes a function that does. Such a local outlives
-/// the call that made it.
+/// Fails with:
+///
+/// - `script.state` if they reach a coroutine, a buffer, a `string.gmatch` iterator, or a Lua
+///   function that assigns a local it holds, or makes a function that does. Such a local outlives
+///   the call that made it.
+/// - `script.vm` if they reach a Lua function of a chunk that is neither `path`'s nor a module's
+///   that `shared` ran. That is the engine's bug: the VM runs no other Lua code, its globals are
+///   frozen, and `gg` gives only Rust functions.
 pub(super) fn settle<const N: usize>(
     lua: &Lua,
     shared: &Shared,
