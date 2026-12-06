@@ -1509,6 +1509,7 @@ fn the_open_scene_lets_go_of_gone_entities_as_the_log_does() {
         scripts: &[],
         mods: &[],
         seen: None,
+        took: false,
     };
     let text = snapshot::write(&of, &Run::Playing, "Tested", &[], 3).expect("written");
     let snapshot = Snapshot::parse(text, "kept".to_owned(), "Tested").expect("read");
@@ -1563,6 +1564,7 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
         scripts: &[],
         mods: &[],
         seen: None,
+        took: false,
     };
     let text = snapshot::write(&of, &run, "Tested", &[], 3).expect("written");
     assert_eq!(stack.stop(&mut cx), Some(0));
@@ -1616,6 +1618,126 @@ fn the_open_scene_lasts_across_play_stop_and_a_snapshots_restore() {
         restored.dev.edited.as_ref().map(|held| &held.open),
         Some(&start)
     );
+}
+
+/// Writes `sent`'s snapshot of a run doing `run`, and restores it into a run of the project in
+/// `dir` serving a tool API, as from another run's world.
+fn restored_from(dir: &Path, sent: &Context, run: &Run) -> Context {
+    let of = snapshot::Of {
+        world: sent.world(),
+        scenes: &sent.scenes.files,
+        cached: &sent.scenes.cached,
+        open: &sent.scenes.open,
+        scripts: &[],
+        mods: &[],
+        seen: None,
+        took: false,
+    };
+    let text = snapshot::write(&of, run, "Tested", &[], 3).expect("written");
+    let from = "another run's world".to_owned();
+    let snapshot = Snapshot::parse(text, from, "Tested").expect("read");
+    let mut cx = Context::seeded(6).project(dir).expect("the project reads");
+    let restoring = Stack::default().restore(&mut cx, &snapshot, true);
+    restoring.expect("restored");
+    cx
+}
+
+/// Scene files that come with another run's world take their paths from their authors, under the
+/// run's own asset root.
+///
+/// Here a snapshot's scene files are at a path outside the project, as a host's or a server's world
+/// may name. Restored, the open scene's file is the project's `scenes/main.ron`, in the world that
+/// plays and in the world as edited held aside. A save of either writes there alone. A file whose
+/// author isn't a scene name gets the empty path, which names no file.
+#[test]
+fn scene_files_from_another_run_take_their_paths_from_their_authors() {
+    let dir = Scratch::new("scene-paths-from-authors");
+    project(&dir.0, 1);
+    let main = dir.0.join("scenes").join("main.ron");
+    let loaded = fs::read_to_string(&main).expect("the start scene");
+    let elsewhere = Scratch::new("scene-paths-elsewhere");
+    fs::create_dir_all(&elsewhere.0).expect("a directory");
+    let aimed = elsewhere.0.join("aimed.ron");
+    let mut sent = started(&dir.0);
+    let scenes = &mut sent.scenes;
+    for file in scenes.files.iter_mut().chain(&mut scenes.cached) {
+        file.path.clone_from(&aimed);
+    }
+    let (outside, empty) = ("../aimed.ron".to_owned(), "(entities: {})\n".to_owned());
+    let outside = SceneFile::new(aimed.clone(), outside, empty);
+    scenes.cached.push(outside);
+    let held = Run::Held {
+        world: Box::new(sent.world().clone()),
+        scenes: sent.scenes.files.clone(),
+        open: sent.scenes.open.clone(),
+        ticks: 0,
+    };
+    for run in [Run::Stopped, held] {
+        save(&main, &loaded, 0);
+        let mut cx = restored_from(&dir.0, &sent, &run);
+        open_scene::save(&mut cx, None, false).expect("saved");
+        assert!(!aimed.exists(), "a save outside the project");
+        let edited = cx.dev.edited.iter().flat_map(|edited| &edited.scenes);
+        let files = cx.scenes.files.iter().chain(&cx.scenes.cached);
+        for file in files.chain(edited) {
+            let path = match file.author.as_str() {
+                "scenes/main.ron" => main.as_path(),
+                _ => Path::new(""),
+            };
+            assert_eq!(file.path, path, "{}", file.author);
+        }
+    }
+}
+
+/// A save writes only into the project's scenes folders, wherever the open scene's file is.
+///
+/// Here another run's world opens `src/main.rs`, a file of the project outside them, as last
+/// applied with that file's text. Restored, its save is refused (`scene.bad_path`), and the file
+/// stays as it was.
+#[test]
+fn a_save_writes_only_into_the_project_s_scenes_folders() {
+    let dir = Scratch::new("scene-save-in-folders");
+    project(&dir.0, 1);
+    fs::create_dir_all(dir.0.join("src")).expect("a directory");
+    let source = dir.0.join("src").join("main.rs");
+    let code = "fn main() {}\n";
+    fs::write(&source, code).expect("written");
+    let mut sent = started(&dir.0);
+    let file = SceneFile::new(source.clone(), "src/main.rs".to_owned(), code.to_owned());
+    sent.scenes.files = vec![file.clone()];
+    sent.scenes.cached.push(file);
+    sent.scenes.open.author = Some("src/main.rs".to_owned());
+    let mut cx = restored_from(&dir.0, &sent, &Run::Stopped);
+    let refused = open_scene::save(&mut cx, None, false).err();
+    assert_eq!(fs::read_to_string(&source).expect("the source"), code);
+    assert_eq!(refused.map(|error| error.code()), Some("scene.bad_path"));
+}
+
+/// A scene file outside the asset root applies its saves, though no scene change can name it.
+///
+/// Its author is its path as given, which isn't a scene name. So the save keeps no text for scene
+/// changes, which would be refused (`scene.bad_path`).
+#[test]
+fn a_scene_file_outside_the_asset_root_applies_its_saves() {
+    let dir = Scratch::new("scene-outside-root");
+    let elsewhere = Scratch::new("scene-outside-root-file");
+    fs::create_dir_all(&elsewhere.0).expect("a directory");
+    let path = elsewhere.0.join("level.ron");
+    let mut file = World::seeded(1);
+    let a = file.spawn(Transform::IDENTITY);
+    save(&path, &file.save_scene(&[a]).expect("saved"), 0);
+    let mut cx = Context::seeded(2).root(&dir.0);
+    let roots = cx.load_scene_file(&path).expect("loaded");
+    let author = cx.scenes.files[0].author.clone();
+    let moved = Transform {
+        translation: DVec3::new(1.0, 2.0, 3.0),
+        ..Transform::IDENTITY
+    };
+    file.insert(a, moved).expect("alive");
+    let text = file.save_scene(&[a]).expect("saved");
+    let edit = &mut |cx: &mut Context, edit| cx.apply_edit(edit);
+    super::apply_save(&mut cx, edit, &author, text).expect("applied");
+    assert_eq!(*cx.world().get::<Transform>(roots[0]).expect("one"), moved);
 }
 
 /// Unsaved is compared in canonical form, so a hand-written file isn't unsaved as loaded.

@@ -19,7 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tracing::level_filters::LevelFilter;
-use tracing::{Level, Metadata, error, warn};
+use tracing::{Level, Metadata, error, info, warn};
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::Writer;
@@ -45,8 +45,19 @@ const MOST_LINE: usize = 1 << 20;
 ///
 /// Past it the file ends with a `log.full` line, and the console and [`EVENTS`] go on. So no run's
 /// log fills a disk, as a lockstep host's script printing without end on its joiner would
-/// (ARCHITECTURE.md's Trust). Earlier runs' files stay (docs/DEFECTS.md).
+/// (ARCHITECTURE.md's Trust). A run's start removes earlier runs' files past [`MOST_KEPT`].
 const MOST_FILE: u64 = 1 << 30;
+
+/// The most bytes of an app's earlier log files that a run's start keeps: 1 GiB ([`prune`]).
+///
+/// The newest stays at any size. So an app's flood of lines costs about 2 GiB of disk, and 1 GiB
+/// more for each other run of it still going.
+const MOST_KEPT: u64 = 1 << 30;
+
+/// How long a log file stays after its last write, at any size: a minute.
+///
+/// A live run of an older build, which holds no lock, may still be writing it.
+const RECENT: Duration = Duration::from_secs(60);
 
 /// The JSON log's last events.
 pub static EVENTS: Events = Events::new();
@@ -57,7 +68,9 @@ pub static EVENTS: Events = Events::new();
 ///
 /// Lines go as JSON to [`EVENTS`] and, given `dir`, to a file in it. The file is named by `name`,
 /// the time and the process ID. It takes at most 1 GiB of lines, then ends with a `log.full` line.
-/// If `console`, lines also go colored to stderr.
+/// Before making it, the run removes `name`'s earlier files in `dir`, oldest first, past 1 GiB.
+/// It keeps the newest, and files written in the last minute or held by a live run. If `console`,
+/// lines also go colored to stderr.
 ///
 /// Without `console`, nothing reaches stderr. An embedded game's tool reads both its stderr and its
 /// events, so it would show each event twice.
@@ -83,7 +96,12 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
             .with_ansi(false)
             .with_writer(io::stderr)
     });
-    let (file, created) = match dir.map(|dir| create(name, dir)) {
+    let mut removed = 0;
+    let made = dir.map(|dir| {
+        removed = prune(dir, &stem(name), MOST_KEPT);
+        create(name, dir)
+    });
+    let (file, created) = match made {
         Some(Ok((path, file))) => (
             Some(Mutex::new(Filed::new(file, MOST_FILE))),
             Some(Ok(path)),
@@ -115,6 +133,13 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
             code = "log.filter",
             value,
             "RUST_LOG isn't a filter, so the default applies; it takes the form `debug` or `info,gg_gpu=trace`"
+        );
+    }
+    if removed > 0 {
+        info!(
+            removed,
+            "Removed the app's {removed} oldest log files, past the 1 GiB of earlier runs' files \
+             it keeps"
         );
     }
     match created? {
@@ -505,7 +530,25 @@ fn ansi_codes_work() -> bool {
     true
 }
 
-/// Creates `<dir>/<name>-<UTC time>-<process ID>.jsonl`, or returns that path and the error.
+/// The stem of app `name`'s log files: its ASCII letters and digits in lower case, each other
+/// character a `-`.
+fn stem(name: &str) -> String {
+    let stem = name.chars().map(|c| {
+        if c.is_ascii_alphanumeric() {
+            c.to_ascii_lowercase()
+        } else {
+            '-'
+        }
+    });
+    stem.collect()
+}
+
+/// Creates `<dir>/<stem>-<UTC time>Z-<process ID>.jsonl` for app `name` ([`stem`]), or returns
+/// that path and the error.
+///
+/// The run holds the file while it lives, so no other run's start removes it ([`prune`]). On Unix
+/// it holds a lock, which readers don't take. On Windows a lock would stop readers, so the file is
+/// open without `FILE_SHARE_DELETE` instead.
 fn create(name: &str, dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
     let mut time = String::new();
     // `2026-10-21T00:16:49.123456Z` becomes `20261021T001649`.
@@ -515,21 +558,114 @@ fn create(name: &str, dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error
         .take(19)
         .filter(|&c| c.is_ascii_digit() || c == 'T')
         .collect();
-    let name: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let path = dir.join(format!("{name}-{time}Z-{}.jsonl", std::process::id()));
-    match std::fs::create_dir_all(dir).and_then(|()| File::create_new(&path)) {
-        Ok(file) => Ok((path, file)),
+    let stem = stem(name);
+    let path = dir.join(format!("{stem}-{time}Z-{}.jsonl", std::process::id()));
+    match std::fs::create_dir_all(dir).and_then(|()| create_new(&path)) {
+        Ok(file) => {
+            // Where the lock can't be taken, as on some network disks, only the minute since its
+            // last write spares the file.
+            #[cfg(unix)]
+            let _ = file.try_lock();
+            Ok((path, file))
+        }
         Err(error) => Err((path, error)),
     }
+}
+
+/// Creates the file at `path` to read and write, failing if one is there, like
+/// [`File::create_new`].
+///
+/// Readers share reading and writing with it, but no process may remove it while it's open.
+#[cfg(windows)]
+fn create_new(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+
+    /// Win32's `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .share_mode(SHARE_READ_WRITE)
+        .open(path)
+}
+
+/// Creates the file at `path` to read and write, failing if one is there.
+#[cfg(not(windows))]
+fn create_new(path: &Path) -> io::Result<File> {
+    File::create_new(path)
+}
+
+/// Removes `dir`'s earlier log files of the app whose files `stem` names, oldest first, past
+/// `most` bytes. Returns how many it removed.
+///
+/// It takes only the names [`create`] gives that app's runs ([`run_named`]), so other apps' files
+/// stay. Newest first by last write, it keeps files while their sizes sum within `most`, and the
+/// newest at any size. Past them it keeps a file written in the last [`RECENT`], and one a live
+/// run holds. A removal that fails waits for the next run's start.
+fn prune(dir: &Path, stem: &str, most: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let named = |entry: &std::fs::DirEntry| {
+        let name = entry.file_name();
+        name.to_str().is_some_and(|name| run_named(name, stem))
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf, u64)> = (entries.flatten())
+        .filter(named)
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
+            Some((meta.modified().ok()?, entry.path(), meta.len()))
+        })
+        .collect();
+    // Newest first; names break ties.
+    files.sort_by(|a, b| b.cmp(a));
+    let now = std::time::SystemTime::now();
+    let (mut sizes, mut removed) = (0_u64, 0);
+    for (at, (written, path, len)) in files.into_iter().enumerate() {
+        sizes = sizes.saturating_add(len);
+        // A file written after now, by a clock set back since, is recent too.
+        let recent = (now.duration_since(written).ok()).is_none_or(|age| age < RECENT);
+        if at > 0 && sizes > most && !recent && remove_unheld(&path) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Removes the log file at `path` unless a live run holds its lock ([`create`]).
+///
+/// The lock is held through the removal.
+#[cfg(unix)]
+fn remove_unheld(path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    file.try_lock().is_ok() && std::fs::remove_file(path).is_ok()
+}
+
+/// Removes the log file at `path`. A live run's open file refuses it ([`create`]).
+#[cfg(not(unix))]
+fn remove_unheld(path: &Path) -> bool {
+    std::fs::remove_file(path).is_ok()
+}
+
+/// Whether `name` is a log file's name that [`create`] gives a run of the app whose files `stem`
+/// names: `<stem>-<8 digits>T<6 digits>Z-<digits>.jsonl`.
+///
+/// A stem is in lower case, so the time's `T` and `Z` tell where it ends.
+fn run_named(name: &str, stem: &str) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    let rest = (name.strip_prefix(stem))
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix(".jsonl"));
+    let Some((time, process)) = rest.and_then(|rest| rest.split_once('-')) else {
+        return false;
+    };
+    let time = time.strip_suffix('Z').and_then(|time| time.split_once('T'));
+    time.is_some_and(|(date, clock)| {
+        date.len() == 8 && clock.len() == 6 && digits(date) && digits(clock)
+    }) && digits(process)
 }
 
 /// Logs a panic as an error with its location.
@@ -807,6 +943,59 @@ mod tests {
             written[2]
         );
         assert_eq!(all_from(events, None).lines.len(), 4, "kept in memory");
+    }
+
+    /// A run's start removes its app's earlier files past the most kept, oldest first.
+    ///
+    /// It keeps the newest at any size, and files written in the last minute or held by a live
+    /// run. Other apps' files, and files not named as a run's, stay.
+    #[test]
+    fn a_run_s_start_removes_its_app_s_oldest_files_past_the_most_kept() {
+        let dir = std::env::temp_dir().join(format!("gg-log-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a directory");
+        let now = std::time::SystemTime::now();
+        let ago = |seconds: u64| now - Duration::from_secs(seconds);
+        // A file of `len` bytes, last written at `at`.
+        let made = |name: &str, len: u64, at: std::time::SystemTime| {
+            let path = dir.join(name);
+            let file = File::create(&path).expect("a file");
+            file.set_len(len).expect("sized");
+            file.set_modified(at).expect("dated");
+            path
+        };
+        // Newest first, the first two fit in the 100 bytes kept, and the rest are past them.
+        let newest = made("tested-20261201T000500Z-15.jsonl", 60, ago(120));
+        let fits = made("tested-20261201T000400Z-14.jsonl", 40, ago(180));
+        let past = made("tested-20261201T000300Z-13.jsonl", 1, ago(240));
+        let oldest = made("tested-20261201T000100Z-11.jsonl", 50, ago(600));
+        let others = [
+            "testedx-20261201T000000Z-10.jsonl",
+            "other-20261201T000000Z-10.jsonl",
+            "tested-notes.jsonl",
+            "tested-20261201T000000Z-10.json",
+            "tested-2026120T000000Z-10.jsonl",
+            "tested-20261201T000000Z-.jsonl",
+            "tested-20261201t000000z-10.jsonl",
+        ];
+        let others = others.map(|name| made(name, 500, ago(3600)));
+        prune(&dir, "tested", 100);
+        let there = |paths: &[&PathBuf]| paths.iter().map(|path| path.exists()).collect::<Vec<_>>();
+        let kept = there(&[&newest, &fits, &past, &oldest]);
+        assert_eq!(kept, [true, true, false, false]);
+        let stayed = others.iter().all(|path| path.exists());
+        assert!(stayed, "others' files stay");
+        // A newest file past the most alone, a recent one, and one a live run holds.
+        let (held, file) = create("Tested", &dir).expect("created");
+        file.set_len(10).expect("sized");
+        file.set_modified(ago(1800)).expect("dated");
+        let large = made("tested-20261201T000700Z-17.jsonl", 150, ago(10));
+        let recent = made("tested-20261201T000600Z-16.jsonl", 10, ago(30));
+        prune(&dir, "tested", 100);
+        let kept = there(&[&large, &recent, &newest, &fits, &held]);
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(kept, [true, true, false, false, true]);
     }
 
     #[test]

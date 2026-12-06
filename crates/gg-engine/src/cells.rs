@@ -1087,7 +1087,7 @@ impl CellRun {
 /// Fails with `cells.listing` for a path that isn't inside the asset root, in a run without a
 /// root, and for a folder the disk can't list.
 pub(crate) fn list_cells(root: Option<&Path>, files: &Files, folder: &str) -> Result<Arc<[Cell]>> {
-    if !package::inside(folder) || folder.chars().any(char::is_control) {
+    if !crate::scene_files::scene_name(folder) {
         let message = format!(
             "`{folder}` isn't a folder's path from the asset root, `/` between its parts, none of \
              them empty, `.` or `..`, nor holding `\\`, `:` or a control character"

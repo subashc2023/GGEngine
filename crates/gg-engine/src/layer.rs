@@ -632,7 +632,8 @@ pub struct Context {
     ///
     /// It's set once that world reads, before its restore, which may fail with the other run's code
     /// already loaded. It holds for the rest of the run, so the run writes no saves file: its
-    /// world's saves are the other run's (`follow_scripts`).
+    /// world's saves are the other run's (`follow_scripts`). Snapshots keep it (their `took` line),
+    /// so a run restored from one holds it too.
     pub(crate) took_world: bool,
     told_unsaved: bool,
     scene_seen: u64,

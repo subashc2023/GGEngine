@@ -19,6 +19,9 @@
 //!   restored run reads its files;
 //! - the mods: manifest text, then each script's path in its folder and text. A lockstep joiner
 //!   runs these in place of its own. A restored run loads the mods installed;
+//! - `took` if the world came from a lockstep host or a server
+//!   ([`Context::took_world`](crate::Context)), so its saves are that run's. A run restored from
+//!   the file writes no saves file either. The world a host or a server sends has no such line;
 //! - the scene files' texts the run keeps for scene changes
 //!   ([`Context::scene_text`](crate::Context::scene_text)), on `cached` lines: path, author and
 //!   text, written like a recording's values. A snapshot of what a server's client sees leaves
@@ -39,7 +42,11 @@
 //! - `end`.
 //!
 //! A snapshot written before snapshots held the open scene has no `open` line. Then the start
-//! scene's file is open, if its scene files hold it.
+//! scene's file is open, if its scene files hold it. One written before the `took` line reads as
+//! a world of its own run's.
+//!
+//! A restored run finds each scene file by its author under its own asset root, whatever path
+//! the file names ([`scene_files::rooted`](crate::scene_files::rooted)).
 //!
 //! A file of version 2 holds each world as text lines in place of its bytes, as
 //! [`World::save_whole`] writes them, and still loads. Every other line is as version 3's.
@@ -128,6 +135,9 @@ pub(crate) struct Of<'r> {
     /// It is written and hashed as [`World::save_seen`] and [`World::hash_seen`] say. The cells'
     /// file texts are left out, because a client never reads them.
     pub(crate) seen: Option<&'r Seen>,
+    /// Whether the world came from a lockstep host or a server
+    /// ([`Context::took_world`](crate::Context)): the file's `took` line.
+    pub(crate) took: bool,
 }
 
 /// The snapshot file of `of` for app `app`, with `layers` from the bottom up, after `ticks` ticks.
@@ -169,6 +179,7 @@ pub(crate) fn write_paused(
         scripts,
         mods,
         seen,
+        took,
     } = *of;
     // Text lines gather in `out`, and go to `file` before each world's bytes and at the end.
     let mut file = Vec::new();
@@ -201,6 +212,9 @@ pub(crate) fn write_paused(
         out.push_str("mod ");
         crate::recording::text::write_mod(&mut out, text);
         out.push('\n');
+    }
+    if took {
+        out.push_str("took\n");
     }
     let folder = seen
         .and(world.world_cells())
@@ -649,6 +663,8 @@ pub(crate) struct Snapshot {
     /// Scripts: a path from the project's root and the text as last applied.
     pub(crate) scripts: Vec<(String, String)>,
     pub(crate) mods: Vec<ModText>,
+    /// Whether its world came from a lockstep host or a server, as its `took` line says.
+    pub(crate) took: bool,
     pub(crate) scenes: Vec<SceneFile>,
     /// The scene files' texts its run kept for scene changes.
     pub(crate) cached: Vec<SceneFile>,
@@ -917,6 +933,11 @@ impl Snapshot {
             })?);
             world += 1;
         }
+        // A file written before the line had none.
+        let took = lines.get(world) == Some(&"took");
+        if took {
+            world += 1;
+        }
         // The `kind` scene files from line `at` and the next line's index.
         let read_files = |mut at: usize, kind: &str| {
             let mut scenes = Vec::new();
@@ -1047,6 +1068,7 @@ impl Snapshot {
             names,
             scripts,
             mods,
+            took,
             scenes,
             cached,
             open,
@@ -1316,6 +1338,7 @@ mod tests {
             scripts: &[],
             mods: &[],
             seen: None,
+            took: false,
         };
         let file = super::write(&of, run, app, layers, ticks);
         file.map(|file| as_text(&file, world, run))
@@ -1401,6 +1424,7 @@ mod tests {
             scripts: &[],
             mods: &[],
             seen: None,
+            took: false,
         };
         let file = super::write(&of, &held, "Tested", &[], 9).expect("written");
         let text = as_text(&file, saved.world(), &held);
@@ -1542,6 +1566,7 @@ mod tests {
             scripts: &scripts,
             mods: &mods,
             seen: None,
+            took: false,
         };
         let text = write_paused(&of, &Run::Playing, false, &[], "Tested", &["Tester"], 77);
         let text = text.expect("written");
@@ -1602,6 +1627,52 @@ mod tests {
                 .as_deref(),
             Some("snapshot.file")
         );
+    }
+
+    /// A snapshot of a world that came from another run says so on a `took` line, after its mods.
+    ///
+    /// A snapshot without the line, as written before snapshots held it, reads as a world of its
+    /// own run's. All else reads alike either way, packed or as text.
+    #[test]
+    fn a_snapshot_says_whether_its_world_came_from_another_run() {
+        let saved = Context::seeded(1);
+        let (author, text) = ("scenes/a.ron".to_owned(), "(entities: {\n})\n".to_owned());
+        let scenes = [SceneFile::new("/game/scenes/a.ron".into(), author, text)];
+        let mods = [ModText {
+            manifest: "(name: \"rainbow\")\n".to_owned(),
+            files: vec![("a.luau".to_owned(), "return 1\n".to_owned())],
+        }];
+        let none = Open::default();
+        let of = |took| Of {
+            world: saved.world(),
+            scenes: &scenes,
+            cached: &scenes,
+            open: &none,
+            scripts: &[],
+            mods: &mods,
+            seen: None,
+            took,
+        };
+        let written = |took| {
+            let text = write_paused(&of(took), &Run::Playing, false, &[], "Tested", &[], 3);
+            text.expect("written")
+        };
+        let (took, own) = (written(true), written(false));
+        let lines: Vec<&str> = took.lines().collect();
+        let at = lines.iter().position(|line| line.starts_with("mod "));
+        assert_eq!(lines[at.expect("a mod line") + 1], "took");
+        let untaken = took.replace("\ntook\n", "\n");
+        assert_eq!(untaken, own, "the line alone differs");
+        let read = |text| Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read");
+        let packed = super::write(&of(true), &Run::Playing, "Tested", &[], 3).expect("written");
+        let (took, own) = (read(took.into_bytes()), read(own.into_bytes()));
+        let packed = read(packed);
+        assert_eq!([took.took, packed.took, own.took], [true, true, false]);
+        for snapshot in [&took, &packed] {
+            assert_eq!(snapshot.mods, own.mods);
+            let files = (&snapshot.scenes, &snapshot.cached);
+            assert_eq!(files, (&own.scenes, &own.cached));
+        }
     }
 
     /// The open scene of a file with a non-Unicode path (left out) is written untitled.
@@ -1754,6 +1825,7 @@ mod tests {
             scripts: &[],
             mods: &[],
             seen: None,
+            took: false,
         };
         let held = Run::Held {
             world: Box::new(world.clone()),
@@ -1814,6 +1886,7 @@ mod tests {
             scripts: &[],
             mods: &[],
             seen: None,
+            took: false,
         };
         let commands = vec![Value::UInt(7), Value::Entity(hero)];
         let queued = [("Keeper", commands.clone()), ("Idle", Vec::new())];

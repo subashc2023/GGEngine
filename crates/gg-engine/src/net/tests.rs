@@ -211,6 +211,11 @@ impl Peer {
     }
 
     fn joiner(host: &mut Self) -> Self {
+        Self::joiner_in(host, Context::seeded(2))
+    }
+
+    /// Like [`joiner`](Self::joiner), in context `cx`.
+    fn joiner_in(host: &mut Self, cx: Context) -> Self {
         let net = host.net();
         let address = net.listening.expect("listening").to_string();
         let game = Game {
@@ -221,7 +226,7 @@ impl Peer {
         };
         let joiner = Self::new(
             &Net::Join(crate::args::Endpoint::Address(address)),
-            Context::seeded(2),
+            cx,
             game,
         );
         assert_eq!(joiner.cx.player(), Some(1));
@@ -740,6 +745,7 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
         scripts: &host.cx.hosts.applied(),
         mods: &host.cx.mods.applied(),
         seen: None,
+        took: false,
     };
     let names = host.stack.names().to_vec();
     let text = crate::snapshot::write(&of, &crate::snapshot::Run::Playing, "Tested", &names, 0);
@@ -2046,6 +2052,7 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
         scripts: &[],
         mods: &[],
         seen: None,
+        took: false,
     };
     let playing = &crate::snapshot::Run::Playing;
     let text = crate::snapshot::write(&of, playing, "Tested", host.stack.names(), host.next);
@@ -3233,7 +3240,8 @@ fn offered_edits_and_scene_saves_apply_on_both_peers() {
         ..Game::default()
     };
     let mut host = Peer::host(Context::seeded(1).root(&dir.0), game, 10);
-    let mut joiner = Peer::joiner(&mut host);
+    // The joiner's files are at their authors' paths under its own root, here the host's.
+    let mut joiner = Peer::joiner_in(&mut host, Context::seeded(2).root(&dir.0));
     join(&mut host, &mut joiner);
     assert_eq!(joiner.cx.scenes.files, host.cx.scenes.files);
 
@@ -3650,6 +3658,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
         scripts: &scripts,
         mods: &mods,
         seen: None,
+        took: false,
     };
     let playing = crate::snapshot::Run::Playing;
     let mut text = crate::snapshot::write(&of, &playing, app, &names, host.next).expect("written");
@@ -3698,6 +3707,78 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
     }
     let read = fs::read_to_string(&joiner_file).expect("a file");
     assert_eq!(read, OWN_SAVES, "the joiner's own, as it was");
+}
+
+/// A run restored alone from a snapshot of a joiner's world writes no saves file either.
+///
+/// That's how `gg run` restarts a run whose game's menu joined. The snapshot says the world came
+/// from another run, so the restored run's scripts' saves leave the player's own file as it was. It
+/// says so once (`script.unsaved`), as the joiner did.
+#[test]
+fn a_run_restored_alone_from_a_joiner_s_snapshot_writes_no_saves_file() {
+    use std::fs;
+
+    use crate::luau::saves;
+    use crate::snapshot::{Run, Snapshot};
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (host_dir, ours) = Game::scripted("net-took-host", &spin(1, true));
+    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
+    let (joiner_dir, theirs) = Game::scripted("net-took-joiner", &spin(1, true));
+    let state = joiner_dir.0.join("state");
+    fs::create_dir_all(&state).expect("a directory");
+    let joiner_file = state.join(saves::FILE);
+    fs::write(&joiner_file, OWN_SAVES).expect("written");
+    let keeping = || {
+        let mut cx = Context::seeded(2).root(&joiner_dir.0);
+        cx.keep_state_in(state.clone());
+        cx
+    };
+    let address = host.net().listening.expect("listening").to_string();
+    let joining = Net::Join(crate::args::Endpoint::Address(address));
+    let mut joiner = Peer::new(&joining, keeping(), theirs);
+    join(&mut host, &mut joiner);
+    let at = host.next.max(joiner.next) + 5;
+    meet(&mut host, &mut joiner, at);
+    // The joiner's snapshot, as the tool API writes it.
+    let (scripts, mods) = (joiner.cx.hosts.applied(), joiner.cx.mods.applied());
+    let names = joiner.stack.names().to_vec();
+    let of = crate::snapshot::Of {
+        world: joiner.cx.world(),
+        scenes: &joiner.cx.scenes.files,
+        cached: &joiner.cx.scenes.cached,
+        open: &joiner.cx.scenes.open,
+        scripts: &scripts,
+        mods: &mods,
+        seen: None,
+        took: joiner.cx.took_world,
+    };
+    let playing = Run::Playing;
+    let text = crate::snapshot::write(&of, &playing, "Tested", &names, joiner.next);
+    let from = "the joiner's snapshot".to_owned();
+    let snapshot = Snapshot::parse(text.expect("written"), from, "Tested").expect("read");
+    drop(joiner);
+    let script = joiner_dir.0.join("scripts").join("spin.luau");
+    let game = Game {
+        script: Some((crate::Scripts::new().expect("Luau starts"), script)),
+        ..Game::default()
+    };
+    let mut stack = Stack::default();
+    stack.push_layer(game);
+    let mut cx = keeping();
+    let (ticks, _) = stack.restore(&mut cx, &snapshot, false).expect("restored");
+    for number in ticks..ticks + 3 {
+        assert!(stack.tick(&mut cx, Tick { number }), "ticked");
+    }
+    let read = fs::read_to_string(&joiner_file).expect("a file");
+    assert_eq!(read, OWN_SAVES, "the player's own, as it was");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let unsaved = codes
+        .iter()
+        .filter(|code| *code == "script.unsaved")
+        .count();
+    assert_eq!(unsaved, 2, "the joiner's and this run's: {codes:?}");
 }
 
 /// `gg run` gives patches to both peers alike.
@@ -4001,6 +4082,7 @@ impl Peer {
             scripts: &scripts,
             mods: &mods,
             seen: None,
+            took: false,
         };
         let names = self.stack.names().to_vec();
         let run = crate::snapshot::Run::Playing;

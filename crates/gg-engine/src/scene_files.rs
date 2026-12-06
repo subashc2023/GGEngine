@@ -29,7 +29,9 @@ use crate::{Context, EntityId};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SceneFile {
-    /// As the game named it.
+    /// As the game named it, or from its author for a file restored with a world ([`rooted`]).
+    ///
+    /// The empty path is a sentinel: it names no file, so nothing reads or writes it.
     pub(crate) path: PathBuf,
     /// Its path from the app's root, as assets are named. It is the author of the file's edits.
     pub(crate) author: String,
@@ -203,6 +205,41 @@ impl Open {
                 .retain(|id| !(kept.binary_search(id).is_ok() && released(id)));
         }
     }
+}
+
+/// Whether `name` is a scene name: a path from the asset root that stays inside it on every OS and
+/// in a package.
+///
+/// Its parts go between `/`, and none is empty, `.` or `..`, or holds `\`, `:` or a control
+/// character ([`package::inside`](crate::package::inside)). Scene changes, the texts kept for them
+/// and cells' folders take only such names.
+pub(crate) fn scene_name(name: &str) -> bool {
+    crate::package::inside(name) && !name.chars().any(char::is_control)
+}
+
+/// The path of the scene file `author` names under asset root `root`, or the run's working
+/// directory without one.
+///
+/// For an author that isn't a scene name ([`scene_name`]), it's the empty path, which names no
+/// file.
+pub(crate) fn path_of(root: Option<&Path>, author: &str) -> PathBuf {
+    match scene_name(author) {
+        true => crate::package::under(root.unwrap_or(Path::new("")), author),
+        false => PathBuf::new(),
+    }
+}
+
+/// `files` restored with a world, each at its author's path under the run's asset root `root`
+/// ([`path_of`]).
+///
+/// The world may be a lockstep host's or a server's, whose paths may name any file, such as one
+/// outside the project. Its authors stay, so scene changes read the same texts on every peer.
+pub(crate) fn rooted(files: &[SceneFile], root: Option<&Path>) -> Vec<SceneFile> {
+    let rooted = files.iter().map(|file| SceneFile {
+        path: path_of(root, &file.author),
+        ..file.clone()
+    });
+    rooted.collect()
 }
 
 /// The open scene for a snapshot written before open scenes existed.
@@ -395,9 +432,10 @@ mod watch {
     ///
     /// It also keeps the text through an edit, [`Edit::Scene`], so a replay and each lockstep peer
     /// keep it at the same tick. A file in the world keeps the text once applied. A kept-only file
-    /// keeps it as saved. A kept cell file whose cell is in and whose file came in
-    /// ([`World::filed_cell_in`]) applies like a file in the world. Its roots are given `Streamed`
-    /// in both texts, as the cell's load gives them.
+    /// keeps it as saved. An author that isn't a scene name ([`scene_name`](super::scene_name))
+    /// keeps none, because no scene change can name it. A kept cell file whose cell is in and
+    /// whose file came in ([`World::filed_cell_in`]) applies like a file in the world. Its roots
+    /// are given `Streamed` in both texts, as the cell's load gives them.
     ///
     /// Fails with `scene.not_watched` for an author no scene file has, and as [`apply`] does.
     pub(crate) fn apply_save(
@@ -428,7 +466,7 @@ mod watch {
             )),
         };
         let applied = match applied {
-            Ok(()) if cached => edit(cx, kept).map(drop),
+            Ok(()) if cached && super::scene_name(author) => edit(cx, kept).map(drop),
             applied => applied,
         };
         files.append(&mut cx.scenes.files);
@@ -716,24 +754,34 @@ mod open_scene {
                 }
             }
         }?;
-        let mut folders =
-            (cx.dev.folders.iter()).filter_map(|folder| fs::canonicalize(folder).ok());
-        let inside = folders.any(|folder| found.starts_with(folder));
         let root_found = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-        let rest = found.strip_prefix(&root_found).ok().filter(|_| inside);
-        let Some(rest) = rest else {
-            let folders = cx.dev.folders.iter();
-            let named = folders.map(|folder| crate::assets::name_of(Some(root), folder));
-            let message = format!(
-                "{} isn't in one of the project's scenes folders, {}, where the game's scenes are",
-                given.display(),
-                crate::reflect::list(named)
-            );
-            return Err(Error::new("scene.bad_path", message));
+        let rest = found.strip_prefix(&root_found).ok();
+        let Some(rest) = rest.filter(|_| in_folders(cx, &found)) else {
+            return Err(outside_folders(cx, &given));
         };
         let parts = rest.iter().map(|part| part.to_string_lossy());
         let author = parts.collect::<Vec<_>>().join("/");
         Ok((root.join(rest), author))
+    }
+
+    /// Whether `found`, a canonical path, is in one of the project's scenes folders.
+    fn in_folders(cx: &Context, found: &Path) -> bool {
+        let mut folders =
+            (cx.dev.folders.iter()).filter_map(|folder| fs::canonicalize(folder).ok());
+        folders.any(|folder| found.starts_with(folder))
+    }
+
+    /// The refusal of `path`, which isn't in one of the project's scenes folders:
+    /// `scene.bad_path`.
+    fn outside_folders(cx: &Context, path: &Path) -> Error {
+        let folders = cx.dev.folders.iter();
+        let named = folders.map(|folder| crate::assets::name_of(cx.root.as_deref(), folder));
+        let message = format!(
+            "{} isn't in one of the project's scenes folders, {}, where the game's scenes are",
+            path.display(),
+            crate::reflect::list(named)
+        );
+        Error::new("scene.bad_path", message)
     }
 
     /// The error for a game that isn't a project's. Such a game has no open scene.
@@ -913,7 +961,7 @@ mod open_scene {
         let Some((folder, roots)) = streaming(world) else {
             return Ok(Vec::new());
         };
-        if !package::inside(folder) || folder.chars().any(char::is_control) {
+        if !super::scene_name(folder) {
             let message = format!(
                 "the world's cells' folder `{folder}` isn't a folder's path from the asset root, \
                  `/` between its parts, none of them empty, `.` or `..`, nor holding `\\`, `:` or \
@@ -1006,6 +1054,8 @@ mod open_scene {
     ///
     /// - with `scene.untitled` for a save without `to` of an untitled scene;
     /// - with `scene.watched` for a path another scene file the game loaded has;
+    /// - with `scene.bad_path` for a file outside the project's scenes folders, as the open scene's
+    ///   own file may be, such as one that came with another run's world;
     /// - with `scene.changed`, naming the file, for a save to the open scene's file while the file
     ///   holds another text than the one last applied. That happens after an edit the watch
     ///   hasn't applied yet, or refused, and the refusal keeps the edit from being lost;
@@ -1049,6 +1099,11 @@ mod open_scene {
                 (path, author, false)
             }
         };
+        // `resolve` gave `to` in them already. The open scene's own file may have come with
+        // another run's world, or be a file of the game's outside them.
+        if !in_folders(cx, &super::canonical(&path)) {
+            return Err(outside_folders(cx, &path));
+        }
         if let Some(file) = file.filter(|_| own)
             && let Ok(text) = crate::ecs::read_scene(&path)
             && text != file.text

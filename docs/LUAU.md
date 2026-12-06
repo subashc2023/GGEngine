@@ -645,7 +645,8 @@ save: a table under a name.
 - A recording holds the saves its run started with, so a replay starts from them.
 - A lockstep joiner's world takes its host's saves, and a server's client's its server's, so each
   run's scripts load alike. Such a run writes no saves file for the rest of the run: the player's
-  own file stays as it was. If the run keeps state, its first save logs `script.unsaved`.
+  own file stays as it was. Nor does a run restored from a snapshot of its world, as `gg run`
+  restarts it. If the run keeps state, its first save logs `script.unsaved`.
 
 ```lua
 local Run = gg.component("Run")

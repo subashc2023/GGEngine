@@ -59,7 +59,8 @@ pub(crate) struct Stack {
     failed: bool,
     /// Whether a lockstep host's or a server's world has taken the place of the run's own
     /// ([`Context::took_world`]). It lasts the run, so a restart in place's context takes it too
-    /// ([`tell_session`](Self::tell_session)).
+    /// ([`tell_session`](Self::tell_session)). A snapshot's `took` line carries it to a run
+    /// restored from the snapshot.
     took_world: bool,
     unstepped: Unstepped,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
@@ -476,6 +477,8 @@ impl Stack {
                 let (app, names) = (net.app(), &self.names);
                 // Writes the whole world for a joiner, and what each client sees for that client.
                 let mut write = |seen: Option<&crate::cells::Seen>| {
+                    // The joiner or client takes the world as another run's anyway, so the wire
+                    // carries no `took` line.
                     let of = crate::snapshot::Of {
                         world: &cx.world,
                         scenes: &cx.scenes.files,
@@ -484,6 +487,7 @@ impl Stack {
                         scripts: &scripts,
                         mods: &mods,
                         seen,
+                        took: false,
                     };
                     let text = crate::snapshot::write(&of, &Run::Playing, app, names, next);
                     // Assets renamed since they loaded go by their files' paths now, which the
@@ -859,6 +863,9 @@ impl Stack {
     /// from it, bottom up. Returns the ticks run when the snapshot was taken, and whether the
     /// snapshot's run was stopped. The run goes on from those ticks.
     ///
+    /// A run restored from a world that came from a lockstep host or a server writes no saves file
+    /// ([`Context::took_world`]). Such a run joins or connects, or its snapshot says so (`took`).
+    ///
     /// A development build's run serving a tool API that can stop
     /// ([`refuses_stop`](Self::refuses_stop)) goes on as the snapshot's run was. A snapshot taken
     /// while a copy played also holds the world as edited. That world is held aside again like
@@ -875,7 +882,8 @@ impl Stack {
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
         // A joiner's or a client's snapshot holds its host's or server's world, saves included.
-        self.took_world |= self.joins();
+        // So does a snapshot that says so, as of a run whose game's menu joined, restored alone.
+        self.took_world |= self.joins() || snapshot.took;
         self.tell_session(cx);
         // A script whose file fails loads as the snapshot held it.
         cx.hosts.keep(&snapshot.scripts);
@@ -926,13 +934,15 @@ impl Stack {
                 snapshot.restore_held(&mut world)?;
                 world.share_assets(&cx.assets);
                 let start = cx.start.as_deref();
+                // At their authors' paths, like the run's own world's.
+                let scenes = scene_files::rooted(&held.scenes, cx.root.as_deref());
                 let open =
-                    (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &held.scenes));
+                    (held.open.clone()).unwrap_or_else(|| scene_files::opened(start, &scenes));
                 let queued = self.queued_in(snapshot, &world);
                 cx.dev.edited = Some(Edited {
                     world,
                     ticks: held.ticks,
-                    scenes: held.scenes.clone(),
+                    scenes,
                     cached: cx.scenes.cached.clone(),
                     open,
                     authors: Authors::default(),
@@ -1123,8 +1133,10 @@ impl Stack {
     /// Puts `snapshot`'s world in `cx`'s place once the layers loaded.
     ///
     /// The world comes with its scene files and open scene (the start scene's file if it holds
-    /// none). Scripts' components take the shape the layers' scripts declare. Each layer picks up
-    /// from the world, bottom up. Returns the ticks run when the snapshot was taken.
+    /// none). Each file is at its author's path under the run's own asset root
+    /// ([`scene_files::rooted`]), because a host's or a server's world may name any path.
+    /// Scripts' components take the shape the layers' scripts declare. Each layer picks up from
+    /// the world, bottom up. Returns the ticks run when the snapshot was taken.
     ///
     /// Fails like [`Snapshot::restore`].
     fn restore_in_place(&mut self, cx: &mut Context, snapshot: &Snapshot) -> Result<u64> {
@@ -1132,11 +1144,11 @@ impl Stack {
         // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
         // the world before's.
         crate::rewind::forget(&mut cx.world);
-        cx.scenes.files.clone_from(&snapshot.scenes);
-        cx.scenes.cached.clone_from(&snapshot.cached);
+        cx.scenes.files = scene_files::rooted(&snapshot.scenes, cx.root.as_deref());
+        cx.scenes.cached = scene_files::rooted(&snapshot.cached, cx.root.as_deref());
         cx.seen_scene();
         cx.scenes.open = (snapshot.open.clone())
-            .unwrap_or_else(|| scene_files::opened(cx.start.as_deref(), &snapshot.scenes));
+            .unwrap_or_else(|| scene_files::opened(cx.start.as_deref(), &cx.scenes.files));
         #[cfg(feature = "dev")]
         cx.scenes.changed();
         cx.hosts.migrate(&mut cx.world);

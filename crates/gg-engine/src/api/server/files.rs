@@ -39,6 +39,9 @@ pub(super) struct Taken {
     /// The scripts the layers loaded, each a path and its text as last applied.
     pub(super) scripts: Vec<(String, String)>,
     pub(super) mods: Vec<crate::luau::ModText>,
+    /// Whether the world came from a lockstep host or a server. If so, the restored run writes no
+    /// saves file either.
+    pub(super) took: bool,
     /// What the run was doing, with any world as edited it held. The restored run goes on doing it.
     pub(super) run: Run,
     /// Each layer's commands queued for the world as edited's next tick, by its name, bottom up.
@@ -369,6 +372,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
         open,
         scripts,
         mods,
+        took,
         run,
         queued,
         paused,
@@ -388,6 +392,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             scripts: &scripts,
             mods: &mods,
             seen: None,
+            took,
         };
         let written = snapshot::write_paused(&of, &run, paused, &queued, app, &layers, ticks);
         let written = written.and_then(|text| {

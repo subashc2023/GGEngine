@@ -251,6 +251,32 @@ fn a_scene_outside_the_asset_root_is_refused() {
     }
 }
 
+/// A text kept for scene changes is refused a name that isn't a scene's path inside the asset root
+/// (`scene.bad_path`), as an edit a host sends may name. Nothing is kept.
+#[test]
+fn a_kept_scene_text_is_refused_a_name_outside_the_asset_root() {
+    let dir = Scratch::new("scene-change-kept-outside");
+    let root = project(&dir.0);
+    let mut cx = Context::seeded(1).root(root);
+    assert_eq!(cx.change_scene("scenes/menu.ron").ok(), Some(1));
+    let kept = cx.scenes.cached.clone();
+    let names = [
+        "../aimed.ron",
+        "scenes/../../aimed.ron",
+        "/aimed.ron",
+        "scenes/\u{7}.ron",
+    ];
+    for name in names {
+        let (path, text) = (name.to_owned(), scene(&[]));
+        let refused = cx
+            .apply_edit(crate::edits::Edit::Scene { path, text })
+            .err();
+        let code = refused.map(|error| error.code());
+        assert_eq!(code, Some("scene.bad_path"), "{name:?}");
+    }
+    assert_eq!(cx.scenes.cached, kept, "nothing kept");
+}
+
 /// A request made outside a tick (a layer's attach) is dropped as the next tick starts.
 ///
 /// It warns `scene.not_in_tick`, and the world stays as it was.
@@ -358,6 +384,7 @@ fn a_run_restored_from_a_snapshot_comes_back_in_the_scene() {
         scripts: &[],
         mods: &[],
         seen: None,
+        took: false,
     };
     let text = crate::snapshot::write(&of, &Run::Playing, "Tested", &[], 1).expect("written");
     let snapshot = Snapshot::parse(text, "a test".to_owned(), "Tested").expect("read");

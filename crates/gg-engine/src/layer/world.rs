@@ -67,7 +67,8 @@ impl Context {
     /// operations. The operations take the world's entities from what the file held to what it
     /// holds, and keep what the file doesn't change. The edit's author is the file's path from the
     /// app's root, such as `scenes/level.ron`. The tool API's `undo` takes the edit back. A run
-    /// restored from a snapshot watches the files its run had loaded.
+    /// restored from a snapshot watches the files its run had loaded, found by their authors under
+    /// its asset root. So it doesn't watch a file outside the root.
     ///
     /// Logs `scene.loaded`, with the roots made and the time taken.
     ///
@@ -248,7 +249,7 @@ impl Context {
     ///   entities, with the name beginning the message.
     pub(crate) fn change_scene(&mut self, scene: &str) -> Result<usize> {
         let _zone = gg_core::zone!();
-        if !package::inside(scene) || scene.chars().any(char::is_control) {
+        if !scene_files::scene_name(scene) {
             let message = format!(
                 "`{scene}` isn't a scene file's path from the asset root, `/` between its parts, \
                  none of them empty, `.` or `..`, nor holding `\\`, `:` or a control character, \
@@ -584,7 +585,9 @@ impl Context {
     /// script's reload goes to the [`Scripts`](crate::Scripts) that loaded the script. No author
     /// undoes a reload.
     ///
-    /// Fails like [`Authors::edit`] and [`Hosts::reload`](crate::luau::Hosts::reload).
+    /// Fails like [`Authors::edit`] and [`Hosts::reload`](crate::luau::Hosts::reload). Fails with
+    /// `scene.bad_path` for a scene's kept text whose author isn't a scene name
+    /// ([`scene_files::scene_name`]).
     pub(crate) fn apply_edit(&mut self, edit: Edit) -> Result<Done> {
         #[cfg(feature = "dev")]
         self.scenes.changed();
@@ -600,13 +603,21 @@ impl Context {
                 Ok(Done::Applied(Vec::new()))
             }
             Edit::Scene { path, text } => {
+                // A lockstep host's edit may name a path outside the root, which the watch reads.
+                if !scene_files::scene_name(&path) {
+                    let message = format!(
+                        "`{path}` isn't a scene file's path from the asset root, `/` between its \
+                         parts, none of them empty, `.` or `..`, nor holding `\\`, `:` or a control \
+                         character, so no scene change could read the text kept for it"
+                    );
+                    return Err(Error::new("scene.bad_path", message));
+                }
                 // A cell that came in from another text no longer goes out as it came.
                 if let Some(cell) = self.world.cell_of_file(&path) {
                     self.world.forget_came_as(cell);
                 }
-                let root = self.root.clone().unwrap_or_default();
-                let file = SceneFile::new(package::under(&root, &path), path, text);
-                self.scenes.cache(file);
+                let file = scene_files::path_of(self.root.as_deref(), &path);
+                self.scenes.cache(SceneFile::new(file, path, text));
                 Ok(Done::Applied(Vec::new()))
             }
             // Every log goes, the authors' and any layer's. The renewed world refuses those logs,

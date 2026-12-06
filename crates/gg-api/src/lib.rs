@@ -161,8 +161,8 @@
 //!   `path` is absolute or from the asset root ([`Status::scene`]), in a project scene folder,
 //!   ending `.ron`. Fails with:
 //!   - `engine.no_project`: not a project's game;
-//!   - `scene.bad_path`: a path outside the scene folders, or `save` of a world whose cells'
-//!     folder isn't inside the asset root;
+//!   - `scene.bad_path`: a path outside the scene folders, `save` of an open scene whose file is
+//!     outside them, or `save` of a world whose cells' folder isn't inside the asset root;
 //!   - `scene.unsaved`: `open` or `new` with unsaved edits, unless `discard`;
 //!   - `scene.untitled`: `save` of an untitled scene without a path;
 //!   - `scene.watched`: a path another scene file the game loaded has;

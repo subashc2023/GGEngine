@@ -1787,6 +1787,7 @@ fn taken(
         open: cx.scenes.open.clone(),
         scripts: cx.hosts.applied(),
         mods: cx.mods.applied(),
+        took: cx.took_world,
         run,
         queued,
         paused: stepper.paused(),

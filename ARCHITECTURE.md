@@ -853,6 +853,8 @@ lines.
   - The open scene owns its file's entities and the edits the authors above made in it. It never
     owns the game's code's changes. So a save writes only the scene.
   - A save refuses a file changed since it last applied (`scene.changed`).
+  - A save writes the open scene only into the project's scenes folders, wherever its file is
+    (`scene.bad_path`).
   - New and Open start every author's log afresh, because the world goes on as another world.
 - **Scene changes.** A tick changes the scene (`World::change_scene`).
   - Every entity goes, the scene's entities take their place, and resources stay.
@@ -1330,14 +1332,18 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 | Who | Is | So |
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
-| A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file. Only the host sends scripts, scene files and renewals |
+| A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
 | A mod | A stranger | It's held to its grant, budget, prints and memory ([Game code](#game-code)'s Mods) |
-| A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file. It holds its server's mods to its own grant |
+| A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
 - An allocation past its VM's memory limit fails as a script error. The limit bounds only the VM's
   own heap, not what scripts add to the world.
-- A run's log file stops at 1 GiB ([Diagnostics](#diagnostics)). Each run writes its own file.
+- A run's log file stops at 1 GiB. A run's start keeps 1 GiB of its app's earlier files, removing
+  the oldest ([Diagnostics](#diagnostics)).
+- A run finds the scene files that come with another run's world by their authors, under its own
+  asset root, whatever paths that world names. A save writes the open scene only into the
+  project's scenes folders ([Project state](#project-state)).
 - Known gaps are [DEFECTS.md](docs/DEFECTS.md) rows whose last column says they're due.
 
 ## Diagnostics
@@ -1350,6 +1356,9 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
     ([log.rs](crates/gg-core/src/log.rs); for where, see `log_dir` in [gg-engine's
     root](crates/gg-engine/src/lib.rs)). The file takes at most 1 GiB of lines, then ends with
     `log.full`.
+  - As a run starts, it removes its app's earlier files, oldest first, past 1 GiB. It keeps the
+    newest, and any file written in the last minute or held by a live run. So an app's flood of
+    lines takes about 2 GiB of disk, and 1 GiB more for each other run of it still going.
   - A run's last events stay in memory for the tool API's `logs`.
   - An embedded run prints no lines, because its tool shows its events.
 - **Errors and warnings name their subject.** Each one carries:
