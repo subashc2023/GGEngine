@@ -439,7 +439,13 @@ fn detach(command: &mut Command) {
 }
 
 /// When the OS says process `pid` started, as text to compare, or None if it isn't running.
+///
+/// Linux reads it from `/proc`, because containers such as Debian's image lack `ps`.
 fn started(pid: u32) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        return start_in_stat(&stat);
+    }
     let output = if cfg!(windows) {
         let script = format!("(Get-Process -Id {pid}).StartTime.ToString('o')");
         Command::new("powershell")
@@ -455,6 +461,15 @@ fn started(pid: u32) -> Option<String> {
     };
     let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     (output.status.success() && !text.is_empty()).then_some(text)
+}
+
+/// Field 22 of a `/proc/<pid>/stat` line: the process's start, in clock ticks since boot.
+///
+/// Field 2, the command's name, is in parentheses and may hold spaces and parentheses. So fields
+/// are counted after its end.
+fn start_in_stat(stat: &str) -> Option<String> {
+    let (_, fields) = stat.rsplit_once(')')?;
+    fields.split_whitespace().nth(19).map(str::to_owned)
 }
 
 fn kill(pid: u32) {
@@ -495,6 +510,15 @@ mod tests {
         let pid = std::process::id();
         let first = started(pid).expect("a start time");
         assert_eq!(started(pid), Some(first));
+    }
+
+    /// A `stat` line's start is its 22nd field, whatever its command's name holds.
+    #[test]
+    fn a_stat_line_s_start_is_its_22nd_field() {
+        let stat = "8046 (gg (art) x) S 1 8046 8046 0 -1 4194560 1234 0 0 0 5 3 0 0 20 0 4 0 \
+                    123456 1234567 890 18446744073709551615\n";
+        assert_eq!(start_in_stat(stat).as_deref(), Some("123456"));
+        assert_eq!(start_in_stat("8046 (gg) S 1"), None);
     }
 
     /// A record never shows its token.

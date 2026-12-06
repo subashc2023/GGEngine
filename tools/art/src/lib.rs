@@ -101,16 +101,16 @@ mod tests {
 
     #[test]
     fn state_is_beside_setups_tools() {
-        let home = |name: &str| (name == "HOME").then(|| OsString::from("/home/a"));
+        // A home absolute on the host, as `base_in` asks: `/home/a` isn't on Windows.
+        let root = std::env::temp_dir().join("home-a");
+        let home = |name: &str| (name == "HOME").then(|| root.clone().into_os_string());
         assert_eq!(
             base_in("linux", &home),
-            Some(PathBuf::from("/home/a/.local/share/ggengine"))
+            Some(root.join(".local/share/ggengine"))
         );
         assert_eq!(
             base_in("macos", &home),
-            Some(PathBuf::from(
-                "/home/a/Library/Application Support/GGEngine"
-            ))
+            Some(root.join("Library/Application Support/GGEngine"))
         );
         assert_eq!(base_in("linux", &|_| None), None);
     }
