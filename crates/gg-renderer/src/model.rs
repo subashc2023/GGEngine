@@ -4,9 +4,11 @@
 //! KHR_materials_pbrSpecularGlossiness's. Without lights, they draw unlit. The materials live in a
 //! GPU table that each draw's parameters index.
 
+use std::fmt;
+
 use bytemuck::NoUninit;
+use gg_core::Error;
 use gg_core::math::{Vec2, Vec3, Vec4};
-use gg_core::{Error, Result};
 use gg_gpu::{Sampler, Wrap};
 
 use crate::{Mesh, MeshDraw, PackedVertex, Shaders, Texture};
@@ -514,40 +516,33 @@ impl MeshDraw {
     ///
     /// # Errors
     ///
-    /// - `renderer.bad_draw`: its shader isn't one `shaders` handed out, or is one of the engine's
-    ///   other than the model shaders; its parameters aren't the size its shader takes; or it's a
-    ///   model draw naming a material past `materials`.
-    pub fn check(&self, shaders: &Shaders, materials: u32) -> Result<()> {
+    /// A [`BadDraw`], whose error is `renderer.bad_draw`, if:
+    ///
+    /// - its shader isn't one `shaders` handed out, or is one of the engine's other than the model
+    ///   shaders;
+    /// - its parameters aren't the size its shader takes;
+    /// - it's a model draw naming a material past `materials`.
+    pub fn check(&self, shaders: &Shaders, materials: u32) -> Result<(), BadDraw> {
         let shader = self.shader;
-        let bad = |problem: String| {
-            let message = format!("its shader, {shader}, {problem}");
-            Error::new("renderer.bad_draw", message)
-        };
+        let bad = |problem| BadDraw { shader, problem };
         let model = shaders.is_model(shader);
         let takes = match shaders.game_params(shader) {
             _ if model => size_of::<Params>(),
             Some(takes) => takes,
             None if shaders.is_removed(shader) => return Ok(()),
-            None if shader >= shaders.count() => {
-                return Err(bad("isn't one the run has handed out".to_owned()));
-            }
-            None => {
-                return Err(bad(
-                    "is one of the engine's own, which no world's draw names".to_owned(),
-                ));
-            }
+            None if shader >= shaders.count() => return Err(bad(Problem::Unknown)),
+            None => return Err(bad(Problem::Engine)),
         };
         let len = usize::from(self.len);
         if len != takes {
-            return Err(bad(format!(
-                "takes {takes} bytes of parameters, not the draw's {len}"
-            )));
+            return Err(bad(Problem::Params { takes, len }));
         }
         let material = model.then(|| model_draw(self.params()).material);
         if let Some(material) = material.filter(|&material| material >= materials) {
-            return Err(bad(format!(
-                "reads material {material}, past the run's {materials}"
-            )));
+            return Err(bad(Problem::Material {
+                material,
+                materials,
+            }));
         }
         Ok(())
     }
@@ -561,6 +556,50 @@ impl MeshDraw {
     fn write<const N: usize>(&mut self, at: usize, values: &[f32; N]) {
         let bytes = bytemuck::bytes_of(values);
         self.params[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+}
+
+/// Why a world's draw fails [`MeshDraw::check`].
+///
+/// Making one allocates nothing, because frames check draws again. Its text is written only as
+/// it's shown, or made into its error ([`error`](Self::error)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadDraw {
+    shader: u32,
+    problem: Problem,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Problem {
+    Unknown,
+    Engine,
+    Params { takes: usize, len: usize },
+    Material { material: u32, materials: u32 },
+}
+
+impl fmt::Display for BadDraw {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "its shader, {}, ", self.shader)?;
+        match self.problem {
+            Problem::Unknown => f.write_str("isn't one the run has handed out"),
+            Problem::Engine => {
+                f.write_str("is one of the engine's own, which no world's draw names")
+            }
+            Problem::Params { takes, len } => {
+                write!(f, "takes {takes} bytes of parameters, not the draw's {len}")
+            }
+            Problem::Material {
+                material,
+                materials,
+            } => write!(f, "reads material {material}, past the run's {materials}"),
+        }
+    }
+}
+
+impl BadDraw {
+    /// The `renderer.bad_draw` error that says why.
+    pub fn error(&self) -> Error {
+        Error::new("renderer.bad_draw", self.to_string())
     }
 }
 
@@ -703,7 +742,7 @@ mod tests {
         let short = MeshDraw::from_parts(mesh, shader, opaque, culls, &params[..4]).unwrap();
         let bad = [past(1), past(u32::MAX), short];
         for draw in bad {
-            let error = draw.check(&shaders, 1).unwrap_err();
+            let error = draw.check(&shaders, 1).unwrap_err().error();
             assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
         }
         assert!(past(1).check(&shaders, 2).is_ok(), "once the run has two");
@@ -743,7 +782,7 @@ mod tests {
         let unknown = MeshDraw::from_parts(0, shaders.count(), false, false, &[]).unwrap();
         let narrow = MeshDraw::from_parts(0, flat.index, false, false, &[0; 4]).unwrap();
         for draw in engine.into_iter().chain([unknown, narrow]) {
-            let error = draw.check(&shaders, u32::MAX).unwrap_err();
+            let error = draw.check(&shaders, u32::MAX).unwrap_err().error();
             assert_eq!(error.code(), "renderer.bad_draw", "{draw:?}");
         }
         let game = MeshDraw::new(Mesh::new(0), flat, Vec4::ONE);

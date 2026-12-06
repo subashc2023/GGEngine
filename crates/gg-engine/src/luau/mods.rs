@@ -507,7 +507,8 @@ fn manifest(text: &str) -> Result<Manifest> {
             format!("a mod's `mod.ron` doesn't read as one: {error}"),
         )
     })?;
-    // Compared by parts, because `s//x.luau`, `s/./x.luau` and `s/x.luau/` all name `s/x.luau`.
+    // Compared by parts, because `s//x.luau` and `s/./x.luau` name `s/x.luau`. `s/x.luau/` has the
+    // same parts, so it's refused beside it too.
     let mut listed = BTreeSet::new();
     let twice = (manifest.files())
         .find(|path| !listed.insert(Path::new(*path).components().collect::<Vec<_>>()));
@@ -1205,8 +1206,8 @@ mod tests {
         assert_eq!(codes, ["mod.bad", "mod.unreadable"]);
     }
 
-    /// A manifest lists a file twice however it spells it: `s//x.luau`, `s/./x.luau` and
-    /// `s/x.luau/` name `s/x.luau` on every platform.
+    /// A manifest lists a file twice however it spells it: `s//x.luau` and `s/./x.luau` name
+    /// `s/x.luau` on every platform. `s/x.luau/`, of the same parts, is refused beside it too.
     #[test]
     fn a_manifest_lists_a_file_twice_by_its_parts() {
         let listing = |data: &str, script: &str| {

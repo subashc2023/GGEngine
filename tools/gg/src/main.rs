@@ -63,8 +63,8 @@ Options for talking to a game:
   --timeout <SECONDS>  How long to wait for its answer (30)
   --grant <LIST>       Keep the connection to these capabilities, not all: as `read,view`, which
                        the API's `hello` takes. `rebuild`, `hold` and `release` need `patch`;
-                       `rebuild --discard` needs `scene` too; `quit` of a run without a game needs
-                       `quit` (else `api.ungranted`)
+                       `rebuild --fresh --discard` needs `scene` too; `quit` of a run without a
+                       game needs `quit` (else `api.ungranted`)
 Option for every command but `new`:
   --project <PATH>     Work in this project, by its directory or its `project.ron`
 
@@ -495,7 +495,7 @@ edit in `attach` (`gg.attach_changed`). The world's state, and the edits made to
 So `--fresh` is refused while the open scene has unsaved edits (`scene.unsaved`), unless given
 `--discard`: `gg scene save` writes them first. Peers start afresh together. Fails with:
 - `scene.unsaved`, for `--fresh` without `--discard` while the open scene has unsaved edits;
-- `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--discard`;
+- `api.ungranted`, under `--grant` without `patch`, or without `scene` for `--fresh --discard`;
 - `gg.build_failed` and rustc's errors, if the rebuild fails; the game runs on as it was;
 - `gg.crashed` or `gg.hung`, as `gg wait` does;
 - `gg.no_rebuild`, if the run doesn't build the game itself: with `--no-patch`, or restarts off;

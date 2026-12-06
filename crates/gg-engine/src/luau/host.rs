@@ -972,8 +972,9 @@ fn last(
 ///   function that assigns a local it holds, or makes a function that does. Such a local outlives
 ///   the call that made it.
 /// - `script.vm` if they reach a Lua function of a chunk that is neither `path`'s nor a module's
-///   that `shared` ran. That is the engine's bug: the VM runs no other Lua code, its globals are
-///   frozen, and `gg` gives only Rust functions.
+///   that `shared` ran. That is the engine's bug, because no chunk can reach another script's
+///   functions while it loads. Each chunk has its own globals, the VM's globals are frozen, and
+///   `gg` returns only Rust functions and fresh tables.
 pub(super) fn settle<const N: usize>(
     lua: &Lua,
     shared: &Shared,

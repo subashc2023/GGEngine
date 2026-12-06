@@ -105,7 +105,9 @@ pub use line::Line;
 pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 #[doc(hidden)]
 pub use model::Params as ModelParams;
-pub use model::{AlphaMode, Material, MaterialId, Materials, ModelVertex, Sampled, Workflow};
+pub use model::{
+    AlphaMode, BadDraw, Material, MaterialId, Materials, ModelVertex, Sampled, Workflow,
+};
 pub use motion_blur::MotionBlur;
 pub use packed::{
     MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,

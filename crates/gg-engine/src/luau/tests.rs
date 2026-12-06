@@ -2813,6 +2813,54 @@ fn a_restore_runs_again_what_required_a_module_it_takes_from_the_snapshot() {
     assert_eq!(steps, 100, "the snapshot's module");
 }
 
+/// A restore that takes a module's text from its snapshot keeps no closure of the file's text.
+///
+/// The script keeps a counter that `b.luau`'s `make` makes. The file's counter assigns the `n` it
+/// holds, which no world keeps, and would count 1, 2, 3. The snapshot's holds nothing and reads 1.
+/// Function 0 of each text is its counter, so a check against the snapshot's text alone would let
+/// the file's counter through.
+#[test]
+fn a_restore_keeps_no_closure_of_a_module_s_replaced_text() {
+    let dir = Scratch::new("luau-module-restore-closure");
+    let scripts = dir.0.join("scripts");
+    fs::create_dir_all(&scripts).expect("a directory");
+    let file = "local function make()\nlocal n = 0\n\
+            return function() n += 1 return n end\nend\n\
+            return { make = make }\n";
+    let snapshot = "local function make()\nreturn function() return 1 end\nend\n\
+            return { make = make }\n";
+    let counted = "local A = require(\"./a\")\n\
+            local _B = require(\"./b\")\n\
+            local count = A.make()\n\
+            local Mover = gg.component(\"Mover\")\n\
+            local Counted = gg.declare(\"Counted\", {})\n\
+            function Counted.tick(entity, dt)\n\
+                entity[Mover.steps] = count()\n\
+            end\n\
+            return Counted\n";
+    let a = "local B = require(\"./b\")\nreturn { make = B.make }\n";
+    fs::write(scripts.join("a.luau"), a).expect("written");
+    fs::write(scripts.join("b.luau"), file).expect("written");
+    // Runs both modules from their files, then fails.
+    let broken = "local _A = require(\"./a\")\nlocal _B = require(\"./b\")\nerror(\"broken\")\n";
+    fs::write(scripts.join("counted.luau"), broken).expect("written");
+    let (mut cx, _) = loaded(&dir, &[]);
+    let applied = [("b", snapshot), ("counted", counted)];
+    let applied = applied.map(|(name, text)| (format!("scripts/{name}.luau"), text.to_owned()));
+    cx.hosts.keep(&applied);
+    let mut host = Scripts::new().expect("Luau starts");
+    let restored = host.load(&mut cx, scripts.join("counted.luau"));
+    cx.hosts.keep(&[]);
+    restored.expect("loaded as the snapshot held it");
+    let mover = cx.world_mut().spawn(Mover::new());
+    cx.world_mut().add_default(mover, "Counted").expect("added");
+    for _ in 0..3 {
+        host.run(cx.world_mut());
+    }
+    let steps = cx.world().get::<Mover>(mover).expect("a mover").steps;
+    assert_eq!(steps, 1, "the snapshot's counter");
+}
+
 /// Reads and writes a mover's string and enum, and keeps strings of its own.
 const MOOD: &str = r#"
 local Mover = gg.component("Mover")

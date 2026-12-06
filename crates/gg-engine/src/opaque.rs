@@ -251,10 +251,12 @@ pub(crate) fn checked(
     (shaders, materials): (&Shaders, u32),
     warned: &mut bool,
 ) -> bool {
-    let Err(error) = draw.check(shaders, materials) else {
+    let Err(bad) = draw.check(shaders, materials) else {
         return true;
     };
     if !mem::replace(warned, true) {
+        // Written only here, because frames check draws again.
+        let error = bad.error();
         let id = world.id(entity).expect("a row's entity is alive");
         warn!(
             code = error.code(),

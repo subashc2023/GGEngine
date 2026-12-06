@@ -87,8 +87,9 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - GPU-side inputs (SPIR-V, addresses, texture indices) are trusted. A bad one can fault the
     device. So gg-renderer validates games' shaders and makes every address a draw reads.
   - A world's draw draws only through a game's or a model shader, and only with a mesh, sizes and
-    model material that fit what the run holds. Any other draws nothing (`renderer.bad_draw`).
-    What a game's shader's parameters name goes unchecked.
+    model material that fit what the run holds. Any other draws nothing. The first is warned of
+    (`renderer.bad_draw`), except one whose shader or mesh was removed. What a game's shader's
+    parameters name goes unchecked.
 - **`gg-renderer`:** the frame's passes, materials, lighting and post-processing. It owns the GPU
   resources and hands out handles to them.
 - **`gg-engine`:** what apps and games build on ([its root](crates/gg-engine/src/lib.rs)). It adds
@@ -460,9 +461,9 @@ port the OS picks. Clients can:
   - The limit restrains only a client that can't read the session file, such as a sandboxed agent.
     Any process that can read the file can do everything.
   - gg's `--grant` also limits the tools gg answers itself that change a run, with
-    `api.ungranted`. `rebuild`, `hold` and `release` need `patch`. `rebuild --discard` needs
-    `scene` too, like a game's `scene` that discards unsaved edits. `quit` of a run without a game
-    needs `quit`. `art` runs Python as the user, so `gg mcp --grant` refuses it.
+    `api.ungranted`. `rebuild`, `hold` and `release` need `patch`. `rebuild --fresh --discard`
+    needs `scene` too, like a game's `scene` that discards unsaved edits. `quit` of a run without a
+    game needs `quit`. `art` runs Python as the user, so `gg mcp --grant` refuses it.
 - **Revisions.** The session file names the protocol's revision, gg-api's `PROTOCOL`.
   - `PROTOCOL` is bumped by hand at each change an older `gg` would misread.
   - `gg` warns of a game whose revision isn't its own (`gg.protocol`). A game built against another

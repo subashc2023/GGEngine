@@ -685,7 +685,7 @@ fn found(
 ///
 /// # Errors
 ///
-/// - `api.ungranted`: `pick`'s grant lacks `patch`, or `scene` with `discard`.
+/// - `api.ungranted`: `pick`'s grant lacks `patch`, or `scene` with `fresh` and `discard`.
 /// - `gg.no_rebuild`: the run doesn't build the game itself, with `--no-patch` or restarts off.
 /// - `gg.build_failed`: the rebuild failed, with rustc's errors. The game runs on as it was.
 /// - `gg.timeout`: the run didn't rebuild, or the game didn't serve again, within `timeout`.
@@ -700,9 +700,9 @@ pub(crate) fn rebuild(
     discard: bool,
 ) -> Result<Value, Failure> {
     game::granted(pick, "rebuild", Some("patch"))?;
-    if discard {
-        // As a game's `scene` needs to discard unsaved edits.
-        game::granted(pick, "rebuild --discard", Some("scene"))?;
+    if fresh && discard {
+        // As a game's `scene` needs to discard unsaved edits. Without `fresh`, none are lost.
+        game::granted(pick, "rebuild --fresh --discard", Some("scene"))?;
     }
     let targets = game::targets(pick.project.as_deref())?;
     let start = Instant::now();
@@ -1881,28 +1881,31 @@ mod tests {
         assert_eq!(left, [false; 3], "the run's file and requests are gone");
     }
 
-    /// `rebuild` with `discard` needs `scene` beside `patch`, like a game's `scene` that discards
-    /// unsaved edits. Refused, it looks for no run. Here no run is there to find.
+    /// `rebuild` with `fresh` and `discard` needs `scene` beside `patch`, like a game's `scene`
+    /// that discards unsaved edits. Without `fresh`, `discard` drops nothing, so it needs only
+    /// `patch`. Refused, it looks for no run. Here no run is there to find.
     #[test]
     fn a_rebuild_that_discards_needs_scene_too() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
         let project = here.join(format!("discard-{}.ron", std::process::id()));
-        let ask = |grant: &[&str], discard| {
+        let ask = |grant: &[&str], fresh, discard| {
             let pick = Pick {
                 grant: Some(grant.iter().map(|&given| given.to_owned()).collect()),
                 ..pick(Some(project.clone()))
             };
-            let asked = rebuild(&pick, Duration::from_millis(1), true, discard);
+            let asked = rebuild(&pick, Duration::from_millis(1), fresh, discard);
             asked.map_err(|failure| (failure.code, failure.message))
         };
-        let refused = ask(&["read", "patch"], true).map_err(|(code, message)| {
+        let refused = ask(&["read", "patch"], true, true).map_err(|(code, message)| {
             assert!(message.contains("needs `scene`"), "{message}");
             code
         });
-        let kept = ask(&["read", "patch"], false).map_err(|(code, _)| code);
-        let discarded = ask(&["patch", "scene"], true).map_err(|(code, _)| code);
+        let kept = ask(&["read", "patch"], true, false).map_err(|(code, _)| code);
+        let unfresh = ask(&["read", "patch"], false, true).map_err(|(code, _)| code);
+        let discarded = ask(&["patch", "scene"], true, true).map_err(|(code, _)| code);
         assert_eq!(refused, Err("api.ungranted".to_owned()));
         assert_eq!(kept, Err("gg.no_run".to_owned()));
+        assert_eq!(unfresh, Err("gg.no_run".to_owned()), "not fresh");
         assert_eq!(discarded, Err("gg.no_run".to_owned()));
     }
 

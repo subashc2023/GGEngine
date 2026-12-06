@@ -78,6 +78,26 @@ impl Run {
     pub(crate) fn dir(&self) -> Option<&Path> {
         self.project.as_ref().map(Scope::dir)
     }
+
+    /// Whether the game restores from the file at `path`: the last `--restore` the arguments give,
+    /// as `--restore PATH` or `--restore=PATH`, names it, as gg-engine reads them.
+    fn restores(&self, path: &Path) -> bool {
+        let mut restore = None;
+        let mut args = self.args.iter().map(String::as_str);
+        while let Some(arg) = args.next() {
+            if arg == "--restore" {
+                restore = args.next();
+            } else if let Some(value) = arg.strip_prefix("--restore=") {
+                restore = Some(value);
+            }
+        }
+        // Relative to the directory gg and the game run in, or through a link, it's the same file.
+        let same = |restore: &str| match (fs::canonicalize(restore), fs::canonicalize(path)) {
+            (Ok(restore), Ok(path)) => restore == path,
+            _ => false,
+        };
+        restore.is_some_and(same)
+    }
 }
 
 /// What `gg check` runs.
@@ -535,7 +555,8 @@ enum Recovery {
     /// Snapshot the game as it ends and keep that: it serves and says its scene is unsaved.
     Snapshot,
     /// Keep the latest snapshot taken, if any: no game serves to say whether edits are unsaved.
-    /// What an earlier run kept stays instead, because the tool hasn't answered its prompt.
+    /// What an earlier run kept stays instead, because the tool hasn't answered its prompt. A run
+    /// whose `--restore` names that snapshot replaces it, because it started from those edits.
     Latest,
     /// Keep nothing of this run: the tool `discarded` ([`DISCARDED`]), or the game says nothing is
     /// unsaved. What an earlier run kept stays, because the tool may not have answered its prompt.
@@ -1144,8 +1165,8 @@ impl Supervisor<'_> {
             // closed or crashed, discards nothing of it.
             (Recovery::Drop, _) | (_, None) => {}
             // Without a game to ask, it stays too: its edits are known unsaved, unlike the latest
-            // snapshot's.
-            (Recovery::Latest, _) if kept.exists() => {}
+            // snapshot's. A run restored from it by hand took its edits, so its latest replaces it.
+            (Recovery::Latest, _) if kept.exists() && !self.run.restores(&kept) => {}
             (_, Some(latest)) => match fs::copy(&latest.path, &kept) {
                 Ok(_) => {
                     let restore = format!("-- --restore {}", kept.display());
@@ -2282,6 +2303,68 @@ mod tests {
         let unanswered = Some("an earlier run's");
         assert_eq!(closed.as_deref(), unanswered, "closed");
         assert_eq!(crashed.as_deref(), unanswered, "crashed");
+    }
+
+    /// A run restored by hand from the snapshot kept for recovery took its edits. So it ends
+    /// with no game to ask by replacing that snapshot with its latest. A run whose last
+    /// `--restore` names another snapshot leaves the earlier run's.
+    #[test]
+    fn a_run_restored_from_the_kept_snapshot_replaces_it() {
+        let dir = std::env::temp_dir().join(format!("gg-restored-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a directory");
+        let kept = dir.join(recovery_name("sandbox"));
+        let snapshot = dir.join("sandbox-1.snapshot");
+        let other = dir.join("other.snapshot");
+        fs::write(&snapshot, "the world as edited").expect("written");
+        fs::write(&other, "another run's").expect("written");
+        let ended = |args: &[&str]| {
+            let run = run(args, 5);
+            let supervisor = Supervisor {
+                run: &run,
+                exe: dir.join("gg-sandbox"),
+                peers: vec![Peer {
+                    args: Vec::new(),
+                    code: None,
+                    copy: dir.join("gg-sandbox-running"),
+                    snapshot: snapshot.clone(),
+                    latest: Some(Snapshotted {
+                        path: snapshot.clone(),
+                        ticks: 300,
+                        entities: 7,
+                        bytes: 19,
+                    }),
+                }],
+                dir: dir.clone(),
+                serves: true,
+                restarts: true,
+                served: true,
+                scan_told: false,
+                failed: None,
+                patches: None,
+                closed: None,
+                told: None,
+                crash: None,
+                ended: Vec::new(),
+            };
+            fs::write(&kept, "an earlier run's").expect("written");
+            supervisor.recover(Recovery::Latest);
+            fs::read_to_string(&kept).ok()
+        };
+        let (kept_path, other_path) = (kept.to_string_lossy(), other.to_string_lossy());
+        let spelled = dir.join(".").join(recovery_name("sandbox"));
+        let restored = ended(&["--restore", &kept_path]);
+        let joined = ended(&[&format!("--restore={kept_path}")]);
+        let respelled = ended(&["--restore", &spelled.to_string_lossy()]);
+        let elsewhere = ended(&["--restore", &other_path]);
+        let last = ended(&["--restore", &kept_path, "--restore", &other_path]);
+        let _ = fs::remove_dir_all(&dir);
+        let edited = Some("the world as edited");
+        assert_eq!(restored.as_deref(), edited, "restored from it");
+        assert_eq!(joined.as_deref(), edited, "as `--restore=`");
+        assert_eq!(respelled.as_deref(), edited, "spelled otherwise");
+        let earlier = Some("an earlier run's");
+        assert_eq!(elsewhere.as_deref(), earlier, "restored from another");
+        assert_eq!(last.as_deref(), earlier, "the last `--restore` counts");
     }
 
     #[test]

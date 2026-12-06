@@ -348,7 +348,8 @@ struct Networks<P> {
     /// looks for pieces that reach it.
     most: f64,
     /// The pieces the index doesn't hold, past `i32`'s chunks or at a NaN, as of the last look. No
-    /// look finds them, but theirs can find pieces it holds, from beyond `most`.
+    /// look finds them, but theirs can find pieces it holds. Their reach counts in `most` too, but
+    /// the index can't return them, so a look for pieces that reach another checks each.
     outside: Vec<Entity>,
     /// Rebuilds of every network and the pieces changes flooded, for tests; and the changes, whose
     /// count stamps the networks each touched.
@@ -920,7 +921,8 @@ impl<P: Piece> Networks<P> {
     }
 
     /// Pushes onto `near` the pieces that reach found piece `a`: those whose own look, as a
-    /// rebuild's, finds it. They are within the most reach of any, or outside the index.
+    /// rebuild's, finds it. They are within `most` of it. The index returns those it holds, and
+    /// `outside` holds the rest.
     fn reaching(&self, index: &crate::ChunkIndex<P>, a: &Found, near: &mut Vec<Entity>) {
         // A look finds only pieces the index holds.
         if index.position(a.entity).is_none() {

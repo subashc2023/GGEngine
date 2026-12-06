@@ -1009,6 +1009,34 @@ fn world_draws_through_the_sprite_shader_draw_nothing() {
     assert_eq!(warned.count(), 1, "{codes:?}");
 }
 
+/// A refused blending draw costs no allocation as frames check it again.
+///
+/// A table whose meshes change each frame has each of its rows checked again each frame. Only the
+/// one warning writes why a draw is refused.
+#[test]
+fn a_refused_draw_checked_again_allocates_nothing() {
+    let mut cx = Context::seeded(1);
+    // Through the sprite shader, which no world's draw names.
+    let draw = MeshDraw::from_parts(0, 0, false, false, &[0; 52]).expect("parts");
+    let refused = cx.world_mut().spawn((Transform::IDENTITY, draw));
+    let frame = |cx: &mut Context| {
+        // Marks the table's meshes changed.
+        *cx.world_mut().get_mut::<MeshDraw>(refused).expect("a draw") = draw;
+        cx.draws.clear();
+        cx.draw_world(1.0, 0.0, 0);
+    };
+    // The first frames warn and grow what frames keep.
+    for _ in 0..3 {
+        frame(&mut cx);
+    }
+    let (allocated, ()) = crate::allocations::counted(|| {
+        for _ in 0..3 {
+            frame(&mut cx);
+        }
+    });
+    assert_eq!(allocated, 0);
+}
+
 /// A world's draws are checked again once the run hands out more shaders or materials.
 ///
 /// A world can come before the model whose draws it holds loads. A draw naming a shader not yet
