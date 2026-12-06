@@ -184,6 +184,7 @@ fn main() -> ExitCode {
         removed_assets_draw_nothing_or_their_stand_in,
         frame_draws_that_dont_fit_draw_nothing,
         scene_instances_that_dont_fit_draw_nothing,
+        indices_past_the_bindless_set_read_its_first_slot,
         antialiasing_smooths_edges_frame_by_frame,
         antialiasing_follows_what_moves,
         a_far_scene_draws_as_at_the_origin_through_its_origins_move,
@@ -3552,6 +3553,47 @@ fn scene_instances_that_dont_fit_draw_nothing() {
             close(shown[0], gray) && close(shown[1], CLEARED),
             "{what}: {shown:?}"
         );
+    }
+    shut_down(renderer);
+}
+
+/// A game's draw whose parameters name a texture and a sampler past the bindless set samples the
+/// white texture through `LinearClamp`, slot 0 of each.
+///
+/// It's what a world's text could hold: [`MeshDraw::check`] passes it, because a game's shader's
+/// parameters are its own. The engine bounds the shader's indices into the set, where a read past
+/// it could lose the device. The draws are through a shader of unsigned indices and one of signed,
+/// where `u32::MAX` is -1. Sampler 10 is one past the comparison sampler. A square beside each
+/// draws as ever.
+fn indices_past_the_bindless_set_read_its_first_slot() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let corners = [
+        [-0.5, -0.5, 0.0, 0.0, 1.0],
+        [0.5, -0.5, 0.0, 1.0, 1.0],
+        [0.5, 0.5, 0.0, 1.0, 0.0],
+        [-0.5, 0.5, 0.0, 0.0, 0.0],
+    ];
+    let textured_square = (stores.meshes)
+        .add("textured square", &corners, &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    for file in ["textured.slang", "signed_indices.slang"] {
+        let textured = (stores.shaders)
+            .add::<[f32; 5], [u32; 2]>(file, &shader(file), Blend::Opaque)
+            .expect("a shader");
+        for (texture, sampler) in [(u32::MAX, 10), (65_536, u32::MAX)] {
+            let draw = MeshDraw::new(textured_square, textured, [texture, sampler]);
+            draw.check(&stores.shaders, 0).expect("a game's draw");
+            let put = |_: &mut Stores, draws: &mut Draws, at| draws.push_draw(at, &draw, 1);
+            let shown = misfit_draws(&mut renderer, &mut stores, (square, flat), put);
+            let (gray, white) = ([188, 188, 188, 255], [255; 4]);
+            assert!(
+                close(shown[0], gray) && close(shown[1], white),
+                "{file}, texture {texture} and sampler {sampler}: {shown:?}"
+            );
+        }
     }
     shut_down(renderer);
 }

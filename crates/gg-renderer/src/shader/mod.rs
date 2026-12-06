@@ -20,7 +20,7 @@ use std::time::{Instant, SystemTime};
 use bytemuck::NoUninit;
 use gg_core::math::Vec2;
 use gg_core::{Error, Result};
-use gg_gpu::Blend;
+use gg_gpu::{Blend, SAMPLERS, TEXTURES};
 use tracing::{debug, warn};
 
 use crate::model::{self, AlphaMode};
@@ -298,6 +298,10 @@ impl Shaders {
     ///     [`COMPARISON_SAMPLER`](gg_gpu::COMPARISON_SAMPLER). That sampler samples nothing else,
     ///     because other textures hold no depth.
     ///
+    ///   It indexes these arrays as `textures[i]` does, by one 32-bit integer, signed or not. The
+    ///   engine bounds each index by its array's count, [`TEXTURES`] or [`SAMPLERS`]. An index at
+    ///   or past it reads slot 0 instead: the white texture, or `LinearClamp`.
+    ///
     ///   It uses no other resources, and nothing else needing a feature the engine doesn't enable,
     ///   such as `double`, `half`, 64-bit integers or wave operations.
     /// - Its `V` and `P` structs have their fields in order, of 32-bit scalars, vectors and
@@ -308,6 +312,9 @@ impl Shaders {
     ///   and `float4x4`. `Vec3A` and `Mat3A` aren't, because their columns take 16 bytes to
     ///   `float3`'s 12. The engine builds glam without SIMD, so each is 4-byte aligned, like
     ///   Slang's are.
+    ///
+    /// A draw's parameters may come from another run, such as a host's world or a server's states.
+    /// So a shader bounds whatever else it indexes or loops by, beyond the bindless set.
     ///
     /// The check sees each struct's size and that its fields are 32 bits, not what they are.
     /// Fields of the right total size in another order or kind, such as a `uint` read as a float,
@@ -335,7 +342,7 @@ impl Shaders {
         let types = Types::of::<V, P>();
         let compiled_at = SystemTime::now();
         let (spirv, files) = compile(Path::new(SLANGC), name, path)?;
-        check(name, path, &spirv, &types)?;
+        let spirv = checked(name, path, spirv, &types)?;
         let index = self.push(name, spirv, None, None, blend, true, types);
         self.sources.push(ShaderSource {
             index,
@@ -367,7 +374,7 @@ impl Shaders {
         blend: Blend,
     ) -> Result<Shader<V, P>> {
         let types = Types::of::<V, P>();
-        check(name, path, &spirv, &types)?;
+        let spirv = checked(name, path, spirv, &types)?;
         let index = self.push(name, spirv, None, None, blend, true, types);
         self.sources.push(ShaderSource {
             index,
@@ -744,7 +751,7 @@ impl ShaderSource {
     /// Fails like `Shaders::add` does.
     pub fn compile(&self) -> Result<Compiled> {
         let (spirv, files) = compile(Path::new(SLANGC), &self.name, &self.path)?;
-        check(&self.name, &self.path, &spirv, &self.types)?;
+        let spirv = checked(&self.name, &self.path, spirv, &self.types)?;
         Ok(Compiled {
             source: self.clone(),
             spirv: prepared(spirv),
@@ -781,12 +788,19 @@ impl Compiled {
     }
 }
 
-/// Checks `spirv`, shader `name` at `path`, against [`Shaders::add`]'s contract for `types`.
-fn check(name: &str, path: &Path, spirv: &[u8], types: &Types) -> Result<()> {
+/// `spirv`, a game's shader `name` at `path`, checked against [`Shaders::add`]'s contract for
+/// `types`, with its indices into the bindless set bounded ([`spirv::bound_indices`]).
+///
+/// The engine's own shaders stay as built. A world's draw never reaches them with indices the
+/// engine didn't check ([`MeshDraw::check`](crate::MeshDraw::check)).
+fn checked(name: &str, path: &Path, spirv: Vec<u8>, types: &Types) -> Result<Vec<u8>> {
     let _zone = gg_core::zone!();
-    let breaches = spirv::breaches(spirv, types);
+    let mut breaches = spirv::breaches(&spirv, types);
     if breaches.is_empty() {
-        return Ok(());
+        match spirv::bound_indices(spirv, TEXTURES, SAMPLERS) {
+            Ok(bounded) => return Ok(bounded),
+            Err(breach) => breaches.push(breach),
+        }
     }
     let message = format!(
         "shader {name:?} at {} doesn't keep to the contract that `Shaders::add` describes:\n{}",
@@ -1394,6 +1408,80 @@ mod tests {
         // Shading the view from its visibility buffer, each pixel taking its own material.
         let shading = super::non_uniform(crate::mesh::VISIBILITY_SPIRV);
         non_uniform("visibility shading", &shading);
+    }
+
+    /// A game's shader indexes the bindless set only within it, however it's added: from its
+    /// source, from a package, or compiled again.
+    ///
+    /// Its indices come from a draw's parameters, which can come from another run. Each, unsigned
+    /// or signed, is bounded by its array's count: 65,536 for textures and cubes, 10 for samplers
+    /// and comparisons. A bounded index is `NonUniform` like the index it bounds. The engine's own
+    /// shaders stay as built.
+    #[test]
+    fn games_shaders_index_the_bindless_set_only_within_it() {
+        type Vertex = [f32; 5];
+        type Indices = [u32; 2];
+        let unbounded = |spirv: &[u8]| {
+            let indices = spirv::bindless_indices(spirv);
+            let none = indices.iter().all(|(_, bound, _)| bound.is_none());
+            assert!(!indices.is_empty() && none, "{indices:?}");
+            indices
+        };
+        // The indices of `raw`, each bounded by its array's count.
+        let bounded = |raw: &[u8]| -> Vec<(String, Option<u32>, bool)> {
+            let count = |array: &str| match array {
+                "textures" | "cubes" => gg_gpu::TEXTURES,
+                _ => gg_gpu::SAMPLERS,
+            };
+            (unbounded(raw).into_iter())
+                .map(|(array, _, non_uniform)| {
+                    let count = count(&array);
+                    (array, Some(count), non_uniform)
+                })
+                .collect()
+        };
+        let spirv_of = |shaders: &Shaders, index| {
+            let added = adds(shaders).into_iter().find(|added| added.index == index);
+            added.expect("added").spirv.clone()
+        };
+        let (types, blend) = (Types::of::<Vertex, Indices>(), Blend::Opaque);
+        let mut shaders = Shaders::default();
+        for file in ["textured.slang", "signed_indices.slang"] {
+            let path = fixture(file);
+            let (raw, _) = compile_shader(file, &path).expect("compiles");
+            let arrays = ["textures", "samplers"].map(|array| (array.to_owned(), None, true));
+            assert_eq!(unbounded(&raw), arrays, "{file} as slangc compiles it");
+            let added = shaders.add::<Vertex, Indices>(file, &path, blend);
+            let added = added.expect(file).index;
+            let packaged = shaders.add_compiled::<Vertex, Indices>(file, &path, raw.clone(), blend);
+            let packaged = packaged.expect(file).index;
+            let again = (shaders.sources().last()).expect("a source").compile();
+            let again = again.expect(file).spirv;
+            let expected = bounded(&raw);
+            for (how, spirv) in [
+                ("added", spirv_of(&shaders, added)),
+                ("from a package", spirv_of(&shaders, packaged)),
+                ("compiled again", again),
+            ] {
+                assert_eq!(spirv::bindless_indices(&spirv), expected, "{file} {how}");
+                let breaches = spirv::breaches(&spirv, &types);
+                assert!(breaches.is_empty(), "{file} {how}: {breaches:?}");
+            }
+        }
+        // The model shader's source as a game's, which also reads cubes and comparisons, by its
+        // frame's indices and by constants, uniform across a draw.
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders/model_opaque.slang");
+        let (raw, _) = compile_shader("model", &source).expect("compiles");
+        let added = shaders.add::<PackedVertex, model::Params>("model", &source, blend);
+        let added = spirv_of(&shaders, added.expect("a shader").index);
+        let indices = spirv::bindless_indices(&added);
+        assert_eq!(indices, bounded(&raw));
+        let arrays: HashSet<&str> = indices.iter().map(|(array, ..)| array.as_str()).collect();
+        let all = HashSet::from(["textures", "cubes", "samplers", "comparisons"]);
+        assert_eq!(arrays, all);
+        assert!(indices.iter().any(|&(_, _, non_uniform)| !non_uniform));
+        // The engine's sprite shader samples by its parameters' indices, unbounded.
+        unbounded(&adds(&shaders)[0].spirv);
     }
 
     /// The model shaders load the whole frame's data, unoptimized (`compile` says why). Reaching in

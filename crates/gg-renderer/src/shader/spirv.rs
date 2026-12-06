@@ -1,9 +1,10 @@
 //! Reads and patches the SPIR-V slangc writes.
 //!
 //! It checks a shader against [`Shaders::add`](super::Shaders::add)'s contract, because Vulkan
-//! doesn't check it. It decorates the shader's sampled images `NonUniform`, because Vulkan requires
-//! it. Both read instructions as the SPIR-V specification lays them out: a word of length and
-//! opcode, then operands.
+//! doesn't check it. It bounds a game's indices into the bindless set, because Vulkan leaves a read
+//! past the set undefined. It decorates the shader's sampled images `NonUniform`, because Vulkan
+//! requires it. All read instructions as the SPIR-V specification lays them out: a word of length
+//! and opcode, then operands.
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -13,18 +14,19 @@ mod check;
 mod patch;
 
 pub(super) use check::breaches;
-pub(super) use patch::{decorate_non_uniform, return_no_motion};
+pub(super) use patch::{bound_indices, decorate_non_uniform, return_no_motion};
 
 /// SPIR-V's magic number, opening a module.
 const MAGIC: u32 = 0x0723_0203;
 
 /// The most a module's bound (one past its every ID) may be.
 ///
-/// It's SPIR-V's universal limit, and spirv-val holds modules to it. It keeps the IDs
-/// [`return_no_motion`] adds within a word.
+/// It's SPIR-V's universal limit, and spirv-val holds modules to it. It keeps the IDs the patches
+/// add within a word.
 const MOST_BOUND: u32 = 4_194_303;
 
 // The opcodes read.
+const OP_UNDEF: u32 = 1;
 const OP_NAME: u32 = 5;
 const OP_MEMBER_NAME: u32 = 6;
 const OP_ENTRY_POINT: u32 = 15;
@@ -43,15 +45,23 @@ const OP_TYPE_STRUCT: u32 = 30;
 const OP_TYPE_POINTER: u32 = 32;
 const OP_CONSTANT: u32 = 43;
 const OP_CONSTANT_NULL: u32 = 46;
+const OP_SPEC_CONSTANT: u32 = 50;
+const OP_SPEC_CONSTANT_OP: u32 = 52;
 const OP_FUNCTION: u32 = 54;
 const OP_FUNCTION_END: u32 = 56;
 const OP_VARIABLE: u32 = 59;
 const OP_STORE: u32 = 62;
 const OP_COPY_MEMORY: u32 = 63;
 const OP_COPY_MEMORY_SIZED: u32 = 64;
+const OP_ACCESS_CHAIN: u32 = 65;
+const OP_IN_BOUNDS_ACCESS_CHAIN: u32 = 66;
+const OP_PTR_ACCESS_CHAIN: u32 = 67;
+const OP_IN_BOUNDS_PTR_ACCESS_CHAIN: u32 = 70;
 const OP_DECORATE: u32 = 71;
 const OP_MEMBER_DECORATE: u32 = 72;
 const OP_SAMPLED_IMAGE: u32 = 86;
+const OP_SELECT: u32 = 169;
+const OP_U_LESS_THAN: u32 = 176;
 const OP_RETURN: u32 = 253;
 const OP_ATOMIC_STORE: u32 = 228;
 const OP_ATOMIC_FLAG_CLEAR: u32 = 319;
@@ -449,6 +459,62 @@ pub(super) fn sampled_images(spirv: &[u8]) -> Vec<(u32, bool, bool)> {
     sampled.into_iter().map(decorated).collect()
 }
 
+/// Each index `spirv` takes into the bindless set, in order, as `(array, bound, non_uniform)`.
+///
+/// `array` names the variable an access chain indexes, at set 0, binding 0 or 1. `bound` is the
+/// count the index is bounded by, if it's an `OpSelect` keeping the index where `OpULessThan` finds
+/// it under the count, and a constant 0 elsewhere. `non_uniform` is whether the index the chain
+/// takes is decorated `NonUniform`.
+#[cfg(test)]
+pub(super) fn bindless_indices(spirv: &[u8]) -> Vec<(String, Option<u32>, bool)> {
+    let words = words(spirv).expect("SPIR-V");
+    let (mut names, mut sets, mut bindings) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut constants, mut less, mut selects) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let (mut non_uniform, mut chains) = (HashSet::new(), Vec::new());
+    for instruction in instructions(&words) {
+        match instruction.expect("an instruction that can be read") {
+            (_, OP_NAME, &[id, ref name @ ..]) => {
+                names.insert(id, string(name).expect("a name").0);
+            }
+            (_, OP_DECORATE, &[id, DESCRIPTOR_SET, set]) => {
+                sets.insert(id, set);
+            }
+            (_, OP_DECORATE, &[id, BINDING, binding]) => {
+                bindings.insert(id, binding);
+            }
+            (_, OP_DECORATE, &[id, NON_UNIFORM]) => {
+                non_uniform.insert(id);
+            }
+            (_, OP_CONSTANT, &[_, id, value]) => {
+                constants.insert(id, value);
+            }
+            (_, OP_U_LESS_THAN, &[_, id, index, count]) => {
+                less.insert(id, (index, count));
+            }
+            (_, OP_SELECT, &[_, id, condition, kept, other]) => {
+                selects.insert(id, (condition, kept, other));
+            }
+            (_, OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN, &[_, _, base, index, ..]) => {
+                chains.push((base, index));
+            }
+            _ => {}
+        }
+    }
+    let bound = |index| {
+        let &(condition, kept, other) = selects.get(&index)?;
+        let &(compared, count) = less.get(&condition)?;
+        let zero = constants.get(&other) == Some(&0);
+        (compared == kept && zero).then(|| constants.get(&count).copied())?
+    };
+    (chains.into_iter())
+        .filter(|(base, _)| sets.get(base) == Some(&0) && matches!(bindings.get(base), Some(0 | 1)))
+        .map(|(base, index)| {
+            let array = names.get(&base).cloned().unwrap_or_default();
+            (array, bound(index), non_uniform.contains(&index))
+        })
+        .collect()
+}
+
 /// How many of `spirv`'s pointer types point into buffer memory at a pointer. A shader makes one
 /// when it reaches into a buffer for a pointer the buffer holds, rather than loading the whole.
 #[cfg(test)]
@@ -507,10 +573,13 @@ pub(super) fn buffer_structs_holding_pointers(spirv: &[u8]) -> usize {
 #[cfg(test)]
 mod tests {
     use std::mem::offset_of;
+    use std::path::Path;
+
+    use gg_gpu::Blend;
 
     use super::*;
     use crate::mesh::Push;
-    use crate::shader::Types;
+    use crate::shader::{Shaders, Types, compile_shader};
 
     #[test]
     fn sampled_images_of_non_uniform_images_or_samplers_are_non_uniform() {
@@ -566,6 +635,147 @@ mod tests {
         for bytes in unreadable {
             assert_eq!(decorate_non_uniform(bytes.clone()), bytes);
         }
+    }
+
+    /// Each index into the bindless set is bounded by its array's count, in its own type, and is
+    /// `NonUniform` where it was. A module without a bool type gets one. What the pass can't bound
+    /// is refused, and a module without indices into the set stays as it is.
+    #[test]
+    fn indices_into_the_bindless_set_are_bounded_or_refused() {
+        let module = |bound: u32, instructions: &[Vec<u32>]| -> Vec<u8> {
+            let mut words = vec![MAGIC, 0x0001_0500, 0, bound, 0];
+            for instruction in instructions {
+                let (opcode, operands) = instruction.split_first().expect("an opcode");
+                words.push(((1 + operands.len() as u32) << 16) | opcode);
+                words.extend_from_slice(operands);
+            }
+            words.iter().flat_map(|word| word.to_le_bytes()).collect()
+        };
+        let bound = |spirv: Vec<u8>| bound_indices(spirv, 65_536, 10);
+        // A signed and an unsigned integer, 1 and 2, and a float, 3. An image of floats, 4, and a
+        // sampler, 5. Arrays of them, 6 and 7, and pointers to the arrays and to their elements,
+        // 8 to 11. An unsigned constant 3, 12, and the arrays' variables, 13 and 14. Index 19,
+        // decorated NonUniform, is signed.
+        let globals = vec![
+            vec![OP_DECORATE, 19, NON_UNIFORM],
+            vec![OP_TYPE_INT, 1, 32, 1],
+            vec![OP_TYPE_INT, 2, 32, 0],
+            vec![OP_TYPE_FLOAT, 3, 32],
+            vec![OP_TYPE_IMAGE, 4, 3, DIM_2D, 0, 0, 0, 1, 0],
+            vec![OP_TYPE_SAMPLER, 5],
+            vec![OP_TYPE_RUNTIME_ARRAY, 6, 4],
+            vec![OP_TYPE_RUNTIME_ARRAY, 7, 5],
+            vec![OP_TYPE_POINTER, 8, UNIFORM_CONSTANT, 6],
+            vec![OP_TYPE_POINTER, 9, UNIFORM_CONSTANT, 7],
+            vec![OP_TYPE_POINTER, 10, UNIFORM_CONSTANT, 4],
+            vec![OP_TYPE_POINTER, 11, UNIFORM_CONSTANT, 5],
+            vec![OP_CONSTANT, 2, 12, 3],
+            vec![OP_VARIABLE, 8, 13, UNIFORM_CONSTANT],
+            vec![OP_VARIABLE, 9, 14, UNIFORM_CONSTANT],
+        ];
+        let function = |body: &[Vec<u32>]| {
+            let mut function = vec![vec![OP_FUNCTION, 15, 17, 0, 16], vec![OP_UNDEF, 1, 19]];
+            function.extend_from_slice(body);
+            function.extend([vec![OP_RETURN], vec![OP_FUNCTION_END]]);
+            function
+        };
+        // A texture by the index, then samplers by the constant and by the index.
+        let chains = [
+            vec![OP_ACCESS_CHAIN, 10, 20, 13, 19],
+            vec![OP_IN_BOUNDS_ACCESS_CHAIN, 11, 21, 14, 12],
+            vec![OP_ACCESS_CHAIN, 11, 22, 14, 19],
+        ];
+        // From the bound, 23: the bool type, then each chain's constants as first needed, its
+        // comparison and its selection.
+        let mut expected = vec![
+            globals[0].clone(),
+            vec![OP_DECORATE, 27, NON_UNIFORM],
+            vec![OP_DECORATE, 34, NON_UNIFORM],
+        ];
+        expected.extend_from_slice(&globals[1..]);
+        expected.extend([
+            vec![OP_TYPE_BOOL, 23],
+            vec![OP_CONSTANT, 1, 24, 65_536],
+            vec![OP_CONSTANT, 1, 25, 0],
+            vec![OP_CONSTANT, 2, 28, 10],
+            vec![OP_CONSTANT, 2, 29, 0],
+            vec![OP_CONSTANT, 1, 32, 10],
+        ]);
+        expected.extend(function(&[
+            vec![OP_U_LESS_THAN, 23, 26, 19, 24],
+            vec![OP_SELECT, 1, 27, 26, 19, 25],
+            vec![OP_ACCESS_CHAIN, 10, 20, 13, 27],
+            vec![OP_U_LESS_THAN, 23, 30, 12, 28],
+            vec![OP_SELECT, 2, 31, 30, 12, 29],
+            vec![OP_IN_BOUNDS_ACCESS_CHAIN, 11, 21, 14, 31],
+            vec![OP_U_LESS_THAN, 23, 33, 19, 32],
+            vec![OP_SELECT, 1, 34, 33, 19, 25],
+            vec![OP_ACCESS_CHAIN, 11, 22, 14, 34],
+        ]));
+        let expected = module(35, &expected);
+        let unbounded = module(23, &[globals.clone(), function(&chains)].concat());
+        assert_eq!(bound(unbounded), Ok(expected.clone()));
+        // A module with a bool type, 23, takes its own: the same words, its type last before the
+        // function.
+        let boolean = vec![vec![OP_TYPE_BOOL, 23]];
+        let with_bool = [globals.clone(), boolean, function(&chains)].concat();
+        assert_eq!(bound(module(24, &with_bool)), Ok(expected));
+
+        // A chain of no index, which copies a pointer into the set, and no chains.
+        for body in [vec![vec![OP_ACCESS_CHAIN, 10, 20, 13]], Vec::new()] {
+            let unchanged = module(23, &[globals.clone(), function(&body)].concat());
+            assert_eq!(bound(unchanged.clone()), Ok(unchanged));
+        }
+        let refusal = |bound_at: u32, body: &[Vec<u32>]| {
+            let spirv = module(bound_at, &[globals.clone(), function(body)].concat());
+            bound(spirv).expect_err("refused")
+        };
+        let says = |refusal: String, way: &str| {
+            assert!(refusal.contains(way), "doesn't say {way:?}: {refusal}");
+        };
+        let more = "textures other than by one index";
+        let offset = [vec![OP_PTR_ACCESS_CHAIN, 10, 20, 13, 19]];
+        says(refusal(23, &offset), more);
+        let twice = [vec![OP_ACCESS_CHAIN, 10, 20, 13, 19, 19]];
+        says(refusal(23, &twice), more);
+        // An index of the float.
+        let float = [vec![OP_UNDEF, 3, 20], vec![OP_ACCESS_CHAIN, 11, 21, 14, 20]];
+        let not_integer = "samplers by %20, which isn't a 32-bit integer";
+        says(refusal(23, &float), not_integer);
+        says(refusal(MOST_BOUND - 1, &chains), "too many IDs");
+        let unreadable = bound(b"not SPIR-V but words".to_vec());
+        says(unreadable.expect_err("refused"), "isn't SPIR-V");
+    }
+
+    /// A game's shader whose indices into the bindless set can't be bounded breaks the contract,
+    /// and takes no handle. It's `textured.slang` indexing its textures by their own variable.
+    #[test]
+    fn a_shader_whose_indices_cant_be_bounded_is_refused() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/shaders/textured.slang");
+        let (spirv, _) = compile_shader("textured", &path).expect("compiles");
+        let mut words = words(&spirv).expect("SPIR-V");
+        let (textures, chain) = {
+            let mut read = instructions(&words).map(|instruction| instruction.expect("readable"));
+            let textures = read.find_map(|instruction| match instruction {
+                (_, OP_NAME, &[id, ref name @ ..]) => (string(name)?.0 == "textures").then_some(id),
+                _ => None,
+            });
+            let textures = textures.expect("the textures' name");
+            let chain = read.find_map(|instruction| match instruction {
+                (at, OP_ACCESS_CHAIN, &[_, _, base, _]) => (base == textures).then_some(at),
+                _ => None,
+            });
+            (textures, chain.expect("a chain into the textures"))
+        };
+        words[chain + 4] = textures;
+        let spirv = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let (mut shaders, blend) = (Shaders::default(), Blend::Opaque);
+        let added = shaders.add_compiled::<[f32; 5], [u32; 2]>("textured", &path, spirv, blend);
+        let error = added.expect_err("refused");
+        assert_eq!(error.code(), "renderer.shader_mismatch");
+        let (message, why) = (error.to_string(), "which isn't a 32-bit integer");
+        assert!(message.contains(why), "{message}");
+        assert!(shaders.sources().is_empty());
     }
 
     #[test]

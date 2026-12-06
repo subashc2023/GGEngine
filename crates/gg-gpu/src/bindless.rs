@@ -27,7 +27,7 @@ use crate::{Device, vk_failed};
 const SETS: usize = FRAMES_IN_FLIGHT as usize;
 
 /// How many textures the set holds. A device with descriptor indexing holds at least 500,000.
-pub(crate) const TEXTURES: u32 = 65_536;
+pub const TEXTURES: u32 = 65_536;
 
 /// How many of the set's slots, from the first, are placed.
 ///
@@ -163,7 +163,7 @@ pub const COMPARISON_SAMPLER: u32 = (Sampler::ALL.len() + Wrap::ALL.len()) as u3
 
 /// How many samplers the set has: every [`Sampler`], [`Wrap`]'s anisotropic ones, then the
 /// comparison one.
-const SAMPLERS: usize = COMPARISON_SAMPLER as usize + 1;
+pub const SAMPLERS: u32 = COMPARISON_SAMPLER + 1;
 
 /// [`COMPARISON_SAMPLER`]'s create info.
 fn comparison_info() -> vk::SamplerCreateInfo<'static> {
@@ -432,7 +432,7 @@ impl Bindless {
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(1)
                     .descriptor_type(vk::DescriptorType::SAMPLER)
-                    .descriptor_count(SAMPLERS as u32)
+                    .descriptor_count(SAMPLERS)
                     .stage_flags(vk::ShaderStageFlags::ALL),
                 vk::DescriptorSetLayoutBinding::default()
                     .binding(2)
@@ -463,7 +463,7 @@ impl Bindless {
                 },
                 vk::DescriptorPoolSize {
                     ty: vk::DescriptorType::SAMPLER,
-                    descriptor_count: (SAMPLERS * SETS) as u32,
+                    descriptor_count: SAMPLERS * SETS as u32,
                 },
                 vk::DescriptorPoolSize {
                     ty: vk::DescriptorType::STORAGE_IMAGE,

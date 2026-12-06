@@ -507,7 +507,8 @@ impl MeshDraw {
     /// shaders, never from a world.
     ///
     /// - A draw through a removed shader passes, because it draws nothing.
-    /// - What a game's shader's parameters name goes unchecked.
+    /// - What a game's shader's parameters name goes unchecked. The engine bounds the shader's
+    ///   indices into the bindless set, and the shader bounds the rest ([`Shaders::add`]).
     /// - The renderer checks the rest: a run whose mesh it wasn't given, or whose sizes don't fit,
     ///   draws nothing.
     /// - Only more shaders handed out ([`Shaders::count`]), more `materials` and removals change the

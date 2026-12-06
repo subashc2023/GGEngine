@@ -37,7 +37,7 @@ use ash::vk;
 use gg_core::Error;
 
 pub use accel::{Blas, Tlas, TlasInstance, Triangles};
-pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, Sampler, Wrap};
+pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, SAMPLERS, Sampler, TEXTURES, Wrap};
 pub use buffer::GpuBuffer;
 pub use capture::Capture;
 pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};

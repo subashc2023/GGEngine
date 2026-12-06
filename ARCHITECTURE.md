@@ -2353,6 +2353,13 @@ it by numbers. It's not a mode games ship with.
     fields.
   - The frame's data only grows at its end. So games' shaders that read a prefix keep to the
     contract.
+- Games' shaders index the bindless set only within it. A draw's parameters can come from another
+  run, and Vulkan leaves a read past the set undefined.
+  - The engine patches each index in a game's SPIR-V. An index past its array reads slot 0: the
+    white texture, or `LinearClamp`.
+  - Why not robustness features: none bounds an index into an array of descriptors.
+  - The engine's own shaders stay as built. It checks what a world's draws name for them
+    (`renderer.bad_draw`).
 - glTF is read over serde_json, not the `gltf` crate, whose public calls panic on some malformed
   files.
 - Meshes and textures stream within 16 MiB a frame, so no frame waits for copies.

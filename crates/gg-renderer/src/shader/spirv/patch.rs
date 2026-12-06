@@ -1,13 +1,259 @@
-//! Patches a shader's SPIR-V: decorates its sampled images `NonUniform`, and returns zeros as its
-//! motion.
+//! Patches a shader's SPIR-V: bounds a game's indices into the bindless set, decorates its sampled
+//! images `NonUniform`, and returns zeros as its motion.
 
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    FRAGMENT, LOCATION, NON_UNIFORM, OP_CONSTANT_NULL, OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION,
-    OP_FUNCTION_END, OP_RETURN, OP_SAMPLED_IMAGE, OP_STORE, OP_TYPE_POINTER, OP_VARIABLE, OUTPUT,
-    instructions, string, words,
+    FRAGMENT, LOCATION, MOST_BOUND, NON_UNIFORM, OP_ACCESS_CHAIN, OP_CONSTANT, OP_CONSTANT_NULL,
+    OP_DECORATE, OP_ENTRY_POINT, OP_FUNCTION, OP_FUNCTION_END, OP_IN_BOUNDS_ACCESS_CHAIN,
+    OP_IN_BOUNDS_PTR_ACCESS_CHAIN, OP_PTR_ACCESS_CHAIN, OP_RETURN, OP_SAMPLED_IMAGE, OP_SELECT,
+    OP_SPEC_CONSTANT, OP_SPEC_CONSTANT_OP, OP_STORE, OP_TYPE_BOOL, OP_TYPE_IMAGE, OP_TYPE_INT,
+    OP_TYPE_POINTER, OP_TYPE_SAMPLER, OP_U_LESS_THAN, OP_UNDEF, OP_VARIABLE, OUTPUT,
+    UNIFORM_CONSTANT, instructions, string, words,
 };
+
+/// The instructions outside functions that can make a 32-bit integer: `OpUndef`, `OpConstant`,
+/// `OpConstantNull`, `OpSpecConstant` and `OpSpecConstantOp`.
+const GLOBAL_INTEGERS: [u32; 5] = [
+    OP_UNDEF,
+    OP_CONSTANT,
+    OP_CONSTANT_NULL,
+    OP_SPEC_CONSTANT,
+    OP_SPEC_CONSTANT_OP,
+];
+
+/// An index into the bindless set, bounded as `select(index < count, index, 0)`.
+struct Guard {
+    /// Where the access chain taking the index is.
+    at: usize,
+    index: u32,
+    /// The index's type, a 32-bit integer, which the constants and the selection take.
+    ty: u32,
+    /// The constants' IDs.
+    count: u32,
+    zero: u32,
+    /// The comparison's and the selection's IDs, both new.
+    less: u32,
+    select: u32,
+}
+
+/// `spirv`, a game's shader, with each index into the bindless set bounded by its array's count.
+///
+/// A draw's parameters can come from another run, and Vulkan leaves a read past the set undefined,
+/// which can lose the device. So before each access chain into the set, `OpULessThan` and
+/// `OpSelect` turn an index at or past the count into 0: the white texture, or `LinearClamp`.
+///
+/// - The count is `textures` for an array of images, and `samplers` for one of samplers. The
+///   element's type picks it, because `samplers[]` and `comparisons[]` share SPIR-V's sampler type.
+/// - An index past the count reads 0, not the last, because the last sampler compares.
+/// - The selection takes the index's type, and its `NonUniform` decoration.
+/// - SPIR-V without such chains stays as it is.
+///
+/// Errs, for a breach of the contract to name, with what it can't bound:
+///
+/// - SPIR-V it can't read;
+/// - an index that isn't a 32-bit integer;
+/// - a reach into the set other than by one index, as `OpPtrAccessChain` makes;
+/// - IDs past [`MOST_BOUND`].
+pub(in crate::shader) fn bound_indices(
+    spirv: Vec<u8>,
+    textures: u32,
+    samplers: u32,
+) -> Result<Vec<u8>, String> {
+    const UNREADABLE: &str = "it isn't SPIR-V the engine can read";
+    let Some(words) = words(&spirv) else {
+        return Err(UNREADABLE.to_owned());
+    };
+    // Gathers the 32-bit integer types and the values of them, the image and sampler types, the
+    // pointers to them in the descriptor sets, the bool type, and the IDs decorated NonUniform with
+    // where the first such decoration ends. Also where the first function starts, and each access
+    // chain with whether it's in a function.
+    let (mut integers, mut values) = (HashSet::new(), HashMap::new());
+    let (mut images, mut sampler_types, mut pointees) =
+        (HashSet::new(), HashSet::new(), HashMap::new());
+    let mut boolean = None;
+    let (mut non_uniform, mut decorated) = (HashSet::new(), None);
+    let (mut first_function, mut in_function) = (None, false);
+    let mut chains = Vec::new();
+    for instruction in instructions(&words) {
+        let Some((at, opcode, operands)) = instruction else {
+            return Err(UNREADABLE.to_owned());
+        };
+        match (opcode, operands) {
+            (OP_TYPE_BOOL, &[id]) => {
+                boolean.get_or_insert(id);
+            }
+            (OP_TYPE_INT, &[id, 32, _]) => {
+                integers.insert(id);
+            }
+            (OP_TYPE_IMAGE, &[id, ..]) => {
+                images.insert(id);
+            }
+            (OP_TYPE_SAMPLER, &[id]) => {
+                sampler_types.insert(id);
+            }
+            (OP_TYPE_POINTER, &[id, UNIFORM_CONSTANT, pointee]) => {
+                pointees.insert(id, pointee);
+            }
+            (OP_DECORATE, &[id, NON_UNIFORM]) => {
+                non_uniform.insert(id);
+                decorated.get_or_insert(at + 1 + operands.len());
+            }
+            (OP_FUNCTION, _) => {
+                first_function.get_or_insert(at);
+                in_function = true;
+            }
+            (OP_FUNCTION_END, _) => in_function = false,
+            (
+                OP_ACCESS_CHAIN
+                | OP_IN_BOUNDS_ACCESS_CHAIN
+                | OP_PTR_ACCESS_CHAIN
+                | OP_IN_BOUNDS_PTR_ACCESS_CHAIN,
+                &[pointer, _, _, ref indices @ ..],
+            ) => chains.push((at, opcode, pointer, indices, in_function)),
+            _ => {}
+        }
+        // A value's type is its instruction's first operand, and its ID the second. In a function,
+        // any instruction whose first operand is a type makes a value. Outside, only constants and
+        // the like do: types and decorations name a type first too.
+        if let &[ty, id, ..] = operands {
+            let makes_value = in_function || GLOBAL_INTEGERS.contains(&opcode);
+            if makes_value && integers.contains(&ty) {
+                values.insert(id, ty);
+            }
+        }
+    }
+    // The chains into the set: where each is, its index, the index's type, and the count. A chain
+    // making a pointer to an image or a sampler reaches into the set, because the contract lets a
+    // shader bind only the set's arrays of them.
+    let mut found = Vec::new();
+    for (at, opcode, pointer, indices, in_function) in chains {
+        let Some(pointee) = pointees.get(&pointer) else {
+            continue;
+        };
+        let (what, count) = if images.contains(pointee) {
+            ("textures", textures)
+        } else if sampler_types.contains(pointee) {
+            ("samplers", samplers)
+        } else {
+            continue;
+        };
+        let index = match (opcode, indices) {
+            // A copy of a pointer into the set, whose index was bounded where it was taken.
+            (OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN, []) => continue,
+            (OP_ACCESS_CHAIN | OP_IN_BOUNDS_ACCESS_CHAIN, &[index]) if in_function => index,
+            _ => {
+                return Err(format!(
+                    "it reaches into the bindless set's {what} other than by one index, as \
+                     `{what}[i]` does, which the engine can't bound"
+                ));
+            }
+        };
+        let Some(&ty) = values.get(&index) else {
+            return Err(format!(
+                "it indexes the bindless set's {what} by %{index}, which isn't a 32-bit integer \
+                 the engine can bound"
+            ));
+        };
+        found.push((at, index, ty, count));
+    }
+    let Some(first_function) = first_function.filter(|_| !found.is_empty()) else {
+        return Ok(spirv);
+    };
+    // New IDs from the bound: the bool type if there's none, then each guard's constants as first
+    // needed, and its comparison and selection.
+    let mut next = words[3];
+    let (boolean, new_boolean) = match boolean {
+        Some(boolean) => (boolean, false),
+        None => {
+            next += 1;
+            (next - 1, true)
+        }
+    };
+    let mut constants = Vec::new();
+    let mut guards = Vec::with_capacity(found.len());
+    for (at, index, ty, count) in found {
+        let count = constant(&mut constants, &mut next, ty, count);
+        let zero = constant(&mut constants, &mut next, ty, 0);
+        let (less, select) = (next, next + 1);
+        next += 2;
+        if next > MOST_BOUND {
+            return Err(format!(
+                "it takes too many IDs for the engine to bound its indices into the bindless set: \
+                 more than SPIR-V's {MOST_BOUND}"
+            ));
+        }
+        guards.push(Guard {
+            at,
+            index,
+            ty,
+            count,
+            zero,
+            less,
+            select,
+        });
+    }
+    let decorations: Vec<u32> = (guards.iter())
+        .filter(|guard| non_uniform.contains(&guard.index))
+        .flat_map(|guard| [(3 << 16) | OP_DECORATE, guard.select, NON_UNIFORM])
+        .collect();
+    let mut patched = Vec::with_capacity(
+        words.len() + 2 + 4 * constants.len() + 11 * guards.len() + decorations.len(),
+    );
+    patched.extend_from_slice(&words[..5]);
+    patched[3] = next;
+    let mut guards = guards.iter().peekable();
+    for instruction in instructions(&words) {
+        let (at, _, operands) = instruction.expect("read once already");
+        let end = at + 1 + operands.len();
+        if at == first_function {
+            if new_boolean {
+                patched.extend([(2 << 16) | OP_TYPE_BOOL, boolean]);
+            }
+            for &[ty, id, value] in &constants {
+                patched.extend([(4 << 16) | OP_CONSTANT, ty, id, value]);
+            }
+        }
+        match guards.next_if(|guard| guard.at == at) {
+            Some(guard) => {
+                let Guard {
+                    index,
+                    ty,
+                    count,
+                    zero,
+                    less,
+                    select,
+                    ..
+                } = *guard;
+                patched.extend([(5 << 16) | OP_U_LESS_THAN, boolean, less, index, count]);
+                patched.extend([(6 << 16) | OP_SELECT, ty, select, less, index, zero]);
+                // The chain's words up to its index, the selection in the index's place, and the
+                // words after.
+                patched.extend_from_slice(&words[at..at + 4]);
+                patched.push(select);
+                patched.extend_from_slice(&words[at + 5..end]);
+            }
+            None => patched.extend_from_slice(&words[at..end]),
+        }
+        if Some(end) == decorated {
+            patched.extend_from_slice(&decorations);
+        }
+    }
+    Ok(patched.iter().flat_map(|word| word.to_le_bytes()).collect())
+}
+
+/// The ID of the constant `value` of type `ty` among `constants`, as `[ty, id, value]`.
+///
+/// A constant not there yet takes ID `next`, which moves on.
+fn constant(constants: &mut Vec<[u32; 3]>, next: &mut u32, ty: u32, value: u32) -> u32 {
+    let found = constants.iter().find(|&&[t, _, v]| (t, v) == (ty, value));
+    if let Some(&[_, id, _]) = found {
+        return id;
+    }
+    constants.push([ty, *next, value]);
+    *next += 1;
+    *next - 1
+}
 
 /// `spirv` with each sampled image made of a `NonUniform` image or sampler decorated `NonUniform`
 /// too.
