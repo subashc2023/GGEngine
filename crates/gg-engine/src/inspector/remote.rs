@@ -1816,6 +1816,70 @@ mod imp {
             assert_eq!(crate::TileMap::from_value(&value).expect("a map"), map);
         }
 
+        /// Once the game's types are read, a pass takes the link's set of a list whole, as the
+        /// editor's Paint tool sets a tile map's rows. The panel then draws the rows as the set
+        /// makes them, over a panel's earlier set of one row.
+        #[test]
+        fn a_link_set_of_a_list_whole_shows_as_it_will_be() {
+            let mut inspector = Inspector::remote("editor");
+            let mut remote = inspector.remote.take().expect("remote");
+            let cx = crate::Context::seeded(0);
+            remote.types = cx.world().types().clone();
+            (remote.typed, remote.state) = (true, None);
+            remote.listed(0, page(1, &[(1, None, &[])]));
+            assert_eq!(remote.waiting(), None, "the game's world shows");
+            let a = id(1);
+            inspector.pick(a);
+            remote.update(&mut inspector);
+            let map = crate::TileMap {
+                tiles: vec!["....".to_owned()],
+                ..crate::TileMap::default()
+            };
+            let mut written = String::new();
+            json::write(&mut written, &map.to_value(), cx.world());
+            let entity = r#""name":null,"parent":null,"children":[]"#;
+            let answer = format!(r#"{{{entity},"components":{{"TileMap":{written}}}}}"#);
+            remote.entity(a, Ok(answer), Some(a));
+            let typed = Edit {
+                component: "TileMap".to_owned(),
+                path: "tiles[0]".to_owned(),
+                value: Value::String("typed".to_owned()),
+            };
+            remote.set(a, typed, Gesture::Panels);
+            let rows = ["####", "#..#"].map(|row| Value::String(row.to_owned()));
+            let link = inspector.link();
+            link.set(a, "TileMap", "tiles", Value::List(rows.to_vec()));
+            let ctx = crate::egui_context();
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 2000.0));
+            let mut texts = Vec::new();
+            // A grid lays out unseen in its first frame.
+            for time in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(time)),
+                    ..egui::RawInput::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    let mut pass = Pass::default();
+                    inspector.follow(&remote);
+                    let pending = remote.pending(inspector.picked);
+                    inspector.inspect(&remote, ui, &mut pass, &pending, Play::Stopped);
+                    remote.send(pass, &mut inspector);
+                });
+                output.textures_delta.clear();
+                let painted = crate::testing::painted(&output.shapes).into_iter();
+                let text = |shape: &egui::Shape| match shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                };
+                texts = painted.filter_map(text).collect();
+            }
+            let shows = |row: &str| texts.iter().any(|text| text == row);
+            assert!(shows("####") && shows("#..#"), "as set: {texts:?}");
+            assert!(!shows("typed") && !shows("...."), "{texts:?}");
+            assert_eq!(link.pending(), [], "sent");
+        }
+
         /// A read places the picked entity by its transform and space (floats read like values).
         ///
         /// - No space, or a non-finite one, places nothing.

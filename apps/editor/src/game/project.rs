@@ -158,8 +158,9 @@ impl Game {
 
     /// Lets go of `gg run`, closing its stdin, which ends the run. Returns the run, still ending.
     ///
-    /// It writes `discard` first if `discard`, so `gg run` keeps no snapshot for recovery and drops
-    /// the one an earlier run kept. Otherwise it keeps unsaved edits for the next run to offer.
+    /// It writes `discard` first if `discard`, so `gg run` keeps no snapshot for recovery.
+    /// Otherwise it keeps unsaved edits for the next run to offer. Either way, one an earlier run
+    /// kept stays until the recovery prompt is answered.
     pub(super) fn end_run(&mut self, discard: bool) -> Option<Child> {
         let (child, mut stdin) = self.run.take()?;
         if discard {
@@ -183,8 +184,8 @@ impl Game {
     /// Restarts the project's run from the unsaved edits an earlier run kept, as the recovery
     /// prompt's Recover chose.
     ///
-    /// - The snapshot moves to [`RESTORING`] beside it, so the run open can't replace or remove
-    ///   it as it ends. Each recovery's move replaces the last.
+    /// - The snapshot moves to [`RESTORING`] beside it, so no later run offers it again or
+    ///   replaces it as it ends. Each recovery's move replaces the last.
     /// - The run open is let go of with `discard`, as [`switch`](Self::switch) does to the same
     ///   project with the snapshot. What it edited is lost.
     /// - A snapshot that can't move says why, and the run open goes on.

@@ -271,6 +271,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | A game's own Inspector has no play-only edits: its edits always pass through to the world as edited, and it says so | Carry `play` on the Inspector's edits through `Authored` to the run | Someone edits play-only from a game's own Inspector |
 | While no game serves, as when a build fails, the close prompt disables Save, so Don't Save and Cancel are the only choices. Don't Save tells `gg run` to discard, so the edits in its latest snapshot go | Offer Keep for recovery in place of Save: a `Choice::Keep` that closes without writing `discard`, so `gg run` keeps the snapshot and the next run offers it | Someone closes the editor with unsaved edits while the game is broken |
 | Recover restarts the run from the kept snapshot, moved to `<package>.restoring`. That file stays until the next recovery replaces it, one snapshot's size per package | Remove it once the restored game has written its first snapshot | Snapshots are large, or disk space matters |
+| A crash with edits unsaved replaces the snapshot an earlier run kept, even while its recovery prompt is unanswered. That takes edits made while the prompt shows, such as an agent's | Keep each unanswered snapshot, and offer them all | Agents edit while the recovery prompt shows |
 
 ## Edits
 

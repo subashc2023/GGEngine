@@ -4244,10 +4244,11 @@ fn a_link_refuses_a_set_inside_another_kind_of_field() {
     link.set(id, "Everything", "maybe.level", Value::UInt(1));
 }
 
-/// A debug build refuses a link set of a field whose insides the panels set at their own paths.
+/// A debug build refuses a link set of a struct whole, whose fields the panels set at their own
+/// paths.
 ///
-/// A struct's field is one. The refusal comes as the next pass takes the set. The panel couldn't
-/// draw the set beside the panels' sets.
+/// The refusal comes as the next pass takes the set. The panel couldn't draw the set beside the
+/// panels' sets.
 #[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "got `inner` of `Everything`")]

@@ -585,9 +585,8 @@ impl Inspector {
                 if let Linking::Set(_, edit) = linking {
                     assert!(
                         links_field(world.types(), edit),
-                        "a link sets a field of a component's own that holds nothing the panels \
-                         set at a path of its own, or a component of a vector that's one; got \
-                         `{}` of `{}`",
+                        "a link sets a field of a component's own other than a struct, or a \
+                         component of a vector that's one; got `{}` of `{}`",
                         edit.path,
                         edit.component
                     );

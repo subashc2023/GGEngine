@@ -185,8 +185,8 @@ impl InspectorLink {
     ///
     /// `path` is one of:
     ///
-    /// - a field of the component's own, such as `translation`, holding nothing the panels set at
-    ///   a path of its own (a struct, list or array);
+    /// - a field of the component's own other than a struct, such as `translation`, or a list
+    ///   such as a tile map's `tiles`, set whole;
     /// - a component of such a vector, such as `translation.x`.
     ///
     /// It is never the whole component, nor inside a field of another kind. A debug build panics
@@ -494,7 +494,7 @@ pub(super) fn links_field(types: &Types, edit: &Edit) -> bool {
         (Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3, Some(axis)) => {
             AXES.iter().any(|&(named, ..)| named == axis)
         }
-        (_, Some(_)) | (Type::List(_) | Type::Array(..), None) => false,
+        (_, Some(_)) => false,
         (&Type::Named(index), None) => !matches!(types.info(index).shape, Shape::Struct { .. }),
         (_, None) => true,
     }

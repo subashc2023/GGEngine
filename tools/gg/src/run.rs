@@ -520,7 +520,8 @@ fn session_code() -> Result<String, Failure> {
 
 /// The file name of the snapshot a run keeps for recovery, like `sandbox.recovery`.
 ///
-/// One per package: each run's end replaces or removes it. [`remove_snapshots_left`] leaves it.
+/// One per package: a run that ends with edits unsaved replaces it. Only the tool removes it, as
+/// its user answers `recoverable`. [`remove_snapshots_left`] leaves it.
 fn recovery_name(package: &str) -> String {
     format!("{package}.recovery")
 }
@@ -535,8 +536,8 @@ enum Recovery {
     Snapshot,
     /// Keep the latest snapshot taken, if any: no game serves to say whether edits are unsaved.
     Latest,
-    /// Keep nothing, and drop what an earlier run kept: the tool `discarded` ([`DISCARDED`]), or
-    /// the game says nothing is unsaved.
+    /// Keep nothing of this run: the tool `discarded` ([`DISCARDED`]), or the game says nothing is
+    /// unsaved. What an earlier run kept stays, because the tool may not have answered its prompt.
     Drop,
 }
 
@@ -1125,8 +1126,7 @@ impl Supervisor<'_> {
         }
     }
 
-    /// Keeps the lone game's latest snapshot for recovery as the tool ends, or drops the one kept
-    /// before, as `recovery` says.
+    /// Keeps the lone game's latest snapshot for recovery as the tool ends, if `recovery` says to.
     ///
     /// The snapshot kept is [`recovery_name`]'s, beside the peers' snapshots, which the run's end
     /// removes. A run started without `--restore` says it's there (`recoverable`).
@@ -1138,11 +1138,9 @@ impl Supervisor<'_> {
         let kept = dir.join(recovery_name(&self.run.package));
         let latest = peer.latest.as_ref();
         match (recovery, latest) {
-            (Recovery::Drop, _) => {
-                let _ = fs::remove_file(&kept);
-            }
-            // An earlier run's stays.
-            (_, None) => {}
+            // An earlier run's stays. A run that ends before the tool's user answers its prompt,
+            // closed or crashed, discards nothing of it.
+            (Recovery::Drop, _) | (_, None) => {}
             (_, Some(latest)) => match fs::copy(&latest.path, &kept) {
                 Ok(_) => {
                     let restore = format!("-- --restore {}", kept.display());
@@ -2195,8 +2193,12 @@ mod tests {
     }
 
     /// A tool that ends without a game to ask keeps the latest snapshot for recovery, and one
-    /// kept before stays when there is none. A tool that discarded drops what was kept. The kept
-    /// snapshot outlives the peers' snapshots, which the run's end removes.
+    /// kept before stays when there is none. The kept snapshot outlives the peers' snapshots,
+    /// which the run's end removes.
+    ///
+    /// A run that keeps nothing leaves what an earlier run kept, whose prompt may be unanswered.
+    /// Such a run's tool discarded, as the editor does when closed while its prompt shows, or its
+    /// game has nothing unsaved, as after the editor crashes again.
     #[test]
     fn a_tool_that_ends_unsaved_keeps_a_snapshot_for_recovery() {
         let dir = std::env::temp_dir().join(format!("gg-recovery-{}", std::process::id()));
@@ -2243,12 +2245,20 @@ mod tests {
         let _ = fs::remove_file(&snapshot);
         remove_snapshots_left(&dir, &run.package, 2);
         let outlived = kept.exists();
+        fs::write(&kept, "an earlier run's").expect("written");
+        // Closed with `discard` while the prompt showed.
+        supervisor.recover(Recovery::of(&mut [], true));
+        let closed = fs::read_to_string(&kept).ok();
+        // Crashed again, its game with nothing unsaved, as `Recovery::of` asks it.
         supervisor.recover(Recovery::Drop);
-        let dropped = !kept.exists();
+        let crashed = fs::read_to_string(&kept).ok();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(earlier.as_deref(), Some("an earlier run's"));
         assert_eq!(latest.as_deref(), Some("the world as edited"));
-        assert!(outlived && dropped);
+        assert!(outlived);
+        let unanswered = Some("an earlier run's");
+        assert_eq!(closed.as_deref(), unanswered, "closed");
+        assert_eq!(crashed.as_deref(), unanswered, "crashed");
     }
 
     #[test]

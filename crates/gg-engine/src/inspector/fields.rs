@@ -83,7 +83,11 @@ impl Fields<'_> {
     /// - A vector is drawn as the sets of it and of its components will make it, in order, because
     ///   recordings hold sets of it whole.
     /// - Any field other than a vector is set either at its own path or whole with its container,
-    ///   never both. So their sets never wait together.
+    ///   never both, except a list's element. The link sets a list whole ([`InspectorLink::set`]),
+    ///   and the panels set an element. An element is drawn as the sets since its list's last will
+    ///   make it, because `value` holds that set's.
+    ///
+    /// [`InspectorLink::set`]: super::InspectorLink::set
     pub(super) fn value(
         &mut self,
         ui: &mut egui::Ui,
@@ -93,7 +97,12 @@ impl Fields<'_> {
         whole: bool,
     ) -> Option<Value> {
         let (waiting, component) = (self.waiting, self.component);
-        let sets = waiting.iter().filter(|set| set.component == component);
+        let mine = |set: &Edit| set.component == component;
+        let list = waiting
+            .iter()
+            .rposition(|set| mine(set) && in_list(path, &set.path));
+        let waiting = list.map_or(waiting, |at| &waiting[at + 1..]);
+        let sets = waiting.iter().filter(|set| mine(set));
         // Checked by the type, so a struct's field named `x` isn't mistaken for a component.
         if !matches!(slot.ty, Type::Vec2 | Type::Vec3 | Type::Vec4 | Type::DVec3) {
             let set = sets.rev().find(|set| set.path == path);
@@ -988,6 +997,11 @@ fn axis_of(path: &str, at: &str) -> Option<usize> {
         rest.strip_prefix('.')?
     };
     AXES.iter().position(|&(axis, ..)| axis == name)
+}
+
+/// Whether `path` leads into an element of the list or array at `list`, as `tiles[3]` does.
+fn in_list(path: &str, list: &str) -> bool {
+    (path.strip_prefix(list)).is_some_and(|rest| rest.starts_with('['))
 }
 
 /// Component `axis` of the vector `value`. `None` if `value` is another kind or lacks that one.

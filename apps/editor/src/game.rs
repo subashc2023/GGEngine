@@ -12,7 +12,8 @@
 //!   keeps a snapshot of unsaved edits for recovery (`kept`), and the next run says so
 //!   (`recoverable`).
 //! - On `recoverable`, a prompt offers the kept edits. Recover restarts the run from them
-//!   (`--restore`), in place of what's open. Discard removes them.
+//!   (`--restore`), in place of what's open. Discard removes them. A run that ends before either,
+//!   closed or crashed, leaves them for the next run to offer.
 //! - The game starts stopped (`--stopped`). Until Play, only edits, scene saves and File > New and
 //!   Open change its world, the world as edited.
 //! - The game renders offscreen. The Viewport shows the game's view from memory they share, as the
