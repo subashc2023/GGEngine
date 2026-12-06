@@ -183,7 +183,7 @@ impl Physics2D {
 mod common;
 
 use common::Holds;
-pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
+pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save, stranded};
 
 #[cfg(test)]
 mod tests {

@@ -706,6 +706,31 @@ mod tests {
         *world.get::<Transform>(entity).expect("alive, with one")
     }
 
+    /// RON `text` with `value` in place of the first `field`'s value after the first `marker`.
+    ///
+    /// A field is its name and a colon, such as `len:`. Its value runs to the next comma, or to
+    /// the bracket that closes what holds it.
+    pub(super) fn edited(text: &str, marker: &str, field: &str, value: &str) -> String {
+        let at = text.find(marker).expect("marked");
+        let start = at + text[at..].find(field).expect("a field after the marker") + field.len();
+        let mut depth = 0u32;
+        let ends = |c: char| match c {
+            '(' | '[' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' if depth == 0 => true,
+            ')' | ']' => {
+                depth -= 1;
+                false
+            }
+            ',' => depth == 0,
+            _ => false,
+        };
+        let end = start + text[start..].find(ends).expect("an end");
+        format!("{}{value}{}", &text[..start], &text[end..])
+    }
+
     /// A layer's lines and squares go over the world's entities with no entity ID, though drawn
     /// before the world. Colliders' outlines go over them while shown (2 points wide at a scale
     /// of 1, with their entities' IDs), not while hidden. A layer's circle goes before the

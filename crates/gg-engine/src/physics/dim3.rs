@@ -34,11 +34,18 @@ use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
 
 mod character;
+#[path = "checks.rs"]
+#[allow(
+    clippy::duplicate_mod,
+    reason = "one source, compiled for each dimension like rapier's"
+)]
+mod checks;
 mod joint;
 mod query;
 
 use character::Character;
 pub use character::CharacterController3D;
+use checks::Claim;
 pub(super) use joint::joint_lines;
 pub use joint::{Joint3D, JointKind3D};
 use joint::{Jointed, SavedJoint};
@@ -562,10 +569,7 @@ impl Default for Physics3D {
                 multibody_joints: MultibodyJointSet::new(),
                 soft_bodies: SoftBodySet::new(),
                 ccd: CCDSolver::new(),
-                parameters: IntegrationParameters {
-                    dt: Tick::DT.as_secs_f64(),
-                    ..IntegrationParameters::default()
-                },
+                parameters: checks::parameters(MAX_SPEED),
             },
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
@@ -682,7 +686,9 @@ struct SavedCharacter {
 /// Contacts' warm starts, islands' sleep and handles stay. Bodies remade from components would
 /// lose them. Text a different rapier version can't read leaves physics out, to be remade from the
 /// entities (`physics.load`). So does text whose bodies or joints name a rigid body, collider or
-/// joint that its rapier state doesn't hold as theirs.
+/// joint that its rapier state doesn't hold as theirs. So does text whose rapier state holds more
+/// than they name, or what the engine never makes, or whose gravity isn't finite
+/// (physics/checks.rs). A load sets rapier's integration parameters to the engine's.
 impl Saved for Physics3D {
     const NAME: &'static str = "Physics3D";
 
@@ -739,16 +745,22 @@ impl Saved for Physics3D {
     /// They are taken out of a copy, like a world's next step without those entities would take
     /// them out. A client's world lacks those entities. It reads only the bodies it sees, with its
     /// rapier as its own step leaves it.
+    ///
+    /// A joint whose rapier joint went with such a body goes too, unless its island held a body
+    /// that stays. If the client has the joint's entity, its next step finds the joint joining
+    /// nothing (`physics.joint_no_body`). A joint whose island held a staying body keeps naming
+    /// rapier's joint, which is gone, so the client refuses the text (`physics.load`): rapier
+    /// would keep the joint in that island (physics/joints.rs's `stranded`).
     fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
-        let bodies = self.links.linked.iter().map(|linked| linked.entity);
-        let characters = self
-            .characters
-            .linked
-            .iter()
-            .map(|character| character.entity);
-        if !bodies.chain(characters).any(hides) {
+        let bodies = (self.links.linked.iter()).map(|it| (it.entity, it.body));
+        let characters = (self.characters.linked.iter()).map(|it| (it.entity, it.body));
+        let hidden: HashSet<_> = (bodies.chain(characters))
+            .filter_map(|(entity, body)| hides(entity).then_some(body))
+            .collect();
+        if hidden.is_empty() {
             return self.save(world);
         }
+        let stranded = joint::stranded(&self.rapier, &self.joints, &hidden);
         let mut seen = self.clone();
         let rapier = &mut seen.rapier;
         seen.links.retain(|linked| {
@@ -765,11 +777,14 @@ impl Saved for Physics3D {
             remove_body(rapier, character.body);
             false
         });
+        let held = &seen.rapier.impulse_joints;
+        let kept = |handle| held.contains(handle) || stranded.contains(&handle);
+        (seen.joints).retain(|jointed| jointed.handle.is_none_or(kept));
         seen.save(world)
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
-        let saved: SavedPhysics<Rapier> =
+        let mut saved: SavedPhysics<Rapier> =
             ron::from_str(text).map_err(|error| Error::new("physics.load", error.to_string()))?;
         let entity = |id: Option<u64>| {
             let id = id.and_then(EntityId::new);
@@ -814,22 +829,27 @@ impl Saved for Physics3D {
         // A step reaches rapier by the links' handles. Text from elsewhere (a host or server) may
         // name them wrongly. So each body must be there and linked once, name its entity like its
         // link does (casts find it by that), and have its colliders on it. Each entity must be
-        // linked once.
+        // linked once. Then rapier may hold only what's named (`checks`).
         let refused = |entity: Entity, what: &str| {
             let who = world.id(entity);
             let who = who.map_or_else(|| "an entity gone".to_owned(), |id| format!("entity {id}"));
             Error::new("physics.load", format!("{who}'s body {what}"))
         };
         let rapier = &saved.rapier;
-        let bodies_of = (linked.iter().map(|it| (it.entity, it.body, it.colliders))).chain(
-            characters.iter().map(|it| {
-                let colliders = [Some(it.collider), None, None, None];
-                (it.entity, it.body, colliders)
-            }),
-        );
-        let mut bodies = HashSet::with_capacity(linked.len() + characters.len());
-        let mut entities = HashSet::with_capacity(linked.len() + characters.len());
-        for (entity, body, colliders) in bodies_of {
+        let body_of = |it: &Linked| -> Claim {
+            (
+                it.entity,
+                it.body,
+                it.colliders.iter().flatten().copied().collect(),
+            )
+        };
+        let character_of = |it: &Character| -> Claim { (it.entity, it.body, vec![it.collider]) };
+        let claims: Vec<Claim> = (linked.iter().map(body_of))
+            .chain(characters.iter().map(character_of))
+            .collect();
+        let mut bodies = HashSet::with_capacity(claims.len());
+        let mut entities = HashSet::with_capacity(claims.len());
+        for &(entity, body, ref colliders) in &claims {
             let Some(rigid_body) = rapier.bodies.get(body).filter(|_| bodies.insert(body)) else {
                 let what = "names no rigid body of rapier's, or another body's";
                 return Err(refused(entity, what));
@@ -844,12 +864,14 @@ impl Saved for Physics3D {
             let on = |collider: &ColliderHandle| {
                 rapier.colliders.get(*collider).and_then(Collider::parent) == Some(body)
             };
-            if !colliders.iter().flatten().all(on) {
+            if !colliders.iter().all(on) {
                 let what = "names a collider that isn't on its rigid body";
                 return Err(refused(entity, what));
             }
         }
         let joints = joint::load(saved.joints, &rapier.impulse_joints, world, entity)?;
+        checks::check(rapier, &saved.gravity, &claims, &joints.linked, world)?;
+        saved.rapier.parameters = checks::parameters(saved.max_speed);
         let entities = |ids: Vec<Option<u64>>| ids.into_iter().map(entity).collect();
         let links = Links::new(linked, entities(saved.children));
         let links = links.map_err(|twice| refused(twice, "is its second"))?;
@@ -1697,6 +1719,9 @@ pub(super) fn at(v: DVec3) -> Vector {
 
 #[cfg(test)]
 mod tests {
+    use rapier3d::prelude::FixedJointBuilder;
+
+    use super::super::tests::edited;
     use super::*;
     use crate::interpolation::Past;
     use crate::placed::Placed;
@@ -2038,7 +2063,7 @@ mod tests {
     }
 
     /// Physics saved for a client's view lacks the bodies and characters of the entities the view
-    /// hides.
+    /// hides, and the joints that went with them.
     ///
     /// Stepped on in a world without those entities, it matches physics saved whole, bit for bit.
     /// The crate the client sees falls like the server's.
@@ -2064,11 +2089,21 @@ mod tests {
         };
         let controller = CharacterController3D::default();
         let walker = world.spawn((walker, controller, CapsuleCollider3D::default()));
+        let tied = crate_at(&mut world, Vec3::new(100.0, 2.0, 1.5), Quat::IDENTITY);
+        let tie = Joint3D {
+            body_a: Some(hidden),
+            body_b: Some(tied),
+            anchor_a: Vec3::new(0.0, 0.0, 0.75),
+            anchor_b: Vec3::new(0.0, 0.0, -0.75),
+            ..Joint3D::default()
+        };
+        let tie = world.spawn(tie);
         step(&mut world, 20);
-        let gone = [far_floor, hidden, walker];
+        let gone = [far_floor, hidden, walker, tied, tie];
         let hides = |entity: Entity| gone.contains(&entity);
         let physics = world.resource::<Physics3D>().expect("stepped");
         assert_eq!(physics.characters.linked.len(), 1);
+        assert_eq!(physics.rapier.impulse_joints.len(), 1);
         let whole = physics.save(&world).expect("saved");
         let seen = physics.save_seen(&world, &hides).expect("saved");
         assert_eq!(physics.save_seen(&world, &|_| false).expect("saved"), whole);
@@ -2084,10 +2119,11 @@ mod tests {
         });
         let physics = from_seen.resource::<Physics3D>().expect("loaded");
         let held = (physics.rapier.bodies.len(), physics.characters.linked.len());
+        let joints = physics.joints.linked.len();
         assert_eq!(
-            held,
-            (2, 0),
-            "the near floor's and crate's bodies, and no character"
+            (held, joints),
+            ((2, 0), 0),
+            "the near floor's and crate's bodies, no character and no joint"
         );
         step(&mut from_whole, 60);
         step(&mut from_seen, 60);
@@ -2099,6 +2135,80 @@ mod tests {
         assert_eq!(from_seen.hash(), from_whole.hash());
         step(&mut world, 60);
         assert_eq!(transform(&from_seen, near), transform(&world, near));
+    }
+
+    /// A client refuses physics saved for its view (`physics.load`) where a joint went with hidden
+    /// bodies from an island that holds a body it sees.
+    ///
+    /// Loaded, its rapier would keep the joint in that island. A debug build's rapier panics at
+    /// the first step for a chain whose far two links are hidden, and for a hidden crate hinged to
+    /// the floor that touches a seen crate. For a seen crate roped to a hidden one, it panics once
+    /// the island lets go of the seen crate.
+    #[test]
+    fn physics_seen_with_a_joint_stranded_in_its_islands_is_refused() {
+        type Case = fn(&mut World) -> Vec<Entity>;
+        let chain: Case = |world| {
+            floor(world);
+            let links =
+                [-1.5, 0.0, 1.5].map(|x| crate_at(world, Vec3::new(x, 1.0, 0.0), Quat::IDENTITY));
+            let mut tie = |a, b| {
+                let tie = Joint3D {
+                    body_a: Some(a),
+                    body_b: Some(b),
+                    anchor_a: Vec3::new(0.75, 0.0, 0.0),
+                    anchor_b: Vec3::new(-0.75, 0.0, 0.0),
+                    ..Joint3D::default()
+                };
+                world.spawn(tie)
+            };
+            let ties = [tie(links[0], links[1]), tie(links[1], links[2])];
+            vec![links[1], links[2], ties[0], ties[1]]
+        };
+        let hinged: Case = |world| {
+            let ground = floor(world);
+            let hinged = crate_at(world, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY);
+            crate_at(world, Vec3::new(1.0, 1.0, 0.0), Quat::IDENTITY);
+            let hinge = Joint3D {
+                body_a: Some(ground),
+                body_b: Some(hinged),
+                kind: JointKind3D::Revolute,
+                anchor_a: Vec3::new(0.0, 0.5, 0.0),
+                anchor_b: Vec3::new(0.0, -0.5, 0.0),
+                ..Joint3D::default()
+            };
+            vec![hinged, world.spawn(hinge)]
+        };
+        let roped: Case = |world| {
+            floor(world);
+            let stack =
+                [1.0, 2.0, 3.0].map(|y| crate_at(world, Vec3::new(0.0, y, 0.0), Quat::IDENTITY));
+            let hidden = crate_at(world, Vec3::new(3.0, 1.0, 0.0), Quat::IDENTITY);
+            let rope = Joint3D {
+                body_a: Some(stack[2]),
+                body_b: Some(hidden),
+                kind: JointKind3D::Rope,
+                length: 20.0,
+                ..Joint3D::default()
+            };
+            vec![hidden, world.spawn(rope)]
+        };
+        for (name, case) in [("chain", chain), ("hinged", hinged), ("roped", roped)] {
+            let mut world = World::seeded(3);
+            let gone = case(&mut world);
+            step(&mut world, 30);
+            let hides = |entity: Entity| gone.contains(&entity);
+            let physics = world.resource::<Physics3D>().expect("stepped");
+            let seen = physics.save_seen(&world, &hides).expect("saved");
+            let mut client = world.clone();
+            for &entity in &gone {
+                client.despawn(entity).expect("alive");
+            }
+            let refused = Physics3D::load(&seen, &client).err();
+            let refused = refused.unwrap_or_else(|| panic!("{name}: loaded"));
+            assert_eq!(refused.code(), "physics.load", "{name}");
+            let says = "joint names no joint of rapier's";
+            assert!(refused.to_string().contains(says), "{name}: {refused}");
+        }
     }
 
     /// Text naming what its rapier state doesn't hold as the body's is refused (`physics.load`).
@@ -2128,6 +2238,196 @@ mod tests {
                 .map(|error| error.code());
             assert_eq!(refused, Some("physics.load"), "change {i}");
         }
+    }
+
+    /// Text whose rapier state holds more than its bodies, characters and joints name, or what
+    /// the engine never makes, is refused (`physics.load`) for its reason, so it never steps.
+    ///
+    /// - Changes through rapier: a joint naming a missing body, a body listing another body's
+    ///   collider, a collider and a body that nothing names, a joint no `Joint3D` names, a joint
+    ///   moved to other bodies, multibody joints, gravity that isn't finite, and a body asking for
+    ///   more solver iterations of either kind.
+    /// - Changes to the text: rapier's bodies counting fewer than they hold, their free list
+    ///   starting at a body, a body or a collider of a soft body, soft bodies' set changed, and two
+    ///   joints' handles each reaching the other's joint.
+    /// - Both: a joint joining bodies rapier lacks, as its `Joint3D` names them too.
+    ///
+    /// A load sets rapier's integration parameters to the engine's.
+    #[test]
+    fn rapier_state_beyond_what_physics_names_is_refused() {
+        let mut world = World::seeded(7);
+        let bodies = pile(&mut world);
+        for [a, b] in [[0, 1], [2, 3]] {
+            let joint = Joint3D {
+                body_a: Some(bodies[a]),
+                body_b: Some(bodies[b]),
+                ..Joint3D::default()
+            };
+            world.spawn(joint);
+        }
+        step(&mut world, 4);
+        let physics = world.resource::<Physics3D>().expect("stepped");
+        let text = physics.save(&world).expect("saved");
+        Physics3D::load(&text, &world).expect("its own text loads");
+        let refused = |text: &str, says: &str| {
+            let refused = Physics3D::load(text, &world).err();
+            let refused = refused.unwrap_or_else(|| panic!("loaded, where it {says}"));
+            assert_eq!(refused.code(), "physics.load", "{refused}");
+            assert!(refused.to_string().contains(says), "{refused}, not {says}");
+        };
+        let read = || -> SavedPhysics<Rapier> { ron::from_str(&text).expect("read") };
+        // Each change, with what its refusal says.
+        type Change = (fn(&mut SavedPhysics<Rapier>), &'static str);
+        let changes: [Change; 10] = [
+            (
+                |saved| {
+                    let body = saved.linked[1].body;
+                    let missing = RigidBodyHandle::from_raw_parts(9999, 0);
+                    let fixed = FixedJointBuilder::new();
+                    let joints = &mut saved.rapier.impulse_joints;
+                    joints.insert(body, missing, fixed, true);
+                },
+                "holds 3 joints, and its joints name 2",
+            ),
+            (
+                |saved| {
+                    let [a, b] = [saved.linked[1].body, saved.linked[2].body];
+                    let (Some(a), Some(b)) = saved.rapier.bodies.get_pair_mut(a, b) else {
+                        panic!("two bodies");
+                    };
+                    std::mem::swap(a, b);
+                    std::mem::swap(&mut a.user_data, &mut b.user_data);
+                },
+                "rigid body lists colliders other than its own",
+            ),
+            (
+                |saved| {
+                    let rapier = &mut saved.rapier;
+                    let ball = ColliderBuilder::ball(0.5);
+                    let body = saved.linked[1].body;
+                    let colliders = &mut rapier.colliders;
+                    colliders.insert_with_parent(ball, body, &mut rapier.bodies);
+                },
+                "holds 20 colliders, and its bodies name 19",
+            ),
+            (
+                |saved| {
+                    saved.rapier.bodies.insert(RigidBodyBuilder::dynamic());
+                },
+                "holds 20 rigid bodies, and its bodies name 19",
+            ),
+            (
+                |saved| {
+                    let [a, b] = [saved.linked[2].body, saved.linked[3].body];
+                    let fixed = FixedJointBuilder::new();
+                    saved.rapier.impulse_joints.insert(a, b, fixed, true);
+                },
+                "holds 3 joints, and its joints name 2",
+            ),
+            (
+                |saved| {
+                    let joints = &mut saved.rapier.impulse_joints;
+                    let (handle, joint) = joints.iter().next().expect("a joint");
+                    let joined = [joint.body1(), joint.body2()];
+                    let linked = saved.linked.iter().map(|it| it.body);
+                    let mut others = linked.filter(|body| !joined.contains(body));
+                    let (a, b) = (
+                        others.next().expect("a body"),
+                        others.next().expect("another"),
+                    );
+                    joints.set_bodies(handle, a, b, false);
+                },
+                "joins other bodies in rapier's state than it names",
+            ),
+            (
+                |saved| {
+                    let [a, b] = [saved.linked[2].body, saved.linked[3].body];
+                    let fixed = FixedJointBuilder::new();
+                    saved.rapier.multibody_joints.insert(a, b, fixed, true);
+                },
+                "multibody joints, which the engine never makes",
+            ),
+            (|saved| saved.gravity[1] = f32::NAN, "gravity isn't finite"),
+            (
+                |saved| {
+                    let body = saved.rapier.bodies.get_mut(saved.linked[1].body);
+                    body.expect("a body")
+                        .set_additional_solver_iterations(usize::MAX);
+                },
+                "asks for more solver iterations",
+            ),
+            (
+                |saved| {
+                    let body = saved.rapier.bodies.get_mut(saved.linked[1].body);
+                    body.expect("a body")
+                        .set_additional_pgs_iterations(usize::MAX);
+                },
+                "asks for more solver iterations",
+            ),
+        ];
+        for (change, says) in changes {
+            let mut saved = read();
+            change(&mut saved);
+            refused(&ron::to_string(&saved).expect("written"), says);
+        }
+        let soft_mesh = "Some((body:((index:0,generation:0)),id:(cluster:0,mesh:0)))";
+        let soft_body = "((index:0,generation:0))";
+        let edits = [
+            ("free_list_head:", "len:", "1", "count 1 and hold 19"),
+            (
+                "bodies:(bodies:",
+                "free_list_head:",
+                "Some(0)",
+                "a held, missing or repeated",
+            ),
+            (
+                "bodies:(bodies:",
+                "soft_body:",
+                soft_body,
+                "part of a soft body",
+            ),
+            (
+                "colliders:(colliders:",
+                "deformable_mesh_ref:",
+                soft_mesh,
+                "part of a soft body",
+            ),
+            (
+                "soft_bodies:(bodies:",
+                "generation:",
+                "1",
+                "soft bodies, which",
+            ),
+        ];
+        for (marker, field, value, says) in edits {
+            let changed = edited(&text, marker, field, value);
+            assert_ne!(changed, text, "{field}");
+            refused(&changed, says);
+        }
+        let at = text.find("joint_ids:").expect("rapier's joints");
+        let placed = "value:(0)),Occupied(generation:0,value:(1))";
+        let swapped = "value:(1)),Occupied(generation:0,value:(0))";
+        let changed = format!("{}{}", &text[..at], text[at..].replacen(placed, swapped, 1));
+        assert_ne!(changed, text, "joint_ids");
+        refused(&changed, "handle reaches another joint");
+        let mut saved = read();
+        let joints = &mut saved.rapier.impulse_joints;
+        let (handle, _) = joints.iter().next().expect("a joint");
+        let [a, b] = [9998, 9999].map(|index| RigidBodyHandle::from_raw_parts(index, 0));
+        joints.set_bodies(handle, a, b, false);
+        let changed = ron::to_string(&saved).expect("written");
+        let missing = "(((index:9998,generation:0)),((index:9999,generation:0)))";
+        refused(
+            &edited(&changed, ",joints:[(", "bodies:", missing),
+            "joins a body that rapier's state lacks",
+        );
+        let mut saved = read();
+        saved.rapier.parameters.num_solver_iterations = usize::MAX;
+        let changed = ron::to_string(&saved).expect("written");
+        let loaded = Physics3D::load(&changed, &world).expect("loaded");
+        let written = |it: &IntegrationParameters| ron::to_string(it).expect("written");
+        let engine = written(&physics.rapier.parameters);
+        assert_eq!(written(&loaded.rapier.parameters), engine, "the engine's");
     }
 
     /// The world's hash after four seconds of a pile.

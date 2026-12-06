@@ -206,6 +206,42 @@ pub(in crate::physics) fn load(
     Links::new(joints, Vec::new()).map_err(|twice| refused(twice, "is its second"))
 }
 
+/// The handles of `joints` whose rapier joints go with a body of `hidden` while their islands in
+/// rapier hold a body that stays.
+///
+/// rapier takes a removed joint out of its island at its next step, and doesn't save that it's
+/// due. So rapier's state saved without the hidden bodies keeps such a joint in an island that
+/// outlasts it. A debug build's rapier checks at each step that each joint in an island joins a
+/// body of that island. The check panics at once, or once the island lets go of the joint's
+/// staying body. An island of hidden bodies alone goes with its last body, joints and all.
+pub(in crate::physics) fn stranded(
+    rapier: &Rapier,
+    joints: &Links<Jointed>,
+    hidden: &HashSet<RigidBodyHandle>,
+) -> HashSet<ImpulseJointHandle> {
+    let Rapier {
+        bodies,
+        islands,
+        impulse_joints,
+        ..
+    } = rapier;
+    // rapier 0.36 hides `persistent_island_of` from its docs, as introspection. An island's ID
+    // tells only which bodies share it.
+    let island = |body| islands.persistent_island_of(bodies, body);
+    let staying = (bodies.iter()).filter_map(|(body, _)| (!hidden.contains(&body)).then_some(body));
+    // The islands that keep a body.
+    let held: HashSet<u32> = staying.filter_map(island).collect();
+    let stranded = joints.linked.iter().filter_map(|jointed| {
+        let handle = jointed.handle?;
+        let joint = impulse_joints.get(handle)?;
+        let ends = [joint.body1(), joint.body2()];
+        let goes = ends.iter().any(|end| hidden.contains(end));
+        let stays = (ends.into_iter().filter_map(island)).any(|it| held.contains(&it));
+        (goes && stays).then_some(handle)
+    });
+    stranded.collect()
+}
+
 impl Physics {
     /// Takes out each joint whose entity has gone or lost its joint component.
     ///
