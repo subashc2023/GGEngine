@@ -87,6 +87,9 @@ pub(crate) struct Standing {
     pub(crate) id: u64,
     /// Whether it lifts the roof over where it stands ([`Peeks`](super::Peeks)).
     pub(crate) peeks: bool,
+    /// What takes its unit square to its cell's place round its origin: a baked sheet's, else the
+    /// identity.
+    pub(crate) cell: Mat4,
 }
 
 /// A tile's sprite as [`WorldsDrawn`] keeps it.
@@ -203,7 +206,7 @@ impl WorldsDrawn {
             let [column, row] = chunk_corner(key);
             let corner = DVec3::new(column as f64, -(row as f64), 0.0);
             let at = from_origin(placed.matrix * DAffine3::from_translation(corner), origin);
-            let edits = tiles.edits.chunk(key);
+            let edits = [tiles.edits.chunk(key), tiles.floors.chunk(key)];
             let rows = looks.chunk(
                 (made, layers, edits),
                 [column, row],
@@ -218,7 +221,11 @@ impl WorldsDrawn {
         let up = placed.matrix.matrix3.y_axis.as_vec3();
         let top = (made.maker().filter(|_| looks.levels)).map_or(0, Maker::levels);
         for &Standing {
-            place, sprite, id, ..
+            place,
+            sprite,
+            id,
+            cell,
+            ..
         } in &self.stood
         {
             let local = inverse.transform_point3(place.translation).truncate();
@@ -237,6 +244,7 @@ impl WorldsDrawn {
             let (height, level) = looks.height(made, tile, local);
             let mut at = from_origin(place, origin);
             at.w_axis += (up * height as f32).extend(0.0);
+            let at = at * cell;
             let slot = 3 * tile[1].rem_euclid(i64::from(SIDE)) as u32 + 1;
             let down = -local.y - tile[1] as f64;
             let shade = [looks.shade_of(top, level); 4];
@@ -449,19 +457,27 @@ impl<'w> Looks<'w> {
         (roof != 0).then_some(char::from(roof))
     }
 
-    /// What the tile of `symbol` at `at`, a column and row, draws as: its roof's character, unless
-    /// a viewer has lifted it, else its own.
-    fn roofed(&self, symbol: char, at: [i64; 2]) -> char {
-        match self.roof(symbol) {
-            Some(roof) if !self.lifted.is_some_and(|lifted| lifted.contains(&at)) => roof,
-            _ => symbol,
-        }
+    /// The roof over a tile of `symbol` and `floor`: its character's, else its floor's.
+    fn roof_over(&self, symbol: char, floor: char) -> Option<char> {
+        self.roof(symbol).or_else(|| self.roof(floor))
+    }
+
+    /// The character the tile of `symbol` and `floor` at `at`, a column and row, draws as if its
+    /// roof draws: the roof's, unless a viewer has lifted it.
+    fn roofed(&self, symbol: char, floor: char, at: [i64; 2]) -> Option<char> {
+        let roof = self.roof_over(symbol, floor)?;
+        (!self.lifted.is_some_and(|lifted| lifted.contains(&at))).then_some(roof)
     }
 
     /// Whether the tile at `at` is under a roof no viewer has lifted.
     fn under_roof(&self, made: &Made, at: [i64; 2]) -> bool {
         let symbol = self.symbol(made, at).0;
-        self.roofed(symbol, at) != symbol
+        self.roofed(symbol, self.floor(at), at).is_some()
+    }
+
+    /// The floor laid at `at`, a column and row: [`NO_FLOOR`] for none.
+    fn floor(&self, at: [i64; 2]) -> char {
+        self.tiles.floor(at).unwrap_or(NO_FLOOR)
     }
 
     /// Puts into `lifted` the roofed tiles a viewer on `tile` stands under: those joined to it by
@@ -479,7 +495,7 @@ impl<'w> Looks<'w> {
         let open = |at: [i64; 2]| {
             let symbol = self.symbol(made, at).0;
             let solid = self.lookup.tile(symbol).is_some_and(|tile| tile.solid);
-            self.roof(symbol).map(|_| !solid)
+            self.roof_over(symbol, self.floor(at)).map(|_| !solid)
         };
         if open(tile) != Some(true) || !lifted.insert(tile) {
             return;
@@ -581,19 +597,20 @@ impl<'w> Looks<'w> {
     /// Pushes what the chunk whose top left tile is at `corner`, a column and row, draws at `at`:
     /// onto `out`'s first the lowest level's ground pieces, and onto its second, by slot
     /// ([`Rows`]), what's ordered among what stands. Its tiles are its made `layers` but where
-    /// `edits` changes them. `out`'s third holds a row's late pieces until the row is drawn.
+    /// `edits`' first changes them, and its floors `edits`' second. `out`'s third holds a row's
+    /// late pieces until the row is drawn.
     /// Returns where each slot begins in `out`'s second.
     ///
     /// - **Corners.** It draws the corners below and left of its tiles, so the row below its last
     ///   too. A corner's pieces go up its levels: the ground of the lowest level under all four
     ///   tiles, then for each step up, a cliff's piece standing on the level below, and that
     ///   level's ground over the tiles that reach it. Each draws raised by its level, its corners
-    ///   those of the tiles that reach it.
+    ///   those of the tiles that reach it. A tile's ground is its floor's, else its character's.
     /// - **Tiles.** A tile's ramp and objects draw raised by its level, an object's `under` object
     ///   before it.
     fn chunk(
         &self,
-        (made, layers, edits): (&Made, &[u8; AREA], &[(u16, char)]),
+        (made, layers, [edits, floored]): (&Made, &[u8; AREA], [Changed<'_>; 2]),
         corner: [i64; 2],
         at: Mat4,
         id: EntityId,
@@ -603,7 +620,15 @@ impl<'w> Looks<'w> {
         let mut rows = [0; SLOTS + 1];
         // The chunk's characters and made bytes and, where tiles join, those of a tile round it.
         let mut ring = [' '; RING * RING];
+        let mut floors = [NO_FLOOR; RING * RING];
         let mut bytes = [0; RING * RING];
+        for &(place, floor) in floored {
+            let [x, y] = [
+                usize::from(place) % RING_SIDE,
+                usize::from(place) / RING_SIDE,
+            ];
+            floors[(y + 1) * RING + x + 1] = floor;
+        }
         let mut edits = edits.iter().peekable();
         for place in 0..AREA as u16 {
             let edited = edits
@@ -628,16 +653,25 @@ impl<'w> Looks<'w> {
                     }
                     let place = [corner[0] + x as i64 - 1, corner[1] + y as i64 - 1];
                     (ring[y * RING + x], bytes[y * RING + x]) = self.symbol(made, place);
+                    floors[y * RING + x] = self.floor(place);
                 }
             }
         }
-        // Roofed tiles draw as their roofs, their levels their own.
+        // Roofed tiles draw as their roofs, without their floors, their levels their own.
         if self.roofed_any {
-            for (at, symbol) in ring.iter_mut().enumerate() {
+            for (at, (symbol, floor)) in ring.iter_mut().zip(&mut floors).enumerate() {
                 let [x, y] = [(at % RING) as i64, (at / RING) as i64];
-                *symbol = self.roofed(*symbol, [corner[0] + x - 1, corner[1] + y - 1]);
+                let place = [corner[0] + x - 1, corner[1] + y - 1];
+                if let Some(roof) = self.roofed(*symbol, *floor, place) {
+                    (*symbol, *floor) = (roof, NO_FLOOR);
+                }
             }
         }
+        // Each tile's ground: its floor's, else its character's.
+        let ground_of = |at: usize| {
+            let floor = (floors[at] != NO_FLOOR).then(|| self.lookup.ground(floors[at]));
+            floor.flatten().or_else(|| self.lookup.ground(ring[at]))
+        };
         let sprite = |cell: u32| self.cells.sprite(cell, self.color, tiles.sampler);
         let floor = |cell: u32| self.cells.floor(cell, self.color, tiles.sampler);
         let standing = self.cells.standing;
@@ -713,7 +747,7 @@ impl<'w> Looks<'w> {
                     if self.ground {
                         let grounds = std::array::from_fn(|at| {
                             (levels[at] >= surface)
-                                .then(|| lookup.ground(ring[quads[at]]))
+                                .then(|| ground_of(quads[at]))
                                 .flatten()
                         });
                         for (ground, covered) in CornerPieces::new(grounds) {
@@ -774,6 +808,12 @@ impl<'w> Looks<'w> {
 
 /// Tiles across a chunk.
 const RING_SIDE: usize = SIDE as usize;
+
+/// A chunk's changed tiles or floors, each its place and character, in order of place.
+type Changed<'e> = &'e [(u16, char)];
+
+/// A tile without a floor, as drawing reads floors.
+const NO_FLOOR: char = '\0';
 
 #[cfg(test)]
 mod tests {
@@ -837,7 +877,7 @@ mod tests {
         let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
         let rows = looks.chunk(
-            (&Made::default(), &[0; AREA], &edits),
+            (&Made::default(), &[0; AREA], [&edits, &[]]),
             corner,
             at,
             id,
@@ -959,7 +999,7 @@ mod tests {
         let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
         let id = EntityId::new(1).expect("an ID");
         let rows = looks.chunk(
-            (&made, &layers, &[]),
+            (&made, &layers, [&[], &[]]),
             corner,
             at,
             id,
@@ -1132,7 +1172,7 @@ mod tests {
             let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
             let id = EntityId::new(1).expect("an ID");
             looks.chunk(
-                (&made, &[0; AREA], tiles.edits.chunk([0, 0])),
+                (&made, &[0; AREA], [tiles.edits.chunk([0, 0]), &[]]),
                 [0, 0],
                 Mat4::IDENTITY,
                 id,
@@ -1179,6 +1219,72 @@ mod tests {
             "the left room's walls"
         );
         assert_eq!(walls.count(), 16);
+    }
+
+    /// A floor draws as its tile's ground, under the wall standing on it, and its roof draws over
+    /// the tile, wall and all.
+    #[test]
+    fn floors_draw_under_walls_and_take_roofs() {
+        let dual = |symbol: char, cell: u32| Tile::new(symbol, cell).joined(Joins::Dual, "", "");
+        let mut tiles = TileWorld {
+            columns: 16,
+            rows: 4,
+            legend: vec![
+                dual('g', 0),
+                dual('w', 16),
+                dual('R', 32),
+                Tile::new('#', 63).solid().joined(Joins::Alone, "", "g"),
+            ],
+            ..TileWorld::default()
+        };
+        for place in 0..AREA as u16 {
+            let [x, y] = [i64::from(place % 32), i64::from(place / 32)];
+            let wall = y == 4 && (2..=4).contains(&x);
+            tiles
+                .edits
+                .set([0, 0], place, Some(if wall { '#' } else { 'g' }));
+        }
+        for x in 2..=4 {
+            for y in 2..=4 {
+                assert!(tiles.set_floor([x, y], Some('w')));
+            }
+        }
+        assert!(!tiles.set_floor([2, 2], Some('w')), "laid already");
+        assert!(tiles.set_floor([3, 3], None) && tiles.set_floor([3, 3], Some('w')));
+        let made = Made::default();
+        let draw = |tiles: &TileWorld| {
+            let looks = Looks::new(tiles, None, Vec4::ONE, 0.0);
+            let (mut under, mut over, mut late) = (Vec::new(), Vec::new(), Vec::new());
+            let id = EntityId::new(1).expect("an ID");
+            let edits = [tiles.edits.chunk([0, 0]), tiles.floors.chunk([0, 0])];
+            looks.chunk(
+                (&made, &[0; AREA], edits),
+                [0, 0],
+                Mat4::IDENTITY,
+                id,
+                [&mut under, &mut over, &mut late],
+            );
+            under.extend(over);
+            let wall = looks
+                .cells
+                .sprite(63, Vec4::ONE, Sampler::NearestClamp)
+                .rect;
+            let walls = under.iter().filter(|drawn| drawn.1.rect == wall).count();
+            ([16, 32].map(|cell| rows_of(&looks, &under, cell)), walls)
+        };
+        let ([floor, roof], walls) = draw(&tiles);
+        assert_eq!(
+            floor,
+            [2, 3, 4, 5],
+            "the floor's corners, under the walls too"
+        );
+        assert!(roof.is_empty());
+        assert_eq!(walls, 3);
+        tiles.roofs = vec![Roof::new("w", 'R')];
+        let ([floor, roof], walls) = draw(&tiles);
+        assert!(floor.is_empty(), "the roof covers the floor");
+        assert_eq!(roof, [2, 3, 4, 5]);
+        assert_eq!(walls, 0, "and the walls on it");
     }
 
     /// A point picks the tile drawn there: a raised tile where it's drawn, not the tile beneath.

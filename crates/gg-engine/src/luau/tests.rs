@@ -1368,6 +1368,56 @@ fn a_script_reads_and_digs_tiles() {
     assert_eq!(tiles, &["# #", "###"]);
 }
 
+/// Lays a floor at x 0.5, y -0.5 and reads it, lays and takes up another, and fits footprints.
+const BUILD: &str = r#"
+local Build = gg.declare("Build", {
+    laid = "", taken = false, fits = false, walled = true, refused = false,
+})
+
+function Build.tick(entity, dt)
+    if entity[Build.laid] ~= "" then return end
+    local at = vector.create(0.5, -0.5, 0)
+    gg.set_floor(at, "w")
+    entity[Build.laid] = gg.floor(at) or "none"
+    local beside = vector.create(1.5, -0.5, 0)
+    gg.set_floor(beside, "w")
+    entity[Build.taken] = gg.set_floor(beside, nil) and gg.floor(beside) == nil
+    entity[Build.fits] = gg.fits(at, 2, 2)
+    entity[Build.walled] = gg.fits(at, 3, 1)
+    entity[Build.refused] = not pcall(gg.set_floor, at, "ab")
+end
+
+return Build
+"#;
+
+/// A script lays and takes up floors on a tile world, and fits footprints round its walls.
+#[test]
+fn a_script_lays_floors_and_fits_footprints() {
+    use crate::{Tile, TileGen, TileWorld, Transform};
+
+    let dir = Scratch::new("luau-build");
+    let (mut cx, mut host) = loaded(&dir, &[("scripts/build.luau", BUILD)]);
+    let world = cx.world_mut();
+    let mut tiles = TileWorld {
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileWorld::default()
+    };
+    tiles.set(None::<&TileGen>, [2, 0], '#');
+    let tiles = world.spawn((Transform::IDENTITY, tiles));
+    world.add_default(tiles, "Build").expect("added");
+    host.run(cx.world_mut());
+    let world = cx.world();
+    let field = |name| world.get_field(tiles, "Build", name).ok();
+    assert_eq!(field("laid"), Some(Value::String("w".into())));
+    assert_eq!(field("taken"), Some(Value::Bool(true)));
+    assert_eq!(field("fits"), Some(Value::Bool(true)));
+    assert_eq!(field("walled"), Some(Value::Bool(false)), "over the wall");
+    assert_eq!(field("refused"), Some(Value::Bool(true)));
+    let laid = world.get::<TileWorld>(tiles).expect("a tile world");
+    assert_eq!(laid.floor([0, 0]), Some('w'));
+    assert_eq!(laid.floors.len(), 1);
+}
+
 /// Starts its entity's tweens at its first tick, and counts the tweens refused.
 ///
 /// The tweens are scale, eased in; its own size, looping after a wait; and rotation. The refused

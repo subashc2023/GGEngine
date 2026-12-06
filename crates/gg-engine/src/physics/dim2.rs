@@ -824,8 +824,12 @@ impl Saved for Physics2D {
                     ));
                 }
                 if let Some(tiles) = world.get::<TileWorld>(it.entity) {
-                    let made = (tiles, crate::tile_gen::Generator::of(world, it.entity));
-                    shapes.extend(it.world_tiles.shapes(made, scale));
+                    let footprints = crate::footprint::blocked(world, it.entity);
+                    let generator = crate::tile_gen::Generator::of(world, it.entity);
+                    shapes.extend(
+                        it.world_tiles
+                            .shapes((tiles, generator, &footprints), scale),
+                    );
                 }
             }
             world_tiles::restore(&mut rapier.colliders, shapes)?;

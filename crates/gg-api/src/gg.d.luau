@@ -192,6 +192,12 @@ declare gg: {
     tile: (at: vector) -> string?,
     --- Puts one character at `at` on the map `gg.tile` reads, and returns whether the map changed.
     set_tile: (at: vector, symbol: string) -> boolean,
+    --- The floor laid at `at` on the tile world of the lowest entity ID; nil where none is laid.
+    floor: (at: vector) -> string?,
+    --- Lays one character's floor at `at` on the tile world `gg.floor` reads, or takes it up for nil, and returns whether it changed.
+    set_floor: (at: vector, symbol: string?) -> boolean,
+    --- Whether a footprint `columns` across and `rows` up fits from the tile at `at`, its front left, on the map or tile world `gg.tile` reads.
+    fits: (at: vector, columns: number, rows: number) -> boolean,
     --- The name of the material at `at` on the sand grid whose cells reach it, of the lowest entity ID; nil off every grid.
     sand: (at: vector) -> string?,
     --- Puts `material` in each cell of every sand grid within `radius` of `at`, only over `over` if given, and returns how many changed.

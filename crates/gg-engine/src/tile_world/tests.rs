@@ -341,3 +341,85 @@ fn tiles_solid(generator: &TileGen, at: [i64; 2]) -> bool {
     };
     tiles.is_solid(tiles.tile(Some(generator), at))
 }
+
+/// Floors are the world's state: laying one changes the hash as computed afresh, and a saved world
+/// loads with them.
+#[test]
+fn floors_are_hashed_and_saved() {
+    let mut world = registered();
+    let tiles = spawn_world(&mut world, 7);
+    let bare = world.hash();
+    let floors = |world: &mut World| world.get_mut::<TileWorld>(tiles).expect("alive").clone();
+    for column in 0..50 {
+        let laid = world.get_mut::<TileWorld>(tiles).expect("alive");
+        assert!(laid.set_floor([column * 41, -column], Some('w')));
+        assert_eq!(world.hash(), world.hash_afresh(None), "kept: {column}");
+    }
+    assert_ne!(world.hash(), bare);
+    let mut bytes = Vec::new();
+    world.save_packed(&mut bytes, None).expect("saved");
+    let mut loaded = registered();
+    loaded.load_packed(&bytes, true).expect("loaded");
+    assert_eq!(loaded.hash(), world.hash());
+    let laid = floors(&mut loaded);
+    assert_eq!(laid.floor([41 * 3, -3]), Some('w'));
+    assert_eq!(laid.floors, floors(&mut world).floors);
+    for column in 0..50 {
+        let laid = world.get_mut::<TileWorld>(tiles).expect("alive");
+        assert!(laid.set_floor([column * 41, -column], None));
+    }
+    assert_eq!(world.hash(), bare, "taken up");
+}
+
+/// A solid footprint collides as its world's solid tiles do: a body rests on one standing in the
+/// air, rests on it alike after a save and load, and falls once it's taken away.
+#[test]
+fn bodies_rest_on_footprints() {
+    let mut world = registered();
+    world.register::<crate::Footprint>().expect("registered");
+    let tiles = spawn_world(&mut world, 6);
+    let surface = (0..)
+        .find(|&row| tiles_solid(&generator(6), [3, row]))
+        .expect("ground");
+    let row = surface - 3;
+    let placed = Transform::from_translation(TileWorld::middle([2, row]).extend(0.0));
+    let footprint = crate::Footprint {
+        columns: 3,
+        rows: 1,
+        solid: true,
+    };
+    let shelf = world.spawn((placed, footprint));
+    world.set_parent(shelf, Some(tiles)).expect("parented");
+    let at = Transform {
+        translation: DVec3::new(3.5, -(row as f64) + 2.0, 0.0),
+        scale: Vec3::new(0.8, 0.8, 1.0),
+        ..Transform::IDENTITY
+    };
+    let dropped = world.spawn((at, RigidBody2D::default(), BoxCollider2D::default()));
+    tick(&mut world, 90);
+    let height = |world: &World| {
+        world
+            .get::<Transform>(dropped)
+            .expect("alive")
+            .translation
+            .y
+    };
+    let top = -(row as f64);
+    assert!(
+        (height(&world) - (top + 0.4)).abs() < 0.05,
+        "on the shelf: {}",
+        height(&world)
+    );
+    let mut bytes = Vec::new();
+    world.save_packed(&mut bytes, None).expect("saved");
+    let mut loaded = registered();
+    loaded.register::<crate::Footprint>().expect("registered");
+    loaded.load_packed(&bytes, true).expect("loaded");
+    tick(&mut world, 10);
+    tick(&mut loaded, 10);
+    assert_eq!(loaded.hash(), world.hash(), "loaded");
+    assert!((height(&loaded) - (top + 0.4)).abs() < 0.05, "still on it");
+    world.despawn(shelf).expect("despawned");
+    tick(&mut world, 60);
+    assert!(height(&world) < top - 1.0, "fell: {}", height(&world));
+}

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gg_core::Error;
-use gg_core::math::{Quat, Vec2, Vec3, Vec4};
+use gg_core::math::{DVec2, Quat, Vec2, Vec3, Vec4};
 use mlua::{Function, LightUserData, Lua, LuaString, Value as Lua_, Vector};
 use tracing::{info, warn};
 
@@ -332,6 +332,64 @@ pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
     })
 }
 
+/// `gg.floor(at)`: [`world_floor`](crate::world_floor) at `at`'s x and y, as a one-character
+/// string, or nil where none is laid.
+pub(super) fn floor(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+    shared(|shared| {
+        needs_tile_worlds(shared, false, "reading a floor")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let world = shared.world.borrow();
+        Ok(crate::world_floor(&world, at).map(String::from))
+    })
+}
+
+/// `gg.set_floor(at, symbol)`: [`set_world_floor`](crate::set_world_floor) at `at`'s x and y,
+/// taking the floor up for nil. Returns whether the tile world changed.
+///
+/// Fails with `script.bad_argument` for a `symbol` that isn't one character.
+pub(super) fn set_floor(_: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua::Result<bool> {
+    shared(|shared| {
+        entities::ticking(shared, "lays floors")?;
+        let symbol = match symbol {
+            Some(symbol) => Some(one_character("gg.set_floor", &symbol)?),
+            None => None,
+        };
+        needs_tile_worlds(shared, true, "laying a floor")?;
+        let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
+        let mut world = shared.world.borrow_mut();
+        Ok(crate::set_world_floor(&mut world, at, symbol))
+    })
+}
+
+/// `gg.fits(at, columns, rows)`: [`world_fits`](crate::world_fits) at `at`'s x and y.
+pub(super) fn fits(_: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::Result<bool> {
+    shared(|shared| {
+        shared.needs(
+            || Capability::Read(Some("TileMap".to_owned())),
+            || "fitting a footprint, which reads `TileMap`s,".to_owned(),
+        )?;
+        needs_tile_worlds(shared, false, "fitting a footprint")?;
+        let at = Vec2::new(at.x(), at.y());
+        let world = shared.world.borrow();
+        Ok(crate::world_fits(&world, at, [columns, rows]))
+    })
+}
+
+/// `symbol` as one character, else `script.bad_argument` naming `call`.
+fn one_character(call: &str, symbol: &str) -> mlua::Result<char> {
+    let mut chars = symbol.chars();
+    match (chars.next(), chars.next()) {
+        (Some(symbol), None) => Ok(symbol),
+        _ => {
+            let message = format!("`{call}`'s symbol is one character, not {symbol:?}");
+            Err(mlua::Error::external(Error::new(
+                "script.bad_argument",
+                message,
+            )))
+        }
+    }
+}
+
 /// `gg.set_tile(at, symbol)`: [`set_world_tile`](crate::set_world_tile) at `at`'s x and y.
 /// Returns whether the map changed.
 ///
@@ -339,14 +397,7 @@ pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
 pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<bool> {
     shared(|shared| {
         entities::ticking(shared, "sets tiles")?;
-        let mut chars = symbol.chars();
-        let (Some(symbol), None) = (chars.next(), chars.next()) else {
-            let message = format!("`gg.set_tile`'s symbol is one character, not {symbol:?}");
-            return Err(mlua::Error::external(Error::new(
-                "script.bad_argument",
-                message,
-            )));
-        };
+        let symbol = one_character("gg.set_tile", &symbol)?;
         shared.needs(
             || Capability::Write(Some("TileMap".to_owned())),
             || "setting a tile, which changes a `TileMap`,".to_owned(),

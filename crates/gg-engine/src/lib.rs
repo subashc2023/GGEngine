@@ -183,6 +183,7 @@ mod fatal;
 mod flagship;
 mod fog_of_war;
 mod font;
+mod footprint;
 mod frame_rate;
 #[cfg(feature = "dev")]
 mod game_scale;
@@ -359,6 +360,7 @@ pub use environment::{AutoExposure, Environment};
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
 pub use font::{Align, Font, Text, TextStyle};
+pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
 pub use game_ui::{GameUi, GameUis, UiEvent, UiHost, UiValue};
 /// The engine's vectors, matrices and quaternions. Apps use them from here to share the engine's
 /// version.
@@ -447,11 +449,11 @@ pub use thumbnail::{Thumbnail, Thumbnails, has_thumbnail};
 pub use tile_gen::{Generator, TileGen};
 pub use tile_joins::Joins;
 pub use tile_light::{TileLamp, TileLight, TileShine};
-pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_tile};
+pub use tile_map::{Tile, TileMap, carve_tiles, set_world_tile, world_fits, world_tile};
 pub use tile_rules::{Neighbors, TileRule, TileRules};
 pub use tile_world::{
     ChunkEdits, ChunkKey, Peeks, Roof, Stands, TileChunks, TileEdits, TileWorld, chunk_corner,
-    chunk_of,
+    chunk_of, set_world_floor, world_floor,
 };
 pub use time_scale::{MAX_TIME_SCALE, MIN_TIME_SCALE};
 pub use tint::{Emissive, Tint};

@@ -958,6 +958,24 @@ lines.
   its art's: a walker rises over a deck by its own script (the showcase's `Crossing`). A deck's
   end lands on dry ground in its own row and the row in front of it, which shows below its foot.
   Across a diagonal river, that takes a tile more on the downstream bank.
+- **Building is RimWorld's grid with Stardew's buildings placed whole.** Decided 2026-12-04:
+  colonists build from blueprints, a creative mode places at once, and what's built is the grid's,
+  so today's sheets and the later 3D view draw the same data.
+  - **A tile is a character and a floor.** A `TileWorld`'s `floors` lay ground over its tiles,
+    so F floors and W walls need F + W legend tiles, not F × W. A floor draws as its tile's
+    ground under the tile's object. Walls and doors stay characters, joined by `Joins::Sides`. A
+    roof over a floor's character roofs its tile, wall and all. Floors are state: hashed, saved
+    and sent to joiners. Paths and collision don't read them.
+  - **A building of several tiles is an entity with a `Footprint`,** a child of its tile world:
+    a bed, a furnace, a barn. Buildings hold state, such as an inventory or a recipe, and are
+    few, so entities suit them, as RimWorld's and Stardew's do. It covers its size from its
+    origin's tile, its front left, so its `Stands` sprite draws after the rows it covers.
+  - A solid footprint blocks its tiles on the path grid and in its tile world's colliders. The
+    colony and physics each keep a digest of the grid's children's footprints, and on a change
+    rebuild only the chunks whose blocked tiles changed. Neither is the world's state: a load
+    looks again, and a chunk's collider digest says whether it changed.
+  - `fits` is the engine's half of placing: open tiles, flat and on one level, under no other
+    footprint. What else a tile may hold is the game's rule.
 
 ## ECS
 

@@ -66,6 +66,10 @@ const MOST_CARVED: f64 = 256.0;
 ///   `cliffs` step up between levels, each standing on the level below. A terrace in front hides
 ///   the feet of what stands behind it. A [`Stands`] sprite draws among what stands, raised to its
 ///   ground. [`tile_seen`](Self::tile_seen) finds the tile drawn at a point.
+/// - **Floors.** `floors` lay ground over its tiles: a tile's floor draws as its ground, under
+///   its object, in place of the ground its character has. So a wall or a bed stands on any
+///   floor without a character for each pair. Drawing and roofs read floors; collision and paths
+///   don't.
 /// - **Roofs.** `roofs` draw over a building's floors and walls, or a mountain's caves, until a
 ///   [`Peeks`] sprite stands under them ([`Roof`]).
 #[derive(Clone, Debug, PartialEq, Reflect)]
@@ -117,6 +121,9 @@ pub struct TileWorld {
     pub roofs: Vec<Roof>,
     /// The tiles changed from the generator's, by chunk.
     pub edits: TileEdits,
+    /// The floors laid over its tiles, by chunk: each a ground character of the legend. A tile
+    /// without one has none.
+    pub floors: TileEdits,
 }
 
 impl Default for TileWorld {
@@ -136,13 +143,14 @@ impl Default for TileWorld {
             level_shade: 0.0,
             roofs: Vec::new(),
             edits: TileEdits::default(),
+            floors: TileEdits::default(),
         }
     }
 }
 
 impl Component for TileWorld {
     fn heap_bytes(&self) -> usize {
-        self.edits.heap_bytes()
+        self.edits.heap_bytes() + self.floors.heap_bytes()
     }
 }
 
@@ -158,6 +166,9 @@ impl Writable for TileWorld {}
 ///   so a terrace in front hides its feet. Of several on a row, the nearest draws last.
 /// - **Drawing only.** Transforms, physics, hashes and snapshots are as without it. Picks find it
 ///   where it draws.
+/// - **Baked cells.** A sprite of a baked sheet's cell stands by the sheet's pivot, its cell's
+///   size in tiles, and is lit by the sheet's maps unless it names its own. So a building baked
+///   round its front left tile's middle stands on the tile its origin is in.
 /// - **Plain sprites.** It draws as its sprite and tint say: a [`Billboard`](crate::Billboard),
 ///   [`Parallax`](crate::Parallax) or motor's juice doesn't move it. An entity with it whose parent
 ///   isn't a tile world doesn't draw.
@@ -167,9 +178,10 @@ pub struct Stands;
 /// A roof over some of a [`TileWorld`]'s characters: a building's over its floors and walls, or a
 /// mountain's over its caves.
 ///
-/// - **Drawn.** A tile of a character in `over` draws as `symbol`'s tile does, ground or object.
-///   So a roofed cave draws as the mountain round it, and a roofed house as its roof. Characters
-///   past ASCII aren't roofed.
+/// - **Drawn.** A tile of a character in `over`, or with a floor of one, draws as `symbol`'s tile
+///   does, ground or object, without its floor. So a roofed cave draws as the mountain round it,
+///   and a roofed house as its roof, walls standing on its floor included. Characters past ASCII
+///   aren't roofed.
 /// - **Lifted.** Where a [`Peeks`] sprite stands on a roofed tile that isn't solid, the roofed
 ///   tiles joined to it by sides through others that aren't solid draw as themselves, and so do
 ///   the solid roofed tiles beside them or at their corners: the cave or room it's in, and its
@@ -319,6 +331,24 @@ impl TileWorld {
             .set(key, place, (symbol != made).then_some(symbol))
     }
 
+    /// The floor laid at `at`, a column and row, if any.
+    pub fn floor(&self, at: [i64; 2]) -> Option<char> {
+        let (key, place) = chunk_of(at)?;
+        self.floors.get(key, place)
+    }
+
+    /// Lays the floor `symbol` at `at`, a column and row, or takes it up for `None`, and returns
+    /// whether that changed the tile.
+    ///
+    /// A floor of a space is none. A tile past `i32`'s chunks isn't set.
+    pub fn set_floor(&mut self, at: [i64; 2], symbol: Option<char>) -> bool {
+        let Some((key, place)) = chunk_of(at) else {
+            return false;
+        };
+        self.floors
+            .set(key, place, symbol.filter(|&symbol| symbol != ' '))
+    }
+
     /// Whether `symbol` is solid, as the legend's first tile for it says.
     pub fn is_solid(&self, symbol: char) -> bool {
         Lookup::new(&self.legend).solid(symbol)
@@ -419,6 +449,23 @@ pub(crate) fn set_tile_of(world: &mut World, entity: Entity, tile: [i64; 2], sym
     let maker = maker(Generator::of(world, entity));
     let tiles = world.get_mut::<TileWorld>(entity).expect("a tile world");
     tiles.set_made(maker.as_ref(), tile, symbol)
+}
+
+/// The floor laid at `at`, in the world, on the tile world of lowest entity ID: `None` where none
+/// is laid or there's no tile world. It reads floors as they are now.
+pub fn world_floor(world: &World, at: DVec2) -> Option<char> {
+    let (_, entity, tile) = lowest_at(world, at)?;
+    world.get::<TileWorld>(entity)?.floor(tile)
+}
+
+/// Lays `symbol` at `at`, in the world, on the tile world [`world_floor`] reads, or takes up its
+/// floor for `None`, and returns whether that changed it. See [`TileWorld::set_floor`].
+pub fn set_world_floor(world: &mut World, at: DVec2, symbol: Option<char>) -> bool {
+    let Some((_, entity, tile)) = lowest_at(world, at) else {
+        return false;
+    };
+    let tiles = world.get_mut::<TileWorld>(entity).expect("found");
+    tiles.set_floor(tile, symbol)
 }
 
 /// Carves every tile world at `at`, in the world, as [`carve_tiles`](crate::carve_tiles) says,

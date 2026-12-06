@@ -705,3 +705,101 @@ fn the_board_moves_only_the_jobs_that_changed_and_picks_as_one_made_afresh() {
         }
     }
 }
+
+/// A footprint standing on `grid` from front left tile `at`, `size` tiles across and up.
+fn footprint(world: &mut World, grid: Entity, at: [i64; 2], size: [u32; 2]) -> Entity {
+    let middle = crate::TileWorld::middle(at);
+    let placed = Transform::from_translation(middle.extend(0.0));
+    let entity = world.spawn((
+        placed,
+        crate::Footprint {
+            columns: size[0],
+            rows: size[1],
+            solid: true,
+        },
+    ));
+    world.set_parent(entity, Some(grid)).expect("parented");
+    entity
+}
+
+/// A solid footprint blocks its tiles: walkers go round one placed in their way, and rooms flood
+/// round it. Moving or taking it away opens its tiles again.
+#[test]
+fn walkers_and_rooms_go_round_footprints() {
+    let rows = [
+        "############",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "#..........#",
+        "############",
+    ];
+    let (mut world, grid) = grid(&rows);
+    let room = |world: &mut World| match world.room_at(grid, [1, 1]) {
+        Some(RoomAt::Room { tiles, .. }) => tiles,
+        other => panic!("a room: {other:?}"),
+    };
+    assert_eq!(room(&mut world), 40);
+    let walker = Walker {
+        goal: Some([10, 2]),
+        speed: 64,
+        ..Walker::on(Some(grid), [1, 2])
+    };
+    let walker = world.spawn((Transform::IDENTITY, walker));
+    let mut number = 0;
+    tick(&mut world, &mut number, 10);
+    // A footprint 2 across and 3 up, standing on row 3 at column 7: rows 1 to 3 blocked.
+    let barn = footprint(&mut world, grid, [7, 3], [2, 3]);
+    assert_eq!(world.room_at(grid, [7, 2]), Some(RoomAt::Wall));
+    assert_eq!(room(&mut world), 34, "the room round it");
+    tick(&mut world, &mut number, 2);
+    let rerouted = world.get::<Walker>(walker).expect("alive");
+    assert!(
+        rerouted.steps().any(|(tile, _)| tile[1] == 4),
+        "round the footprint's end"
+    );
+    tick(&mut world, &mut number, 80);
+    let arrived = world.get::<Walker>(walker).expect("alive");
+    assert!(arrived.arrived && arrived.tile == [10, 2], "{arrived:?}");
+    // One that isn't solid blocks nothing; the barn moved a column frees column 7.
+    world
+        .get_mut::<crate::Footprint>(barn)
+        .expect("alive")
+        .solid = false;
+    assert_eq!(room(&mut world), 40);
+    world
+        .get_mut::<crate::Footprint>(barn)
+        .expect("alive")
+        .solid = true;
+    world
+        .get_mut::<Transform>(barn)
+        .expect("alive")
+        .translation
+        .x += 1.0;
+    assert_eq!(world.room_at(grid, [7, 2]), world.room_at(grid, [1, 1]));
+    assert_eq!(room(&mut world), 34);
+    assert_eq!(world.room_at(grid, [9, 2]), Some(RoomAt::Wall));
+    world.despawn(barn).expect("despawned");
+    assert_eq!(room(&mut world), 40, "taken away");
+}
+
+/// A footprint fits where its tiles are open, on the map and under no other footprint.
+#[test]
+fn footprints_fit_open_tiles_alone() {
+    let rows = ["######", "#....#", "#....#", "#..#.#", "######"];
+    let (mut world, grid) = grid(&rows);
+    let fits = |world: &World, at, size| crate::fits(world, grid, at, size, None);
+    assert!(fits(&world, [1, 2], [2, 2]));
+    assert!(!fits(&world, [0, 2], [2, 2]), "on a wall");
+    assert!(!fits(&world, [2, 3], [2, 2]), "over the pillar");
+    assert!(!fits(&world, [4, 2], [3, 1]), "off the open tiles");
+    assert!(!fits(&world, [1, -1], [1, 1]), "off the map");
+    let bed = footprint(&mut world, grid, [1, 2], [2, 2]);
+    assert!(!fits(&world, [2, 1], [1, 1]), "under the bed");
+    assert!(
+        crate::fits(&world, grid, [2, 1], [1, 1], Some(bed)),
+        "but the bed itself"
+    );
+    assert!(fits(&world, [3, 2], [2, 2]), "beside it");
+    assert!(!fits(&world, [3, 2], [2, 3]), "but too tall");
+}

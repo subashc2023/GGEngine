@@ -81,6 +81,9 @@ struct GridState {
     edits: TileEdits,
     /// Its decks' edits, as last looked.
     deck_edits: TileEdits,
+    /// The tiles its footprints block, and their digest, as last looked.
+    footprints: TileEdits,
+    footprint_digest: u64,
     regions: Regions,
     rooms: Rooms,
     /// Chunks whose tiles changed since walkers last looked at their paths, in order, each once.
@@ -103,6 +106,8 @@ impl GridState {
             rows: Vec::new(),
             edits: TileEdits::default(),
             deck_edits: TileEdits::default(),
+            footprints: TileEdits::default(),
+            footprint_digest: 0,
             regions: Regions::default(),
             rooms: Rooms::default(),
             changed: Vec::new(),
@@ -121,6 +126,7 @@ impl GridState {
             .global_transform(grid)
             .map_or(DAffine3::IDENTITY, |placed| placed.matrix);
         let start = self.changed.len();
+        self.sync_footprints(world, fresh);
         if let Some(map) = world.get::<TileMap>(grid) {
             let id = world.component::<TileMap>().expect("a map's component");
             let looked = fresh || changed_since(world, grid, id, self.seen);
@@ -128,7 +134,8 @@ impl GridState {
                 self.width = width(map);
                 self.seen = world.change_tick();
             }
-            let Some(source) = Source::of(world, grid, Some(self.width)) else {
+            let footprints = self.footprints.clone();
+            let Some(source) = Source::of(world, grid, Some(self.width), footprints) else {
                 return looked;
             };
             let digest = source.digest(world, grid);
@@ -146,7 +153,7 @@ impl GridState {
         let Some(tiles) = world.get::<TileWorld>(grid) else {
             return false;
         };
-        let Some(source) = Source::of(world, grid, None) else {
+        let Some(source) = Source::of(world, grid, None, self.footprints.clone()) else {
             return false;
         };
         let digest = source.digest(world, grid);
@@ -171,6 +178,22 @@ impl GridState {
         }
         self.remake(start, &source);
         false
+    }
+
+    /// Brings the tiles its footprints block up to date, noting the chunks that changed unless
+    /// the world is `fresh`. It costs a look at the grid's children, and more only when a solid
+    /// footprint changed.
+    fn sync_footprints(&mut self, world: &World, fresh: bool) {
+        let digest = crate::footprint::digest_on(world, self.entity);
+        if !fresh && digest == self.footprint_digest {
+            return;
+        }
+        self.footprint_digest = digest;
+        let blocked = crate::footprint::blocked(world, self.entity);
+        if !fresh {
+            blocked.changed_from(&self.footprints, &mut self.changed);
+        }
+        self.footprints = blocked;
     }
 
     /// Forgets every region and room, for tiles read another way.
@@ -476,7 +499,12 @@ impl Colony {
                 continue;
             }
             self.rerouting.clear();
-            if let Some(source) = Source::of(world, state.entity, Some(state.width)) {
+            if let Some(source) = Source::of(
+                world,
+                state.entity,
+                Some(state.width),
+                state.footprints.clone(),
+            ) {
                 let regions = &state.regions;
                 let class = |tile: [i64; 2]| regions.class(tile, &source);
                 for (entity, walker) in world.query::<(Entity, &Walker)>() {
@@ -692,7 +720,12 @@ impl Colony {
                 self.requests.resize_with(served, Mutex::default);
             }
             let requests = &mut self.requests[..served];
-            let Some(source) = Source::of(world, state.entity, Some(state.width)) else {
+            let Some(source) = Source::of(
+                world,
+                state.entity,
+                Some(state.width),
+                state.footprints.clone(),
+            ) else {
                 continue;
             };
             for (request, &(.., entity)) in requests.iter_mut().zip(taken) {
@@ -894,7 +927,7 @@ impl World {
             let at = colony.state(world, grid)?;
             let most = world.get::<PathGrid>(grid)?.room_most;
             let state = &mut colony.grids[at];
-            let source = Source::of(world, grid, Some(state.width))?;
+            let source = Source::of(world, grid, Some(state.width), state.footprints.clone())?;
             Some(state.rooms.room_at(&mut state.regions, &source, tile, most))
         })
         .flatten()
@@ -908,7 +941,7 @@ impl World {
         self.resource_scope(|world, colony: &mut Colony| {
             let at = colony.state(world, grid)?;
             let state = &mut colony.grids[at];
-            let source = Source::of(world, grid, Some(state.width))?;
+            let source = Source::of(world, grid, Some(state.width), state.footprints.clone())?;
             let regions = &mut state.regions;
             state.rooms.connected(regions, &source, [a, b], REACH_MOST)
         })

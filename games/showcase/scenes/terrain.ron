@@ -387,6 +387,7 @@
                     ),
                 ],
                 edits: [],
+                floors: [],
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.0),
@@ -443,6 +444,7 @@
                         tiles: "--",
                     ),
                 ],
+                floors: [],
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.2),
@@ -562,6 +564,7 @@
                         tiles: "--",
                     ),
                 ],
+                floors: [],
             ),
             Transform: (
                 translation: (0.0, 0.0, 0.4),

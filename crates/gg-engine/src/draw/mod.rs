@@ -1029,11 +1029,21 @@ fn standing_on<'w>(
         sprite.color *= placed.shade(world, child).tint;
         let id = world.id(child)?.get();
         let peeks = world.get::<Peeks>(child).is_some();
+        // A baked sheet's cell stands by its pivot, lit by the sheet's maps unless it names its own.
+        let described = sprite
+            .texture
+            .and_then(|texture| world.assets().sheet(texture));
+        let cell = described.map_or(Mat4::IDENTITY, |described| {
+            sprite.normal_map = sprite.normal_map.or(described.normal);
+            sprite.surface_map = sprite.surface_map.or(described.surface);
+            described.cells.standing()
+        });
         Some(Standing {
             place,
             sprite,
             id,
             peeks,
+            cell,
         })
     })
 }

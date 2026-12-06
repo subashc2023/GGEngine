@@ -232,7 +232,8 @@ fn remake(run: &mut Run) -> f64 {
     world
         .resource_scope(|world, colony: &mut Colony| {
             let state = &mut colony.grids[0];
-            let source = Source::of(world, grid, Some(state.width)).expect("a grid");
+            let source = Source::of(world, grid, Some(state.width), state.footprints.clone())
+                .expect("a grid");
             // A rocky room's chunk, holding several regions.
             let key = [0, 0];
             state.regions.made(key, &source);

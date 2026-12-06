@@ -187,6 +187,7 @@
                 level_shade: 0.0,
                 roofs: [],
                 edits: [],
+                floors: [],
             ),
             Transform: (
                 translation: (-1000000000.0, 0.0, 0.0),

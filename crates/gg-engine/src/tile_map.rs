@@ -970,6 +970,20 @@ pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
     }
 }
 
+/// Whether a [`Footprint`](crate::Footprint) of `size` fits from the tile holding `at`, its front
+/// left, on the map or tile world [`world_tile`] reads, as [`fits`](crate::fits) says. False where
+/// there's none.
+pub fn world_fits(world: &World, at: Vec2, size: [u32; 2]) -> bool {
+    match tile_found(world, at) {
+        Some(Found::Map(entity, tile)) => {
+            let tile = [i64::from(tile.x), i64::from(tile.y)];
+            crate::fits(world, entity, tile, size, None)
+        }
+        Some(Found::World(entity, tile)) => crate::fits(world, entity, tile, size, None),
+        None => false,
+    }
+}
+
 /// An iterator that knows how many items it has left.
 struct Counted<I> {
     tiles: I,

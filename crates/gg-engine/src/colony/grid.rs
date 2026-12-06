@@ -4,7 +4,7 @@
 use crate::ecs::{ComponentId, Writable};
 use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::{Lookup, row_chars};
-use crate::tile_world::{AREA, ChunkKey, SIDE, chunk_corner, chunk_of, maker};
+use crate::tile_world::{AREA, ChunkKey, SIDE, TileEdits, chunk_corner, chunk_of, maker};
 use crate::{Component, Entity, Reflect, TileMap, TileWorld, World};
 
 /// A tile walkers can't enter: solid, or off a tile map.
@@ -25,6 +25,8 @@ pub(crate) const DOOR: u8 = 2;
 ///   as bridges are: drawn above it, at its own z. Where a deck has a tile, walkers walk the deck,
 ///   by the deck's legend, in place of the tile under it. So a bridge crosses water, and things at
 ///   a z between the two pass under it.
+/// - **Footprints.** The tiles of a solid [`Footprint`](crate::Footprint) on a child of its
+///   entity are blocked, whatever is under them.
 /// - **Tiers.** Paths are found as [`step_colony`](crate::step_colony) says: over regions, each a
 ///   chunk's open or door tiles that touch, then over the tiles of the regions found.
 /// - **Rooms.** A room is open tiles that touch, bounded by blocked tiles and doors
@@ -120,6 +122,8 @@ pub(crate) enum Source<'w> {
         classes: Classes<'w>,
         /// Columns in the widest row, and rows.
         size: [i64; 2],
+        /// The tiles its footprints block.
+        footprints: TileEdits,
     },
     World {
         tiles: &'w TileWorld,
@@ -129,6 +133,8 @@ pub(crate) enum Source<'w> {
         layers: [u8; 256],
         /// The decks over it, and their tiles' classes.
         decks: Option<(&'w TileWorld, Classes<'w>)>,
+        /// The tiles its footprints block.
+        footprints: TileEdits,
     },
 }
 
@@ -151,9 +157,14 @@ pub(crate) fn width(map: &TileMap) -> i64 {
 }
 
 impl<'w> Source<'w> {
-    /// The tiles of `grid`, a path grid, if it has a tile map or a tile world. A tile map whose
-    /// widest row is `width` columns: `None` measures it.
-    pub(crate) fn of(world: &'w World, grid: Entity, width: Option<i64>) -> Option<Self> {
+    /// The tiles of `grid`, a path grid, if it has a tile map or a tile world, `footprints` blocking
+    /// theirs. A tile map whose widest row is `width` columns: `None` measures it.
+    pub(crate) fn of(
+        world: &'w World,
+        grid: Entity,
+        width: Option<i64>,
+        footprints: TileEdits,
+    ) -> Option<Self> {
         let doors = &world.get::<PathGrid>(grid)?.doors;
         if let Some(map) = world.get::<TileMap>(grid) {
             let width = width.unwrap_or_else(|| self::width(map));
@@ -161,6 +172,7 @@ impl<'w> Source<'w> {
                 map,
                 classes: Classes::new(&map.legend, doors),
                 size: [width, map.tiles.len() as i64],
+                footprints,
             });
         }
         let tiles = world.get::<TileWorld>(grid)?;
@@ -182,6 +194,7 @@ impl<'w> Source<'w> {
             classes,
             layers,
             decks,
+            footprints,
         })
     }
 
@@ -230,8 +243,16 @@ impl<'w> Source<'w> {
     /// The class of the tile at `at`, a column and row.
     pub(crate) fn class(&self, [column, row]: [i64; 2]) -> u8 {
         match self {
-            Self::Map { map, classes, size } => {
+            Self::Map {
+                map,
+                classes,
+                size,
+                footprints,
+            } => {
                 if column < 0 || row < 0 || column >= size[0] || row >= size[1] {
+                    return BLOCKED;
+                }
+                if blocks(footprints, [column, row]) {
                     return BLOCKED;
                 }
                 let text = &map.tiles[row as usize];
@@ -245,10 +266,14 @@ impl<'w> Source<'w> {
                 classes,
                 layers,
                 decks,
+                footprints,
             } => {
                 let Some((key, place)) = chunk_of([column, row]) else {
                     return BLOCKED;
                 };
+                if footprints.get(key, place).is_some() {
+                    return BLOCKED;
+                }
                 let deck = decks.and_then(|(decks, classes)| {
                     let symbol = decks.edits.get(key, place).filter(|&symbol| symbol != ' ');
                     symbol.map(|symbol| classes.of(symbol))
@@ -270,10 +295,22 @@ impl<'w> Source<'w> {
 
     /// Fills `out` with the classes of chunk `key`'s tiles, row by row.
     pub(crate) fn fill(&self, key: ChunkKey, out: &mut [u8; AREA]) {
+        self.fill_tiles(key, out);
+        let (Self::Map { footprints, .. } | Self::World { footprints, .. }) = self;
+        for &(place, _) in footprints.chunk(key) {
+            out[usize::from(place)] = BLOCKED;
+        }
+    }
+
+    /// Fills `out` with the classes of chunk `key`'s tiles, row by row, as their footprints leave
+    /// them.
+    fn fill_tiles(&self, key: ChunkKey, out: &mut [u8; AREA]) {
         let side = SIDE as usize;
         let [left, top] = chunk_corner(key);
         match self {
-            Self::Map { map, classes, size } => {
+            Self::Map {
+                map, classes, size, ..
+            } => {
                 out.fill(BLOCKED);
                 let from = left.clamp(0, size[0]);
                 let to = (left + i64::from(SIDE)).clamp(0, size[0]);
@@ -300,6 +337,7 @@ impl<'w> Source<'w> {
                 classes,
                 layers,
                 decks,
+                ..
             } => {
                 let decks = || {
                     let (decks, classes) = decks.as_ref()?;
@@ -336,6 +374,11 @@ impl<'w> Source<'w> {
             }
         }
     }
+}
+
+/// Whether `footprints` block the tile at `at`, a column and row.
+fn blocks(footprints: &TileEdits, at: [i64; 2]) -> bool {
+    chunk_of(at).is_some_and(|(key, place)| footprints.get(key, place).is_some())
 }
 
 /// Whether `entity`'s component `id` changed, or the entity joined its table, after change tick

@@ -318,7 +318,7 @@ fn cliff_feet_block_walkers() {
     let mut tiles = TileWorld::default();
     tiles.set(Some(&terrain), foot, '=');
     let grid = world.spawn((terrain.clone(), tiles, PathGrid::default()));
-    let source = Source::of(&world, grid, None).expect("a grid");
+    let source = Source::of(&world, grid, None, Default::default()).expect("a grid");
     assert_eq!(source.class(foot), BLOCKED);
     assert_ne!(source.class(ramp), BLOCKED);
     let tile_world = world.get::<TileWorld>(grid).expect("a world");

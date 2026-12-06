@@ -18,8 +18,8 @@ use super::{Bullet2D, BulletEmitter2D, Physics2D, Rapier, at, met, replace, vect
 use crate::tile_gen::{Generator, Maker, mix};
 use crate::tile_map::Lookup;
 use crate::tile_world::{
-    AREA, ChunkKey, Made, SIDE, TileChunks, TileWorld, added, around, chunk_corner, local_tile,
-    made_by, maker,
+    AREA, ChunkKey, Made, SIDE, TileChunks, TileEdits, TileWorld, added, around, chunk_corner,
+    local_tile, made_by, maker,
 };
 use crate::{Entity, Error, Result, Tick, World};
 
@@ -29,8 +29,17 @@ pub(super) struct WorldColliders {
     /// What every chunk's collider was built by ([`built_by`]). A change builds them all again.
     pub(super) by: u64,
     /// Each chunk near: its collider, none for a chunk without solid tiles, and the digest of its
-    /// edits as built.
+    /// edits and the tiles its footprints block, as built.
     pub(super) chunks: BTreeMap<ChunkKey, (Option<ColliderHandle>, u64)>,
+    /// The tiles the world's solid footprints block, and their digest, as last looked. A copy and a
+    /// load look again: their chunks' digests say whether that changed a collider.
+    #[serde(skip)]
+    pub(super) footprints: (u64, TileEdits),
+}
+
+/// The digest a chunk's collider is built from: its edits' and its blocked tiles'.
+fn chunk_digest(tiles: &TileWorld, footprints: &TileEdits, key: ChunkKey) -> u64 {
+    tiles.edits.digest_of(key) ^ mix(footprints.digest_of(key) ^ 0xf007)
 }
 
 /// What a chunk's collider is built by, beside its tiles: the generator, which characters are
@@ -83,7 +92,7 @@ impl WorldColliders {
     pub(super) fn take(
         &mut self,
         rapier: &mut Rapier,
-        (tiles, generator): (&TileWorld, Option<Generator<'_>>),
+        (tiles, generator, footprints): (&TileWorld, Option<Generator<'_>>, &TileEdits),
         made: &mut Made,
         pass: u64,
         scale: Vec3,
@@ -106,7 +115,7 @@ impl WorldColliders {
         made.want(near, pass, (tiles.most as usize).max(near.len()));
         let mut scratch = None;
         for &key in near {
-            let digest = tiles.edits.digest_of(key);
+            let digest = chunk_digest(tiles, footprints, key);
             if self
                 .chunks
                 .get(&key)
@@ -122,7 +131,8 @@ impl WorldColliders {
                     &**layers
                 }
             };
-            let collider = chunk_collider(tiles, made.maker(), layers, key, scale, rects);
+            let made_by = (made.maker(), layers, footprints);
+            let collider = chunk_collider(tiles, made_by, key, scale, rects);
             let (handle, built) = self.chunks.entry(key).or_insert((None, digest));
             replace(rapier, handle, collider, body);
             *built = digest;
@@ -133,7 +143,7 @@ impl WorldColliders {
     /// and shape.
     pub(super) fn shapes(
         &self,
-        (tiles, generator): (&TileWorld, Option<Generator<'_>>),
+        (tiles, generator, footprints): (&TileWorld, Option<Generator<'_>>, &TileEdits),
         scale: Vec3,
     ) -> Vec<(ColliderHandle, SharedShape)> {
         let maker = maker(generator);
@@ -145,7 +155,8 @@ impl WorldColliders {
                 continue;
             };
             fill(maker.as_ref(), key, &mut layers);
-            let collider = chunk_collider(tiles, maker.as_ref(), &layers, key, scale, &mut rects);
+            let made_by = (maker.as_ref(), &*layers, footprints);
+            let collider = chunk_collider(tiles, made_by, key, scale, &mut rects);
             let shape = collider.map_or_else(placeholder, |it| it.shared_shape().clone());
             shapes.push((handle, shape));
         }
@@ -274,9 +285,15 @@ impl Physics2D {
             near.keys.sort_unstable();
             near.keys.dedup();
             let made = chunks.of_mut(linked.entity, generator);
+            let footprints = &mut linked.world_tiles.footprints;
+            let digest = crate::footprint::digest_on(world, linked.entity);
+            if footprints.0 != digest {
+                *footprints = (digest, crate::footprint::blocked(world, linked.entity));
+            }
+            let footprints = footprints.1.clone();
             (linked.world_tiles).take(
                 rapier,
-                (tiles, generator),
+                (tiles, generator, &footprints),
                 made,
                 pass,
                 scale,
@@ -296,17 +313,16 @@ fn fill(maker: Option<&Maker>, key: ChunkKey, layers: &mut [u8; AREA]) {
     }
 }
 
-/// The collider of chunk `key`'s solid tiles of `tiles`, made by `maker` as `layers` holds them
-/// and changed by its edits, scaled across and up by `scale`. `None` for a chunk without solid
-/// tiles. `rects` is scratch.
+/// The collider of chunk `key`'s solid tiles of `tiles`, made by `maker` as `layers` holds them,
+/// changed by its edits, and those `footprints` block, scaled across and up by `scale`. `None` for
+/// a chunk without solid tiles. `rects` is scratch.
 ///
 /// It sits at the chunk's corner in its body's space, in `f64`, and its boxes about that corner,
 /// so a chunk billions of tiles out is as precise as one at the origin. It has no density and no
 /// friction, as a tile map's chunk has none.
 fn chunk_collider(
     tiles: &TileWorld,
-    maker: Option<&Maker>,
-    layers: &[u8; AREA],
+    (maker, layers, footprints): (Option<&Maker>, &[u8; AREA], &TileEdits),
     key: ChunkKey,
     scale: Vec3,
     rects: &mut Vec<[UVec2; 2]>,
@@ -325,6 +341,9 @@ fn chunk_collider(
         });
         // A cliff's foot collides, whatever stands on it.
         *solid = lookup.solid(symbol) || maker.is_some_and(|maker| maker.foot(byte));
+    }
+    for &(place, _) in footprints.chunk(key) {
+        solid[usize::from(place)] = true;
     }
     solid_rects(&solid, rects);
     if rects.is_empty() {
