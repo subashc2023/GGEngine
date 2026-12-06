@@ -305,7 +305,7 @@ impl Patches {
         let patches = matches!(builder, Builder::Dx(_));
         let paths = sources.paths(None);
         event(&json!({"event": "watching", "paths": paths, "patches": patches}));
-        let mut baseline = Baseline::new(&sources);
+        let mut baseline = Baseline::new(&sources, None);
         let fat = builder.build().map_err(|failure| {
             let message = match &builder {
                 // The hint goes first, because dx's own failures follow pages of the linker's
@@ -581,6 +581,20 @@ impl Patches {
         rebuilt
     }
 
+    /// When the sources were last all scanned, in ms since the epoch, for a turn that started at
+    /// `now`, `turn` ms since the epoch.
+    ///
+    /// The run tells its state as of this look, and `gg wait` trusts it only for saves before it.
+    /// A turn scans the game's modules, and the rest only every [`REST`]. So this is the start of
+    /// the turn that last scanned the rest, rounded down to the ms; 0 before the first.
+    pub(crate) fn scanned_ms(&self, now: Instant, turn: u64) -> u64 {
+        let Some(rested) = self.rested else {
+            return 0;
+        };
+        let ago = now.saturating_duration_since(rested).as_nanos();
+        turn.saturating_sub(u64::try_from(ago.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+    }
+
     /// Tends [`TestCode`].
     ///
     /// The test code checks only while the game's code holds every edit, nothing builds, and the
@@ -840,10 +854,11 @@ impl Patches {
         // A save's rebuild sets it after this. An asked or outdated rebuild is for no save.
         self.saved = None;
         let (builder, sources) = (self.builder.clone(), self.sources.clone());
+        let read = self.baseline.inputs.clone();
         let thread = thread::spawn(move || {
             // The sources as the build starts, except the lock file. The build itself writes the
             // lock file as a manifest's dependencies change.
-            let mut baseline = Baseline::new(&sources);
+            let mut baseline = Baseline::new(&sources, read.as_ref());
             let fat = builder.build()?;
             baseline.refresh(&sources.lock);
             baseline.narrow(&sources, &fat.exe);
@@ -2259,6 +2274,9 @@ struct Baseline {
     prints: Option<Prints>,
     /// What the build read, once it [narrowed](Self::narrow) `files` to them.
     inputs: Option<Inputs>,
+    /// When the build started, taken before its scan. rustc may have read a file saved since
+    /// then before the save, so [`narrow`](Self::narrow) doesn't take that file as built.
+    since: SystemTime,
 }
 
 #[derive(Clone)]
@@ -2270,9 +2288,15 @@ struct Known {
 
 impl Baseline {
     /// Takes every file a build might read, before it says what it read.
-    fn new(sources: &Sources) -> Self {
+    ///
+    /// These are the files watched before a build, and what the last build `read`. Only the
+    /// latter hold a path package outside the workspace, such as the engine by path.
+    fn new(sources: &Sources, read: Option<&Inputs>) -> Self {
+        let since = SystemTime::now();
         let (mut files, mut modules) = (BTreeMap::new(), Hashes::new());
-        for (path, stamp) in sources.scan(None) {
+        let mut stamps = read.map_or_else(Stamps::new, |read| sources.scan_rest(Some(read)));
+        stamps.extend(sources.scan(None));
+        for (path, stamp) in stamps {
             let content = fs::read(&path).unwrap_or_default();
             let hash = hash_of(&content);
             let mut text = None;
@@ -2287,6 +2311,7 @@ impl Baseline {
             modules,
             prints: None,
             inputs: None,
+            since,
         };
         let modules: Vec<(&Path, Option<&str>)> = (baseline.modules.keys())
             .filter(|path| !tests_only(path, &baseline))
@@ -2299,9 +2324,10 @@ impl Baseline {
     /// Narrows the files to what the build of the executable at `exe` read, as its [`Inputs`] list
     /// them.
     ///
-    /// A file newly watched is taken as it is now. Keeps all the files if the dep-info can't be
-    /// read. A module added since the build's start, or a file still watched but removed, stays
-    /// so. That rebuilds.
+    /// A file newly watched is taken as it is now, unless it was saved since the build started.
+    /// Such a file is left out, so it reads as added, which rebuilds. Keeps all the files if the
+    /// dep-info can't be read. A module added since the build's start, or a file still watched but
+    /// removed, stays so. That rebuilds.
     fn narrow(&mut self, sources: &Sources, exe: &Path) {
         let Some(inputs) = Inputs::read(exe, sources) else {
             return;
@@ -2315,7 +2341,8 @@ impl Baseline {
         };
         self.files.retain(|path, _| watched(path));
         for (path, stamp) in stamps {
-            if !sources.module(&path) && !self.files.contains_key(&path) {
+            let saved = stamp.is_some_and(|(at, _)| at >= self.since);
+            if !sources.module(&path) && !self.files.contains_key(&path) && !saved {
                 let hash = hash_of(&fs::read(&path).unwrap_or_default());
                 let text = None;
                 self.files.insert(path, Known { stamp, hash, text });
@@ -2354,6 +2381,7 @@ impl Baseline {
             modules,
             prints,
             inputs: self.inputs.clone(),
+            since: self.since,
         }
     }
 
@@ -2536,7 +2564,7 @@ mod tests {
             target: root.join("target"),
             scripts: Vec::new(),
         };
-        let mut baseline = Baseline::new(&sources);
+        let mut baseline = Baseline::new(&sources, None);
         let exe = root.join("target/debug/game");
         baseline.narrow(&sources, &exe);
         assert_eq!(baseline.inputs, None, "no dep-info: all watched still");
@@ -2685,7 +2713,7 @@ mod tests {
             target: root.join("target"),
             scripts,
         };
-        let mut baseline = Baseline::new(&sources);
+        let mut baseline = Baseline::new(&sources, None);
         let exe = root.join("target/debug/game");
         let listed = [
             "engine/src",
@@ -2719,6 +2747,79 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// A file the build read that the scan before it missed is taken as built only if it wasn't
+    /// saved since the build started, because rustc may have read it before the save.
+    ///
+    /// An engine outside the game's workspace is such a file: no member's directory holds it. A
+    /// rebuild also stamps what the build before it read, so a save as it runs rebuilds whatever
+    /// time its stamp has.
+    #[test]
+    fn a_file_saved_as_the_build_ran_rebuilds() {
+        let root = std::env::temp_dir().join(format!("gg-saved-building-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let write = writer(&root);
+        for (path, text) in [
+            ("game/Cargo.toml", "[package]"),
+            ("game/Cargo.lock", "version = 4"),
+            ("game/src/main.rs", "fn main() {}\n"),
+            ("engine/Cargo.toml", "[package]"),
+            ("engine/src/lib.rs", "pub fn tick() {}\n"),
+            ("engine/src/draw.rs", "pub fn draw() {}\n"),
+            ("game/target/debug/game", "built"),
+        ] {
+            write(path, text);
+        }
+        // The game's own workspace, with the engine by path, which isn't a member.
+        let files = ["game/Cargo.toml", "game/Cargo.lock"];
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: files.iter().map(|file| root.join(file)).collect(),
+            lock: root.join("game/Cargo.lock"),
+            target: root.join("game/target"),
+            scripts: Vec::new(),
+        };
+        let exe = root.join("game/target/debug/game");
+        let listed = [
+            "engine/src/draw.rs",
+            "engine/src/lib.rs",
+            "game/src/main.rs",
+        ];
+        let listed: Vec<PathBuf> = listed.iter().map(|path| root.join(path)).collect();
+        fs::write(exe.with_extension("d"), rule(&exe, &listed)).expect("written");
+        let draw = root.join("engine/src/draw.rs");
+        let rebuilds =
+            |diff: Diff| matches!(diff, Diff::Rebuild(at, why) if at == draw && why == OUTSIDE);
+        // The build starts and rustc reads the engine. `draw.rs` is saved before the build ends.
+        let mut built = Baseline::new(&sources, None);
+        fs::write(&draw, "pub fn draw() {\n    line();\n}\n").expect("written");
+        let file = fs::File::options().write(true).open(&draw).expect("opened");
+        file.set_modified(SystemTime::now()).expect("stamped");
+        built.narrow(&sources, &exe);
+        let inputs = built.inputs.clone().expect("inputs");
+        let now = |baseline: &Baseline| {
+            diff(
+                &sources,
+                baseline,
+                &sources.scan(Some(&inputs)),
+                &Ran::new(),
+            )
+        };
+        assert!(rebuilds(now(&built)), "saved as the build ran");
+        // The rebuild that follows takes `draw.rs` as built. Saved again as that rebuild runs, it
+        // rebuilds again, even stamped before the rebuild started.
+        let mut rebuilt = Baseline::new(&sources, built.inputs.as_ref());
+        rebuilt.narrow(&sources, &exe);
+        assert!(matches!(now(&rebuilt), Diff::Bodies(..)), "built");
+        let mut again = Baseline::new(&sources, rebuilt.inputs.as_ref());
+        write("engine/src/draw.rs", "pub fn draw() {\n    circle();\n}\n");
+        again.narrow(&sources, &exe);
+        assert!(rebuilds(now(&again)), "saved as the rebuild ran");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn edits_inside_function_bodies_of_the_games_modules_patch_and_other_changes_rebuild() {
         let root = std::env::temp_dir().join(format!("gg-sources-{}", std::process::id()));
@@ -2748,7 +2849,7 @@ mod tests {
             target: root.join("target"),
             scripts: Vec::new(),
         };
-        let baseline = Baseline::new(&sources);
+        let baseline = Baseline::new(&sources, None);
         let (main, lib) = (
             root.join("game/src/main.rs"),
             root.join("engine/src/lib.rs"),
@@ -2925,7 +3026,7 @@ mod tests {
             target: root.join("target"),
             scripts: Vec::new(),
         };
-        let baseline = Baseline::new(&sources);
+        let baseline = Baseline::new(&sources, None);
         let main = root.join("game/src/main.rs");
         let fielded = game.replace("lives: u32,", "lives: u32,\n    score: u32,");
         let fielded = format!("mod extra;\n\n{fielded}");
@@ -3024,7 +3125,7 @@ mod tests {
             target: root.join("target"),
             scripts: Vec::new(),
         };
-        let baseline = Baseline::new(&sources);
+        let baseline = Baseline::new(&sources, None);
         let path = root.join("game/src/consts.rs");
         let now = || diff(&sources, &baseline, &sources.scan(None), &Ran::new());
         // An edit that keeps the file's length is seen by its time.
@@ -3089,7 +3190,7 @@ mod tests {
             target: root.join("target"),
             scripts: Vec::new(),
         };
-        let baseline = Baseline::new(&sources);
+        let baseline = Baseline::new(&sources, None);
         let now = || diff(&sources, &baseline, &sources.scan(None), &Ran::new());
         let unchanged = |diff: Diff| {
             let Diff::Bodies(hashes, None, _, _) = diff else {
@@ -3159,7 +3260,7 @@ mod tests {
     /// The patches of a game cargo builds, in `root`, whose process 7 runs the build of `sources`
     /// as they are. It builds where cargo can't run, so a rebuild fails at once.
     fn cargo_patches(root: &Path, sources: Sources) -> Patches {
-        let baseline = Baseline::new(&sources);
+        let baseline = Baseline::new(&sources, None);
         let seen = baseline.stamps();
         Patches {
             builder: Builder::Cargo {
@@ -3262,6 +3363,44 @@ mod tests {
             "{saved:?}"
         );
         assert_eq!(patches.saved_ms(&[root.join("game/src/gone.rs")]), None);
+    }
+
+    /// A turn looked at the sources when the turn that last scanned them all started, rounded down
+    /// to the ms.
+    ///
+    /// A turn that didn't scan the files outside the game's modules may miss a save to one just
+    /// before a `gg wait`, so the wait can't take that turn's own start.
+    #[test]
+    fn a_turn_looked_at_the_sources_as_they_were_last_all_scanned() {
+        let root = std::env::temp_dir().join(format!("gg-scanned-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("game/src")).expect("a directory");
+        fs::write(root.join("game/src/main.rs"), "fn main() {}\n").expect("written");
+        let sources = Sources {
+            modules: root.join("game/src"),
+            game: root.join("game"),
+            tests: root.join("game/tests"),
+            dirs: Vec::new(),
+            files: Vec::new(),
+            lock: root.join("Cargo.lock"),
+            target: root.join("target"),
+            scripts: Vec::new(),
+        };
+        let mut patches = cargo_patches(&root, sources);
+        let start = Instant::now();
+        let mut scanned = |after: Duration, turn: u64| {
+            patches.tend(&[], start + after);
+            patches.scanned_ms(start + after, turn)
+        };
+        let ms = Duration::from_millis;
+        let turns = [
+            scanned(Duration::ZERO, 1_000),
+            scanned(ms(25), 1_025),
+            scanned(Duration::from_micros(50_500), 1_050),
+            scanned(REST, 1_100),
+        ];
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(turns, [1_000, 1_000, 999, 1_100]);
     }
 
     /// Lockstep peers restarted in place each take their own snapshot as their peer's newest.

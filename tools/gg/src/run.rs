@@ -645,7 +645,7 @@ impl Supervisor<'_> {
         let mut rebuilt = false;
         let mut waits = None;
         loop {
-            let (now, looked) = (Instant::now(), runs::now_ms());
+            let (now, mut looked) = (Instant::now(), runs::now_ms());
             // With patches on, the run makes the builds itself, and `gg rebuild` may ask for one.
             if let Some(patches) = &mut self.patches {
                 let told = self.told.as_ref();
@@ -655,6 +655,7 @@ impl Supervisor<'_> {
                 patches.hold_edits(told.is_some_and(Told::held));
                 let processes: Vec<Process> = games.iter().map(Game::process).collect();
                 rebuilt |= patches.tend(&processes, now);
+                looked = patches.scanned_ms(now, looked);
                 if let (Some(told), Some((asked, failure))) = (told, patches.answered()) {
                     told.answer(asked, failure.as_ref());
                 }
