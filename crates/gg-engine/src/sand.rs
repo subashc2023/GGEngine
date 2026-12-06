@@ -14,7 +14,7 @@ pub use cells::SandCells;
 pub(crate) use drawn::SandTextures;
 pub(crate) use step::step;
 
-use crate::ecs::ComponentId;
+use crate::ecs::{ComponentId, Writable};
 use crate::reflect::Value;
 use crate::{Component, Entity, EntityId, Reflect, World};
 
@@ -46,7 +46,7 @@ pub(crate) const CHUNK: u32 = 64;
 /// - **Determinism.** A step reads only integers, `f32` comparisons and hashes of `seed`, `steps`
 ///   and each cell's place. So every platform, replay and peer steps alike, and the world's random
 ///   numbers aren't drawn.
-#[derive(Clone, Debug, PartialEq, Component)]
+#[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Sand {
     /// Cells across. A change keeps the cells at their places, unless shapes make the grid again.
     #[reflect(min = 1, max = 4096, default = 256)]
@@ -85,6 +85,23 @@ impl Default for Sand {
         }
     }
 }
+
+impl Component for Sand {
+    /// The cells its size calls for past those it holds, two bytes and a bit each, as its cells
+    /// measure them: what a step or a paint makes of `width` and `height`. So the world's measure
+    /// counts a grid at its size before it's made, and alike after.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        let size = u64::from(self.width).saturating_mul(u64::from(self.height));
+        let held = self.cells.cells.len() as u64;
+        cells::cells_bytes(size.saturating_sub(held))
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for Sand {}
 
 /// How a [`SandMaterial`]'s cells move at each step.
 ///

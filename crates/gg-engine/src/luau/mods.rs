@@ -91,8 +91,9 @@ const RERUN_BUDGETS: u64 = 16;
 ///
 /// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
 /// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
-/// that budget, they fail until the next tick. A mod prints at most 32 lines a second of ticks, and
-/// `mod.unprinted` warns of the rest. The data stage's VM is held alike.
+/// that budget, they fail until the next tick. What a mod's calls add to the world fails past 1 GiB
+/// of world (`script.world_full`), as docs/LUAU.md's sandbox says. A mod prints at most 32 lines a
+/// second of ticks, and `mod.unprinted` warns of the rest. The data stage's VM is held alike.
 ///
 /// A mod's load takes a budget a stage: its data scripts share one, and its scripts' chunks
 /// another. A refusal runs the load again without the mod, unless it and the mods leaving with it

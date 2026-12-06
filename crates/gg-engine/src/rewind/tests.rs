@@ -113,8 +113,8 @@ fn a_tick_played_back_is_the_world_as_it_was() {
     }
 }
 
-/// The ring keeps at most its ticks however long it runs or how its seconds change, and a world
-/// without a `Rewind` keeps nothing.
+/// The ring keeps at most its ticks however long it runs or how its seconds change, no slot past
+/// them, and a world without a `Rewind` keeps nothing, though it had one.
 #[test]
 fn the_ring_keeps_at_most_its_seconds() {
     let (mut world, mover) = rewinding(5);
@@ -133,8 +133,8 @@ fn the_ring_keeps_at_most_its_seconds() {
     tick(&mut world, mover, None);
     assert_eq!(
         kept(&world),
-        (3, 5),
-        "fewer kept, the spare slots kept for their memory"
+        (3, 3),
+        "fewer kept, and no slot past them, where a copy would go round"
     );
     tick(&mut world, mover, Some(true));
     tick(&mut world, mover, Some(false));
@@ -155,10 +155,47 @@ fn the_ring_keeps_at_most_its_seconds() {
         back - 7.0,
         "the copies are in order after the ring grew"
     );
+    let rewinds: Vec<Entity> = world.query::<(Entity, &Rewind)>().map(|(e, _)| e).collect();
+    for rewind in rewinds {
+        world.despawn(rewind).expect("alive");
+    }
+    tick(&mut world, mover, None);
+    assert_eq!(kept(&world), (0, 0), "no copy once the `Rewind` goes");
 
     let mut plain = World::seeded(1);
     assert!(!step_rewind(&mut plain));
     assert!(plain.resource::<Kept>().is_none());
+}
+
+/// The copies a ring kept count until the next tick keeps a copy, though the seconds fell or the
+/// `Rewind` went since: they stay in the ring until then. A ring forgotten, as a joiner joins,
+/// counts what the seconds keep, alike on every peer.
+#[test]
+fn the_copies_kept_count_until_the_next_keep() {
+    let (mut world, mover) = rewinding(5);
+    for _ in 0..12 {
+        tick(&mut world, mover, None);
+    }
+    for rewind in world.query_mut::<&mut Rewind>() {
+        rewind.seconds = 3.0 * Tick::SECONDS;
+    }
+    assert_eq!(most_kept(&world), 5, "the ring holds 5 until its next keep");
+    let mut joined = world.clone();
+    forget(&mut joined);
+    assert_eq!(
+        most_kept(&joined),
+        3,
+        "a forgotten ring counts what its seconds keep"
+    );
+    tick(&mut world, mover, None);
+    assert_eq!(most_kept(&world), 3);
+    let rewinds: Vec<Entity> = world.query::<(Entity, &Rewind)>().map(|(e, _)| e).collect();
+    for rewind in rewinds {
+        world.despawn(rewind).expect("alive");
+    }
+    assert_eq!(most_kept(&world), 3, "the copies stay until the next tick");
+    tick(&mut world, mover, None);
+    assert_eq!(most_kept(&world), 0, "let go of");
 }
 
 /// An author's edit drops the ticks kept before it: playing back stops where the edit left the

@@ -13,6 +13,7 @@ use rapier2d::parry::shape::Ball;
 use rapier2d::prelude::{Pose, QueryFilter};
 
 use super::{Physics2D, angle, at, body_entity, groups, vector};
+use crate::ecs::Writable;
 use crate::{
     Circle, Component, Entity, Horde2D, Parent, Reflect, Sprite, Texture, Tick, Transform, World,
 };
@@ -115,7 +116,7 @@ pub struct BulletHit {
 /// as a disc of `color` ([`Circle`]), or with a `texture`, as a sprite of it tinted `color`. It
 /// flies in the same step. Its owner is the entity's root, so a ship's guns don't hit the ship. The rest of
 /// it is this emitter's fields of its name.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct BulletEmitter2D {
     /// Whether it fires: a game sets it, such as while a button is held.
     #[reflect(default = true)]
@@ -198,6 +199,31 @@ impl Default for BulletEmitter2D {
         }
     }
 }
+
+impl Component for BulletEmitter2D {
+    /// The bullets it keeps flying at most, 512 bytes each: a volley of `count` at each step, each
+    /// bullet for its `ticks`. A step fires a volley at most, but `every` and `wait` don't bound
+    /// how often, since scripts write them. Bullets that fly until they hit (`ticks` 0) count a
+    /// volley, though more of them may fly.
+    ///
+    /// It counts while they fly, as entities the world's measure counts too. So the world counts
+    /// its bullets alive and to come, up to twice as many as can be alive.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        let volleys = self.ticks.max(1);
+        let bullets = u64::from(self.count.max(1)).saturating_mul(u64::from(volleys));
+        bullets.saturating_mul(BULLET_BYTES)
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for BulletEmitter2D {}
+
+/// What a bullet an emitter fires adds to the world's measure at most: its entity, and its
+/// `Transform`, `Bullet2D` and `Sprite` or `Circle`.
+pub(crate) const BULLET_BYTES: u64 = 512;
 
 /// A bullet to spawn: where it starts and what it is.
 #[derive(Clone, Copy)]

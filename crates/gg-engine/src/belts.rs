@@ -148,8 +148,13 @@ impl Reflect for BeltItems {
         self.0.part_mut(index)
     }
 
-    /// Its length, then its sum: a list's length tells where it ends.
+    /// Its length, then its sum: a list's length tells where it ends. The world's measure counts
+    /// those two words and two words an item, as a list of them would write, without summing.
     fn digest(&self, to: &mut crate::reflect::Digest<'_>) {
+        if to.measuring() {
+            to.count(16 + 16 * self.0.len() as u64);
+            return;
+        }
         to.word(self.0.len() as u64);
         to.word(self.sum());
     }
@@ -166,6 +171,17 @@ impl Component for Belt {
 
     fn heap_bytes(&self) -> usize {
         self.items.capacity() * size_of::<BeltItem>()
+    }
+
+    /// The room [`insert`](Self::insert) keeps for as many items as it holds at most, 8 bytes
+    /// each: so a line made long counts its room before an item takes it.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        let most = u64::from(self.length / self.spacing.max(1)) + 1;
+        most * 8
+    }
+
+    fn makes() -> bool {
+        true
     }
 }
 

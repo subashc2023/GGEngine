@@ -42,7 +42,15 @@ pub struct TileEdits {
     chunks: Arc<BTreeMap<Ordered, Arc<Delta>>>,
     /// The wrapping sum of the chunks' digests.
     sum: u64,
+    /// How many tiles the chunks hold, for the world's measure.
+    tiles: usize,
 }
+
+/// Bytes a changed chunk measures beside its tiles: its place among the chunks and its digest.
+pub(crate) const CHUNK_BYTES: u64 = 64;
+
+/// Bytes a changed tile measures: its place and character.
+pub(crate) const TILE_BYTES: u64 = 8;
 
 /// A chunk's key, ordered by row of chunks, then column.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -161,6 +169,19 @@ impl TileEdits {
         }
     }
 
+    /// The most bytes [`set`](Self::set) of place `place` of chunk `key` adds to the world's
+    /// measure: none where the place is changed already, as a set there replaces it or takes it
+    /// away; [`TILE_BYTES`] where others of its chunk are; and [`CHUNK_BYTES`] more where none is.
+    pub(crate) fn set_bytes(&self, key: ChunkKey, place: u16) -> u64 {
+        let Some(delta) = self.chunks.get(&Ordered::of(key)) else {
+            return TILE_BYTES + CHUNK_BYTES;
+        };
+        match delta.tiles.binary_search_by_key(&place, |&(at, _)| at) {
+            Ok(_) => 0,
+            Err(_) => TILE_BYTES,
+        }
+    }
+
     /// Sets place `place` of chunk `key` to `symbol`, or to the generator's with `None`, and
     /// returns whether the edits changed.
     pub(crate) fn set(&mut self, key: ChunkKey, place: u16, symbol: Option<char>) -> bool {
@@ -187,8 +208,12 @@ impl TileEdits {
             (Ok(at), Some(symbol)) => delta.tiles[at].1 = symbol,
             (Ok(at), None) => {
                 delta.tiles.remove(at);
+                self.tiles -= 1;
             }
-            (Err(at), Some(symbol)) => delta.tiles.insert(at, (place, symbol)),
+            (Err(at), Some(symbol)) => {
+                delta.tiles.insert(at, (place, symbol));
+                self.tiles += 1;
+            }
             (Err(_), None) => {}
         }
         if delta.tiles.is_empty() {
@@ -240,7 +265,7 @@ impl TileEdits {
             Error::new("tile_world.edits", message)
         };
         let mut chunks = BTreeMap::new();
-        let mut sum = 0u64;
+        let (mut sum, mut count) = (0u64, 0);
         for chunk in written {
             if !chunk.runs.len().is_multiple_of(2) {
                 return Err(refused(chunk, "have a run without its length"));
@@ -269,6 +294,7 @@ impl TileEdits {
             }
             let key = [chunk.x, chunk.y];
             let digest = digest(key, &tiles);
+            count += tiles.len();
             let delta = Arc::new(Delta { tiles, digest });
             if chunks.insert(Ordered::of(key), delta).is_some() {
                 return Err(refused(chunk, "are given twice"));
@@ -278,6 +304,7 @@ impl TileEdits {
         Ok(Self {
             chunks: Arc::new(chunks),
             sum,
+            tiles: count,
         })
     }
 }
@@ -327,9 +354,12 @@ impl Reflect for TileEdits {
     }
 
     /// The count of changed chunks, then the sum of their digests: a change costs its chunk alone.
+    /// The world's measure counts each chunk and tile too.
     fn digest(&self, to: &mut Digest<'_>) {
         to.word(self.chunks.len() as u64);
         to.word(self.sum);
+        let chunks = self.chunks.len() as u64 * CHUNK_BYTES;
+        to.count(chunks.saturating_add(self.tiles as u64 * TILE_BYTES));
     }
 
     fn entities_mut(&mut self, _: &mut dyn FnMut(&mut Entity)) {}

@@ -857,6 +857,25 @@ fn a_script_s_write_is_refused_as_a_field_set_by_name_is() {
     assert_eq!(world.parent(child).expect("alive"), Some(parent));
 }
 
+/// A sand grid's cells read as `reflect.wrong_kind`, where the read panicked: scripts write them
+/// as text, and read a grid's cells one at a time with `gg.sand`. The mod's run goes on.
+#[test]
+fn a_sand_grid_s_cells_read_as_an_error() {
+    let mut world = World::default();
+    world.register::<crate::Sand>().expect("described");
+    let grid = world.spawn(crate::Sand::default());
+    let grant = crate::grant::Grant::parse(["read:Sand"]).expect("capabilities");
+    let held = Held::new("reader".to_owned(), grant);
+    let mut host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    let grid = handle(grid.to_bits());
+    let cells = "local grid = ...\nreturn #grid[gg.component(\"Sand\").cells]";
+    let read = called::<u32>(&mut host, &mut world, cells, grid);
+    assert_eq!(code_of(&read), Some("reflect.wrong_kind"), "{read:?}");
+    let width = "local grid = ...\nreturn grid[gg.component(\"Sand\").width]";
+    let width: u32 = called(&mut host, &mut world, width, grid).expect("read");
+    assert_eq!(width, 256);
+}
+
 #[test]
 fn an_edit_reloading_a_script_reads_as_it_writes() {
     let edit = Edit::Script {
@@ -3301,6 +3320,7 @@ pub(super) fn called<R: mlua::FromLuaMulti>(
     let Host { lua, shared, .. } = host;
     super::host::lent(shared, world, || {
         shared.budget.set(BUDGET);
+        shared.room.start();
         lua.load(text).call(args)
     })
 }

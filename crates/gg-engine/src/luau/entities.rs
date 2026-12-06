@@ -18,16 +18,20 @@
 //! Each change allocates, so scripts spawn and despawn like Rust code does, not by the thousand per
 //! tick. Errors are the engine's, with their codes. They name the component and the entity: by ID
 //! while alive, else by handle.
+//!
+//! A mod's spawns and adds count what they copy into the world before copying it, against the
+//! world's [`room`]: an entity, each component's default and the texts given. What they made past
+//! that count, such as a prefab's instance, is counted once made, and undone past the room.
 
 use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::fields::{bits, handle, named, text_in, value_of};
-use super::{Field, Shared, shared, shown, ungranted};
-use crate::ecs::ComponentId;
+use super::{Field, Shared, room, shared, shown, ungranted};
+use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
-use crate::{Entity, PrefabRoot, Transform, World};
+use crate::{Entity, PrefabRoot, Rewind, Transform, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn register(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -114,6 +118,19 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 ));
             }
         }
+        let linked = prefab.is_some();
+        let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
+            // A prefab's root gets a `Transform` and its `PrefabRoot` too.
+            let root = ["Transform", "PrefabRoot"].map(|name| (name, &[][..]));
+            let root = root.into_iter().filter(|_| linked);
+            let given = given
+                .iter()
+                .map(|(name, fields)| (name.as_str(), &fields[..]));
+            let components = given.chain(root);
+            let components =
+                components.map(|(name, fields)| given_bytes(world, kept, name, fields));
+            components.fold(ENTITY_BYTES, u64::saturating_add)
+        })?;
         let mut world = shared.world.borrow_mut();
         let mut row: Vec<(Ident, Value)> = Vec::with_capacity(given.len() + 2);
         for (name, fields) in &given {
@@ -148,6 +165,21 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let message = format!("can't spawn an entity{under}: {error:#}");
             mlua::Error::external(Error::new(error.code(), message))
         })?;
+        // What the spawn made past its count: a prefab's instance, whose entities are found only as
+        // it spawns, the room its numbers call for, as a sand grid's size does, or the copies of
+        // the world a `Rewind` keeps. Past the world's room, the spawn is undone.
+        let rewinds = room::keeps_under(shared, &world, spawned);
+        let made = room::added(shared, &world, |world, kept| {
+            world.measure_tree(kept, spawned).saturating_sub(counted)
+        });
+        if let Err(error) = made {
+            let undone = world.despawn(spawned);
+            undone.expect("an entity just spawned despawns");
+            return Err(error);
+        }
+        if rewinds {
+            room::release_ring(shared, &mut world);
+        }
         shared.fresh.borrow_mut().insert((spawned, None));
         Ok(Lua_::LightUserData(handle(spawned.to_bits())))
     })
@@ -188,6 +220,9 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
             other => return Err(argument("`gg.add`'s fields", "a table or nil", &other)),
         };
         writes(shared, &component, "giving an entity")?;
+        let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
+            given_bytes(world, kept, &component, &fields)
+        })?;
         let mut world = shared.world.borrow_mut();
         let about = |world: &World, error: Error| {
             let entity = named(world, entity);
@@ -199,9 +234,50 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
         let added = world.add_named(entity, &component, &value);
         added.map_err(|error| about(&world, error))?;
         let id = world.component_named(&component).expect("added");
+        // What the component holds past its count, as for a spawn, undone past the world's room.
+        let rewind = world.component::<Rewind>() == Some(id);
+        if rewind {
+            room::keeps(shared, &world, entity);
+        }
+        let made = room::added(shared, &world, |world, kept| {
+            world.row_bytes(kept, entity, id).saturating_sub(counted)
+        });
+        if let Err(error) = made {
+            let undone = world.remove_named(entity, &component);
+            undone.expect("a component just given is taken away");
+            return Err(error);
+        }
+        if rewind {
+            room::release_ring(shared, &mut world);
+        }
         shared.fresh.borrow_mut().insert((entity, Some(id)));
         Ok(())
     })
+}
+
+/// What a component `component` given `fields` adds to the world's measure, as far as a count
+/// before it's made can tell: the type at its default, and each text given as the field would hold
+/// it ([`World::given_text_bytes`]). What its numbers call for counts once it's made.
+fn given_bytes(
+    world: &World,
+    kept: &mut Measured,
+    component: &str,
+    fields: &[(String, Lua_)],
+) -> u64 {
+    let Some(id) = world.component_named(component) else {
+        return 0;
+    };
+    let at_default = world.component_bytes(kept, id);
+    let described = world.fields_of(id);
+    let texts = fields.iter().filter_map(|(name, value)| {
+        let Lua_::String(text) = value else {
+            return None;
+        };
+        let index = described.iter().position(|field| field.name == *name)?;
+        let index = u32::try_from(index).ok()?;
+        Some(world.given_text_bytes(kept, id, index, &text.as_bytes()))
+    });
+    texts.fold(at_default, u64::saturating_add)
 }
 
 /// `gg.remove(entity, component)`.

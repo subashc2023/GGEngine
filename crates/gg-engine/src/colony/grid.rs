@@ -67,7 +67,17 @@ impl Default for PathGrid {
     }
 }
 
-impl Component for PathGrid {}
+impl Component for PathGrid {
+    /// The chunks of regions the colony keeps for it at most, 3 KB each: two bytes a tile, and
+    /// the regions and links found in it.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        u64::from(self.most) * (AREA as u64 * 3)
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
 
 impl Writable for PathGrid {}
 

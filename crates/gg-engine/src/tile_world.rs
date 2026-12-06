@@ -13,6 +13,7 @@ use gg_core::math::{DVec2, Vec4};
 use gg_renderer::{Sampler, Texture};
 
 pub(crate) use drawn::{Standing, WorldsDrawn};
+use edits::{CHUNK_BYTES, TILE_BYTES};
 pub use edits::{ChunkEdits, TileEdits};
 pub use made::TileChunks;
 pub(crate) use made::{Made, added, around, local_tile, stream};
@@ -151,6 +152,15 @@ impl Default for TileWorld {
 impl Component for TileWorld {
     fn heap_bytes(&self) -> usize {
         self.edits.heap_bytes() + self.floors.heap_bytes()
+    }
+
+    /// The chunks [`TileChunks`] keeps made for it at most, a byte a tile.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        u64::from(self.most) * AREA as u64
+    }
+
+    fn makes() -> bool {
+        true
     }
 }
 
@@ -451,6 +461,13 @@ pub(crate) fn set_tile_of(world: &mut World, entity: Entity, tile: [i64; 2], sym
     tiles.set_made(maker.as_ref(), tile, symbol)
 }
 
+/// The most bytes [`set_tile_of`] adds to the world's measure: an edit where `tile` holds none
+/// ([`TileEdits::set_bytes`]). A set where it holds one replaces it, or takes it away.
+pub(crate) fn set_tile_bytes(world: &World, entity: Entity, tile: [i64; 2]) -> u64 {
+    let edits = &world.get::<TileWorld>(entity).expect("a tile world").edits;
+    chunk_of(tile).map_or(0, |(key, place)| edits.set_bytes(key, place))
+}
+
 /// The floor laid at `at`, in the world, on the tile world of lowest entity ID: `None` where none
 /// is laid or there's no tile world. It reads floors as they are now.
 pub fn world_floor(world: &World, at: DVec2) -> Option<char> {
@@ -466,6 +483,45 @@ pub fn set_world_floor(world: &mut World, at: DVec2, symbol: Option<char>) -> bo
     };
     let tiles = world.get_mut::<TileWorld>(entity).expect("found");
     tiles.set_floor(tile, symbol)
+}
+
+/// The most bytes [`set_world_floor`] adds to the world's measure: a floor laid where none is
+/// ([`TileEdits::set_bytes`]). None for a floor taken up, by `None` or a space, or laid over
+/// another.
+pub(crate) fn set_world_floor_bytes(world: &World, at: DVec2, symbol: Option<char>) -> u64 {
+    if symbol.is_none_or(|symbol| symbol == ' ') {
+        return 0;
+    }
+    let Some((_, entity, tile)) = lowest_at(world, at) else {
+        return 0;
+    };
+    let floors = &world.get::<TileWorld>(entity).expect("found").floors;
+    chunk_of(tile).map_or(0, |(key, place)| floors.set_bytes(key, place))
+}
+
+/// The most bytes [`carve_worlds`] within `radius` adds to the world's measure: each tile world's
+/// tiles in reach as a carve reaches them, and their chunks.
+pub(crate) fn carve_bound(world: &World, radius: f64) -> u64 {
+    if world.component::<TileWorld>().is_none() {
+        return 0;
+    }
+    let mut bound = 0u64;
+    for (entity, _) in world.query::<(Entity, &TileWorld)>() {
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let placed = placed.matrix;
+        let radius = radius / placed.matrix3.x_axis.length();
+        if !(radius.is_finite() && radius >= 0.0) {
+            continue;
+        }
+        // `carve_made`'s square of tiles, at most `2 r + 2` a side, and the chunks it reaches.
+        let side = 2.0 * radius.min(MOST_CARVED) + 2.0;
+        let chunks = side / f64::from(SIDE) + 2.0;
+        let tiles = (side * side) as u64 * TILE_BYTES;
+        bound = bound.saturating_add(tiles + (chunks * chunks) as u64 * CHUNK_BYTES);
+    }
+    bound
 }
 
 /// Carves every tile world at `at`, in the world, as [`carve_tiles`](crate::carve_tiles) says,

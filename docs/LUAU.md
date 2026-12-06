@@ -205,7 +205,9 @@ is checked against the field's description first, so a refused write changes not
 Reads and writes fail with `ecs.no_entity` for a despawned entity. They fail with
 `reflect.missing_component` for an entity without the component. A key that isn't a handle, such
 as `entity.speed` in place of `entity[Spin.speed]`, is `script.bad_argument`. Reads and writes
-don't allocate, except a string's: a read makes a Luau string, and a write the field's own.
+don't allocate, except a string's: a read makes a Luau string, and a write the field's own. A
+`Sand` grid's `cells` is written as text, and its read is `reflect.wrong_kind`: `gg.sand` reads a
+cell.
 
 ## Changing entities
 
@@ -296,6 +298,9 @@ entity has then receives it in its `received` hook. Rust code sends one with `Wo
   struct puts it under `value`.
 - The world keeps the events sent, so snapshots, rollback and lockstep joiners keep them.
 - A mod receives events only with `read` of the whole world ([Mods](#mods)).
+- A mod's send counts its event against the world's room ([the sandbox](#the-sandbox)), paying the
+  call's budget an interrupt for each of its pairs as it counts them. So a send refused has paid
+  for its walk.
 
 ```lua
 -- Rust sent it: world.send(fight, "FightEnded", &FightEnded { won: true })
@@ -332,7 +337,8 @@ scene.
 - The tick changes the scene at most once, to the last scene it asked for.
 - Every entity goes, without `removed`, as a scene change clears the world. Resources stay.
 - A scene that isn't there or doesn't load changes nothing. Once the tick is final, the run logs its
-  error: `scene.not_found`, `scene.bad_path`, `scene.case` or the scene's own.
+  error: `scene.not_found`, `scene.bad_path`, `scene.case` or the scene's own. The line quotes the
+  path's first 64 bytes, in the message too, and the message's first 4,096.
 - A name that isn't a string is `script.bad_argument`.
 
 ```lua
@@ -606,9 +612,13 @@ What plays never feeds the world, so a tick runs alike with or without sound, he
 Rust ticks queue music and volumes the same way, with `World::play_music` and `World::set_volume`.
 
 - So a name no sound has plays nothing and doesn't fail. It warns `audio.no_sound` once, listing
-  the sounds. A name no music has warns `audio.no_music` once, listing the music.
+  the sounds. A name no music has warns `audio.no_music` once, listing the music. A run warns of
+  the first 64 such names of each, quoting each name's first 64 bytes; later ones play nothing
+  unwarned. Names alike in their first 64 bytes and their length warn as one.
 - A tick's last `gg.play_music`, and its last `gg.set_volume` of each bus, win.
 - A call allocates nothing once its VM keeps the name ([names](#the-sandbox)).
+- The world holds what a tick queues until the tick has run, so a mod's sound or music counts its
+  name against the world's room ([the sandbox](#the-sandbox)).
 - Each sound started logs `Sound started` at the debug level. None starts while the run is paused,
   as in the ticks `gg step` runs.
 
@@ -639,6 +649,17 @@ save: a table under a name.
 
 - The world keeps the saves, so a scene change keeps them, and snapshots, rollback and lockstep
   joiners have them. A save is how a script carries state from one scene to the next.
+- All saves together hold at most 1,000,000 values, tables included, and 64 MiB of strings, keys
+  and names included. A table or string held in two places counts twice.
+  - A save past either is `script.bad_argument`, naming the save, unless it holds no more than the
+    save it replaces. So saves from before the limits load and save again. One save alone still
+    holds no more than the limits, and fails where its read runs past the call's budget.
+  - Reading a table to save costs the call about an interrupt a value ([budget](#the-sandbox)):
+    one for each table and each of its pairs, and one for each value of a table held again. A save
+    refused has paid for what it read.
+  - A save reads each of a table's keys before any of its values, and its values in their keys'
+    order. So what a refused save pays doesn't follow `pairs`' order, which follows tables'
+    addresses for keys that are tables, and is alike on every peer.
 - The saves are written whole, as the file `scripts.saves` in the app's per-user data folder
   (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
   as it starts. A file that can't be read or written warns `script.bad_saves`, and the run goes on.
@@ -946,6 +967,65 @@ once its chunk has run.
     scripts declare, and the path of a file loading or past its budget by their first 64 bytes.
     A list in it shows the names that fit in 2 KiB. A mod's errors name the mod whole, at most
     128 bytes.
+- **The world.** What a mod's scripts put in the world fails past 1 GiB of world, as
+  `script.world_full`, the way a call past the budget fails. A game's own scripts put in what they
+  like, as Rust code does.
+  - A mod's run measures the world from its content as it first adds to it: entities, components,
+    events, saves, tile edits, the types scripts declared, and the sounds, music and scene change
+    the tick asked for.
+  - The measure counts the most the engine makes of these types beside their fields: a sand grid's
+    cells, a belt's room for items, the chunks a tile world or path grid keeps, and a generated
+    map's tiles at 4 bytes each.
+    - An emitter counts a volley at each tick, each bullet for its `ticks`. Its bullets count again
+      as they fly, so the world counts them alive and to come, up to twice what can be alive.
+    - A spawner keeps the world's swarmers to its `most`, and so does each spawner its instances
+      hold. So it counts each prefab they spawn at the most `most` of its spawners, or, where
+      that's less, as many of the largest instance as the most of all their `most`s. A prefab
+      whose spawners spawn it again counts so too. A spawner keeping none counts nothing.
+    - Each spawner counts apart, so a spawner in a spawned instance counts what it spawns again: a
+      hive of K spawners alive, each keeping M swarmers, counts K times M instances.
+  - Each call counts what it adds before copying it: entities, components and their defaults, texts
+    set, events, saves, tweens, clips played, sounds and music by name, a scene change's path, a
+    strike's events, tiles set or carved, floors laid, jobs and belts' items. A text counts what it
+    makes, so sand's cells count the grid their text calls for. A tile set past a map's row's end
+    counts the spaces it fills the row out with.
+  - What a call made past that count, such as a prefab's instance or the room a number calls for,
+    counts once made. Where that takes the world past the bound, the call is undone and fails.
+  - A call the bound refuses leaves its count out. A call counted that then fails for another
+    reason, such as `gg.play` of a clip the entity lacks or `gg.add` of a component it has, keeps
+    its count for the run. So does a count of what a call made, though the call is undone. So the
+    run's later calls fail before they copy.
+  - These calls count nothing, so they pass even where the world has no room:
+    - a text that makes no more than the field holds, a number that makes no more, and a save no
+      larger than the one it replaces;
+    - `gg.set_floor` taking a floor up, by nil or a space, or laying one over another, and a tile
+      set where a tile world's tile is changed already, which replaces the change or takes it back;
+    - calls that only take away, such as `gg.remove`, `gg.despawn` and `gg.belt_take`.
+  - A carve counts the most it could add. So with a tile world, it fails where the world has no
+    room, though it would only take edits away.
+  - A `Rewind` keeps a copy of the whole world for each tick its `seconds` keep, so the world counts
+    once more for each copy. A 10 s `Rewind` counts it 641 times, so a game with one leaves mods no
+    room once its world measures over about 1.6 MiB.
+    - A mod's call that keeps more copies, by raising the seconds or by giving or spawning a
+      `Rewind`, is undone past the bound. Once it passes, the `Rewind` forgets what it kept: its
+      copies hold worlds the room counted fewer times.
+    - A write of a `Rewind`'s number that keeps no more copies passes, even where the world has no
+      room. The copies a call drops, as it lowers the seconds or takes the `Rewind` away, stay until
+      the next tick drops them, and every run counts them until then.
+    - A mod's tween of a `Rewind`'s field is `script.bad_argument`: a tween writes as the world
+      steps, past the count. The counts above read only integers, text and prefabs, which tweens
+      don't ease.
+  - A script's declared fields and defaults count as it loads. Past the bound, it's refused with
+    `script.world_full`.
+  - What the world frees counts at the mod's next run.
+  - Other things the engine makes count only once made, or not at all ([DEFECTS.md](DEFECTS.md)).
+    - A fog's explored tiles grow to its map's size, counted once made. The world's navmesh isn't
+      counted.
+    - Without a most: bullets that fly until they hit count a volley, though more fly. Bullets
+      whose `ticks` a mod sets to 0 or raises, or that it parents, outlive their emitter's count.
+      A spawner refills its `most` as swarmers lose their `Swarmer2D`, and one whose prefab isn't
+      a swarmer spawns that many a tick. Swarmers' drops, and fighters' hits on each other, count
+      only once made.
 - **Garbage.** It is collected at set points between calls, not by Luau's clock, so weak tables
   hold alike everywhere.
 - **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs,
@@ -1196,6 +1276,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
+| `script.world_full` | a mod's call, or its rider taking its default, would add to the world past 1 GiB, as [the sandbox](#the-sandbox) measures it; or a mod's script declares defaults past it as it loads. In a tick, it's the `cause` of the `script.error` |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
 | `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
 | `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
@@ -1206,7 +1287,8 @@ Each has a stable `code` and names its subject. The scripts' own:
 The engine's errors that reach a script through a call keep their codes, in a `script.error`'s
 `cause`:
 
-- `ecs.no_entity`, `ecs.registered_late`, `asset.no_prefab` and `mod.ungranted`;
+- `ecs.no_entity`, `ecs.registered_late`, `asset.no_prefab`, `mod.ungranted` and
+  `script.world_full`;
 - `animation.no_clip`, and the other `animation.*` of `gg.tween`, `gg.play` and `gg.set_param`;
 - `reflect.*`: `reflect.wrong_kind`, `reflect.out_of_range`, `reflect.not_normalized`,
   `reflect.read_only`, `reflect.no_field`, `reflect.unknown_type`, `reflect.no_default`,

@@ -13,6 +13,7 @@ mod tween;
 
 pub use flipbook::Flipbook;
 pub use player::{AnimationPlayer, Play};
+pub(crate) use player::{PLAY_BYTES, PLAYER_BYTES};
 pub(crate) use skeleton::{Channel, Clip, Influences, Interpolation, Path, Skin, place};
 pub use states::{
     AnimationParam, AnimationState, AnimationStates, BlendPoint, ParamCondition, ParamTest,

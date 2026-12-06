@@ -12,11 +12,11 @@ use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_, Vector};
 use super::Scripts;
 use super::host::doc;
 use super::{
-    Declaring, Field, FieldRef, Loading, Shared, denied, entities, shared, shown, ungranted,
+    Declaring, Field, FieldRef, Loading, Shared, denied, entities, room, shared, shown, ungranted,
 };
-use crate::ecs::{ComponentId, Kind};
+use crate::ecs::{ComponentId, Kind, declaring_bytes, text_bytes};
 use crate::reflect::{Ident, Reflect, Type, Types, Value};
-use crate::{Entity, World};
+use crate::{Entity, Rewind, SandCells, World};
 
 /// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, which is 0.
 pub(super) fn handle(bits: u64) -> LightUserData {
@@ -415,6 +415,15 @@ pub(super) fn declare(
         }
         let own_doc = doc(shared.held.as_ref(), &loading.path);
         let mut world = shared.world.borrow_mut();
+        // A mod's fields and defaults go into the world's types, which its room holds. A reload
+        // counts what it adds to those its type held.
+        let held = world
+            .component_named(&name)
+            .map_or(0, |id| world.type_bytes(id));
+        let more = declaring_bytes(&name, &declared).saturating_sub(held);
+        if let Err(what) = room::declares(shared, &world, more) {
+            return refuse(loading, "script.world_full", what);
+        }
         let (id, changed) = match world.component_named(&name) {
             // Another script's type. A mod's script would take it as its own.
             Some(id) if shared.held.is_some() && world.doc_of(id) != own_doc => {
@@ -473,6 +482,20 @@ pub(super) fn read(lua: &Lua, (entity, key): (LightUserData, Lua_)) -> mlua::Res
         let world = shared.world.borrow();
         let reached = world.field_at(entity, missing(field)?, field.index);
         let reached = reached.map_err(|error| reaching(&world, entity, field, &error))?;
+        // Text that isn't a string, such as sand's cells, would be written out whole for each
+        // read, at any size. Scripts read a grid's cells one at a time (`gg.sand`).
+        let any: &dyn Any = reached;
+        if field.ty == Field::String && !any.is::<String>() {
+            let message = match any.is::<SandCells>() {
+                true => {
+                    "it holds a sand grid's cells, which scripts write as text but read one at a \
+                     time, with `gg.sand`"
+                }
+                false => "it holds text that isn't a string, which scripts write but don't read",
+            };
+            let error = Error::new("reflect.wrong_kind", message);
+            return Err(reaching(&world, entity, field, &error));
+        }
         to_lua(lua, reached, field.ty)
     })
 }
@@ -492,10 +515,65 @@ pub(super) fn write(
             let component = crate::reflect::shown(&field.component);
             return Err(denied(&format!("write:{component}"), &what));
         }
+        let id = missing(field)?;
+        // A mod's text counts what the field would hold past what it holds, before the copy, as
+        // the field's type reads it: sand's cells by the grid the text makes.
+        if let (Field::String, Lua_::String(text)) = (field.ty, &value) {
+            room::adds(shared, &shared.world.borrow(), |world, _| {
+                let Ok(held) = world.field_at(entity, id, field.index) else {
+                    return 0;
+                };
+                let now = world.field_bytes(entity, id, field.index);
+                text_bytes(held, &text.as_bytes()).saturating_sub(now)
+            })?;
+        }
+        // A mod's number may call for room the engine makes, such as a sand grid's size, or for
+        // more copies of the world a `Rewind` keeps: counted once set, and set back where the
+        // world hasn't the room. Only such types read the room, so other writes cost alike in any
+        // world. A write that makes less, or keeps fewer copies, reads none, so it passes in a full
+        // world. One that keeps more lets go of the ring once it passes (`room::release_ring`).
+        let numeric = matches!(
+            field.ty,
+            Field::Bool | Field::F32 | Field::F64 | Field::Int { .. }
+        );
+        let made = (shared.held.is_some() && numeric).then(|| {
+            let world = shared.world.borrow();
+            let rewind = world.component::<Rewind>() == Some(id);
+            (world.makes(id) || rewind).then(|| {
+                let was = world
+                    .field_at(entity, id, field.index)
+                    .map(Reflect::to_value);
+                let copies = rewind.then(|| crate::rewind::kept_by(&world, entity));
+                (world.made_bytes(entity, id), copies, was)
+            })
+        });
         let mut world = shared.world.borrow_mut();
-        let at = (entity, missing(field)?, field.index);
-        let set = set(&mut world, at, field.ty, &value);
-        set.map_err(|error| reaching(&world, entity, field, &error))
+        let set = set(&mut world, (entity, id, field.index), field.ty, &value);
+        set.map_err(|error| reaching(&world, entity, field, &error))?;
+        if let Some((before, copies, Ok(was))) = made.flatten() {
+            let after = world.made_bytes(entity, id);
+            let more = after.saturating_sub(before);
+            // The copies a call drops stay counted until the world's ring drops them.
+            let more_copies =
+                copies.is_some_and(|copies| crate::rewind::kept_by(&world, entity) > copies);
+            if more_copies {
+                room::keeps(shared, &world, entity);
+            }
+            let counted = match more > 0 || more_copies {
+                true => room::added(shared, &world, |_, _| more),
+                false => Ok(()),
+            };
+            if let Err(error) = counted {
+                let reached = world.field_to_set(entity, id, field.index, None);
+                let undone = reached.and_then(|reached| reached.set_value(&was));
+                undone.expect("a field takes back the value it held");
+                return Err(error);
+            }
+            if more_copies {
+                room::release_ring(shared, &mut world);
+            }
+        }
+        Ok(())
     })
 }
 

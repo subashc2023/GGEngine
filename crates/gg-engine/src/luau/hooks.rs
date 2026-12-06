@@ -747,7 +747,7 @@ static CALLS: &[(&str, Pays)] = &[
             levels: 1,
         },
     ),
-    // Its table's walk pays nothing more here: docs/DEFECTS.md's `gg.save` row.
+    // Its table's walk pays nothing more here: it pays as it goes, in saves.rs's `Reader`.
     ("save", Pays::Texts(&[1])),
     ("load", Pays::Texts(&[1])),
     ("quit", Pays::Nothing),

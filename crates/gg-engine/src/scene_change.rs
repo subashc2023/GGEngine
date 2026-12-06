@@ -34,11 +34,22 @@ pub(crate) struct SceneIn {
 ///
 /// A run logs the last one once the tick is final. It's a resource, so rollback takes it back with
 /// the world. No hash, recording, scene or snapshot reads it.
+///
+/// It keeps the first [`PATH_KEPT`] bytes of the scene's path, there and wherever the message
+/// quotes it, and [`MESSAGE_KEPT`] bytes of the message ([`crate::cut`]). A script may ask for a
+/// path of any length, and each copy of the world that a `Rewind` keeps holds the record, which a
+/// mod's room doesn't count.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Refused {
     pub(crate) count: u64,
     pub(crate) last: Option<(String, String, String)>,
 }
+
+/// The most bytes of a refused scene's path that [`Refused`] keeps.
+const PATH_KEPT: usize = 64;
+
+/// The most bytes of a refusal's message that [`Refused`] keeps, as many as a line `print` logs.
+const MESSAGE_KEPT: usize = 4096;
 
 impl Saved for SceneIn {
     const NAME: &'static str = "scene";
@@ -148,21 +159,37 @@ impl World {
             .map_or(0, |refused| refused.count)
     }
 
-    pub(crate) fn refuse_scene(&mut self, scene: &str, error: &Error) {
-        let last = Some((
-            error.code().to_owned(),
-            scene.to_owned(),
-            format!("{error:#}"),
-        ));
-        match self.resource_mut::<Refused>() {
-            Some(refused) => {
-                refused.count += 1;
-                refused.last = last;
-            }
-            None => {
-                self.insert_resource(Refused { count: 1, last });
-            }
+    /// Notes that the world refused a change to `scene` with `error`, and returns the code, scene
+    /// and message it keeps of it, cut short ([`Refused`]).
+    pub(crate) fn refuse_scene(&mut self, scene: &str, error: &Error) -> &(String, String, String) {
+        let path = crate::cut(scene, PATH_KEPT);
+        let mut message = format!("{error:#}");
+        // Errors such as `scene.not_found` and `scene.bad_path` name the path whole.
+        if scene.len() > PATH_KEPT {
+            message = message.replace(scene, &path);
         }
+        let last = (
+            error.code().to_owned(),
+            path.into_owned(),
+            crate::cut(&message, MESSAGE_KEPT).into_owned(),
+        );
+        if self.resource::<Refused>().is_none() {
+            self.insert_resource(Refused::default());
+        }
+        let refused = self.resource_mut::<Refused>().expect("inserted");
+        refused.count += 1;
+        refused.last.insert(last)
+    }
+
+    /// The bytes of text the world keeps of its last refused scene change.
+    #[cfg(test)]
+    pub(crate) fn refused_bytes(&self) -> u64 {
+        let last = self
+            .resource::<Refused>()
+            .and_then(|refused| refused.last.as_ref());
+        last.map_or(0, |(code, scene, message)| {
+            (code.len() + scene.len() + message.len()) as u64
+        })
     }
 
     pub(crate) fn scene_changes(&self) -> u64 {

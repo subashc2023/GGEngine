@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gg_core::{Error, Result};
 
+use super::measure::value_bytes;
 use super::{Entity, Saved, World};
 use crate::Tick;
 use crate::recording::text::{self, Text};
@@ -27,7 +28,13 @@ pub(crate) struct Events {
     received: Vec<Sent>,
     /// In the order sent. Each count is at least 1.
     waiting: Vec<(u32, Sent)>,
+    /// What the events held measure together, for the world's measure.
+    bytes: u64,
 }
+
+/// Bytes an event measures beside its name's text and its values: where it's sent, and its place
+/// in its list.
+pub(crate) const SENT_BYTES: u64 = 96;
 
 #[derive(Clone, Debug, PartialEq)]
 struct Sent {
@@ -35,6 +42,27 @@ struct Sent {
     name: String,
     /// A struct's fields, or else any other value.
     event: Value,
+    /// What it measures: [`SENT_BYTES`], its name's bytes and its values'.
+    bytes: u64,
+}
+
+impl Sent {
+    fn new(to: Entity, name: String, event: Value) -> Self {
+        let bytes = SENT_BYTES + name.len() as u64 + value_bytes(&event);
+        Self {
+            to,
+            name,
+            event,
+            bytes,
+        }
+    }
+}
+
+impl Events {
+    /// What the events held measure together, as the world's measure counts them.
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
+    }
 }
 
 impl World {
@@ -105,11 +133,8 @@ impl World {
             self.insert_resource(Events::default());
         }
         let events = self.resource_mut::<Events>().expect("inserted");
-        let sent = Sent {
-            to: entity,
-            name: name.to_owned(),
-            event,
-        };
+        let sent = Sent::new(entity, name.to_owned(), event);
+        events.bytes = events.bytes.saturating_add(sent.bytes);
         match ticks_in(after) {
             0 | 1 => events.sending.push(sent),
             ticks => events.waiting.push((ticks, sent)),
@@ -130,6 +155,8 @@ impl World {
     /// begins. Allocates nothing once the world has held as many.
     pub(crate) fn turn_events(&mut self) {
         if let Some(events) = self.resource_mut::<Events>() {
+            let received: u64 = events.received.iter().map(|sent| sent.bytes).sum();
+            events.bytes = events.bytes.saturating_sub(received);
             events.received.clear();
             mem::swap(&mut events.received, &mut events.sending);
             // Kept in the order sent, by moving down those still waiting.
@@ -141,6 +168,7 @@ impl World {
                         to: sent.to,
                         name: mem::take(&mut sent.name),
                         event: mem::replace(&mut sent.event, Value::Bool(false)),
+                        bytes: sent.bytes,
                     };
                     events.received.push(sent);
                 } else {
@@ -159,6 +187,7 @@ impl World {
             events.sending.clear();
             events.received.clear();
             events.waiting.clear();
+            events.bytes = 0;
         }
     }
 }
@@ -224,8 +253,7 @@ impl Saved for Events {
             else {
                 return Err(bad("an event without its entity, name and values"));
             };
-            let (to, name, event) = (to, name.clone(), event.clone());
-            Ok(Sent { to, name, event })
+            Ok(Sent::new(to, name.clone(), event.clone()))
         };
         let list = |name: &str| -> Result<Vec<Sent>> {
             let Some(Value::List(sent)) = field(&value, name) else {
@@ -250,9 +278,15 @@ impl Saved for Events {
             }
             Some(_) => return Err(bad("`waiting` isn't a list")),
         };
+        let (sending, received) = (list("sending")?, list("received")?);
+        let held = sending.iter().chain(&received);
+        let bytes = held
+            .chain(waiting.iter().map(|(_, sent)| sent))
+            .map(|sent| sent.bytes);
         Ok(Self {
-            sending: list("sending")?,
-            received: list("received")?,
+            bytes: bytes.fold(0, u64::saturating_add),
+            sending,
+            received,
             waiting,
         })
     }

@@ -56,6 +56,8 @@ struct Info {
     exclusive: Option<&'static str>,
     /// [`Component::cleared`].
     cleared: &'static [&'static str],
+    /// [`Component::makes`].
+    makes: bool,
     new_column: NewColumn,
 }
 
@@ -110,6 +112,7 @@ impl Components {
             index,
             exclusive: T::exclusive(),
             cleared: T::cleared(),
+            makes: T::makes(),
             new_column: NewColumn::Rust(|| Box::new(Vec::<T>::new()), size_of::<T>()),
         });
         self.ids.insert(TypeId::of::<T>(), id);
@@ -231,6 +234,7 @@ impl Components {
             index,
             exclusive: None,
             cleared: &[],
+            makes: false,
             new_column: NewColumn::Declared(declared),
         });
         self.by_name.insert(name, id);
@@ -274,6 +278,14 @@ impl Components {
         }
     }
 
+    /// Each type scripts declared, in registration order.
+    pub(super) fn declared_types(&self) -> impl Iterator<Item = &Arc<Declared>> {
+        self.infos.iter().filter_map(|info| match &info.new_column {
+            NewColumn::Declared(declared) => Some(declared),
+            NewColumn::Rust(..) => None,
+        })
+    }
+
     /// `T`'s id, from [`register`](Self::register).
     ///
     /// # Panics
@@ -299,6 +311,12 @@ impl Components {
         &self.infos[id.0 as usize].name
     }
 
+    /// Type `id`'s name, if there's a type of that id: a world rewound to before a type
+    /// registered has none, and a type registered later may take its id.
+    pub(super) fn name_of(&self, id: ComponentId) -> Option<&str> {
+        self.infos.get(id.0 as usize).map(|info| &*info.name)
+    }
+
     /// The type's key in the world's hash.
     ///
     /// The key comes from the type's name, so it is the same in every world.
@@ -313,6 +331,11 @@ impl Components {
 
     pub(super) fn exclusive(&self, id: ComponentId) -> Option<&'static str> {
         self.infos[id.0 as usize].exclusive
+    }
+
+    /// Whether type `id`'s [`Component::made_bytes`] may count more than 0.
+    pub(super) fn makes(&self, id: ComponentId) -> bool {
+        self.infos[id.0 as usize].makes
     }
 
     /// Each type with an exclusive field, with the field's name, in registration order.
@@ -970,6 +993,13 @@ pub trait AnyColumn: Any + Send + Sync {
     /// ([`Component::heap_bytes`]).
     fn bytes(&self) -> [usize; 2];
 
+    /// What `row`'s value measures from its content, as [`hash::measure`] reads it, with what the
+    /// engine makes of it ([`made_row`](Self::made_row)).
+    fn measure_row(&self, row: usize, world: &World) -> u64;
+
+    /// What the engine makes of `row`'s value beside its fields ([`Component::made_bytes`]).
+    fn made_row(&self, row: usize, world: &World) -> u64;
+
     /// The sum of its values' terms of the world's hash.
     ///
     /// Its type's key is `key`. Each value's entity is the entity of `rows` at its row. Entities a
@@ -1067,6 +1097,14 @@ impl<T: Component> AnyColumn for Vec<T> {
     fn bytes(&self) -> [usize; 2] {
         let heap = self.iter().map(Component::heap_bytes).sum();
         [self.capacity() * size_of::<T>(), heap]
+    }
+
+    fn measure_row(&self, row: usize, world: &World) -> u64 {
+        hash::measure(world, &self[row]).saturating_add(self[row].made_bytes(world))
+    }
+
+    fn made_row(&self, row: usize, world: &World) -> u64 {
+        self[row].made_bytes(world)
     }
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {

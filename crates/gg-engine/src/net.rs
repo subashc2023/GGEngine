@@ -250,8 +250,9 @@ const MAX_LINE: usize = 16 << 20;
 
 /// The most bytes of the host's world, its lines together.
 ///
-/// The joiner drops the connection past it.
-const MAX_WORLD: usize = 1 << 30;
+/// The joiner drops the connection past it. A mod's scripts fill the world to it at most, as the
+/// world measures (`luau`'s room).
+pub(crate) const MAX_WORLD: usize = 1 << 30;
 
 /// The most a load of a world from another run may allocate past its text or bytes: four times
 /// [`MAX_WORLD`].

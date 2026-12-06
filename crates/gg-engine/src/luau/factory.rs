@@ -4,15 +4,17 @@
 //! Networks' sums and jobs' and machines' fields are fields, which handles reach. These calls reach
 //! what fields don't: a line's items, sleep, a job's tile, posting and cancelling jobs, and needs
 //! by name. Each needs `read` or `write` of the type it reaches, as a field would, and none
-//! allocates unless it spawns or fails.
+//! allocates unless it spawns or fails. A mod's item, sleep and job count against the world's room
+//! before they're made ([`room`]).
 
 use gg_core::Error;
 use mlua::{Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
-use super::{Shared, shared, ungranted};
-use crate::{Belt, Entity, Job, Needs, World};
+use super::{Shared, room, shared, ungranted};
+use crate::ecs::ENTITY_BYTES;
+use crate::{Asleep, Belt, Entity, Job, Needs, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -95,6 +97,8 @@ fn belt_insert(_: &Lua, (line, at, kind): (Lua_, Lua_, Lua_)) -> mlua::Result<bo
         let kind = whole("`gg.belt_insert`'s kind", &kind, f64::from(u32::MAX))? as u32;
         may(shared, "Belt", true, "putting an item on a line")?;
         let mut world = shared.world.borrow_mut();
+        // An item measures two words, as the world's measure counts a line's.
+        room::adds(shared, &world, |_, _| 16)?;
         Ok(on_belt(&mut world, line, false, |belt| {
             belt.insert(at, kind)
         }))
@@ -115,8 +119,8 @@ fn belt_take(_: &Lua, (line, at, reach): (Lua_, Lua_, Lua_)) -> mlua::Result<Opt
     })
 }
 
-/// `gg.sleep(entity, ticks)`: puts `entity` to sleep ([`Asleep`](crate::Asleep)) for `ticks`
-/// ticks from this one, or until woken for nil. Needs `write:Asleep`.
+/// `gg.sleep(entity, ticks)`: puts `entity` to sleep ([`Asleep`]) for `ticks` ticks from this one,
+/// or until woken for nil. Needs `write:Asleep`.
 fn sleep(_: &Lua, (entity, ticks): (Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         ticking(shared, "puts an entity to sleep")?;
@@ -127,6 +131,10 @@ fn sleep(_: &Lua, (entity, ticks): (Lua_, Lua_)) -> mlua::Result<()> {
         };
         may(shared, "Asleep", true, "putting an entity to sleep")?;
         let mut world = shared.world.borrow_mut();
+        room::adds(shared, &world, |world, kept| {
+            let asleep = world.component::<Asleep>();
+            asleep.map_or(0, |id| world.component_bytes(kept, id))
+        })?;
         let until = ticks.map(|ticks| world.now() + ticks.max(1));
         world.sleep(entity, until).map_err(mlua::Error::external)
     })
@@ -213,6 +221,10 @@ fn post_job(_: &Lua, (column, row, kind, options): (Lua_, Lua_, Lua_, Lua_)) -> 
             }
         }
         may(shared, "Job", true, "posting a job")?;
+        room::adds(shared, &shared.world.borrow(), |world, kept| {
+            let id = world.component::<Job>();
+            ENTITY_BYTES.saturating_add(id.map_or(0, |id| world.component_bytes(kept, id)))
+        })?;
         let spawned = shared.world.borrow_mut().spawn(job);
         shared.fresh.borrow_mut().insert((spawned, None));
         Ok(Lua_::LightUserData(handle(spawned.to_bits())))

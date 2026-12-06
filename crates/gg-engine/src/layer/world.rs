@@ -217,12 +217,13 @@ impl Context {
                 "Put the scene's entities in place of the world's"
             ),
             Err(error) => {
+                // What the world keeps of it, cut short: a script may ask for any path.
+                let (code, scene, message) = self.world.refuse_scene(&scene, &error);
                 debug!(
-                    refused = error.code(),
-                    scene = &*scene,
-                    "{error:#}; the world stays as it was"
+                    refused = &**code,
+                    scene = &**scene,
+                    "{message}; the world stays as it was"
                 );
-                self.world.refuse_scene(&scene, &error);
             }
         }
     }

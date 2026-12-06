@@ -27,6 +27,7 @@ pub(crate) mod hasher;
 mod hierarchy;
 mod id;
 mod log;
+mod measure;
 mod memory;
 mod nodes;
 mod ops;
@@ -60,7 +61,7 @@ pub use deferred::Deferred;
 pub use diff::Difference;
 #[cfg(feature = "dev")]
 pub(crate) use diff::SceneEdit;
-pub(crate) use events::{Events, field};
+pub(crate) use events::{Events, SENT_BYTES, field};
 pub(crate) use gone::{Gone, Started};
 pub use hash::{Digest, WorldHash};
 pub(crate) use hash::{bytes_digest, text_digest};
@@ -71,6 +72,11 @@ pub use id::EntityId;
 use id::IdStream;
 pub(crate) use id::{mix64, splitmix64};
 pub use log::Log;
+#[cfg(test)]
+pub(crate) use measure::instances_loaded;
+pub(crate) use measure::{
+    ENTITY_BYTES, FIELD_BYTES, Measured, VALUE_BYTES, declaring_bytes, text_bytes,
+};
 pub(crate) use memory::map_bytes;
 pub use memory::{Memory, TableMemory};
 pub(crate) use nodes::node_id;
@@ -175,6 +181,31 @@ pub trait Component: Reflect + Clone {
     /// 0, the derive's, leaves them out of the count. [`Belt`](crate::Belt) counts its items.
     fn heap_bytes(&self) -> usize {
         0
+    }
+
+    /// The most bytes the engine makes of it beside its fields, read from its fields and from
+    /// `world`'s assets. The world's measure counts them, which holds what mods add to the world
+    /// (docs/LUAU.md's sandbox). 0, the derive's.
+    ///
+    /// - [`Sand`](crate::Sand) counts the cells its size calls for that a step has yet to make.
+    /// - [`Belt`](crate::Belt) counts the room it keeps for items.
+    /// - [`TileGen`](crate::TileGen) and [`TerrainGen`](crate::TerrainGen) count the map their
+    ///   size calls for, [`BulletEmitter2D`](crate::BulletEmitter2D) the bullets it keeps flying,
+    ///   and [`SwarmSpawner2D`](crate::SwarmSpawner2D) its most swarmers.
+    /// - The measure reads it only for a type whose [`makes`](Self::makes) says so, row by row.
+    /// - A script's write of a number counts what it adds to them. A script's text counts only
+    ///   itself, so they mustn't grow as a text grows: sand's shrink as its cells grow.
+    /// - It reads only fields a tween can't ease: integers, text and handles, never a float or a
+    ///   vector. A tween writes as the world steps, past the count. A mod's tween of a `Rewind`'s
+    ///   seconds is refused for that.
+    /// - A mod's write of a number calls it twice, so it must be cheap.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        0
+    }
+
+    /// Whether [`made_bytes`](Self::made_bytes) may count more than 0. False, the derive's.
+    fn makes() -> bool {
+        false
     }
 }
 

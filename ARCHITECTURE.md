@@ -404,7 +404,8 @@ the details.
     - the capabilities the mod asks for, which the game must grant;
     - a memory limit;
     - an interrupt budget per tick, and one for each stage of its load;
-    - a print rate.
+    - a print rate;
+    - what its scripts add to the world ([Trust](#trust)).
   - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
     compiles each file once, and keeps each mod's bytecode apart.
   - After refusals, a load runs again at most 16 times, and those reruns spend at most 16 budgets.
@@ -1365,12 +1366,29 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
 | A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
-| A mod | A stranger | It's held to its grant, budget, prints and memory ([Game code](#game-code)'s Mods) |
+| A mod | A stranger | It's held to its grant, budget, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
 - An allocation past its VM's memory limit fails as a script error. The limit bounds only the VM's
-  own heap, not what scripts add to the world.
+  own heap.
+- What a mod's scripts add to the world fails past 1 GiB of world (`script.world_full`), declared
+  defaults included. A game's own scripts add without bound, like Rust code.
+  - The world is measured from its content, never from capacities or a VM's memory, so every peer
+    refuses at the same call. It counts the most that the engine's types in
+    [docs/LUAU.md](docs/LUAU.md)'s sandbox make, such as a generated map's tiles, and once more for
+    each copy of the world a `Rewind` keeps, until its ring drops the copy. What else the engine
+    makes counts once made, or not at all ([DEFECTS.md](docs/DEFECTS.md)).
+  - Each call counts what it adds before it copies. What it makes past that count, such as a
+    prefab's instance or the room a number calls for, counts once made, and the call is undone past
+    the bound. Those counts read only integers, text and handles, which tweens don't ease. A mod's
+    tween of a `Rewind`'s field is refused, since a tween writes as the world steps.
+  - Calls that count nothing pass in a full world: a text, number or save that makes no more, a
+    write of a `Rewind`'s number that keeps no more copies, a floor taken up or laid over another,
+    a tile world's tile set again, and calls that only take away. A carve counts the most it could
+    add.
+  - A mod's call that keeps more copies makes the `Rewind` forget those it kept, which hold worlds
+    the room counted fewer times.
 - A world from another run loads within 4 GiB past its bytes
   ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's

@@ -55,6 +55,7 @@ mod probe;
 mod random;
 #[cfg(test)]
 mod reference;
+mod room;
 pub(crate) mod saves;
 mod ui;
 
@@ -318,6 +319,8 @@ pub(crate) struct Hosts {
     store: modules::Store,
     /// The mods' data, which every host here reads ([`Mods`]).
     pub(crate) data: SharedData,
+    /// What the world's measures keep for the mods' rooms, which every host here shares.
+    measured: room::Kept,
     /// As a run restores, its snapshot's scripts and modules (path, text), for a file whose text
     /// fails to load. Empty otherwise.
     kept: BTreeMap<String, String>,
@@ -378,6 +381,8 @@ struct Shared {
     data: RefCell<SharedData>,
     /// The modules this VM has run.
     modules: RefCell<Vec<modules::Module>>,
+    /// The room a mod's scripts have to add to the world.
+    room: room::Room,
     #[cfg(feature = "dev")]
     hooked: debugger::Hooked,
 }
@@ -420,6 +425,30 @@ impl Shared {
             return Ok(());
         }
         Err(denied(&capability.to_string(), &what()))
+    }
+
+    /// Takes `interrupts` from the running call's budget, for work an engine call does on a
+    /// script's values, such as walking a table's pairs. So a call refused after its walk has paid
+    /// for it.
+    ///
+    /// Fails as the budget's interrupt fails, past what's left of it, leaving the budget spent.
+    /// `doing` says what costs them, for the error.
+    fn spend(&self, interrupts: usize, doing: impl FnOnce() -> String) -> mlua::Result<()> {
+        let left = self.budget.get();
+        let spent = u32::try_from(interrupts).ok();
+        if let Some(after) = spent.and_then(|spent| left.checked_sub(spent)) {
+            self.budget.set(after);
+            return Ok(());
+        }
+        self.budget.set(0);
+        let what = match self.held {
+            Some(_) => "the mod's calls this tick ran past their",
+            None => "the call into the script ran past its",
+        };
+        Err(mlua::Error::runtime(format!(
+            "{what} budget of {BUDGET} of Luau's interrupts: {}",
+            doing()
+        )))
     }
 }
 
@@ -993,6 +1022,7 @@ impl Hosts {
             self.hosts.push(Rc::downgrade(host));
             *host.borrow().shared.store.borrow_mut() = self.store.clone();
             *host.borrow().shared.data.borrow_mut() = self.data.clone();
+            *host.borrow().shared.room.kept.borrow_mut() = self.measured.clone();
         }
         #[cfg(feature = "dev")]
         if let Some(debugger) = &self.debugger {

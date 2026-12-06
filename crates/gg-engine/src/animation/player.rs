@@ -21,6 +21,14 @@ use crate::{AnimationStates, Component, Entity, ModelRoot, Reflect, Tick, Transf
 #[derive(Clone, Debug, Default, PartialEq, Component)]
 pub struct AnimationPlayer(pub Vec<Play>);
 
+/// What an [`AnimationPlayer`] without plays adds to the world's measure at most
+/// ([`World::measure`]): its row and its list's length.
+pub(crate) const PLAYER_BYTES: u64 = 64;
+
+/// What a [`Play`] adds to the world's measure at most, beside its clip's name: its fields, as its
+/// digest writes them.
+pub(crate) const PLAY_BYTES: u64 = 96;
+
 /// A clip an [`AnimationPlayer`] plays.
 #[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct Play {
@@ -706,6 +714,23 @@ pub(crate) mod tests {
             .play(root, "Slide", f32::NAN)
             .expect_err("a fade of no number");
         assert_eq!(fade.code(), "reflect.out_of_range");
+    }
+
+    /// A play adds to the world's measure no more than a mod's `gg.play` counts before it: the
+    /// play and its clip's name, and an `AnimationPlayer` if its root had none.
+    #[test]
+    fn a_play_measures_what_scripts_count_for_it() {
+        let (mut cx, root) = spawned();
+        let world = cx.world_mut();
+        let measured = |world: &World| world.measure(&mut crate::ecs::Measured::default());
+        let before = measured(world);
+        world.play(root, "Slide", 0.0).expect("plays");
+        let played = measured(world) - before;
+        assert!(played <= PLAYER_BYTES + PLAY_BYTES + 5, "{played}");
+        let before = measured(world);
+        world.play(root, "Swing", 0.5).expect("plays");
+        let played = measured(world) - before;
+        assert!(played <= PLAY_BYTES + 5, "{played}");
     }
 
     /// The world's hash after roots play each clip, blended and cross-faded midway.

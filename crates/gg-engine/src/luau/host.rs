@@ -29,7 +29,7 @@ use super::fields::{
 use super::hooks::Code;
 use super::{
     BUDGET, Chunk, Declaring, Field, Heard, Held, Host, Loaded, Loading, SHARED, Shared, action,
-    contacts, data, entities, events, factory, finding, hooks, modules, random, saves, ui,
+    contacts, data, entities, events, factory, finding, hooks, modules, random, room, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -107,6 +107,7 @@ impl Host {
                 store: RefCell::default(),
                 data: RefCell::default(),
                 modules: RefCell::new(Vec::new()),
+                room: room::Room::new(),
                 #[cfg(feature = "dev")]
                 hooked: debugger::Hooked::new(lua.clone()),
             },
@@ -521,6 +522,7 @@ impl Host {
         } = self;
         // A mod's calls this tick share one budget.
         shared.budget.set(BUDGET);
+        shared.room.start();
         shared.fresh.borrow_mut().clear();
         // Events tell of every entity sent one, with values of any type, so a mod receives them
         // only with `read` of the whole world.
@@ -534,8 +536,17 @@ impl Host {
                 if let Some(on) = script.on_id {
                     let mut world = shared.world.borrow_mut();
                     world.list_with(on, &mut list);
+                    // A mod's rider takes its default where the world has room, counted before
+                    // the copy. The rest wait for a run that finds room.
+                    let mut full = None;
                     for &entity in &list {
                         if !world.has(entity, id) {
+                            let bytes =
+                                |world: &World, kept: &mut _| world.component_bytes(kept, id);
+                            if let Err(error) = room::adds(shared, &world, bytes) {
+                                full = Some((entity, error));
+                                break;
+                            }
                             let added = world.add_default(entity, &script.component);
                             added.expect("an entity alive is given a component it hasn't");
                             entities::rides(shared, entity, on, id);
@@ -549,6 +560,10 @@ impl Host {
                             let taken = world.remove_named(entity, &script.component);
                             taken.expect("an entity alive loses a component it has");
                         }
+                    }
+                    drop(world);
+                    if let Some((entity, error)) = full {
+                        failing(shared, &script.path, &mut script.failed, entity, Err(error));
                     }
                 }
                 let Loaded {

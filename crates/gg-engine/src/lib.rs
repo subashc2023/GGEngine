@@ -1449,6 +1449,28 @@ pub(crate) fn menu_style(style: &mut egui::Style) {
     }
 }
 
+/// `text`, cut to its first `most` bytes where it's longer, at a character's start, with how many
+/// bytes it had: `[cut at 64 bytes of 1048576]`.
+///
+/// It's for text a script or another run gives, which a log line quotes or the world keeps for
+/// one, such as a name no sound has. So that text can't fill the log or the world's copies.
+pub(crate) fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    match text.len() > most {
+        true => cut_had(text, most, text.len()).into(),
+        false => text.into(),
+    }
+}
+
+/// [`cut`] of text that had `had` bytes, of which `text` holds at least the first `most`, as
+/// `print`'s line reads only what fits of a string.
+pub(crate) fn cut_had(text: &str, most: usize, had: usize) -> String {
+    let mut end = most.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{} [cut at {most} bytes of {had}]", &text[..end])
+}
+
 /// Directory `name` beside the executable, such as `target/debug/logs` under `cargo run`.
 ///
 /// If the executable's path is unknown, the directory is in the working directory. It holds logs

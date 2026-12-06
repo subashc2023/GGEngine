@@ -1,5 +1,7 @@
 //! Tile maps: grids of a sheet's cells, written as text, whose solid tiles collide in 2D physics.
 
+use std::ops::Range;
+
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
 
@@ -554,34 +556,54 @@ impl TileMap {
     /// A row shorter than `column` is filled out with spaces, up to the map's widest row. A place
     /// past that, or below the last row, isn't set.
     pub fn set(&mut self, column: u32, row: u32, symbol: char) -> bool {
+        let mut encoded = [0; 4];
+        let with = &*symbol.encode_utf8(&mut encoded);
+        match self.put(column, row, symbol) {
+            Put::Nowhere => false,
+            Put::Over(was) => {
+                self.tiles[row as usize].replace_range(was, with);
+                true
+            }
+            Put::After(spaces) => {
+                let text = &mut self.tiles[row as usize];
+                text.extend(std::iter::repeat_n(' ', spaces));
+                text.push_str(with);
+                true
+            }
+        }
+    }
+
+    /// The bytes [`set`](Self::set) would add to the map's rows: a row's spaces up to `column`,
+    /// and `symbol`'s bytes past those of the character it replaces.
+    pub(crate) fn set_bytes(&self, column: u32, row: u32, symbol: char) -> u64 {
+        match self.put(column, row, symbol) {
+            Put::Nowhere => 0,
+            Put::Over(was) => symbol.len_utf8().saturating_sub(was.len()) as u64,
+            Put::After(spaces) => (spaces + symbol.len_utf8()) as u64,
+        }
+    }
+
+    /// Where [`set`](Self::set) puts `symbol` at `column` of `row`.
+    fn put(&self, column: u32, row: u32, symbol: char) -> Put {
         let Some(text) = self.tiles.get(row as usize) else {
-            return false;
+            return Put::Nowhere;
         };
         let at = column as usize;
         let found = match text.as_bytes().get(..=at).is_some_and(<[u8]>::is_ascii) {
             true => Some((at, char::from(text.as_bytes()[at]))),
             false => text.char_indices().nth(at),
         };
-        let mut encoded = [0; 4];
-        let with = &*symbol.encode_utf8(&mut encoded);
         match found {
-            Some((_, was)) if was == symbol => false,
-            Some((start, was)) => {
-                self.tiles[row as usize].replace_range(start..start + was.len_utf8(), with);
-                true
-            }
+            Some((_, was)) if was == symbol => Put::Nowhere,
+            Some((start, was)) => Put::Over(start..start + was.len_utf8()),
             // Past its row's end is a space already.
-            None if symbol == ' ' => false,
+            None if symbol == ' ' => Put::Nowhere,
             None => {
                 let width = self.tiles.iter().map(|text| text.chars().count()).max();
                 if at >= width.unwrap_or(0) {
-                    return false;
+                    return Put::Nowhere;
                 }
-                let text = &mut self.tiles[row as usize];
-                let count = text.chars().count();
-                text.extend(std::iter::repeat_n(' ', at - count));
-                text.push_str(with);
-                true
+                Put::After(at - text.chars().count())
             }
         }
     }
@@ -798,11 +820,37 @@ impl TileMap {
     ///
     /// Determinism: plain f32 arithmetic, so every platform carves the same tiles.
     pub fn carve(&mut self, at: Vec2, radius: f32, with: char) -> u32 {
-        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
-            return 0;
-        }
+        let mut hit = Vec::new();
+        self.reached(at, radius, |row, was| hit.push((row, was)));
         let mut encoded = [0; 4];
         let with = &*with.encode_utf8(&mut encoded);
+        // Last to first, so each row's byte ranges still hold their tiles.
+        for (row, was) in hit.iter().rev() {
+            self.tiles[*row].replace_range(was.clone(), with);
+        }
+        hit.len() as u32
+    }
+
+    /// The bytes [`carve`](Self::carve) would add to the map's rows: `with`'s bytes past those of
+    /// each tile it replaces.
+    pub(crate) fn carved_bytes(&self, at: Vec2, radius: f32, with: char) -> u64 {
+        let with = with.len_utf8();
+        let mut bytes = 0u64;
+        if with > 1 {
+            self.reached(at, radius, |_, was| {
+                bytes += with.saturating_sub(was.len()) as u64;
+            });
+        }
+        bytes
+    }
+
+    /// Gives `each` each solid tile whose middle is within `radius` of `at`, in the entity's space:
+    /// its row, and where its character's bytes lie in the row. Rows go down, and each row's tiles
+    /// left to right.
+    fn reached(&self, at: Vec2, radius: f32, mut each: impl FnMut(usize, Range<usize>)) {
+        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
+            return;
+        }
         // The rows and columns whose middles can be within reach, clamped to the map.
         let span = |from: f32| {
             let first = (from - radius - 0.5).ceil();
@@ -811,11 +859,10 @@ impl TileMap {
             (last >= 0.0).then_some(first..=last as usize)
         };
         let (Some(rows), Some(columns)) = (span(-at.y), span(at.x)) else {
-            return 0;
+            return;
         };
         let reach = radius * radius;
         let lookup = Lookup::new(&self.legend);
-        let (mut carved, mut hit) = (0, Vec::new());
         for row in rows {
             let Some(text) = self.tiles.get(row) else {
                 break;
@@ -829,18 +876,11 @@ impl TileMap {
                 };
                 let x = column as f32 + 0.5 - at.x;
                 if lookup.solid(symbol) && x * x + y * y <= reach {
-                    hit.push(start..start + symbol.len_utf8());
+                    each(row, start..start + symbol.len_utf8());
                 }
                 column += 1;
             }
-            // Right to left, so each byte range still holds its tile.
-            let text = &mut self.tiles[row];
-            for range in hit.drain(..).rev() {
-                text.replace_range(range, with);
-                carved += 1;
-            }
         }
-        carved
     }
 
     /// The middle and size of each of [`solid_rects`](Self::solid_rects), in the entity's space,
@@ -884,6 +924,30 @@ pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 
     carved
 }
 
+/// The most bytes [`carve_tiles`] would add to the world's measure: each map's tiles grown to
+/// `with`'s bytes ([`TileMap::carved_bytes`]), and the tile worlds' edits within reach.
+pub(crate) fn carve_bytes(world: &World, at: Vec2, radius: f32, with: char) -> u64 {
+    let mut bytes = crate::tile_world::carve_bound(world, f64::from(radius));
+    // A character of one byte replaces any in place.
+    if with.len_utf8() == 1 || world.component::<TileMap>().is_none() {
+        return bytes;
+    }
+    for (entity, map) in world.query::<(Entity, &TileMap)>() {
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let placed = placed.matrix;
+        let scale = placed.matrix3.x_axis.length();
+        let local = (placed.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let grown = map.carved_bytes(local, (f64::from(radius) / scale) as f32, with);
+        bytes = bytes.saturating_add(grown);
+    }
+    bytes
+}
+
 /// The map whose tile holds `at`, in the world, with that tile's column and row: of the maps whose
 /// rows reach `at`, the one of the lowest entity ID.
 ///
@@ -916,6 +980,16 @@ fn map_at(world: &World, at: Vec2) -> Option<(EntityId, Entity, UVec2)> {
 enum Found {
     Map(Entity, UVec2),
     World(Entity, [i64; 2]),
+}
+
+/// Where [`TileMap::set`] puts a character in its row.
+enum Put {
+    /// Nowhere: the character is there already, or the place is past the map.
+    Nowhere,
+    /// In place of the character whose bytes these are.
+    Over(Range<usize>),
+    /// At the row's end, after this many spaces.
+    After(usize),
 }
 
 /// The tile holding `at`, in the world: of the maps whose rows reach it and the tile worlds, which
@@ -967,6 +1041,20 @@ pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
             crate::tile_world::set_tile_of(world, entity, tile, symbol)
         }
         None => false,
+    }
+}
+
+/// The most bytes [`set_world_tile`] would add to the world's measure: a map's row's spaces and
+/// `symbol`'s bytes ([`TileMap::set_bytes`]), or a tile world's edit where its tile holds none
+/// ([`set_tile_bytes`](crate::tile_world::set_tile_bytes)).
+pub(crate) fn set_world_tile_bytes(world: &World, at: Vec2, symbol: char) -> u64 {
+    match tile_found(world, at) {
+        Some(Found::Map(entity, tile)) => {
+            let map = world.get::<TileMap>(entity).expect("found");
+            map.set_bytes(tile.x, tile.y, symbol)
+        }
+        Some(Found::World(entity, tile)) => crate::tile_world::set_tile_bytes(world, entity, tile),
+        None => 0,
     }
 }
 

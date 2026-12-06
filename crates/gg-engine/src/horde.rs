@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use gg_core::math::{Vec2, libm};
 use tracing::warn;
 
-use crate::ecs::{PrefabCopies, splitmix64};
+use crate::ecs::{PrefabCopies, Writable, splitmix64};
 use crate::navigation::near::Grid;
 use crate::navigation::{HordeFlows, Navigation};
 use crate::{Component, Entity, EntityId, Prefab, Reflect, Tick, Transform, World};
@@ -221,7 +221,7 @@ impl Default for Strike2D {
 ///
 /// A prefab of one entity spawns as a copy of its root, which reads the prefab once and
 /// allocates nothing after. A prefab of more allocates for each instance ([`Prefab::spawn`]).
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct SwarmSpawner2D {
     /// What it spawns: none for nothing.
     pub prefab: Option<Prefab>,
@@ -255,6 +255,22 @@ impl Default for SwarmSpawner2D {
         }
     }
 }
+
+impl Component for SwarmSpawner2D {
+    /// The swarmers it keeps the world to, where its prefab's are swarmers: its `most` instances
+    /// of its prefab, with those of the spawners its instances reach, each prefab at the most
+    /// `most` of its spawners, or fewer where all their `most`s bound them. None at a `most` of 0.
+    fn made_bytes(&self, world: &World) -> u64 {
+        let instances = |prefab| world.spawned_bytes(prefab, self.most);
+        self.prefab.map_or(0, instances)
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for SwarmSpawner2D {}
 
 /// Something lying in the world, such as a gem, that flies to a [`Collector2D`] that comes near and
 /// is collected.
@@ -1025,14 +1041,10 @@ pub fn strike_swarm(
     children.sort_unstable();
     let mut count = 0;
     for (entity, swarmer, transform) in world.query_mut::<(Entity, &mut Swarmer2D, &Transform)>() {
-        let middle = transform.translation.truncate().as_vec2();
-        let within = radius + swarmer.radius;
-        if swarmer.health == 0
-            || middle.distance_squared(at) > within * within
-            || children.binary_search(&entity).is_ok()
-        {
+        if !struck(swarmer, transform, at, radius) || children.binary_search(&entity).is_ok() {
             continue;
         }
+        let middle = transform.translation.truncate().as_vec2();
         let away = middle - at;
         let distance = away.length();
         if distance > 0.0 {
@@ -1068,6 +1080,30 @@ pub fn strike_swarm(
     world.keep_list(children);
     world.keep_list(evented);
     count
+}
+
+/// Whether a strike at `at` within `radius` reaches `swarmer`, at `transform`'s place, with health
+/// to take ([`strike_swarm`]). The strike checks apart that it isn't under a parent.
+fn struck(swarmer: &Swarmer2D, transform: &Transform, at: Vec2, radius: f32) -> bool {
+    let middle = transform.translation.truncate().as_vec2();
+    let within = radius + swarmer.radius;
+    !(swarmer.health == 0 || middle.distance_squared(at) > within * within)
+}
+
+/// Bytes a `SwarmHit` event measures at most among the world's events: the event, its name and
+/// its values, `by` given. A mod's room counts them ([`strike_events`]).
+pub(crate) const HIT_BYTES: u64 = 640;
+
+/// How many `SwarmHit` events [`strike_swarm`] at `at` within `radius` would send: one for each
+/// swarmer it would hit that has `events`. A mod's strike counts them before it strikes.
+pub(crate) fn strike_events(world: &World, at: Vec2, radius: f32) -> u64 {
+    let swarmers = world.query::<(Entity, &Swarmer2D, &Transform)>();
+    let sent = swarmers.filter(|&(entity, swarmer, transform)| {
+        swarmer.events
+            && struck(swarmer, transform, at, radius)
+            && world.get::<crate::Parent>(entity).is_none()
+    });
+    sent.count() as u64
 }
 
 /// The [`Swarmer2D`] nearest `at` in the XY plane within `within` units, if any: what a weapon

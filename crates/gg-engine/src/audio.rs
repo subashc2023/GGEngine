@@ -279,11 +279,17 @@ pub(crate) struct Queue {
     sounds: Vec<(Sound, Spot, SoundOptions)>,
     /// Each name shared with the VM that queued it, so a queue allocates nothing for it.
     named: Vec<(Arc<str>, Spot, SoundOptions)>,
+    /// What `named` measures: [`QUEUED_BYTES`] and the name's bytes for each.
+    named_bytes: u64,
     /// The music the tick asked for last, with its fade.
     music: Option<(Asked, Duration)>,
     /// The volumes the tick set last, with their fades, in [`Bus`]'s order.
     volumes: [Option<(f32, Duration)>; 3],
 }
+
+/// Bytes a sound queued by name measures beside its name's: its entry in the queue, and its name's
+/// count of references. A mod's room counts them ([`Queue::bytes`]).
+pub(crate) const QUEUED_BYTES: u64 = 96;
 
 /// Music a tick asked for: by handle or by name, or none for silence.
 #[derive(Clone, Debug, PartialEq)]
@@ -293,6 +299,20 @@ pub(crate) enum Asked {
 }
 
 impl Queue {
+    /// What the sounds and the music queued by name measure, as a mod's room counts them
+    /// (docs/LUAU.md's sandbox): [`QUEUED_BYTES`] and its name's bytes a sound, and the music's
+    /// name.
+    ///
+    /// It's alike on every peer: each tick's runs queue the same, and the queue empties as the
+    /// tick ends.
+    pub(crate) fn bytes(&self) -> u64 {
+        let music = match &self.music {
+            Some((Asked::Named(Some(name)), _)) => name.len() as u64,
+            _ => 0,
+        };
+        self.named_bytes.saturating_add(music)
+    }
+
     /// The sounds queued by name, with where from.
     #[cfg(test)]
     pub(crate) fn named(&self) -> impl Iterator<Item = (&str, Place)> {
@@ -361,7 +381,8 @@ impl World {
 
     /// Queues the music a layer added as `name`, or silence for `None`, like
     /// [`play_music`](Self::play_music), for scripts. A name no music has plays nothing, warning
-    /// `audio.no_music` once per name as the queue plays.
+    /// `audio.no_music` once per name as the queue plays, for the first [`MOST_UNKNOWN`] such
+    /// names.
     pub(crate) fn play_music_named(&mut self, name: Option<Arc<str>>, fade: Duration) {
         self.queue().music = Some((Asked::Named(name), fade));
     }
@@ -384,11 +405,14 @@ impl World {
     /// to play from `place`, like [`play_sound`](Self::play_sound), for scripts.
     ///
     /// A name no sound has plays nothing. It warns `audio.no_sound` once per name as the queue
-    /// plays. So the tick, which never reads what plays, runs alike in runs with and without the
-    /// sound.
+    /// plays, for the first [`MOST_UNKNOWN`] such names. So the tick, which never reads what
+    /// plays, runs alike in runs with and without the sound.
     pub(crate) fn play_named(&mut self, name: Arc<str>, place: Place, options: SoundOptions) {
         let spot = Spot::new(place, self);
-        self.queue().named.push((name, spot, options));
+        let queue = self.queue();
+        let bytes = QUEUED_BYTES.saturating_add(name.len() as u64);
+        queue.named_bytes = queue.named_bytes.saturating_add(bytes);
+        queue.named.push((name, spot, options));
     }
 
     /// Gives the world a queue if it has none.
@@ -464,10 +488,10 @@ pub(crate) struct Audio<B: Backend = CpalBackend> {
     queued: Vec<(Sound, Spot, SoundOptions)>,
     /// Whether the mixer was full as the last sound started, so it warns once as it fills.
     full: bool,
-    /// The names queued that no sound has, each warned of once.
-    unknown: Vec<Arc<str>>,
-    /// The names queued that no music has, each warned of once.
-    unknown_music: Vec<Arc<str>>,
+    /// The digests of names queued that no sound has, each warned of once ([`unwarned`]).
+    unknown: Vec<u64>,
+    /// The digests of names queued that no music has, each warned of once.
+    unknown_music: Vec<u64>,
     playback: Playback,
     /// The sound a tool plays to listen to it ([`Audio::listen`]), and the second of the sound its
     /// play starts at.
@@ -495,6 +519,51 @@ impl<B: Backend> Default for Audio<B> {
             listening: None,
         }
     }
+}
+
+/// The most names no sound has, and the most no music has, that a run warns of. Past them, such
+/// names play nothing unwarned. Each warning quotes at most [`NAME_SHOWN`] bytes of its name. So
+/// names a mod makes up, long or many, which need no grant, can't fill the run's memory or its log.
+const MOST_UNKNOWN: usize = 64;
+
+/// The most bytes of a name no sound or music has that its warning quotes ([`crate::cut`]).
+const NAME_SHOWN: usize = 64;
+
+/// Whether `name`, which no sound or music has, is to be warned of: the first time, while
+/// `warned`, the digests of those warned of, holds fewer than [`MOST_UNKNOWN`]. Keeps its digest
+/// if so.
+fn unwarned(warned: &mut Vec<u64>, name: &str) -> bool {
+    if warned.len() >= MOST_UNKNOWN {
+        return false;
+    }
+    let digest = name_digest(name);
+    let new = !warned.contains(&digest);
+    if new {
+        warned.push(digest);
+    }
+    new
+}
+
+/// The digest [`unwarned`] keeps of `name`: of its length and its first [`NAME_SHOWN`] bytes,
+/// which its warning quotes.
+///
+/// So a play of a name of any length digests at most 72 bytes. Names alike in those bytes and
+/// their length warn as one, as their warnings would read alike.
+fn name_digest(name: &str) -> u64 {
+    let shown = &name.as_bytes()[..name.len().min(NAME_SHOWN)];
+    let mut key = [0; 8 + NAME_SHOWN];
+    key[..8].copy_from_slice(&(name.len() as u64).to_le_bytes());
+    key[8..8 + shown.len()].copy_from_slice(shown);
+    let key = &key[..8 + shown.len()];
+    #[cfg(test)]
+    DIGESTED.set(DIGESTED.get() + key.len());
+    crate::ecs::bytes_digest(key)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The bytes [`name_digest`] has digested on this thread, for tests of what a play costs.
+    static DIGESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What hears the sounds ([`Place`]).
@@ -932,21 +1001,22 @@ impl<B: Backend> Audio<B> {
         }
     }
 
-    /// The music added as `name`. `None` if there's none, warning `audio.no_music` the first time.
+    /// The music added as `name`. `None` if there's none, warning `audio.no_music` the first time
+    /// ([`unwarned`]).
     fn music_named(&mut self, name: Arc<str>) -> Option<Music> {
         if let Some(at) = self.music.iter().position(|(held, _)| **held == *name) {
             return Some(Music(
                 u32::try_from(at).expect("fewer than 2³² pieces of music"),
             ));
         }
-        if !self.unknown_music.contains(&name) {
+        if unwarned(&mut self.unknown_music, &name) {
             let names: Vec<&str> = self.music.iter().map(|(held, _)| &**held).collect();
+            let name = crate::cut(&name, NAME_SHOWN);
             warn!(
                 code = "audio.no_music",
                 music = &*name,
                 "No music was added as {name:?}, so it plays nothing: the music is {names:?}"
             );
-            self.unknown_music.push(name);
         }
         None
     }
@@ -989,25 +1059,27 @@ impl<B: Backend> Audio<B> {
 
     /// Moves the sounds `queue` holds by name among those it holds by handle.
     ///
-    /// Leaves out names no sound has. Each such name warns `audio.no_sound` the first time.
+    /// Leaves out names no sound has. Each such name warns `audio.no_sound` the first time, up to
+    /// [`MOST_UNKNOWN`] names.
     fn resolve(&mut self, queue: &mut Queue) {
+        queue.named_bytes = 0;
         for (name, spot, options) in queue.named.drain(..) {
             match self.sounds.iter().position(|held| *held.name == *name) {
                 Some(at) => {
                     let index = u32::try_from(at).expect("fewer than 2³² sounds");
                     queue.sounds.push((Sound(index), spot, options));
                 }
-                None if self.unknown.contains(&name) => {}
-                None => {
+                None if unwarned(&mut self.unknown, &name) => {
                     let names: Vec<&str> = self.sounds.iter().map(|held| &*held.name).collect();
+                    let name = crate::cut(&name, NAME_SHOWN);
                     warn!(
                         code = "audio.no_sound",
                         sound = &*name,
                         "No sound was added as {name:?}, so it plays nothing: the sounds are \
                          {names:?}"
                     );
-                    self.unknown.push(name);
                 }
+                None => {}
             }
         }
     }

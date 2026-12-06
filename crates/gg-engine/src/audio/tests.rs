@@ -243,13 +243,65 @@ fn sounds_queued_by_name_play_as_the_sound_added_so() {
             (0, 0)
         );
     }
-    assert_eq!(audio.unknown, [Arc::<str>::from("nope")]);
+    assert_eq!(audio.unknown, [name_digest("nope")]);
     let mut played = Vec::new();
     for _ in 0..2 {
         world.play_named("chime".into(), Place::Nowhere, SoundOptions::default());
         audio.play_queued_again(&mut world, &mut played);
         assert_eq!(played, [chime]);
     }
+}
+
+/// Names no sound or music has warn once each, for the first 64 of each, and the run keeps a
+/// digest of each, not its text. Each warning quotes the first 64 bytes of its name. So names a
+/// mod makes up, long or many, can't fill the run's memory or its log as the ticks go by.
+#[test]
+fn names_no_sound_has_warn_for_the_first_64() {
+    let mut audio: Audio = Audio::default();
+    audio.add("chime", silence(480));
+    let mut world = World::default();
+    let logged = crate::testing::logged();
+    let long = "x".repeat(1 << 16);
+    for tick in 0..4 {
+        for n in 0..100 {
+            let name: Arc<str> = format!("{tick}.{n}{long}").into();
+            world.play_named(Arc::clone(&name), Place::Nowhere, SoundOptions::default());
+            world.play_music_named(Some(name), Duration::ZERO);
+        }
+        audio.play_queued(&mut world);
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let warned = |code: &str| codes.iter().filter(|&logged| logged == code).count();
+    assert_eq!(warned("audio.no_sound"), MOST_UNKNOWN);
+    // The music a tick asks for last.
+    assert_eq!(warned("audio.no_music"), 4);
+    assert_eq!(audio.unknown.len(), MOST_UNKNOWN);
+    assert_eq!(audio.unknown_music.len(), 4);
+    // Names of 64 KiB, each quoted twice, would make each line 128 KiB.
+    let largest = logged.bytes.try_iter().max().unwrap_or(0);
+    assert!(largest < 1024, "a warning of {largest} bytes");
+}
+
+/// A name no sound or music has costs a digest of its length and its first 64 bytes, however long
+/// it is. So a mod's play of a name of 48 MiB, which needs no grant, digests no more than a play of
+/// a name of 100 bytes, each time it's queued, where a digest of the whole name took a tick of
+/// 21 such plays most of a second.
+#[test]
+fn a_long_unknown_name_digests_no_more_than_a_short_one() {
+    let mut audio: Audio = Audio::default();
+    audio.add("chime", silence(480));
+    let mut world = World::default();
+    let mut digested = |name: &Arc<str>| {
+        let before = DIGESTED.get();
+        world.play_named(Arc::clone(name), Place::Nowhere, SoundOptions::default());
+        world.play_music_named(Some(Arc::clone(name)), Duration::ZERO);
+        audio.play_queued(&mut world);
+        DIGESTED.get() - before
+    };
+    let [short, long] = ["y".repeat(100), "x".repeat(48 << 20)].map(Arc::<str>::from);
+    let (short, long) = (digested(&short), digested(&long));
+    assert!(short > 0, "a sound's and music's name each digested");
+    assert!(long <= short, "{long} bytes of 48 MiB, {short} of 100");
 }
 
 /// A run without an output, such as headless, logs each sound and music it starts all the same.

@@ -1,7 +1,7 @@
 //! What tests share.
 //!
 //! - The shapes an egui pass paints, in development builds, which have the UI.
-//! - The codes of logged events.
+//! - The codes of logged events, and their bytes.
 //! - The lock that keeps core-hungry tests from running beside clock-paced ones.
 //! - Model draws.
 //! - Transforms along x.
@@ -94,16 +94,44 @@ impl Visit for Code {
     fn record_debug(&mut self, _: &Field, _: &dyn fmt::Debug) {}
 }
 
-/// The codes of events logged on a thread while it's held, from [`logged`].
+/// Sends the bytes of each event that reaches it: its fields' and its message's, as its log line
+/// writes them.
+struct Bytes(Sender<usize>);
+
+impl<S: Subscriber> Layer<S> for Bytes {
+    fn on_event(&self, event: &Event<'_>, _: layer::Context<'_, S>) {
+        let mut bytes = Counted(0);
+        event.record(&mut bytes);
+        let _ = self.0.send(bytes.0);
+    }
+}
+
+/// The bytes of an event's fields and message.
+struct Counted(usize);
+
+impl Visit for Counted {
+    fn record_str(&mut self, _: &Field, value: &str) {
+        self.0 += value.len();
+    }
+
+    fn record_debug(&mut self, _: &Field, value: &dyn fmt::Debug) {
+        self.0 += format!("{value:?}").len();
+    }
+}
+
+/// The codes of events logged on a thread while it's held, and their bytes, from [`logged`].
 ///
-/// The receiver comes first, so the guards drop after it. The guard set later drops first.
+/// The receivers come first, so the guards drop after them. The guard set later drops first.
 pub(crate) struct Logged {
     pub(crate) codes: std::sync::mpsc::Receiver<String>,
+    /// Each event's bytes, as [`Bytes`] counts them.
+    pub(crate) bytes: std::sync::mpsc::Receiver<usize>,
     _codes: tracing::subscriber::DefaultGuard,
     _other: tracing::subscriber::DefaultGuard,
 }
 
-/// Sends the code of each event logged on this thread to the returned [`Logged`] while it's held.
+/// Sends the code and bytes of each event logged on this thread to the returned [`Logged`] while
+/// it's held.
 ///
 /// Other tests' logs from their threads don't reach it. Two dispatchers stay registered, so
 /// tracing-core combines every live dispatcher's interest in a callsite that another thread
@@ -115,10 +143,14 @@ pub(crate) fn logged() -> Logged {
 
     let other = tracing::subscriber::set_default(tracing_subscriber::registry());
     let (sender, codes) = std::sync::mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(sender));
+    let (counter, bytes) = std::sync::mpsc::channel();
+    let subscriber = (tracing_subscriber::registry())
+        .with(Codes(sender))
+        .with(Bytes(counter));
     let set = tracing::subscriber::set_default(subscriber);
     Logged {
         codes,
+        bytes,
         _codes: set,
         _other: other,
     }

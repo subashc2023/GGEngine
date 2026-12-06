@@ -3,15 +3,17 @@
 //!
 //! An event's fields go in sorted by name, so its values, their saved text and what scripts make of
 //! them don't depend on Luau's table order. A mod needs `write` of the whole world to send one,
-//! because the game's own scripts receive it.
+//! because the game's own scripts receive it. A mod's event counts what it holds against the
+//! world's room before it's made ([`room`]).
 
 use gg_core::math::Vec3;
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::entities::{self, argument};
 use super::fields::{bits, handle, named, vector_of, vector3_of};
-use super::{shared, shown};
+use super::{Shared, room, shared, shown};
 use crate::Entity;
+use crate::ecs::{FIELD_BYTES, SENT_BYTES, VALUE_BYTES};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Value};
 
@@ -39,6 +41,10 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
                 )
             },
         )?;
+        if shared.held.is_some() {
+            let bytes = bytes(shared, &name, &event)?;
+            room::adds(shared, &shared.world.borrow(), |_, _| bytes)?;
+        }
         let event = match event {
             Lua_::Nil => Value::Struct(Vec::new()),
             Lua_::Table(table) => fields_of(&name, &table)?,
@@ -103,6 +109,30 @@ fn delay(options: &Table) -> mlua::Result<f64> {
         after = seconds;
     }
     Ok(after)
+}
+
+/// What event `name` of fields `event` measures once sent, as [`Events`](crate::ecs::Events) keeps
+/// it: its name and each field's name and string, each value as reflection holds it.
+///
+/// Its walk of the fields pays the call's budget, an interrupt a pair, before the world's room
+/// counts them. So a send the room refuses has paid for what it walked, and the copy's walk after
+/// it costs no more.
+fn bytes(shared: &Shared, name: &str, event: &Lua_) -> mlua::Result<u64> {
+    let mut fields = 0u64;
+    if let Lua_::Table(table) = event {
+        for pair in table.pairs::<Lua_, Lua_>() {
+            let walked = || {
+                let name = shown(name.as_bytes());
+                format!("sending `{name}` takes one for each pair of its event")
+            };
+            shared.spend(1, walked)?;
+            let (key, value) = pair?;
+            let text = room::text_bytes(&key).saturating_add(room::text_bytes(&value));
+            fields = fields.saturating_add((VALUE_BYTES + FIELD_BYTES).saturating_add(text));
+        }
+    }
+    let sent = SENT_BYTES + VALUE_BYTES + name.len() as u64;
+    Ok(sent.saturating_add(fields))
 }
 
 /// The struct value of `table`, an event's fields, sorted by name.

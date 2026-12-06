@@ -11,6 +11,12 @@ use super::CHUNK;
 /// The most cells a grid holds: 4,096 by 4,096.
 pub(crate) const MOST_CELLS: u64 = 1 << 24;
 
+/// What `cells` cells measure in the world ([`World::measure`](crate::World::measure)): two bytes
+/// each, and a bit for whether each is solid.
+pub(crate) fn cells_bytes(cells: u64) -> u64 {
+    cells.saturating_mul(2).saturating_add(cells.div_ceil(8))
+}
+
 /// A [`Sand`](super::Sand) grid's cells: each a material's index and a shade, row by row from the
 /// top.
 ///
@@ -178,15 +184,7 @@ impl SandCells {
                 text.get(..24).unwrap_or(text)
             )));
         };
-        let size = size.split_once('x').and_then(|(width, height)| {
-            Some((
-                width.trim().parse::<u32>().ok()?,
-                height.trim().parse().ok()?,
-            ))
-        });
-        let Some((width, height)) = size
-            .filter(|&(w, h)| w <= 4096 && h <= 4096 && u64::from(w) * u64::from(h) <= MOST_CELLS)
-        else {
+        let Some((width, height)) = grid_size(size) else {
             return Err(bad(
                 "a grid's size is its width and height, as `64x32`, each at most 4096".to_owned(),
             ));
@@ -227,6 +225,28 @@ impl SandCells {
         read.shade_by_place();
         Ok(read)
     }
+
+    /// What cells read from `text` would measure in the world, as [`Reflect::digest`] counts
+    /// them, read from the size the text starts with. So a script's short text counts the grid it
+    /// makes before it's made. Text that isn't cells counts as none, since it makes none.
+    pub(crate) fn text_bytes(text: &[u8]) -> u64 {
+        // The size is what comes before the first `:`, as `from_text` splits the text.
+        let size = text.iter().position(|&byte| byte == b':').and_then(|end| {
+            let size = std::str::from_utf8(&text[..end]).ok()?;
+            grid_size(size.trim_start())
+        });
+        let cells = size.map_or(0, |(width, height)| u64::from(width) * u64::from(height));
+        16 + cells_bytes(cells)
+    }
+}
+
+/// The width and height `size`, the text before a grid's `:`, gives: each at most 4,096.
+fn grid_size(size: &str) -> Option<(u32, u32)> {
+    let (width, height) = size.split_once('x')?;
+    let width = width.trim().parse::<u32>().ok()?;
+    let height = height.trim().parse::<u32>().ok()?;
+    let fits = width <= 4096 && height <= 4096;
+    (fits && u64::from(width) * u64::from(height) <= MOST_CELLS).then_some((width, height))
 }
 
 /// A shade from a roll's top byte.
@@ -268,8 +288,13 @@ impl Reflect for SandCells {
         None
     }
 
-    /// The size, then the materials eight to a word: what the text holds.
+    /// The size, then the materials eight to a word: what the text holds. A measure counts the
+    /// cells as the grid holds them, two bytes and a bit each, without reading them.
     fn digest(&self, to: &mut Digest<'_>) {
+        if to.measuring() {
+            to.count(16 + cells_bytes(self.cells.len() as u64));
+            return;
+        }
         to.word(u64::from(self.width));
         to.word(u64::from(self.height));
         let (words, rest) = self.cells.as_chunks::<8>();

@@ -312,6 +312,17 @@ impl AnyColumn for Column {
         [self.slots.capacity() * size_of::<Slot>(), text.sum()]
     }
 
+    fn measure_row(&self, row: usize, world: &World) -> u64 {
+        let slots = self.row(row).iter();
+        let measured = slots.map(|slot| hash::measure(world, slot.reflect()));
+        measured.fold(0, u64::saturating_add)
+    }
+
+    /// Nothing: the engine makes nothing of a declared type's fields.
+    fn made_row(&self, _row: usize, _world: &World) -> u64 {
+        0
+    }
+
     fn append(&mut self, from: &mut dyn AnyColumn) {
         let from = Self::of(from);
         if same(&self.declared, &from.declared) {

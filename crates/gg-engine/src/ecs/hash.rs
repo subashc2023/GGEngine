@@ -72,6 +72,9 @@ impl fmt::Display for WorldHash {
 }
 
 /// What [`Reflect::digest`] writes a value into, word by word. Each word is mixed into the state.
+///
+/// A digest that measures a value for the world's measure mixes nothing: it counts the bytes
+/// written in place of the state.
 pub struct Digest<'w> {
     state: u64,
     /// Supplies the IDs of entities a value holds.
@@ -83,6 +86,8 @@ pub struct Digest<'w> {
     reads: u8,
     /// The slots of the entities it read, for a term the world keeps.
     held: Option<&'w mut Held>,
+    /// The bytes written so far, while it measures; `None` while it hashes.
+    measured: Option<u64>,
 }
 
 /// The slots of the entities a row's kept terms read, so a death makes stale only the terms that
@@ -159,7 +164,24 @@ impl Held {
 
 impl Digest<'_> {
     pub(crate) fn word(&mut self, word: u64) {
-        self.state = absorb(self.state, word);
+        match &mut self.measured {
+            Some(bytes) => *bytes = bytes.saturating_add(8),
+            None => self.state = absorb(self.state, word),
+        }
+    }
+
+    /// Whether it [`measure`]s in place of hashing. A value whose digest reads many words, such as
+    /// sand's cells, may then [`count`](Self::count) them at once.
+    pub(crate) fn measuring(&self) -> bool {
+        self.measured.is_some()
+    }
+
+    /// Counts `bytes` toward the value's [`measure`] without writing them; nothing while it hashes.
+    /// A value whose digest is a sum, such as a belt's items, counts what the sum stands for.
+    pub(crate) fn count(&mut self, bytes: u64) {
+        if let Some(measured) = &mut self.measured {
+            *measured = measured.saturating_add(bytes);
+        }
     }
 
     pub(crate) fn int(&mut self, n: i64) {
@@ -181,14 +203,22 @@ impl Digest<'_> {
         self.word(if x.is_nan() { NAN64 } else { x.to_bits() });
     }
 
-    /// Writes the number of bytes, then each 8 bytes, little-endian.
+    /// Writes the number of bytes, then each 8 bytes, little-endian. A measure counts the number
+    /// and the bytes, without reading them.
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
-        self.state = absorb_bytes(self.state, bytes);
+        match &mut self.measured {
+            Some(measured) => *measured = measured.saturating_add(8 + bytes.len() as u64),
+            None => self.state = absorb_bytes(self.state, bytes),
+        }
     }
 
     /// Writes `entity` by its ID; 0 if dead or hidden. A client's load of a view without the
     /// entity finds it dead.
     pub(crate) fn entity(&mut self, entity: Entity) {
+        if self.measuring() {
+            self.word(0);
+            return;
+        }
         self.reads |= HELD;
         if let Some(held) = &mut self.held {
             held.note(entity.index);
@@ -201,8 +231,13 @@ impl Digest<'_> {
     }
 
     /// Writes `texture` by its name (ID, else path); 0 if none. So a texture file renamed with its
-    /// ID file hashes as before.
+    /// ID file hashes as before. A measure counts a word, the handle a component holds, so names
+    /// never change it.
     pub(crate) fn texture(&mut self, texture: Texture) {
+        if self.measuring() {
+            self.word(0);
+            return;
+        }
         self.reads |= NAMED;
         match self.world.assets().name(texture) {
             Some(name) => self.bytes(name.as_bytes()),
@@ -212,6 +247,10 @@ impl Digest<'_> {
 
     /// Writes `model` by its name, like a texture.
     pub(crate) fn model(&mut self, model: Model) {
+        if self.measuring() {
+            self.word(0);
+            return;
+        }
         self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().model_name(model).as_bytes());
@@ -219,6 +258,10 @@ impl Digest<'_> {
 
     /// Writes `font` by its name, like a texture.
     pub(crate) fn font(&mut self, font: Font) {
+        if self.measuring() {
+            self.word(0);
+            return;
+        }
         self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().font_name(font).as_bytes());
@@ -226,6 +269,10 @@ impl Digest<'_> {
 
     /// Writes `prefab` by its name, like a texture.
     pub(crate) fn prefab(&mut self, prefab: Prefab) {
+        if self.measuring() {
+            self.word(0);
+            return;
+        }
         self.reads |= NAMED;
         let world = self.world;
         self.bytes(world.assets().prefab_name(prefab).as_bytes());
@@ -355,10 +402,31 @@ pub(super) fn term(
         hidden,
         reads: 0,
         held,
+        measured: None,
     };
     digest(&mut to);
     *reads |= to.reads;
     to.state
+}
+
+/// What `value` measures, in bytes: 8 for each word its digest writes, and a string's bytes.
+///
+/// - It walks the content the world's hash reads, so it's alike on every peer. It reads lengths,
+///   never a capacity.
+/// - It mixes nothing and reads no string's bytes, so a string costs its length alone.
+/// - An entity or an asset counts a word, never its ID or name.
+/// - A value whose digest sums what it holds counts that too ([`Digest::count`]).
+pub(crate) fn measure(world: &World, value: &dyn Reflect) -> u64 {
+    let mut to = Digest {
+        state: 0,
+        world,
+        hidden: &[],
+        reads: 0,
+        held: None,
+        measured: Some(0),
+    };
+    value.digest(&mut to);
+    to.measured.unwrap_or(0)
 }
 
 /// The term of a parent of ID `parent`: its ID, then its children's IDs in order, then their

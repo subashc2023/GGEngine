@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use crate::ecs::ComponentId;
+use crate::ecs::{ComponentId, Writable};
 use crate::reflect::Value;
 use crate::terrain::{Slope, TerrainMaker};
-use crate::{Component, Entity, TerrainGen, TileMap, World};
+use crate::{Component, Entity, Reflect, TerrainGen, TileMap, World};
 
 #[cfg(test)]
 mod tests;
@@ -28,7 +28,7 @@ mod tests;
 ///   restart takes, keep the tiles as they are. Remove the generator to save the tiles.
 /// - **Determinism.** Integer hashes and IEEE arithmetic only: every platform makes the same map,
 ///   bit for bit.
-#[derive(Clone, Debug, PartialEq, Component)]
+#[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TileGen {
     /// What picks the world: each seed makes another.
     pub seed: u64,
@@ -107,8 +107,39 @@ impl Default for TileGen {
     }
 }
 
+impl Component for TileGen {
+    /// The map its size calls for, at 4 bytes a tile, the most a character takes, and 8 a row. It
+    /// counts while its map holds those tiles too, since it may fill the map again.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        map_bytes(self.width, self.height)
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for TileGen {}
+
 /// The most tiles a generator makes.
 const MOST: u64 = 1 << 26;
+
+/// The columns and rows of a map that a generator of `width` by `height` fills: each from 1 to
+/// 16,384, and at most [`MOST`] tiles, past which it has fewer rows.
+pub(crate) fn map_size(width: u32, height: u32) -> (u32, u32) {
+    let width = width.clamp(1, 16384);
+    let height = height.clamp(1, 16384).min((MOST / u64::from(width)) as u32);
+    (width, height)
+}
+
+/// What a map that a generator of `width` by `height` fills adds to the world's measure at most: a
+/// string a row, at 8 bytes and 4 a tile, the most a character takes, and the list's 8. So it
+/// counts the map whatever its characters, which a script's text sets.
+pub(crate) fn map_bytes(width: u32, height: u32) -> u64 {
+    let (columns, rows) = map_size(width, height);
+    let row = 8 + 4 * u64::from(columns);
+    8 + u64::from(rows) * row
+}
 
 /// Half the width of a tunnel, in noise: where two-octave noise is this near its middle.
 const TUNNEL: f32 = 0.03;
@@ -405,11 +436,7 @@ impl TileGen {
     /// The map's rows, top first, each `width` characters.
     pub fn generate(&self) -> Vec<String> {
         let _zone = gg_core::zone!();
-        let width = self.width.clamp(1, 16384);
-        let height = self
-            .height
-            .clamp(1, 16384)
-            .min((MOST / u64::from(width)) as u32);
+        let (width, height) = map_size(self.width, self.height);
         let maker = self.maker(i64::from(height) - i64::from(self.lava));
         // Each column's surface and dirt's bottom.
         let columns: Vec<(i64, i64)> = (0..i64::from(width))

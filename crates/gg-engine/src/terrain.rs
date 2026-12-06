@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gg_core::math::Vec2;
 
-use crate::tile_gen::mix;
-use crate::{Component, Reflect};
+use crate::ecs::Writable;
+use crate::tile_gen::{map_bytes, map_size, mix};
+use crate::{Component, Reflect, World};
 
 use noise::{octaves, share};
 use wfc::Model;
@@ -51,7 +52,7 @@ use wfc::Model;
 /// - **Determinism.** A tile depends on the seed, the generator and its own column and row alone,
 ///   so chunks made in any order, on any thread or peer, are alike. Integer hashes and IEEE adds
 ///   and multiplies only: every platform makes the same tiles, bit for bit.
-#[derive(Clone, Debug, PartialEq, Component)]
+#[derive(Clone, Debug, PartialEq, Reflect)]
 pub struct TerrainGen {
     /// What picks the world: each seed makes another.
     pub seed: u64,
@@ -327,8 +328,18 @@ impl Default for TerrainGen {
     }
 }
 
-/// The most tiles a generator fills a map with.
-const MOST: u64 = 1 << 26;
+impl Component for TerrainGen {
+    /// The map its size calls for, as a [`TileGen`](crate::TileGen)'s does.
+    fn made_bytes(&self, _world: &World) -> u64 {
+        map_bytes(self.width, self.height)
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for TerrainGen {}
 
 /// The most sites a maker keeps solved, before it forgets them all.
 const MOST_SOLVED: usize = 1024;
@@ -406,8 +417,7 @@ impl TerrainGen {
     /// The map's rows, top first, each `width` characters.
     pub fn generate(&self) -> Vec<String> {
         let _zone = gg_core::zone!();
-        let width = self.width.clamp(1, 16384);
-        let height = (self.height.clamp(1, 16384)).min((MOST / u64::from(width)) as u32);
+        let (width, height) = map_size(self.width, self.height);
         let maker = self.maker();
         (0..i64::from(height))
             .map(|row| {

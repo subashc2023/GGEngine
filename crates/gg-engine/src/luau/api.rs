@@ -1,7 +1,6 @@
 //! The rest of what scripts call: `print`, `tostring`, casts, paths, tweens, clips, params,
 //! sounds, music and volumes.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,12 +15,14 @@ use super::fields::{
     bits, entity_of, field_of, handle, missing, named, quat_of, reaching, shown_field, vec3_of,
     vector3_of,
 };
-use super::{Shared, denied, entities, shared, shown};
-use crate::audio::{Bus, SoundOptions};
+use super::{Shared, denied, entities, room, shared, shown};
+use crate::animation::{PLAY_BYTES, PLAYER_BYTES};
+use crate::audio::{Bus, QUEUED_BYTES, SoundOptions};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
-    CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Tween, TweenValue, World,
+    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rewind,
+    Tween, TweenValue, World,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -70,12 +71,7 @@ pub(super) fn printed(lua: &Lua, luau: &Function, values: &[Lua_]) -> mlua::Resu
         line.push_str(&String::from_utf8_lossy(&text[..room]));
     }
     if bytes > PRINTED {
-        let mut end = PRINTED.min(line.len());
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        line.truncate(end);
-        write!(line, " [cut at {PRINTED} bytes of {bytes}]").expect("a string takes any text");
+        line = crate::cut_had(&line, PRINTED, bytes);
     }
     Ok(line)
 }
@@ -217,7 +213,8 @@ pub(super) const NAMES: usize = 1024;
 ///
 /// The text is kept until the VM's next chunk runs, if fewer than [`NAMES`] names are kept. A call
 /// naming a kept name again finds it by the interned string's address, without allocating. The
-/// first name past the limit warns `script.names`, once until the next chunk runs.
+/// first name past the limit warns `script.names`, once until the next chunk runs, quoting its
+/// first 64 bytes: a mod's name may be as long as its VM's memory.
 ///
 /// Fails like mlua does for a string that isn't UTF-8.
 pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str>> {
@@ -232,7 +229,7 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
     } else if !shared.names_full.replace(true) {
         warn!(
             code = "script.names",
-            name = &*text,
+            name = &*crate::cut(&text, 64),
             "The scripts gave more than {NAMES} names to calls that take one, so each call naming \
              one past them allocates its text. Names built as the game runs, such as \
              `\"Wave \" .. n`, each take one; a script's reload lets them go"
@@ -315,7 +312,13 @@ pub(super) fn carve(
         needs_tile_worlds(shared, true, "carving")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
-        Ok(crate::carve_tiles(&mut world, at, radius as f32, with))
+        // Tile maps' tiles grow by `with`'s bytes past those it replaces, and tile worlds keep
+        // edits.
+        let radius = radius as f32;
+        room::adds(shared, &world, |world, _| {
+            crate::tile_map::carve_bytes(world, at, radius, with)
+        })?;
+        Ok(crate::carve_tiles(&mut world, at, radius, with))
     })
 }
 
@@ -359,6 +362,11 @@ pub(super) fn set_floor(_: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua
         needs_tile_worlds(shared, true, "laying a floor")?;
         let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
         let mut world = shared.world.borrow_mut();
+        // A floor laid where none is adds an edit. One taken up, or laid over another, adds none,
+        // so it passes in a full world.
+        room::adds(shared, &world, |world, _| {
+            crate::tile_world::set_world_floor_bytes(world, at, symbol)
+        })?;
         Ok(crate::set_world_floor(&mut world, at, symbol))
     })
 }
@@ -409,6 +417,11 @@ pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<
         needs_tile_worlds(shared, true, "setting a tile")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
+        // A map's row grows by its spaces up to the tile and the symbol's bytes past those it
+        // replaces, and a tile world keeps an edit where the tile holds none.
+        room::adds(shared, &world, |world, _| {
+            crate::tile_map::set_world_tile_bytes(world, at, symbol)
+        })?;
         Ok(crate::set_world_tile(&mut world, at, symbol))
     })
 }
@@ -499,6 +512,12 @@ pub(super) fn strike(
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
         let damage = damage.min(f64::from(u32::MAX)) as u32;
+        // Each swarmer hit that has `events` is sent `SwarmHit`, which the world keeps until it's
+        // received: a mod's strike counts them before it strikes.
+        room::adds(shared, &world, |world, _| {
+            let sent = crate::horde::strike_events(world, at, radius as f32);
+            sent.saturating_mul(crate::horde::HIT_BYTES)
+        })?;
         Ok(crate::strike_swarm(
             &mut world,
             at,
@@ -531,6 +550,10 @@ pub(super) fn nearest_swarmer(_: &Lua, (at, within): (Vector, Option<f64>)) -> m
 /// What a script gives `gg.tween`: the entity, its field's handle, the target, the duration in
 /// seconds and the options table, if any.
 type TweenArgs = (Lua_, Lua_, Lua_, Lua_, Lua_);
+
+/// Bytes a tween measures in its entity's [`Tweens`](crate::Tweens) beside its names' text: its
+/// values, easing and times, as the world's measure walks them.
+const TWEEN_BYTES: u64 = 192;
 
 /// `gg.tween(entity, field, to, duration, options)`: docs/LUAU.md.
 ///
@@ -570,12 +593,23 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             || format!("{}, which its entity's `Tweens` holds,", tweening()),
         )?;
         let mut world = shared.world.borrow_mut();
-        let reached = world.field_at(entity, missing(field)?, field.index);
+        let id = missing(field)?;
+        let reached = world.field_at(entity, id, field.index);
         let from = reached.map_err(|error| reaching(&world, entity, field, &error))?;
         let bad_argument =
             |message: String| mlua::Error::external(Error::new("script.bad_argument", message));
         let bad_option =
             |message: String| mlua::Error::external(Error::new("script.bad_option", message));
+        // A `Rewind`'s seconds say how many copies of the world it keeps, which the world's room
+        // counts as a mod writes them. A tween would write them as the world steps, past the count.
+        // The engine's other counts read only integers, text and handles, which tweens don't ease
+        // (`Component::made_bytes`).
+        if shared.held.is_some() && world.component::<Rewind>() == Some(id) {
+            return Err(bad_argument(format!(
+                "a mod doesn't tween `{component}.{name}`: a `Rewind`'s seconds keep copies of the \
+                 world, which its room counts as they're written"
+            )));
+        }
         let from = TweenValue::of(&from.to_value()).ok_or_else(|| {
             bad_argument(format!(
                 "`{}` isn't a number, a vector or a rotation, which tweens ease",
@@ -654,6 +688,9 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                 }
             }
         }
+        room::adds(shared, &world, |_, _| {
+            TWEEN_BYTES + (component.len() + name.len()) as u64
+        })?;
         let started = world.tween(entity, tween);
         started.map_err(|error| reaching(&world, entity, field, &error))?;
         shared.animating.set(Some("a tween"));
@@ -678,6 +715,14 @@ pub(super) fn play(
             },
         )?;
         let mut world = shared.world.borrow_mut();
+        // The clip's play, and the entity's `AnimationPlayer` if it has none, count against the
+        // world's room before they're made.
+        room::adds(shared, &world, |world, _| {
+            let player = world.component::<AnimationPlayer>();
+            let held = player.is_some_and(|player| world.has(entity, player));
+            let player = if held { 0 } else { PLAYER_BYTES };
+            (player + PLAY_BYTES).saturating_add(clip.len() as u64)
+        })?;
         let played = world.play(entity, &clip, fade.unwrap_or(0.0) as f32);
         played.map_err(|error| {
             let message = format!(
@@ -744,7 +789,8 @@ pub(super) fn set_param(
 ///
 /// `at` is an entity, a point, or nowhere (nil or `gg.entity`). `options` may give a `volume` and
 /// a `pitch` ([`SoundOptions`]). What plays never feeds the world, so a mod needs nothing to play a
-/// sound.
+/// sound. The world's queue holds the sound and its name until the tick has run, so a mod's sound
+/// counts against the world's room, as an event does.
 pub(super) fn play_sound(_: &Lua, (name, at, options): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "plays sounds")?;
@@ -771,7 +817,11 @@ pub(super) fn play_sound(_: &Lua, (name, at, options): (Lua_, Lua_, Lua_)) -> ml
         };
         let options = sound_options(options)?;
         let name = text_of(shared, &name)?;
-        shared.world.borrow_mut().play_named(name, place, options);
+        let mut world = shared.world.borrow_mut();
+        room::adds(shared, &world, |_, _| {
+            QUEUED_BYTES.saturating_add(name.len() as u64)
+        })?;
+        world.play_named(name, place, options);
         Ok(())
     })
 }
@@ -850,7 +900,8 @@ fn fade_of(call: &str, seconds: Lua_) -> mlua::Result<Duration> {
 
 /// `gg.play_music(name, fade)`: [`World::play_music_named`], or silence for nil.
 ///
-/// What plays never feeds the world, so a mod needs nothing to play music.
+/// What plays never feeds the world, so a mod needs nothing to play music. The world's queue holds
+/// the name until the tick has run, so a mod's name counts against the world's room.
 pub(super) fn play_music(_: &Lua, (name, fade): (Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "plays music")?;
@@ -863,7 +914,11 @@ pub(super) fn play_music(_: &Lua, (name, fade): (Lua_, Lua_)) -> mlua::Result<()
             }
         };
         let fade = fade_of("gg.play_music", fade)?;
-        shared.world.borrow_mut().play_music_named(name, fade);
+        let mut world = shared.world.borrow_mut();
+        room::adds(shared, &world, |_, _| {
+            name.as_ref().map_or(0, |name| name.len() as u64)
+        })?;
+        world.play_music_named(name, fade);
         Ok(())
     })
 }
@@ -927,7 +982,10 @@ pub(super) fn change_scene(_: &Lua, scene: Lua_) -> mlua::Result<()> {
                 )
             },
         )?;
-        shared.world.borrow_mut().change_scene(&scene);
+        let mut world = shared.world.borrow_mut();
+        // The world holds the path until the tick has run.
+        room::adds(shared, &world, |_, _| scene.len() as u64)?;
+        world.change_scene(&scene);
         Ok(())
     })
 }
