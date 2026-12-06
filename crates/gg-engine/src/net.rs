@@ -12,11 +12,11 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 12\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-lockstep 13\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the joiner, as it connects: its app, engine,
 //!                                                      build, layers, mods' data (its digest,
 //!                                                      `-` for none) and the port its packets
-//!                                                      come from; `gg-rollback 12` if rollback
+//!                                                      come from; `gg-rollback 13` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
 //!                                                      write, while its frames count on or are
@@ -24,6 +24,8 @@
 //! at 203.0.113.7:40312 192.168.1.5:50123             either, on a relay link: where its packets'
 //!                                                      socket is as the relay saw it and as
 //!                                                      bound; the other probes ([`path`])
+//! heard 9c41e07d3b2f8a65                             either: the challenge of the other's probe
+//!                                                      that came direct, once
 //! world 1234 1238 2 50124 159034                     the host's world at tick 1234, the first
 //! KLUv/WBGbB0...                                       tick it needs the joiner's inputs for, its
 //! ...                                                  code 2 patches on, its packets' port, and
@@ -71,6 +73,11 @@
 //! t 1238
 //! t 1239
 //! ```
+//!
+//! A link's probes are packets too ([`path`]). A probe's byte also has 4 set, and its challenge's
+//! 8 bytes, big-endian, follow in place of lines. A link sends its other packets only to an
+//! address whose probe the other end answered: without a relay, the port the other's hello or
+//! `world` names.
 //!
 //! Inputs for a tick that come again (from the world, or from packets sent before) are the same.
 //! The first whole copy is kept. The other end is lost on:
@@ -230,8 +237,8 @@ const MOST_PACE: f64 = 0.1;
 ///
 /// A path of the internet's least MTU carries this whole, and QUIC keeps its packets to it. The
 /// packet's sealed text ([`secure`]) may have this less one byte. That byte says whether the link
-/// hears the other end direct ([`Link::send_packet`]). A tick's inputs that don't fit go on the
-/// stream.
+/// hears the other end direct, and whether the packet is a probe ([`Link::send_packet`]). A tick's
+/// inputs that don't fit go on the stream.
 const MAX_PACKET: usize = 1200;
 const MAX_PACKET_TEXT: usize = MAX_PACKET - secure::SEALED - 1;
 

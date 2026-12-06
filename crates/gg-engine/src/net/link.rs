@@ -32,6 +32,18 @@ use crate::{Tick, api};
 const BIND: Duration = Duration::from_millis(250);
 const BOUND: Duration = Duration::from_secs(1);
 
+/// The bits of the byte that starts each packet's text, sealed.
+///
+/// - `HEARS`: whether this end hears the other direct ([`Path::hears_direct`]).
+/// - `PROBE`: whether the packet is a probe ([`path`]). A probe's text is its challenge, 8 bytes
+///   big-endian, and nothing else.
+const HEARS: u8 = 1;
+const PROBE: u8 = 1 << 2;
+
+/// A probe's bytes, sealed: 33. Tests tell probes by it.
+#[cfg(test)]
+pub(super) const PROBE_BYTES: usize = secure::SEALED + 1 + 8;
+
 /// How long the writing thread goes with nothing to write before it writes `k`, a line that says
 /// only that this end is there.
 ///
@@ -87,8 +99,11 @@ pub(super) struct Link {
     said: Option<SocketAddr>,
     bind_sent: Option<Instant>,
     bind: Vec<u8>,
-    /// Through a relay: which way packets go ([`Path`]).
+    /// Which way packets go, and the probes that prove where ([`Path`]).
+    ///
+    /// `undrawn` is whether a probe's challenge couldn't be drawn, warned once a link.
     path: Path,
+    undrawn: bool,
     pub(super) traffic: Traffic,
     /// The handshake's keys, for the threads' stream frames and the main thread's packets.
     ///
@@ -229,6 +244,7 @@ impl Link {
             bind_sent: None,
             bind: Vec::new(),
             path: Path::default(),
+            undrawn: false,
             traffic,
             keys,
             nonce: secure::PACKETS,
@@ -261,10 +277,14 @@ impl Link {
 
     /// Takes the other peer's packets from `port` at the connection's address.
     ///
-    /// Through a relay, they're already taken from the relay's address.
+    /// This end's packets go there only once the other end has answered a probe there
+    /// ([`Path::only`]). Through a relay, packets are already taken from the relay's address.
     pub(super) fn packets_from(&mut self, port: u16) {
         if self.relayed.is_none() {
             self.other = self.peer.map(|at| SocketAddr::new(at.ip(), port));
+            if let Some(other) = self.other {
+                self.path.only(other);
+            }
         }
     }
 
@@ -299,7 +319,7 @@ impl Link {
     /// changes.
     ///
     /// The line is `at <reflexive> <local>`: as the relay saw the socket, and as bound. The other
-    /// end uses it for direct packets ([`Path`]).
+    /// end probes both, for direct packets ([`Path`]).
     fn say_where(&mut self) {
         let Some(reflexive) = self.reflexive.filter(|&at| self.said != Some(at)) else {
             return;
@@ -336,6 +356,21 @@ impl Link {
         Ok(())
     }
 
+    /// Takes the other end's `heard` line's word, `rest`: the challenge of a probe of this end's
+    /// that came.
+    ///
+    /// The address that probe went to is then proven ([`Path::echoed`]).
+    ///
+    /// Fails, saying why, if it isn't one: 16 hex digits.
+    pub(super) fn echoed(&mut self, rest: &str) -> std::result::Result<(), String> {
+        let hex = rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let Some(challenge) = hex.then(|| u64::from_str_radix(rest, 16).ok()).flatten() else {
+            return Err(format!("the other end's `heard` isn't one: heard {rest}"));
+        };
+        self.path.echoed(challenge);
+        Ok(())
+    }
+
     /// Logs a change of way ([`Path::step`]), with the packets sent and taken each way, and the
     /// round trip if timed.
     fn log_way(&self, change: &Change) {
@@ -360,8 +395,8 @@ impl Link {
                 relayed_came,
                 direct_came,
                 trip_ms,
-                "The link's packets go through the relay again: none came direct for {} ms, or the \
-                 other end had none; probing again for {} s",
+                "The link's packets go through the relay again: none came direct from an address \
+                 the other end proved for {} ms, or the other end had none; probing again for {} s",
                 self.path.quiet().as_millis(),
                 path::PUNCH.as_secs()
             ),
@@ -513,6 +548,9 @@ impl Link {
     /// relay's answers to binds, and the other's packets that came direct, from any address. Only
     /// the other end seals packets so. Those that don't open are dropped unsaid, because anyone can
     /// send the socket anything. The [`Path`] takes each.
+    ///
+    /// A probe that came direct goes to no reader. The link answers its challenge on the stream
+    /// (`heard`), as [`Path::answer`] allows. A probe that came another way is dropped unsaid.
     fn receive(
         &mut self,
         buffer: &mut [u8],
@@ -553,7 +591,8 @@ impl Link {
                         }
                         continue;
                     };
-                    let hears_direct = text.remove(0) == 1;
+                    let byte = text.remove(0);
+                    let hears_direct = byte & HEARS != 0;
                     let mut due = now;
                     if let Some(conditions) = conditions {
                         if unit(random) < conditions.loss {
@@ -561,6 +600,24 @@ impl Link {
                             continue;
                         }
                         due += conditions.latency + conditions.jitter.mul_f64(unit(random));
+                    }
+                    if byte & PROBE != 0 {
+                        let challenge = <[u8; 8]>::try_from(text.as_slice()).ok();
+                        // Without a relay, every packet taken came direct.
+                        if let Some(challenge) = challenge.filter(|_| !(relayed && usual)) {
+                            let challenge = u64::from_be_bytes(challenge);
+                            if relayed {
+                                self.path.came(Some(from), hears_direct, now);
+                            }
+                            self.traffic.taken[DIRECT].add(size);
+                            self.heard = now;
+                            if self.path.answer(challenge, now) {
+                                // A failure loses the link at its next take, because the writing
+                                // thread has stopped.
+                                let _ = self.send(format!("heard {challenge:016x}\n"));
+                            }
+                        }
+                        continue;
                     }
                     if relayed {
                         let direct = (!usual).then_some(from);
@@ -585,29 +642,35 @@ impl Link {
     /// Seals `packet` and sends it to the other peer's socket.
     ///
     /// The packet is its text of at most [`MAX_PACKET_TEXT`] bytes, after a byte saying whether
-    /// this end hears the other direct. A packet that can't be sent is lost, like any packet may
-    /// be, and warned of once a link. Through a relay, it goes the ways [`Path::step`] gives, each
-    /// copy under its own nonce. A change of way is logged.
+    /// this end hears the other direct ([`HEARS`]). A packet that can't be sent is lost, like any
+    /// packet may be, and warned of once a link. It goes where [`Path::step`] says: direct to a
+    /// proven address, or else through the relay. A link without a relay loses it until the other
+    /// end proves its address. The probes due go with it, each under its own nonce. A change of
+    /// way is logged.
     pub(super) fn send_packet(&mut self, packet: &[u8]) {
         let Some(other) = self.other else { return };
         let now = self.clock.now();
+        let hears = if self.path.hears_direct() { HEARS } else { 0 };
         self.plain.clear();
-        self.plain.push(u8::from(self.path.hears_direct()));
+        self.plain.push(hears);
         self.plain.extend_from_slice(packet);
-        if self.relayed.is_none() {
-            self.send_sealed(other, DIRECT, true);
-            return;
-        }
-        let (ways, change) = self.path.step(now);
+        let undrawn = &mut self.undrawn;
+        let (ways, change) = self.path.step(now, || draw(undrawn));
         if let Some(change) = change {
             self.log_way(&change);
         }
-        if ways.relay {
-            self.send_sealed(other, RELAYED, true);
+        match ways.direct {
+            Some(to) => self.send_sealed(to, DIRECT, true),
+            None if self.relayed.is_some() => self.send_sealed(other, RELAYED, true),
+            // No relay, and the other end hasn't proven its address yet.
+            None => {}
         }
-        for to in ways.direct {
+        for probe in ways.probes.into_iter().flatten() {
+            self.plain.clear();
+            self.plain.push(PROBE | hears);
+            self.plain.extend_from_slice(&probe.challenge.to_be_bytes());
             // A probe that doesn't reach the other goes unsaid.
-            self.send_sealed(to, DIRECT, !ways.relay);
+            self.send_sealed(probe.to, DIRECT, false);
         }
     }
 
@@ -925,6 +988,29 @@ pub(super) fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>>
     String::from_utf8(line)
         .map(Some)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+}
+
+/// Draws a probe's challenge, 64 bits of the OS's secure randomness.
+///
+/// Gives none if the OS gives none, and warns of the link's first such failure by `undrawn`
+/// (`net.link`). The address whose probe needed the challenge then isn't probed ([`Path::step`]).
+/// A [`Path`] draws only for a probe due, so at most [`CANDIDATES`](path::CANDIDATES) draws go
+/// each [`REPROBE`](path::REPROBE).
+fn draw(undrawn: &mut bool) -> Option<u64> {
+    let mut bytes = [0; 8];
+    match secure::random(&mut bytes) {
+        Ok(()) => Some(u64::from_be_bytes(bytes)),
+        Err(error) => {
+            if !mem::replace(undrawn, true) {
+                warn!(
+                    code = "net.link",
+                    "Can't draw a challenge to probe the other end's address with, so packets \
+                     may stay on the relay, or be lost on a link without one: {error}"
+                );
+            }
+            None
+        }
+    }
 }
 
 /// The next of `random`'s SplitMix64 numbers, from 0 up to 1 in steps of 2⁻⁵³.

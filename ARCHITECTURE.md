@@ -1314,6 +1314,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     fails the handshake.
   - Packets go direct by UDP hole punching where the routers let them. They go direct only while
     both ends hear each other directly, so a path that works in only one direction is never taken.
+  - Each end probes the addresses the other names, and where the other's packets come from.
+    Packets go direct only to one of them the other end proved (below).
   - The stream stays on the relay, because TCP's hole punching gets through fewer routers.
   - Why not TURN: it relays only UDP. Why not iroh: it would rewrite the links on QUIC. The engine's
     relay carries both UDP and TCP.
@@ -1334,6 +1336,13 @@ A game can also host and join sessions from its own UI, so its players need no f
   and the server's states.
   - Each packet of inputs repeats the inputs the other end hasn't said it has. So a lost packet
     loses no inputs.
+  - Packets go direct only to an address the other end has proven it receives at. An end first
+    probes the address, at most ten times a second, with a 33-byte packet carrying a random
+    challenge. The other end echoes the challenge on the stream.
+  - Without a relay, every packet goes direct, to the port the other's hello or `world` names, at
+    the connection's IP. Packets sent before its proof are lost.
+  - So an end can't aim the other's packets at an address it never received at, by the addresses
+    and ports it names or by a forged source. Such an address gets only probes.
 
 ## Trust
 

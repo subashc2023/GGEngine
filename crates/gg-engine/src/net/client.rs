@@ -451,6 +451,12 @@ impl Client {
                     self.lose(&why);
                 }
             }
+            "heard" => {
+                let echoed = self.link.as_mut().map(|link| link.echoed(rest));
+                if let Some(Err(why)) = echoed {
+                    self.lose(&why);
+                }
+            }
             "refused" => {
                 error!(
                     code = "net.refused",
@@ -1445,6 +1451,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         drop(stream);
+    }
+
+    /// A server's `heard` that doesn't name a challenge in 16 hex digits loses the server, saying
+    /// why.
+    ///
+    /// One naming a challenge the client's link never sent proves nothing and is no fault.
+    #[test]
+    fn a_server_s_bad_heard_loses_it() {
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        let [(made, keys), _other] = super::super::secure::linked();
+        let link = Link::new(made, Vec::new(), keys, false, None, Clock::default());
+        client.link = Some(link.expect("a link"));
+        let now = Instant::now();
+        client.read("heard 0123456789abcdef", now);
+        assert!(client.link.is_some(), "kept");
+        client.read("heard 12", now);
+        assert!(client.link.is_none(), "lost");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(codes.iter().any(|code| code == "net.lost"), "{codes:?}");
     }
 
     /// A state rebuilds whole against its base, and is kept for the next.

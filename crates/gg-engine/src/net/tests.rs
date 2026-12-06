@@ -17,7 +17,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use gg_core::math::DVec3;
 
 use super::handshake::{Answer, PER_ADDRESS, executable};
-use super::link::{DIRECT, KEEP, Trip, read_line};
+use super::link::{DIRECT, KEEP, PROBE_BYTES, Trip, read_line};
 use super::lockstep::LOCKSTEP;
 #[cfg(feature = "dev")]
 use super::lockstep::UNSENT;
@@ -2181,10 +2181,10 @@ impl Drop for Held {
     }
 }
 
-struct Unpunched;
+pub(super) struct Unpunched;
 
 impl Unpunched {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         UNPUNCHED.set(true);
         Self
     }
@@ -2363,6 +2363,151 @@ fn rollback_peers_meet_through_a_relay() {
 fn peers_whose_routers_let_no_packet_through_play_through_the_relay() {
     let _real_time = crate::testing::real_time();
     peers_meet_through_a_relay(false, true);
+}
+
+/// A socket on the loopback, read without waiting, and its address: a third party's.
+pub(super) fn bystander() -> (std::net::UdpSocket, std::net::SocketAddr) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("a socket");
+    socket.set_nonblocking(true).expect("not waiting");
+    let address = socket.local_addr().expect("an address");
+    (socket, address)
+}
+
+/// Adds to `sizes` the size of each packet come to `socket`.
+pub(super) fn came_to(socket: &std::net::UdpSocket, sizes: &mut Vec<usize>) {
+    let mut buffer = [0; 2048];
+    while let Ok(size) = socket.recv(&mut buffer) {
+        sizes.push(size);
+    }
+}
+
+/// The most probes one address gets as its link probes: one each [`REPROBE`](path::REPROBE) for
+/// [`PUNCH`](path::PUNCH).
+pub(super) const MOST_PROBES: usize =
+    (path::PUNCH.as_millis() / path::REPROBE.as_millis()) as usize;
+
+/// A peer's `at` aims nothing but probes at an address that never answers them.
+///
+/// Here the host's link is given an `at` naming a third party's socket, as a joiner with the code
+/// could send. The socket gets only probes, [`PROBE_BYTES`] each, at most [`MOST_PROBES`]. The
+/// peers play on through the relay.
+#[test]
+fn an_at_aims_only_probes_at_an_address_that_never_answers() {
+    let _real_time = crate::testing::real_time();
+    let _unpunched = Unpunched::new();
+    let (relay, at) = relay();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    let (bystander, aimed) = bystander();
+    // This test's links ignore the `at`s their peers send, so their packets stay on the relay.
+    UNPUNCHED.set(false);
+    let link = host.net().link.as_mut().expect("a link");
+    link.at(&format!("{aimed} {aimed}")).expect("an `at`");
+    UNPUNCHED.set(true);
+    let start = Instant::now();
+    let mut sizes = Vec::new();
+    while start.elapsed() < path::PUNCH + Duration::from_millis(500) {
+        play(&mut host, &mut joiner, 1);
+        came_to(&bystander, &mut sizes);
+    }
+    assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
+    assert!(!sizes.is_empty() && sizes.len() <= MOST_PROBES, "{sizes:?}");
+    let at = sent(&mut host, &mut joiner) + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    relay.stop();
+}
+
+/// Packets from a forged source draw nothing but probes there.
+///
+/// Here a socket that isn't the joiner's sends the host packets sealed under the joiner's keys, as
+/// a joiner that can forge its packets' source could. Each says it hears the host direct. Only the
+/// host turns, so each is the latest the host has taken, while the host probes the joiner's
+/// socket. The forger's socket gets only probes, one each [`REPROBE`](path::REPROBE) at most.
+#[test]
+fn a_forged_source_draws_only_probes() {
+    let _real_time = crate::testing::real_time();
+    let _unpunched = Unpunched::new();
+    let (relay, at) = relay();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 10);
+    let (forger, _) = bystander();
+    let theirs = joiner.net().link.as_ref().expect("a link");
+    let (keys, mut nonce) = (Arc::clone(&theirs.keys), theirs.nonce);
+    let real = theirs.udp.local_addr().expect("an address");
+    let link = host.net().link.as_mut().expect("a link");
+    let to = link.udp.local_addr().expect("an address");
+    // The joiner's own `at`, so that the host probes.
+    UNPUNCHED.set(false);
+    link.at(&format!("{real} {real}")).expect("an `at`");
+    UNPUNCHED.set(true);
+    let (mut sealed, mut sizes) = (Vec::new(), Vec::new());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        // A packet the host reads and drops, because it names a world the peers don't share.
+        secure::seal_packet(&keys, nonce, b"\x01a 999999 0 0 - 0 - -\n", &mut sealed);
+        nonce += 1;
+        forger.send_to(&sealed, to).expect("sent");
+        host.wait();
+        thread::sleep(Duration::from_millis(1));
+        came_to(&forger, &mut sizes);
+    }
+    assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
+    let most = start.elapsed().as_millis() / path::REPROBE.as_millis() + 1;
+    assert!(
+        !sizes.is_empty() && sizes.len() as u128 <= most,
+        "{sizes:?}"
+    );
+    relay.stop();
+}
+
+/// Packets from a forged source leave a direct way as it is.
+///
+/// Here the peers go direct through a relay. Then a socket that isn't the joiner's sends the host
+/// packets sealed under the joiner's keys, as a joiner that can forge its packets' source could,
+/// or an observer playing its packets again from another source. Each takes the joiner's next
+/// nonce, so the joiner's own stay fresh. The host's packets stay direct to the joiner, with no
+/// change of way logged, and the forger's socket gets nothing, probes included.
+#[test]
+fn a_forged_source_leaves_a_direct_way_as_it_is() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (relay, at) = relay();
+    let (mut host, mut joiner) = relayed(&at, Game::default);
+    join(&mut host, &mut joiner);
+    play(&mut host, &mut joiner, 50);
+    until_direct(&mut host, &mut joiner, &logged);
+    play(&mut host, &mut joiner, 10);
+    let (forger, _) = bystander();
+    let keys = Arc::clone(&joiner.net().link.as_ref().expect("a link").keys);
+    let to = host.net().link.as_ref().expect("a link").udp.local_addr();
+    let to = to.expect("an address");
+    let forwarded = relay.forwarded();
+    let (mut sealed, mut sizes) = (Vec::new(), Vec::new());
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(1) {
+        let link = joiner.net().link.as_mut().expect("a link");
+        let nonce = link.nonce;
+        link.nonce += 1;
+        // A packet the host reads and drops, because it names a world the peers don't share.
+        secure::seal_packet(&keys, nonce, b"\x01a 999999 0 0 - 0 - -\n", &mut sealed);
+        forger.send_to(&sealed, to).expect("sent");
+        play(&mut host, &mut joiner, 1);
+        came_to(&forger, &mut sizes);
+    }
+    assert!(sizes.is_empty(), "{sizes:?}");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let ways = ["net.direct", "net.relayed"];
+    assert!(
+        !codes.iter().any(|code| ways.contains(&&**code)),
+        "{codes:?}"
+    );
+    assert_eq!(relay.forwarded(), forwarded);
+    let at = sent(&mut host, &mut joiner) + 1;
+    settle(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    relay.stop();
 }
 
 /// A stranger who has the room but not the code is refused at the handshake.
@@ -2647,6 +2792,7 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
         Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
     ours.packets_from(theirs.port());
     theirs.packets_from(ours.port());
+    proven(&mut theirs, &mut ours);
     let (socket, to) = (theirs.udp.try_clone().expect("a socket"), theirs.other);
     let send = |packet: &[u8]| {
         socket
@@ -2676,10 +2822,106 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     assert_eq!(forged.count(), 1);
 }
 
+/// Has `link`, not through a relay, probe `other` until `other` answers, and takes the answer.
+///
+/// Only probes go meanwhile, because `link` loses its other packets until then.
+fn proven(link: &mut Link, other: &mut Link) {
+    let (mut buffer, mut random) = (vec![0; 1 << 16], 0);
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never answered");
+        link.send_packet(b"lost");
+        let (_, packets, _) = other.take(&mut buffer, None, &mut random, Instant::now());
+        assert!(packets.is_empty(), "{packets:?}");
+        let (lines, ..) = link.take(&mut buffer, None, &mut random, Instant::now());
+        if let Some(heard) = lines.iter().find_map(|line| line.strip_prefix("heard ")) {
+            link.echoed(heard).expect("a challenge");
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// A link not through a relay sends its packets to the port the other end names only once the
+/// other end answers a probe there.
+///
+/// - Here the port is first a third party's, at the other end's IP, as a hello or `world` could
+///   name. That socket gets only probes, [`PROBE_BYTES`] each, one each
+///   [`REPROBE`](path::REPROBE) at most.
+/// - Then the port is the other end's own. Its packets go once it answers, and none before.
+#[test]
+fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
+    let _real_time = crate::testing::real_time();
+    let [(made, made_keys), (taken, taken_keys)] = secure::linked();
+    let mut ours =
+        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
+    let mut theirs =
+        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
+    theirs.packets_from(ours.port());
+    let (bystander, aimed) = bystander();
+    ours.packets_from(aimed.port());
+    let mut sizes = Vec::new();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(500) {
+        ours.send_packet(b"t 1\n");
+        came_to(&bystander, &mut sizes);
+        thread::sleep(Duration::from_millis(1));
+    }
+    let most = start.elapsed().as_millis() / path::REPROBE.as_millis() + 1;
+    came_to(&bystander, &mut sizes);
+    assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
+    assert!(
+        !sizes.is_empty() && sizes.len() as u128 <= most,
+        "{sizes:?}"
+    );
+
+    ours.packets_from(theirs.port());
+    proven(&mut ours, &mut theirs);
+    ours.send_packet(b"t 2\n");
+    let (mut buffer, mut random) = (vec![0; 1 << 16], 0);
+    let start = Instant::now();
+    let mut packets = Vec::new();
+    while packets.is_empty() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never came");
+        packets = theirs
+            .take(&mut buffer, None, &mut random, Instant::now())
+            .1;
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(packets, [b"t 2\n".to_vec()]);
+}
+
+/// A `heard` names a probe's challenge in 16 hex digits.
+///
+/// Any other is refused, saying why, and drops its peer. One naming a challenge the link never
+/// sent, such as one whose address has changed since, proves nothing and is no fault.
+#[test]
+fn a_heard_names_a_challenge_in_sixteen_hex_digits() {
+    let _real_time = crate::testing::real_time();
+    let [(made, made_keys), _] = secure::linked();
+    let mut link =
+        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
+    assert_eq!(link.echoed("0123456789abcdef"), Ok(()));
+    for rest in [
+        "",
+        "12",
+        "+123456789abcdef",
+        "0123456789abcdeg",
+        "0123456789abcdef0",
+    ] {
+        let why = format!("the other end's `heard` isn't one: heard {rest}");
+        assert_eq!(link.echoed(rest), Err(why));
+    }
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    lost_by(&mut host, &mut joiner, "heard 12\n");
+}
+
 /// What each end of a link counts it sent, the other end counts taken.
 ///
-/// That holds on its stream and in packets. Stream bytes are counted as sealed, which is more than
-/// their lines' bytes. Packets are counted with their bytes.
+/// That holds on its stream and in packets, probes included. Stream bytes are counted as sealed,
+/// which is more than their lines' bytes. Packets are counted with their bytes.
 #[test]
 fn each_end_of_a_link_counts_what_the_other_sent() {
     let _real_time = crate::testing::real_time();
@@ -2691,6 +2933,11 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     let ports = [ends[0].port(), ends[1].port()];
     ends[0].packets_from(ports[1]);
     ends[1].packets_from(ports[0]);
+    let [first, second] = &mut ends;
+    proven(first, second);
+    proven(second, first);
+    // No probe goes after these, because each end's address is proven.
+    let probes = [&ends[0], &ends[1]].map(|end| end.traffic.sent[DIRECT].packets);
     let lines = "t 1\n".repeat(100);
     for (sends, end) in [1, 2].into_iter().zip(&mut ends) {
         for _ in 0..sends {
@@ -2709,15 +2956,16 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     };
     // Until both ways are as asserted below. Counts that only match prove nothing, because they
     // match at zero, before the links' threads have written.
-    let done = |sends: u64, (stream, packets): ([u64; 2], [(u64, u64); 2])| {
+    let sent = [1, 2].into_iter().zip(probes);
+    let done = |(sends, probes): (u64, u64), (stream, packets): ([u64; 2], [(u64, u64); 2])| {
         stream[0] == stream[1]
             && stream[0] > sends * lines.len() as u64
             && packets[0] == packets[1]
-            && packets[0].0 == sends
+            && packets[0].0 == probes + sends
     };
     let start = Instant::now();
     let mut now = ways(&ends);
-    while !([1, 2].into_iter().zip(now)).all(|(sends, way)| done(sends, way))
+    while !(sent.clone().zip(now)).all(|(sent, way)| done(sent, way))
         && start.elapsed() < Duration::from_secs(5)
     {
         for end in &mut ends {
@@ -2726,11 +2974,11 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
         thread::sleep(Duration::from_millis(1));
         now = ways(&ends);
     }
-    for (sends, (stream, packets)) in [1, 2].into_iter().zip(now) {
+    for ((sends, probes), (stream, packets)) in sent.zip(now) {
         assert_eq!(stream[0], stream[1], "the stream's bytes");
         assert!(stream[0] > sends * lines.len() as u64, "sealed: {stream:?}");
         assert_eq!(packets[0], packets[1], "the packets and their bytes");
-        assert_eq!(packets[0].0, sends);
+        assert_eq!(packets[0].0, probes + sends);
     }
 }
 

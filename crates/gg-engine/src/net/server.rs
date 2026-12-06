@@ -15,7 +15,7 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 8\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-server 9\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the client: its app, engine, build, layers,
 //!                                                      mods' data (its digest, `-` for none)
 //!                                                      and the port its packets come from
@@ -56,6 +56,9 @@
 //!     and the bytes of its text
 //! ```
 //!
+//! Each packet starts with the byte a peer's packets start with, and links probe as a peer's do
+//! ([`net`](super)).
+//!
 //! A server holds at most [`MAX_CLIENT_HELD`] bytes of a client's inputs for ticks it hasn't
 //! applied. Past that, it warns `net.flooded` and drops the client.
 //!
@@ -88,7 +91,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 8";
+pub(super) const PROTOCOL: &str = "gg-server 9";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///
@@ -635,8 +638,9 @@ impl Remote {
 
     /// Takes `line` from the client; `next` is the next tick to run.
     ///
-    /// The line is the client's hello, a line saying it joined, or a line of a tick's inputs. A
-    /// hello's protocol, app, engine, build and layers must be `ours`.
+    /// The line is the client's hello, `k`, where its socket is (`at`), a probe's challenge that
+    /// came (`heard`), a line saying it joined, or a line of a tick's inputs. A hello's protocol,
+    /// app, engine, build and layers must be `ours`.
     ///
     /// Fails with `None` for a hello refused, and for inputs past [`MAX_CLIENT_HELD`] bytes held
     /// ([`flooded`](Self::flooded)), and logs each. Fails with why for any other line, and for
@@ -652,6 +656,7 @@ impl Remote {
             // The client's writing thread says it's there.
             "k" => Ok(()),
             "at" => self.link.at(rest).map_err(Some),
+            "heard" => self.link.echoed(rest).map_err(Some),
             "hello" if !self.hello => match port_of(line, ours, "the server") {
                 Ok(port) => {
                     self.link.hello_came();
@@ -798,7 +803,12 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::super::client::{LATE, LEAD};
-    use super::super::tests::{Command, Game, Rewinding, SLOW, Score};
+    use super::super::link::PROBE_BYTES;
+    use super::super::path::{PUNCH, REPROBE};
+    use super::super::tests::{
+        Command, Game, MOST_PROBES, Rewinding, SLOW, Score, UNPUNCHED, Unpunched, bystander,
+        came_to,
+    };
     use super::super::{BUILD, Build, Client, Session, TESTED, secure};
     use super::*;
     use crate::Context;
@@ -1454,6 +1464,133 @@ mod tests {
         });
         assert_eq!(direct, 4);
         relay.stop();
+    }
+
+    /// A client's `at` aims nothing but probes at an address that never answers them.
+    ///
+    /// Here the server's link to a client is given an `at` naming a third party's socket, as a
+    /// client with the code could send. The socket gets only probes, [`PROBE_BYTES`] each, at
+    /// most [`MOST_PROBES`]. The client's states go through the relay.
+    #[test]
+    fn a_client_s_at_aims_only_probes_at_an_address_that_never_answers() {
+        let _real_time = crate::testing::real_time();
+        let _unpunched = Unpunched::new();
+        let relay = gg_relay::serve("127.0.0.1:0", gg_relay::Limits::default()).expect("a relay");
+        let at = relay.address().to_string();
+        let listen = crate::args::Listen {
+            address: None,
+            relay: Some(at.clone()),
+        };
+        let mut server = Node::new(&Net::Serve(listen), Context::seeded(1));
+        let endpoint = crate::args::Endpoint::Relay(at);
+        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        let (bystander, aimed) = bystander();
+        let Some(Session::Server(serving)) = server.stack.session_mut() else {
+            panic!("a server");
+        };
+        // This test's links ignore the `at`s the other ends send, so packets stay on the relay.
+        UNPUNCHED.set(false);
+        let link = &mut serving.clients[0].link;
+        link.at(&format!("{aimed} {aimed}")).expect("an `at`");
+        UNPUNCHED.set(true);
+        let start = Instant::now();
+        let mut sizes = Vec::new();
+        while start.elapsed() < PUNCH + Duration::from_millis(500) {
+            server.turn();
+            clients[0].turn();
+            thread::sleep(Duration::from_millis(2));
+            came_to(&bystander, &mut sizes);
+        }
+        assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
+        assert!(!sizes.is_empty() && sizes.len() <= MOST_PROBES, "{sizes:?}");
+        let Some(Session::Server(serving)) = server.stack.session_mut() else {
+            panic!("a server");
+        };
+        assert!(serving.served[1] > 0, "states sent");
+        relay.stop();
+    }
+
+    /// A client's hello aims nothing but probes at a port that never answers them.
+    ///
+    /// Here the server's link to a client not through a relay is told the client's packets come
+    /// from a third party's port at the client's IP, as a hello naming that port would. The port
+    /// gets only probes, [`PROBE_BYTES`] each, one each [`REPROBE`] at most, and none of the
+    /// states the server sends the client.
+    #[test]
+    fn a_client_s_hello_aims_only_probes_at_a_port_that_never_answers() {
+        let _real_time = crate::testing::real_time();
+        let mut server = Node::new(
+            &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
+            Context::seeded(1),
+        );
+        let address = match server.stack.session_mut() {
+            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
+            _ => panic!("a server"),
+        };
+        let endpoint = crate::args::Endpoint::Address(address);
+        let mut clients = [Node::new(&Net::Connect(endpoint), Context::seeded(2))];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        let (bystander, aimed) = bystander();
+        let Some(Session::Server(serving)) = server.stack.session_mut() else {
+            panic!("a server");
+        };
+        serving.clients[0].link.packets_from(aimed.port());
+        let states = serving.served[1];
+        let start = Instant::now();
+        let mut sizes = Vec::new();
+        while start.elapsed() < Duration::from_secs(1) {
+            server.turn();
+            clients[0].turn();
+            thread::sleep(Duration::from_millis(2));
+            came_to(&bystander, &mut sizes);
+        }
+        let most = start.elapsed().as_millis() / REPROBE.as_millis() + 1;
+        came_to(&bystander, &mut sizes);
+        assert!(sizes.iter().all(|&size| size == PROBE_BYTES), "{sizes:?}");
+        assert!(
+            !sizes.is_empty() && sizes.len() as u128 <= most,
+            "{sizes:?}"
+        );
+        let Some(Session::Server(serving)) = server.stack.session_mut() else {
+            panic!("a server");
+        };
+        assert!(serving.served[1] > states, "states sent");
+    }
+
+    /// A client's `heard` that doesn't name a challenge in 16 hex digits drops the client, saying
+    /// why.
+    ///
+    /// One naming a challenge the server's link never sent proves nothing and is no fault.
+    #[test]
+    fn a_client_s_bad_heard_drops_it() {
+        let _real_time = crate::testing::real_time();
+        let [_other, (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
+        let link =
+            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
+        let mut client = Remote {
+            number: 0,
+            link,
+            hangup,
+            hello: true,
+            slot: None,
+            player: Some(0),
+            owed: false,
+            inputs: BTreeMap::new(),
+            next: 10,
+            stream: String::new(),
+            held: 0,
+            newest: None,
+            lead: 0,
+            have: None,
+            cells: BTreeSet::new(),
+            texts: BTreeMap::new(),
+        };
+        let ours = [""; 6];
+        assert_eq!(client.read("heard 0123456789abcdef", ours, 10), Ok(()));
+        let why = "the other end's `heard` isn't one: heard 12".to_owned();
+        assert_eq!(client.read("heard 12", ours, 10), Err(Some(why)));
     }
 
     /// A client's command naming another client's player is refused.

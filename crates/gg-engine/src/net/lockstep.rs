@@ -43,8 +43,8 @@ use crate::{Context, Sound, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 12";
-const ROLLBACK: &str = "gg-rollback 12";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 13";
+const ROLLBACK: &str = "gg-rollback 13";
 
 /// Why both peers refuse a joiner's edit of a script or a scene file's text, its renewal, and its
 /// scene file's save (`net.bad_command`).
@@ -692,6 +692,12 @@ impl Lockstep {
             "at" => {
                 let at = self.link.as_mut().map(|link| link.at(rest));
                 if let Some(Err(why)) = at {
+                    self.lose(&why);
+                }
+            }
+            "heard" => {
+                let echoed = self.link.as_mut().map(|link| link.echoed(rest));
+                if let Some(Err(why)) = echoed {
                     self.lose(&why);
                 }
             }
