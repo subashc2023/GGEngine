@@ -603,8 +603,8 @@ impl Colony {
         self.pick(world, now, default);
     }
 
-    /// Lets idle workers pick jobs, those idle longest first, then by ID, at most each grid's
-    /// `picks`. Those that find none sleep.
+    /// Lets idle workers pick jobs, those waiting longest first, then by ID, at most each grid's
+    /// `picks`. Those that find none sleep, and wait from now.
     fn pick(&mut self, world: &mut World, now: u64, default: Entity) {
         self.picking.sort_unstable();
         for state in &self.grids {
@@ -643,6 +643,9 @@ impl Colony {
                         self.counts.picked += 1;
                     }
                     None => {
+                        // It asks again behind those waiting since before now.
+                        let worker = world.get_mut::<Worker>(entity).expect("found this tick");
+                        worker.idle_since = now;
                         let woke = world.get::<Needs>(entity).and_then(|n| n.low_from(now));
                         let until = woke.filter(|&tick| tick > now).unwrap_or(u64::MAX);
                         let until = until.min(now + IDLE_TICKS);
@@ -920,7 +923,8 @@ impl World {
     ///
     /// A room is flooded from the tile's region over the open regions that touch it, up to doors
     /// and blocked tiles, and kept until a change of the tiles reaches it. So asking again costs a
-    /// lookup. A flood that passes the grid's `room_most` tiles stops: the tile is outdoors.
+    /// lookup. A flood that passes the grid's `room_most` tiles stops: the tile is outdoors. So
+    /// does one that meets an outdoors flood: the answer doesn't hang on what was asked first.
     pub fn room_at(&mut self, grid: Entity, tile: [i64; 2]) -> Option<RoomAt> {
         added(self);
         self.resource_scope(|world, colony: &mut Colony| {

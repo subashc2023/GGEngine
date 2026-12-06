@@ -111,7 +111,9 @@ impl Rooms {
     }
 
     /// What `tile` is in: flooded from `source` over the open regions that touch its region, up to
-    /// doors and walls, unless kept. A flood that passes `most` tiles stops: outdoors.
+    /// doors and walls, unless kept. A flood that passes `most` tiles stops: outdoors. So does one
+    /// that meets an outdoors flood's region, as both are one open area: its regions join that
+    /// flood's group.
     pub(crate) fn room_at(
         &mut self,
         regions: &mut Regions,
@@ -148,12 +150,28 @@ impl Rooms {
         let mut tiles = u32::from(regions.region(start).tiles);
         let mut least = start;
         let mut next = 0;
-        while next < members.len() && tiles <= most {
+        // The outdoors group whose region this flood met.
+        let mut met = None;
+        while next < members.len() && tiles <= most && met.is_none() {
             let key = members[next];
             next += 1;
             regions.neighbors(key, source, &mut self.near);
             for &found in &self.near {
-                if regions.region(found).door || self.of.contains_key(&found) {
+                if regions.region(found).door {
+                    continue;
+                }
+                if let Some(&held) = self.of.get(&found) {
+                    // Another flood's region is in this one's open area. A room holds every
+                    // region beside it, so only an outdoors flood stops short of the area's edge.
+                    if held != slot && met.is_none() {
+                        let other = self.groups[held as usize].at;
+                        debug_assert_eq!(
+                            other,
+                            RoomAt::Outdoors,
+                            "a room beside a region it lacks"
+                        );
+                        met = (other == RoomAt::Outdoors).then_some(held);
+                    }
                     continue;
                 }
                 self.of.insert(found, slot);
@@ -161,6 +179,17 @@ impl Rooms {
                 tiles = tiles.saturating_add(u32::from(regions.region(found).tiles));
                 least = least.min(found);
             }
+        }
+        if let Some(into) = met {
+            // One open area, kept as one group: a change that forgets either part forgets both.
+            for &region in &members {
+                self.of.insert(region, into);
+            }
+            self.list(into, &members);
+            self.groups[into as usize].regions.append(&mut members);
+            self.groups[slot as usize].regions = members;
+            self.free.push(slot);
+            return RoomAt::Outdoors;
         }
         let at = match tiles <= most {
             true => RoomAt::Room {
@@ -174,8 +203,15 @@ impl Rooms {
         };
         let group = &mut self.groups[slot as usize];
         (group.live, group.at) = (true, at);
-        let generation = group.generation;
-        for region in &members {
+        self.list(slot, &members);
+        self.groups[slot as usize].regions = members;
+        at
+    }
+
+    /// Lists live group `slot` under the chunks of `members`, its regions.
+    fn list(&mut self, slot: u32, members: &[RegionKey]) {
+        let generation = self.groups[slot as usize].generation;
+        for region in members {
             let listed = self.by_chunk.entry(region.chunk).or_default();
             if listed.last() != Some(&(slot, generation)) {
                 listed.retain(|&(slot, generation)| {
@@ -185,8 +221,6 @@ impl Rooms {
                 listed.push((slot, generation));
             }
         }
-        self.groups[slot as usize].regions = members;
-        at
     }
 
     /// Whether walkers on `a` and `b` reach each other, flooding regions from `a`'s, through doors:

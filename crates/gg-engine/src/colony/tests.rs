@@ -92,6 +92,60 @@ fn rooms_are_bounded_by_walls_and_doors() {
     assert_eq!(world.room_at(grid, [1, 1]), Some(RoomAt::Outdoors));
 }
 
+/// Outdoors follows from the tiles alone, whatever was asked first: a flood that meets the regions
+/// of one stopped outdoors is outdoors too.
+#[test]
+fn outdoors_is_outdoors_whatever_was_asked_first() {
+    // 9 chunks of 1,024 open tiles, more than the 4,096 a room holds.
+    let open = vec![".".repeat(96); 96];
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    let (mut fresh, map) = grid(&open);
+    assert_eq!(fresh.room_at(map, [80, 80]), Some(RoomAt::Outdoors));
+    let (mut world, map) = grid(&open);
+    // A flood from the far corner stops at 5 chunks, leaving 4 to the next.
+    assert_eq!(world.room_at(map, [0, 0]), Some(RoomAt::Outdoors));
+    assert_eq!(world.room_at(map, [80, 80]), Some(RoomAt::Outdoors));
+}
+
+/// A flood that met an outdoors one is forgotten with it: a wall that later parts their open area
+/// gives the answers a fresh world gives.
+#[test]
+fn a_wall_parts_floods_that_met_outdoors() {
+    // 7 chunks in a row, 1,024 open tiles each.
+    let open = vec![".".repeat(224); 32];
+    let open: Vec<&str> = open.iter().map(String::as_str).collect();
+    // A wall down column 96, the first of the fourth chunk.
+    let wall = |world: &mut World, map: Entity| {
+        let tiles = world.get_mut::<TileMap>(map).expect("a map");
+        for row in 0..32 {
+            tiles.set(96, row, '#');
+        }
+    };
+    let (mut world, map) = grid(&open);
+    // From the east end, a flood stops at 5 chunks. From the west end, one meets it after 2.
+    assert_eq!(world.room_at(map, [200, 5]), Some(RoomAt::Outdoors));
+    assert_eq!(world.room_at(map, [5, 5]), Some(RoomAt::Outdoors));
+    wall(&mut world, map);
+    let (mut fresh, fresh_map) = grid(&open);
+    wall(&mut fresh, fresh_map);
+    let west = fresh.room_at(fresh_map, [5, 5]);
+    assert!(
+        matches!(west, Some(RoomAt::Room { tiles: 3072, .. })),
+        "{west:?}"
+    );
+    assert_eq!(world.room_at(map, [5, 5]), west, "the west's 3 chunks");
+    let east = fresh.room_at(fresh_map, [200, 5]);
+    assert!(
+        matches!(east, Some(RoomAt::Room { tiles: 4064, .. })),
+        "{east:?}"
+    );
+    assert_eq!(
+        world.room_at(map, [200, 5]),
+        east,
+        "the east's 4, less the wall"
+    );
+}
+
 /// Each tile's cost from `from`, by Dijkstra over every tile, 8 ways with no corner cut: the
 /// truth the tiered search is held to.
 fn costs(rows: &[&str], from: [i64; 2]) -> Vec<Vec<u32>> {
@@ -510,6 +564,36 @@ fn low_needs_pick_their_jobs_first_and_are_filled() {
     assert!(!eaten.done, "a table stays open");
     let need = &world.get::<Needs>(worker).expect("needs").needs[0];
     assert!(!need.is_low(number), "{need:?}");
+}
+
+/// Idle workers that find no job wait behind those that asked after them. So a crowd with nothing
+/// to do, more than sleep through a pick a tick, still leaves a worker with a job open its turns.
+#[test]
+fn workers_that_find_no_job_wait_their_turn() {
+    let (mut world, grid) = grid(&ROOMS);
+    world.get_mut::<PathGrid>(grid).expect("a grid").picks = 1;
+    let walker = Walker {
+        speed: 128,
+        ..Walker::on(Some(grid), [1, 1])
+    };
+    let busy = world.spawn((Transform::IDENTITY, walker, Worker::of(0b10)));
+    world.spawn(Job {
+        kind: 1,
+        at: [2, 2],
+        work: 2,
+        repeat: true,
+        ..Job::default()
+    });
+    // 80 workers of kind 0, which has no job: each finds none and sleeps 64 ticks.
+    for _ in 0..80 {
+        let walker = Walker::on(Some(grid), [6, 2]);
+        world.spawn((Transform::IDENTITY, walker, Worker::of(0b1)));
+    }
+    let mut number = 0;
+    tick(&mut world, &mut number, 400);
+    // A turn about every 81 ticks: one each for the crowd and the busy worker.
+    let done = world.get::<Worker>(busy).expect("a worker").done;
+    assert!(done >= 4, "done {done} times");
 }
 
 #[test]

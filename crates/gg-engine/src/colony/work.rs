@@ -83,10 +83,10 @@ impl Writable for Job {}
 /// Works [`Job`]s of its `kinds`, walking to them with the [`Walker`](crate::Walker) on its
 /// entity.
 ///
-/// - **Idle.** A worker with no job picks one, at most its grid's `picks` a tick, those idle
+/// - **Idle.** A worker with no job picks one, at most its grid's `picks` a tick, those waiting
 ///   longest first, then by entity ID. One that finds none sleeps
 ///   ([`Asleep`](crate::Asleep)) until its first need falls low, or 64 ticks, so idle workers cost
-///   ticks nothing.
+///   ticks nothing. Then it waits behind those that asked before it.
 /// - **Working.** It sets its walker's goal to its job, and once there, works it a tick at a time.
 ///   Its work is its own: a job dropped and picked again starts over.
 /// - **Needs.** With [`Needs`](crate::Needs) on its entity, a low need has it pick among the jobs
@@ -99,7 +99,8 @@ pub struct Worker {
     pub job: Option<Entity>,
     /// Ticks it has worked its job.
     pub worked: u32,
-    /// The tick it last let a job go, or was made: of idle workers, the longest idle pick first.
+    /// The tick it last let a job go or found none, or was made: of idle workers, the one waiting
+    /// longest picks first.
     pub idle_since: u64,
     /// A job its walker found no way to, which it leaves until tick `skip_until`.
     pub skip: Option<Entity>,
