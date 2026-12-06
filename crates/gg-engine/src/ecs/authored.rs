@@ -77,7 +77,7 @@ impl World {
     }
 
     /// The logs' last step, which [`author_step`](Self::author_step) returned last. 0 before any.
-    pub(super) fn author_steps(&self) -> u64 {
+    pub(crate) fn author_steps(&self) -> u64 {
         self.resource::<Authored>()
             .map_or(0, |authored| authored.0.steps)
     }

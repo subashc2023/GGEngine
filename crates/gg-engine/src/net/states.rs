@@ -207,6 +207,7 @@ impl States {
     pub(super) fn give(&mut self, world: &World, tick: u64, wanted: Vec<Wanted>) {
         let mut copy = self.copy.take().expect("the states thread is idle");
         copy.clone_from(world);
+        crate::rewind::release(&mut copy);
         let job = Job {
             copy,
             source: Source::of(world),

@@ -1050,6 +1050,132 @@ fn rollback_peers_hold_a_joiner_s_action_alike() {
     );
 }
 
+/// Spawns a `Rewind` keeping its ticks, and a mover. Each tick plays the world back while `Rewind`
+/// is held, else moves the mover a unit along x.
+pub(super) struct Rewinding(pub(super) u16);
+
+impl Layer for Rewinding {
+    fn attach(&mut self, cx: &mut Context) {
+        let seconds = f32::from(self.0) * Tick::SECONDS;
+        let rewind = crate::Rewind {
+            seconds,
+            ..crate::Rewind::default()
+        };
+        cx.world_mut().spawn((rewind,));
+        cx.world_mut().spawn((crate::Transform::IDENTITY,));
+    }
+
+    fn tick(&mut self, world: &mut World, _: Tick) {
+        if crate::step_rewind(world) {
+            return;
+        }
+        for transform in world.query_mut::<&mut crate::Transform>() {
+            transform.translation.x += 1.0;
+        }
+    }
+}
+
+/// Peers running [`Rewinding`], keeping `ticks`, the host a lockstep one unless `rollback`.
+fn rewinding(rollback: bool, ticks: u16) -> (Peer, Peer) {
+    let peer = |net: &Net, seed: u64| {
+        let mut stack = Stack::default();
+        stack.push_layer(Rewinding(ticks));
+        let link = rollback.then_some(SLOW);
+        Peer::of(stack, net, Context::seeded(seed), rollback, link)
+    };
+    let mut host = peer(&Net::Host(Listen::at("127.0.0.1:0")), 1);
+    for _ in 0..20 {
+        host.turn();
+    }
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = peer(&Net::Join(Endpoint::Address(address)), 2);
+    join(&mut host, &mut joiner);
+    (host, joiner)
+}
+
+/// Where the mover is.
+fn moved(peer: &Peer) -> f64 {
+    let mut transforms = peer.cx.world().query::<&crate::Transform>();
+    transforms.next().expect("a mover").translation.x
+}
+
+/// A host that kept ticks before its joiner came drops them as it renews its world for the joiner,
+/// which keeps none either: they keep alike after, and hash alike.
+#[test]
+fn a_lockstep_host_and_its_joiner_keep_alike_what_they_rewind() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (mut host, mut joiner) = rewinding(false, 640);
+    let from = host.next.max(joiner.next);
+    for at in from + 1..from + 10 {
+        meet(&mut host, &mut joiner, at);
+        let (ours, theirs) = (host.cx.world(), joiner.cx.world());
+        let parted = ours.difference(theirs);
+        assert!(ours.hash() == theirs.hash(), "tick {at}: {parted:?}");
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+}
+
+/// A lockstep peer's full ring reuses its memory: the copies it keeps to compare hashes share none
+/// of the ring, so no tick copies the world afresh.
+#[test]
+fn a_lockstep_peer_s_full_ring_reuses_its_memory() {
+    let _real_time = crate::testing::real_time();
+    let (mut host, mut joiner) = rewinding(false, 6);
+    let from = host.next.max(joiner.next) + 6;
+    for at in from..from + 20 {
+        meet(&mut host, &mut joiner, at);
+        for peer in [&host, &joiner] {
+            assert_eq!(crate::rewind::shared(peer.cx.world()), 0, "tick {at}");
+        }
+    }
+}
+
+/// Rollback peers play a joiner's rewind back alike: the host's rollback takes back what it kept,
+/// with the world, and reruns the ticks on the joiner's held action.
+#[test]
+fn rollback_peers_play_a_joiner_s_rewind_back_alike() {
+    use crate::player_input::PlayerInput;
+    use gg_core::math::Vec2;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (mut host, mut joiner) = rewinding(true, 640);
+    let at = host.next.max(joiner.next) + 12;
+    meet(&mut host, &mut joiner, at);
+    for x in [1.0, 0.0] {
+        joiner.cx.player_input().push(PlayerInput::Action {
+            player: 1,
+            action: "Rewind".to_owned(),
+            value: Vec2::new(x, 0.0),
+        });
+        until(&mut host, &mut joiner, |_, joiner| {
+            joiner.cx.player_input().is_empty()
+        });
+        let at = joiner.next + 6;
+        meet(&mut host, &mut joiner, at);
+    }
+    let at = host.next.max(joiner.next) + ROLLBACK_DELAY + 1;
+    settle(&mut host, &mut joiner, at);
+    // A tick forward moves the mover a unit, and a tick played back takes a unit off.
+    assert!(moved(&host) < at as f64 - 6.0, "played back");
+    assert_eq!(moved(&joiner), moved(&host));
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    // Settled, no tick is predicted, and the copies kept to compare share none of the ring.
+    for peer in [&host, &joiner] {
+        assert_eq!(crate::rewind::shared(peer.cx.world()), 0, "settled");
+    }
+    let [rollbacks, ..] = host.net().rolled;
+    assert!(rollbacks > 0, "the host rolled back");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let parted = ["net.desync", "net.bad_command", "net.lost"];
+    assert!(
+        !codes.iter().any(|code| parted.contains(&code.as_str())),
+        "{codes:?}"
+    );
+}
+
 /// [`Editor`]'s commands, which edit.
 #[derive(Default)]
 struct Edits(Vec<Command>);

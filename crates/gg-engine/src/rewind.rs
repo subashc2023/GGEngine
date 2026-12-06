@@ -1,6 +1,7 @@
 //! Time rewound: the world's past ticks kept, so holding an action plays the game backwards.
 
 use std::mem;
+use std::sync::Arc;
 
 use crate::player_input::{Acting, TickInput};
 use crate::{Component, Tick, World};
@@ -17,12 +18,16 @@ mod tests;
 /// - **Played back.** A tick while any player holds `action` puts the world back as the newest
 ///   kept tick started, and drops it. Holding it with none kept holds the world still.
 /// - **The present stays.** Players' actions and the tick's input aren't taken back, so letting go
-///   runs forward from there.
-/// - **What it isn't.** The copies are the run's: snapshots, scene files and hashes hold none, so a
-///   restored run, or a lockstep joiner, starts with none kept. Editing the world while it plays
-///   doesn't drop them, so rewinding past an edit undoes it in play.
+///   runs forward from there. Nor are authors' edits: an edit drops the copies kept before it, so
+///   playing back stops where the edit left the world, and its log still undoes it.
+/// - **Alike in copies.** A copy of the world shares what it kept, so a SyncTest's rerun and
+///   rollback's play back as the world did.
+/// - **What it isn't.** Snapshot files, scene files and hashes hold none of the copies. A restored
+///   run starts with none kept, and so do a lockstep host and its joiner as it joins. A server's
+///   client keeps none past each correction to the server's world.
 ///
-/// Memory is a world's copy per tick: `seconds` × 64 copies.
+/// Memory is a world's copy per tick: `seconds` × 64 copies, and more under rollback or a SyncTest
+/// ([`step_rewind`]).
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct Rewind {
     /// How far back it keeps, in seconds.
@@ -51,19 +56,41 @@ impl Default for Rewind {
 /// The most ticks a [`Rewind`] keeps, whatever its `seconds`: ten minutes.
 const MOST: usize = 64 * 600;
 
-/// The worlds a [`Rewind`] keeps, as a ring: a copy of the world makes none, so copies never hold
-/// copies.
+/// The worlds a [`Rewind`] keeps, as a ring.
+///
+/// A copy of the world shares them, so its ticks keep and play back as the world's do. A copy that
+/// never ticks lets go of them ([`release`]). The world keeps its copies without it, so a kept copy
+/// holds no ring.
 #[derive(Default)]
 struct Kept {
     /// The copies, the oldest at `start`. Slots past `len` are spare, kept for their memory.
-    worlds: Vec<World>,
+    worlds: Vec<Arc<World>>,
     start: usize,
     len: usize,
 }
 
 impl Clone for Kept {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            worlds: self.worlds.clone(),
+            start: self.start,
+            len: self.len,
+        }
+    }
+
+    /// Shares `source`'s copies in the memory this list holds, so a copy each tick (rollback's, a
+    /// SyncTest's) allocates nothing.
+    fn clone_from(&mut self, source: &Self) {
+        self.worlds.clone_from(&source.worlds);
+        (self.start, self.len) = (source.start, source.len);
+    }
+}
+
+impl Kept {
+    /// The newest copy, if any.
+    fn newest(&self) -> Option<&World> {
+        let newest = (self.start + self.len.checked_sub(1)?) % self.worlds.len();
+        Some(&self.worlds[newest])
     }
 }
 
@@ -74,7 +101,12 @@ impl Clone for Kept {
 /// returns false.
 ///
 /// Once it has kept `seconds` of ticks, a tick reuses the oldest copy's memory, so it allocates
-/// little more than the world's own changes.
+/// little more than the world's own changes. Under rollback or a SyncTest, the world's copies that
+/// run its ticks again share the ring:
+///
+/// - While one shares the oldest copy, a tick copies the whole world afresh instead.
+/// - The copies it replaced stay alive while those copies do: a copy for each tick predicted, up to
+///   rollback's 16, and one under a SyncTest.
 pub fn step_rewind(world: &mut World) -> bool {
     let found = world.query::<&Rewind>().next();
     let Some((seconds, held)) =
@@ -87,17 +119,21 @@ pub fn step_rewind(world: &mut World) -> bool {
         world.insert_resource(Kept::default());
     }
     let mut kept = mem::take(world.resource_mut::<Kept>().expect("inserted"));
+    // A log's step since the newest copy drops them all. The log's entries hold the world as the
+    // step left it, which `World::rewind` mustn't take back past.
+    if (kept.newest()).is_some_and(|newest| newest.author_steps() != world.author_steps()) {
+        kept.len = 0;
+    }
     let most = match seconds / Tick::SECONDS {
         ticks if ticks >= 1.0 => (ticks as usize).min(MOST),
         _ => 1,
     };
     let rewound = held && kept.len > 0;
     if rewound {
-        let newest = (kept.start + kept.len - 1) % kept.worlds.len();
         // What's the present's: what players hold and the tick's input.
         let acting = world.resource_mut::<Acting>().map(mem::take);
         let input = world.resource_mut::<TickInput>().map(mem::take);
-        world.rewind(&kept.worlds[newest]);
+        world.rewind(kept.newest().expect("one kept"));
         kept.len -= 1;
         put(world, acting);
         put(world, input);
@@ -113,7 +149,41 @@ pub fn step_rewind(world: &mut World) -> bool {
     held
 }
 
+/// Drops the copies `world`'s [`Rewind`] keeps.
+///
+/// It's for a world that becomes another at a point every peer shares: a lockstep host's world
+/// renewed for its joiner, and a world restored, such as the joiner's. So peers keep alike after.
+pub(crate) fn forget(world: &mut World) {
+    if let Some(kept) = world.resource_mut::<Kept>() {
+        kept.len = 0;
+    }
+}
+
+/// Lets go of the ring that `world` shares with the world it was copied from.
+///
+/// It's for copies that never tick, kept to read or send: lockstep's to compare, a server's to
+/// write states, and a client's of the server's world. Sharing none, they leave the ring to reuse
+/// its memory. The list's memory stays, so the next copy into `world` allocates nothing.
+pub(crate) fn release(world: &mut World) {
+    if let Some(kept) = world.resource_mut::<Kept>() {
+        kept.worlds.clear();
+        (kept.start, kept.len) = (0, 0);
+    }
+}
+
+/// How many of the copies in `world`'s ring another copy of the world shares.
+#[cfg(test)]
+pub(crate) fn shared(world: &World) -> usize {
+    let kept = world.resource::<Kept>();
+    let worlds = kept.map_or(&[][..], |kept| &kept.worlds);
+    let shared = worlds.iter().filter(|copy| Arc::strong_count(copy) > 1);
+    shared.count()
+}
+
 /// Keeps a copy of `world` as the newest of `kept`, dropping the oldest past `most`.
+///
+/// It copies into the memory of the slot it reuses, unless a copy of the world shares the slot:
+/// then it copies the world afresh.
 fn keep(kept: &mut Kept, world: &World, most: usize) {
     while kept.len > most.saturating_sub(1) && kept.len > 0 {
         kept.start = (kept.start + 1) % kept.worlds.len();
@@ -126,12 +196,16 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
             kept.worlds.rotate_left(kept.start);
             kept.start = 0;
         }
-        kept.worlds.push(world.clone());
+        kept.worlds.push(Arc::new(world.clone()));
         kept.len += 1;
         return;
     }
     let slot = (kept.start + kept.len) % kept.worlds.len();
-    kept.worlds[slot].clone_from(world);
+    match Arc::get_mut(&mut kept.worlds[slot]) {
+        Some(copy) => copy.clone_from(world),
+        // A copy of the world, rollback's or a SyncTest's, still holds it.
+        None => kept.worlds[slot] = Arc::new(world.clone()),
+    }
     kept.len += 1;
 }
 

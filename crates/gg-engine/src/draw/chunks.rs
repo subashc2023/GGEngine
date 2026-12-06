@@ -163,6 +163,13 @@ impl Chunks {
             }
         };
         self.indexed = Some((world.serial(), now));
+        // A rewind keeps the serial and cuts the tables made since its copy. Their rows leave their
+        // places before the tables go, so no member names a table that's gone.
+        for index in (world.tables().len()..self.tables.len()).rev() {
+            for row in (0..self.tables[index].places.len()).rev() {
+                self.remove(index, row, now);
+            }
+        }
         let Some(sprite) = columns.sprite else {
             return;
         };
@@ -788,5 +795,53 @@ mod tests {
         spawn(&mut replaced, 0);
         frame(&replaced, &past, 1.0, view, &mut kept);
         assert_eq!(members(&kept), 1);
+    }
+
+    /// A type that makes a table of its own, after the world was kept.
+    #[derive(Clone, Copy, Component)]
+    struct Late(u8);
+
+    /// Rewinds that cut tables the index holds rows of, interleaved with culled frames, draw as
+    /// unculled frames do.
+    ///
+    /// The world keeps its serial through a rewind. Its tables made since the copy go, and ticks
+    /// after make them again, in another order.
+    #[test]
+    fn rewinds_cutting_indexed_tables_draw_as_unindexed_frames() {
+        let mut world = World::default();
+        let mut entities: Vec<Entity> = (0..400).map(|i| spawn(&mut world, i)).collect();
+        let mut next = 400;
+        let past = Past::default();
+        let everything = Some([Vec2::splat(-1e5), Vec2::splat(1e5)]);
+        let mut kept = Scratch::default();
+        let (copy, copied) = (world.clone(), entities.clone());
+        for round in 0..4u8 {
+            // Each round makes the late tables in another order, so a table's index names another
+            // table after each rewind.
+            for late in [round, round + 1, round + 2] {
+                let at = Transform::from_translation(DVec3::new(f64::from(late) * 9.0, 4.0, 0.0));
+                let sprite = Sprite::default();
+                match late % 3 {
+                    0 => world.spawn((at, sprite, Late(late))),
+                    1 => world.spawn((at, sprite, Late(late), Marked)),
+                    _ => world.spawn((at, sprite, Late(late), Circle::default())),
+                };
+            }
+            tick(&mut world, &mut entities, u64::from(round), &mut next);
+            let culled = frame(&world, &past, 1.0, everything, &mut kept);
+            let unculled = frame(&world, &past, 1.0, None, &mut Scratch::default());
+            assert!(bits(&culled) == bits(&unculled), "round {round}");
+            world.advance();
+            world.rewind(&copy);
+            entities.clone_from(&copied);
+            let culled = frame(&world, &past, 1.0, everything, &mut kept);
+            let unculled = frame(&world, &past, 1.0, None, &mut Scratch::default());
+            assert!(
+                bits(&culled) == bits(&unculled),
+                "round {round}, rewound: {}",
+                first_difference(&bits(&culled), &bits(&unculled))
+            );
+            world.advance();
+        }
     }
 }

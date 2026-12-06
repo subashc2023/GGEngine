@@ -42,6 +42,7 @@ impl Lockstep {
         if !self.parted && self.worlds.len() < MOST_WORLDS {
             let mut kept = self.spares.pop().unwrap_or_default();
             kept.clone_from(world);
+            crate::rewind::release(&mut kept);
             self.worlds.insert(tick, kept);
         }
         let hash = world.hash();

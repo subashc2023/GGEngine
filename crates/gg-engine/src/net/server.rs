@@ -778,7 +778,7 @@ mod tests {
     use tracing_subscriber::layer::SubscriberExt;
 
     use super::super::client::{LATE, LEAD};
-    use super::super::tests::{Command, Game, SLOW, Score};
+    use super::super::tests::{Command, Game, Rewinding, SLOW, Score};
     use super::super::{BUILD, Build, Client, Session, TESTED, secure};
     use super::*;
     use crate::Context;
@@ -1348,6 +1348,28 @@ mod tests {
             Context::seeded(2),
         )];
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
+    }
+
+    /// A server's full ring reuses its memory: the copy it writes states from shares none of the
+    /// ring, so no tick copies the world afresh.
+    #[test]
+    fn a_server_s_full_ring_reuses_its_memory() {
+        let _real_time = crate::testing::real_time();
+        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+        let mut server = Node::of(&serve, Context::seeded(1), Rewinding(6));
+        let address = match server.stack.session_mut() {
+            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
+            _ => panic!("a server"),
+        };
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        let mut clients = [Node::of(&connect, Context::seeded(2), Rewinding(6))];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        let at = server.stepper.ticks + 20;
+        until(&mut server, &mut clients, |server, _| {
+            let shared = crate::rewind::shared(server.cx.world());
+            assert_eq!(shared, 0, "tick {}", server.stepper.ticks);
+            server.stepper.ticks >= at
+        });
     }
 
     /// A [`Players`] command: moves player `player`'s streaming source to x `x`.

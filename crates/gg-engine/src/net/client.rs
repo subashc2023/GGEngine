@@ -463,6 +463,7 @@ impl Client {
     pub(crate) fn restored(&mut self, tick: u64, world: &World) -> u64 {
         // The client's types and assets, for each state to be read into.
         self.world.clone_from(world);
+        crate::rewind::release(&mut self.world);
         self.since = tick;
         self.ours.clear();
         self.texts.clear();
@@ -1284,5 +1285,29 @@ mod tests {
         assert_eq!(kept, navmesh_of(&client.world), "shared with the copy");
         step_navigation(&mut ours);
         assert_eq!(navmesh_of(&ours), kept, "not baked again");
+    }
+
+    /// The client's copy of the server's world, which never ticks, shares none of the ring of the
+    /// world it was copied from. So that world's ring reuses its memory.
+    #[test]
+    fn the_client_s_copy_shares_none_of_a_rewind_s_ring() {
+        let mut ours = World::seeded(4);
+        let rewind = crate::Rewind {
+            seconds: 4.0 * Tick::SECONDS,
+            ..crate::Rewind::default()
+        };
+        ours.spawn((rewind,));
+        for _ in 0..4 {
+            assert!(!crate::step_rewind(&mut ours));
+        }
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        );
+        client.restored(0, &ours);
+        assert_eq!(crate::rewind::shared(&ours), 0);
     }
 }

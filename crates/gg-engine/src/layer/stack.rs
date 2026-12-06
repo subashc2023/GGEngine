@@ -1107,6 +1107,9 @@ impl Stack {
     /// Fails like [`Snapshot::restore`].
     fn restore_in_place(&mut self, cx: &mut Context, snapshot: &Snapshot) -> Result<u64> {
         let ticks = snapshot.restore(&mut cx.world, &self.names)?;
+        // The restore keeps the world's unsaved resources, which a rewind's copies are: they're
+        // the world before's.
+        crate::rewind::forget(&mut cx.world);
         cx.scenes.files.clone_from(&snapshot.scenes);
         cx.scenes.cached.clone_from(&snapshot.cached);
         cx.seen_scene();

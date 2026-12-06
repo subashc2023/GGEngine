@@ -541,11 +541,12 @@ impl Context {
         }
         let changed = changes != self.scene_seen;
         let scene = world.scene().filter(|_| changed).map(str::to_owned);
-        let last = (refused != self.refused_seen)
+        // A rewind takes the count back with the world: what it took back was logged.
+        let last = (refused > self.refused_seen)
             .then(|| world.resource::<crate::scene_change::Refused>())
             .flatten()
             .and_then(|refused| refused.last.clone());
-        let times = refused - self.refused_seen;
+        let times = refused.saturating_sub(self.refused_seen);
         (self.scene_seen, self.refused_seen) = (changes, refused);
         if let Some((code, refused, message)) = last {
             error!(
@@ -609,12 +610,13 @@ impl Context {
                 Ok(Done::Applied(Vec::new()))
             }
             // Every log goes, the authors' and any layer's. The renewed world refuses those logs,
-            // so nothing is freed twice.
+            // so nothing is freed twice. A rewind's copies go too, as the joiner starts with none.
             Edit::Renew => {
                 let dropped = self.authors.entries(&self.world);
                 let kept = self.scenes.open.kept_gone(&self.world);
                 self.authors.clear(&mut self.world);
                 self.world.renew();
+                crate::rewind::forget(&mut self.world);
                 self.scenes.open.forget_released(&self.world, &kept);
                 if dropped > 0 {
                     warn!(

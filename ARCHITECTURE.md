@@ -1077,7 +1077,8 @@ A snapshot is the world copied (`World` is `Clone`).
   - The serial refuses anything that undoes an operation applied before. So undo history doesn't
     outlive a restore.
   - State kept about a world is kept by its serial.
-  - Rollback's `World::rewind` keeps the serial.
+  - Rollback's `World::rewind` keeps the serial. So state kept by the serial expects the world to
+    go back: drawing's chunk index lets go of tables a rewind cut.
 - A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
   - The world is bytes, column by column ([packed.rs](crates/gg-engine/src/ecs/packed.rs)): a
@@ -1120,10 +1121,17 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
   a tick while its action is held puts the newest back instead of running
   ([rewind.rs](crates/gg-engine/src/rewind.rs)).
   - The copies are rollback's `World::rewind` into a ring, so a full ring reuses its memory.
-  - Players' actions and the tick's input stay the present's, so letting go runs forward.
-  - The copies are a resource whose copy is empty, so the world's copies, snapshots and hashes hold
-    none. A restored run or a lockstep joiner starts with none kept, so a peer that joins can't
-    rewind past its join with the others.
+  - Players' actions and the tick's input stay the present's, so letting go runs forward. So do
+    authors' edits: an edit drops the copies kept before it, so a log's entries never hold a world
+    that a rewind took back.
+  - The ring is a resource the world's copies share, so a SyncTest's rerun and rollback's play
+    back alike. Snapshot files and hashes hold none.
+  - Copies that never tick let go of the ring: lockstep's to compare, a server's to write states,
+    and a client's of the server's world. Rollback's and a SyncTest's copies keep it, so the world
+    copies itself afresh each tick ([DEFECTS](docs/DEFECTS.md)).
+  - A restore drops the ring, and so does a lockstep host's renewal for its joiner, so the peers
+    keep alike from the join. A server keeps its ring as clients join, and a client's goes at each
+    correction, so states correct its playback ([DEFECTS](docs/DEFECTS.md)).
   - Whether a tick plays back is input, so replays and peers play back alike.
 - Once the layers have attached, the world changes only at their ticks.
   - `Context::world_mut` panics elsewhere.

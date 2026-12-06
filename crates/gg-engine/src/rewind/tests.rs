@@ -3,6 +3,7 @@
 use gg_core::math::{DVec3, Vec2};
 
 use super::*;
+use crate::ecs::{Log, Operation};
 use crate::player_input::PlayerInput;
 use crate::{Entity, Transform};
 
@@ -158,4 +159,52 @@ fn the_ring_keeps_at_most_its_seconds() {
     let mut plain = World::seeded(1);
     assert!(!step_rewind(&mut plain));
     assert!(plain.resource::<Kept>().is_none());
+}
+
+/// An author's edit drops the ticks kept before it: playing back stops where the edit left the
+/// world, so the log still undoes the edit, and lets go of what it kept.
+#[test]
+fn an_edit_drops_the_ticks_kept_before_it() {
+    let (mut world, mover) = rewinding(64);
+    let gone = world.spawn((Transform::IDENTITY,));
+    let id = world.id(gone).expect("alive");
+    tick(&mut world, mover, None);
+    tick(&mut world, mover, None);
+    let mut log = Log::default();
+    let delete = Operation::Delete { entity: id };
+    log.apply(&mut world, delete).expect("deleted");
+    tick(&mut world, mover, None);
+    for _ in 0..3 {
+        tick(&mut world, mover, Some(true));
+    }
+    assert!(log.undo(&mut world).expect("undone"));
+    assert!(world.entity(id).is_some(), "back");
+    assert_eq!(x(&world, mover), 2.0, "back to the tick after the edit");
+    assert_eq!(rewind(&world).kept, 0.0);
+    log.redo(&mut world).expect("redone");
+    log.clear(&mut world);
+    assert!(world.entity(id).is_none());
+}
+
+/// A rewind past a refused scene change takes the world's count of refusals back, and the context
+/// logs nothing for it.
+#[test]
+fn a_rewind_past_a_refused_scene_change_logs_nothing_again() {
+    let mut cx = crate::Context::seeded(0);
+    cx.world_mut().spawn((Rewind::default(),));
+    let mover = cx.world_mut().spawn((Transform::IDENTITY,));
+    tick(cx.world_mut(), mover, None);
+    let refused = gg_core::Error::new("scene.missing", "no such scene");
+    cx.world_mut().refuse_scene("scenes/gone.ron", &refused);
+    let logged = crate::testing::logged();
+    cx.confirm_scene();
+    tick(cx.world_mut(), mover, Some(true));
+    assert_eq!(cx.world().scenes_refused(), 0, "taken back with the world");
+    cx.confirm_scene();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["scene.missing"], "logged once, as refused");
+    cx.world_mut().refuse_scene("scenes/gone.ron", &refused);
+    cx.confirm_scene();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["scene.missing"], "refused again, logged again");
 }

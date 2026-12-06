@@ -323,6 +323,58 @@ mod tests {
         );
     }
 
+    /// Plays the world back while `Rewind` is held, as a game's tick does, else moves its entity a
+    /// unit along x.
+    struct Rewinder(Entity);
+
+    impl Layer for Rewinder {
+        fn tick(&mut self, world: &mut World, _: Tick) {
+            if crate::step_rewind(world) {
+                return;
+            }
+            if let Some(transform) = world.get_mut::<Transform>(self.0) {
+                transform.translation.x += 1.0;
+            }
+        }
+    }
+
+    /// A world holding a `Rewind` reruns alike, keeping ticks and playing them back, because its
+    /// copy shares the ticks it kept.
+    #[test]
+    fn a_rewind_runs_again_alike_as_it_keeps_and_plays_back() {
+        use crate::player_input::PlayerInput;
+        use gg_core::math::Vec2;
+
+        let mut cx = Context::seeded(0);
+        cx.world_mut().spawn((crate::Rewind::default(),));
+        let mover = cx.world_mut().spawn(Transform::IDENTITY);
+        let mut stack = Stack::default();
+        stack.push_layer(Rewinder(mover));
+        stack.sync_test();
+        stack.attach(&mut cx).expect("loaded");
+        let mut seen = Vec::new();
+        let mut number = 0;
+        for (held, ticks) in [(None, 5), (Some(Vec2::X), 3), (Some(Vec2::ZERO), 2)] {
+            if let Some(value) = held {
+                cx.player_input().push(PlayerInput::Action {
+                    player: 0,
+                    action: "Rewind".to_owned(),
+                    value,
+                });
+            }
+            for _ in 0..ticks {
+                assert!(stack.tick(&mut cx, Tick { number }));
+                assert!(!cx.exiting(), "tick {number}");
+                number += 1;
+                let at = cx.world().get::<Transform>(mover).expect("alive");
+                seen.push(at.translation.x);
+            }
+        }
+        let played = [1.0, 2.0, 3.0, 4.0, 5.0, 4.0, 3.0, 2.0, 3.0, 4.0];
+        assert_eq!(seen, played, "forward, back while held, then forward");
+        assert_eq!(stack.sync_test_mut().map(|sync| sync.matched()), Some(10));
+    }
+
     /// A command that its queue wouldn't requeue, such as one holding something opaque, stops the
     /// rerun.
     ///

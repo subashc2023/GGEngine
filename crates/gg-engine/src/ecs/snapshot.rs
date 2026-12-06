@@ -151,12 +151,15 @@ impl Clone for World {
 }
 
 impl World {
-    /// Takes the world back to `snapshot`, rollback's rerun point.
+    /// Takes the world back to `snapshot`, rollback's rerun point or a
+    /// [`step_rewind`](crate::step_rewind)'s kept tick.
     ///
-    /// `snapshot` was taken since a log last changed the world. This works like
+    /// `snapshot` was taken since a log last changed the world: peers apply edits only at ticks
+    /// that never run again, and `step_rewind` drops its copies at a log's step. This works like
     /// [`clone_from`](Clone::clone_from), except:
     ///
-    /// - The serial stays, so the world's logs still undo through it.
+    /// - The serial stays, so the world's logs still undo through it. What's kept by the serial
+    ///   expects the world to go back: tables made since are cut, and resources' counts fall.
     /// - The version moves past both worlds' versions, so what's kept by version (drawing's order)
     ///   is found again.
     /// - Every row of every column is marked changed at a tick past both worlds' ticks, so what's
