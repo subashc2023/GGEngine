@@ -202,9 +202,11 @@ impl Transients {
     /// Readies the buffers for `graph`'s own.
     ///
     /// Each takes the buffer made earlier of the same name if that buffer holds enough bytes.
-    /// Otherwise it gets a new one of the next power of two bytes, at least 4 for its fill. So a
-    /// buffer declared a little larger than last frame's isn't remade every frame. Old buffers
-    /// that no buffer of the graph's takes retire until the frames using them have finished.
+    /// Otherwise it gets a new one of [`buffer_size`] bytes. So a buffer declared a little larger
+    /// than last frame's isn't remade every frame. Old buffers that no buffer of the graph's takes
+    /// retire until the frames using them have finished.
+    ///
+    /// Fails with `gpu.buffer_too_large` if a buffer is declared past the device's buffer limit.
     fn prepare_buffers(&mut self, graph: &Graph) -> Result<()> {
         let wanted = |made: &MadeBuffer| {
             (graph.buffers.iter())
@@ -222,8 +224,7 @@ impl Transients {
                         | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
                         | vk::BufferUsageFlags::TRANSFER_SRC
                         | vk::BufferUsageFlags::TRANSFER_DST;
-                    // `vkCmdFillBuffer` fills only whole words.
-                    let size = decl.size.next_power_of_two().max(4);
+                    let size = buffer_size(decl.size, self.device.buffer_limit());
                     let buffer = Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name)?;
                     trace!(name = decl.name, bytes = size, "Transient buffer made");
                     self.buffers.push(MadeBuffer {
@@ -608,6 +609,20 @@ impl Drop for Transients {
     }
 }
 
+/// The bytes of the buffer made for a graph's buffer declared of `declared` bytes, on a device
+/// whose buffers hold at most `limit`.
+///
+/// It's the next power of two, at least 4, because `vkCmdFillBuffer` fills only whole words. It
+/// stops at the limit's whole words, but never below `declared`. So a buffer declared within the
+/// limit is made within it, and one declared past it is refused as it's made.
+fn buffer_size(declared: u64, limit: u64) -> u64 {
+    (declared.checked_next_power_of_two())
+        .unwrap_or(u64::MAX)
+        .max(4)
+        .min(limit & !3)
+        .max(declared)
+}
+
 /// Retires `made`'s image and views until the frames using them have finished.
 fn retire_made(device: &Device, made: Made) {
     // The storage view retires before the image it views.
@@ -719,5 +734,22 @@ mod tests {
             (need(64, 0b10), Some((1, 1))),
         ]);
         assert_eq!((blocks.len(), block_of), (2, vec![0, 1]));
+    }
+
+    /// A graph's buffer takes the next power of two of its bytes, up to the device's limit, which
+    /// needn't be a power of two. Declared past the limit, it takes its own bytes, which are
+    /// refused.
+    #[test]
+    fn graph_buffers_round_up_to_the_buffer_limit() {
+        let limit = (1 << 30) + (1 << 29);
+        assert_eq!(buffer_size(1, limit), 4, "a whole word");
+        assert_eq!(buffer_size(5 << 20, limit), 8 << 20);
+        assert_eq!(buffer_size((1 << 30) + 4, limit), limit);
+        assert_eq!(buffer_size(limit, limit), limit);
+        assert_eq!(buffer_size(limit + 1, limit), limit + 1, "past the limit");
+        assert_eq!(buffer_size(1 << 30, u64::MAX), 1 << 30);
+        assert_eq!(buffer_size(u64::MAX - 1, u64::MAX), u64::MAX - 1);
+        // In whole words, below a limit that isn't.
+        assert_eq!(buffer_size(3, 7), 4);
     }
 }

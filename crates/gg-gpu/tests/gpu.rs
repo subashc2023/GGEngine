@@ -70,6 +70,7 @@ fn main() -> ExitCode {
         free_slots_sample_the_stand_in,
         missed_signals_end_waits_with_a_code(&log),
         images_past_the_devices_most_are_refused,
+        buffers_past_the_devices_limit_are_refused,
         forgotten_frames_and_passes_are_caught(&log),
         another_devices_objects_are_refused,
         frames_that_began_none_leave_the_device_to_another,
@@ -2636,6 +2637,56 @@ fn images_past_the_devices_most_are_refused() {
     let mut frame = frame.expect("a frame").expect("an offscreen image");
     drop(frame.render(passes[0]));
     frame.submit().expect("the frame's submission");
+}
+
+/// Buffers stay within the device's buffer limit, here lowered to 3 MiB.
+///
+/// - A buffer past the limit is refused with `gpu.buffer_too_large`, before Vulkan is asked.
+/// - A frame's uploads of more than the limit, each within it, all go in. The arena grows to the
+///   limit and no further, then keeps a buffer no larger.
+/// - An upload past the limit is refused with that code, and the frame goes on.
+/// - A graph's buffer whose power of two would pass the limit is made at the limit.
+fn buffers_past_the_devices_limit_are_refused() {
+    const LIMIT: u64 = 3 << 20;
+    let device = device();
+    harness::limit_buffers(&device, LIMIT);
+    let error = GpuBuffer::new(&device, LIMIT + 1, "too large")
+        .err()
+        .expect("refused");
+    assert_eq!(error.code(), "gpu.buffer_too_large", "{error:#}");
+    assert!(error.to_string().contains("\"too large\""), "{error}");
+    drop(GpuBuffer::new(&device, LIMIT, "at the limit").expect("a buffer"));
+    let mut image = ColorImage::new(&device, 1, 1, "buffer limit target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (mut graph, passes) = clearing(1, [0.0; 4]);
+    let wide = graph.buffer("test wide", (2 << 20) + 16);
+    let write = graph.compute(label!("write")).write_buffer(wide).add();
+    for frame_number in 0..3 {
+        let mut frame = frames
+            .begin([Target::Image(&mut image)], &graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        if frame_number == 0 {
+            // Doubling alone would make the third buffer 4 MiB.
+            for len in [768 << 10, 768 << 10, 3 << 19, 5 << 19] {
+                frame
+                    .upload(&vec![1; len])
+                    .expect("an upload within the limit");
+            }
+            let past = vec![1; LIMIT as usize + 1];
+            let error = frame.upload(&past).expect_err("refused");
+            assert_eq!(error.code(), "gpu.buffer_too_large", "{error:#}");
+        }
+        drop(frame.render(passes[0]));
+        drop(frame.compute(write));
+        frame.submit().expect("the frame's submission");
+    }
+    let bytes = frames.transient_bytes();
+    assert!(bytes <= LIMIT, "the graph's own buffers take {bytes} bytes");
+    // The first frame's arena, merged as its slot came round, and the second's, which took none.
+    let arenas = frames.arenas();
+    assert_eq!(arenas.peak, 11 << 19);
+    assert!(arenas.held <= LIMIT, "{arenas:?}");
 }
 
 /// Forgotten frames and passes are caught.

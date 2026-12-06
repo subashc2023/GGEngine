@@ -70,7 +70,8 @@ const ID_BYTES: usize = size_of::<[u32; 2]>();
 /// What the frames' arenas hold and the most a frame has taken, in bytes.
 ///
 /// [`Frames::arenas`] gives them. [`Frame::upload`] copies into the arenas. A run's log compares
-/// the two: an arena grows by doubling, then keeps about a quarter more than its frames take.
+/// the two: an arena grows by doubling, then keeps about a quarter more than its frames take, up to
+/// the device's buffer limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arenas {
     /// The bytes of every slot's arena's buffers.

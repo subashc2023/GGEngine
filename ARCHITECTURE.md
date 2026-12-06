@@ -2051,6 +2051,10 @@ nothing.
     shadows stop.
 - The graph's buffers last from frame to frame by name and start as zeros. The culling's record of
   what was unhidden is one.
+- A buffer holds at most the smaller of the device's `maxBufferSize` and `maxMemoryAllocationSize`,
+  in whole 64 KiB. One asked past that fails with `gpu.buffer_too_large` before Vulkan sees it.
+  - The frames' arenas and the graph's buffers grow to the limit and no further.
+  - A mesh past it never draws, warned of once (`renderer.mesh_too_large`).
 - Compute-queue passes run on a compute queue when the device has a compute family separate from
   graphics and uploads, like the RTX 4090 and AMD's GPUs. Otherwise they run on the graphics queue,
   like on lavapipe.
@@ -2077,6 +2081,13 @@ nothing.
 - **Batching.** Each run of consecutive draws of one mesh with one shader, drawing the same faces,
   is one instanced draw.
   - Nothing caps a run: the frame's arenas grow, rather than a fixed buffer splitting the run.
+  - A frame's draws, and its canvas, each keep 2^21 draws, 128 MiB of their parameters (64 bytes
+    a draw) and 2^20 skins' joints. Skinning moves at most 512 MiB of vertices.
+  - Past a cap, later draws and emitters don't draw, and skins that don't fit draw as bound. Each
+    cap warns `renderer.too_many_draws` once a run.
+  - These caps, with the scene's and the culling's, keep each buffer a frame makes within the
+    device's limits, each at least 1 GiB. The lights' clusters are the exception
+    ([DEFECTS.md](docs/DEFECTS.md)).
 - **Order.** Opaque draws come first, then what blends, then lines, then the canvas.
   - Everything opaque draws in the view's two culled passes.
   - What blends draws back to front by its depth along the view, and by entity ID within one
@@ -2134,12 +2145,20 @@ nothing.
     thread, and the GPU finishes two frames after that.
 - **The scene.** Each entity with a `Transform` and an opaque `MeshDraw` is a record in a GPU table.
   - A record is written only when it changes, so 16 Bistros cost the CPU about what one does.
+  - The table keeps 2^21 slots, an entity's slot each: an opaque mesh past entity slot 2,097,151
+    doesn't draw.
 - **Culling.** Instances are culled by their spheres for the view and each cascade.
   - A cascade keeps the instances whose shadows can fall on what the view sees, within the shadows'
     reach.
   - The view's first pass draws what the last frame found unhidden. A depth pyramid built from that
     pass culls the rest for the second pass.
   - What comes into view draws in the frame it comes into view.
+  - A frame culls at most 2^19 instances, and 68 MiB a view of their transforms, IDs and
+    parameters: 2^19 instances of 64 bytes of parameters.
+  - The scene's runs come first, each culled as far as it fits. Its instances past that draw
+    nothing.
+  - A run of the draws is culled whole if it fits. Otherwise it draws unculled, after what's
+    culled. In a frame that culls anything, it casts no shadow.
 - **Meshlets.** Cooked opaque and masked meshes that aren't skinned draw by meshlets.
   - They draw through mesh shaders where the device has them. Otherwise they draw as instances of a
     124-triangle vertex draw, as on AMD's iGPU.

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use ash::vk;
-use gg_core::Result;
+use gg_core::{Error, Result};
 
 use crate::Device;
 use crate::device::Retired;
@@ -29,6 +29,8 @@ impl Buffer {
     /// One queue reads what another wrote once it has waited for that queue, through frames'
     /// semaphores, without a handover. Sharing can cost an image its compression; buffers have
     /// none.
+    ///
+    /// Fails with `gpu.buffer_too_large` past [`Device::buffer_limit`], before Vulkan is asked.
     pub(crate) fn new(
         device: &Arc<Device>,
         size: u64,
@@ -36,6 +38,15 @@ impl Buffer {
         memory: Memory,
         name: &str,
     ) -> Result<Self> {
+        let limit = device.buffer_limit();
+        if size > limit {
+            let message = format!(
+                "buffer {name:?} would hold {size} bytes, but device {:?} makes buffers of at most \
+                 {limit} (maxBufferSize and maxMemoryAllocationSize)",
+                device.name()
+            );
+            return Err(Error::new("gpu.buffer_too_large", message));
+        }
         let families = device.families();
         let info = vk::BufferCreateInfo::default().size(size).usage(usage);
         // Sharing takes two families or more.
@@ -185,6 +196,12 @@ pub struct GpuBuffer {
 impl GpuBuffer {
     /// Makes a buffer of `size` bytes, with `name` as its debug name. Its contents are undefined
     /// until frames fill it.
+    ///
+    /// # Errors
+    ///
+    /// - `gpu.buffer_too_large` if `size` passes the device's `maxBufferSize` or
+    ///   `maxMemoryAllocationSize`, each at least 1 GiB. Vulkan isn't asked.
+    /// - `gpu.out_of_memory` if GPU memory has no room for it.
     ///
     /// # Panics
     ///

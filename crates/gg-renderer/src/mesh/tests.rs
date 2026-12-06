@@ -5,7 +5,7 @@ use gg_core::math::{Mat4, Quat, Vec2};
 
 use super::draw::{LodView, scissor};
 use super::registry::Added;
-use super::streaming::{budget_behind, exceeds, room_for, waits};
+use super::streaming::{budget_behind, exceeds, room_for, too_large, waits};
 use super::*;
 use crate::frame::canvas_projection;
 use crate::{Mipmaps, Projection, Uploads, Viewpoint, sprite, texture};
@@ -188,8 +188,8 @@ fn a_frame_copies_nothing_once_the_transfer_queue_falls_behind() {
     assert_eq!(budget_behind(7, 1 << 20), 0);
 }
 
-/// Buffers or an image that don't fit GPU memory leave their asset waiting, warned once. Any other
-/// failure ends the renderer.
+/// Buffers or an image that don't fit GPU memory leave their asset waiting, warned once. A buffer
+/// past the device's limit refuses its mesh for good. Any other failure ends the renderer.
 #[test]
 fn an_asset_that_doesnt_fit_waits_and_other_failures_propagate() {
     let mut warned = false;
@@ -199,6 +199,9 @@ fn an_asset_that_doesnt_fit_waits_and_other_failures_propagate() {
         Some(None)
     );
     assert!(warned);
+    assert!(!too_large(&no_room(), "a", 16), "waits");
+    let past = Error::new("gpu.buffer_too_large", "buffer \"a\" would hold 2^31 bytes");
+    assert!(too_large(&past, "a", 1 << 31));
     assert_eq!(room_for(Ok(5), "a", 16, &mut warned).ok(), Some(Some(5)));
     let lost = Error::new("gpu.device_lost", "vkCreateBuffer failed");
     let error = room_for(Err::<u32, _>(lost), "a", 16, &mut warned).expect_err("propagated");

@@ -286,6 +286,17 @@ enum Kind {
     Texture,
 }
 
+/// Where advancing a queued asset left it ([`MeshPass::advance`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Advanced {
+    /// It waits for room or for parts.
+    Waits,
+    /// It's drawable, and so done.
+    Drawable,
+    /// It's refused for good ([`too_large`]), and so done.
+    Refused,
+}
+
 /// Unfinished transfer submissions at a frame's start past which it copies nothing
 /// ([`Frame::uploads_behind`]).
 ///
@@ -365,6 +376,24 @@ fn out_of_memory(error: &Error) -> bool {
     error.code() == "gpu.out_of_memory"
 }
 
+/// Whether mesh `name`'s buffers, of `bytes` together, failed with `error` because one would pass
+/// the device's buffer limit. Then it warns `renderer.mesh_too_large`.
+///
+/// The limit never changes, so such a mesh is refused for good rather than tried again each frame.
+/// A mesh it replaces draws on.
+pub(super) fn too_large(error: &Error, name: &str, bytes: u64) -> bool {
+    let refused = error.code() == "gpu.buffer_too_large";
+    if refused {
+        warn!(
+            code = "renderer.mesh_too_large",
+            mesh = name,
+            bytes,
+            "Mesh {name:?} of {bytes} bytes never draws: {error:#}"
+        );
+    }
+    refused
+}
+
 /// What `made` gave: asset `name`'s buffers or image of `bytes`.
 ///
 /// `None` if GPU memory had no room. Then it warns once, keeping that it warned in `warned`, and
@@ -414,7 +443,8 @@ impl MeshPass {
     /// - It writes materials and the scene's changes to their tables.
     /// - Assets queue in order. Each frame copies parts, within the frame's budget.
     /// - An asset's buffers or image are made in its turn if memory has room ([`waits`],
-    ///   [`room_for`]). Else it waits, warning once, while later ones go on.
+    ///   [`room_for`]). Else it waits, warning once, while later ones go on. A mesh whose buffer
+    ///   would pass the device's limit leaves the queue undrawn ([`too_large`]).
     /// - A frame whose transfer queue is behind copies nothing ([`budget_behind`]).
     /// - Until an asset is there, its slot shows a stand-in. A replaced asset's slot shows its old
     ///   data.
@@ -636,18 +666,21 @@ impl MeshPass {
         let mut spent = 0;
         let mut i = 0;
         while i < self.streaming.len() {
-            if self.advance(frame, i, budget, &mut spent, &mut copying)? {
-                if let Some(item) = self.streaming.remove(i) {
-                    item.streamed();
+            match self.advance(frame, i, budget, &mut spent, &mut copying)? {
+                Advanced::Waits => i += 1,
+                done => {
+                    if let Some(item) = self.streaming.remove(i)
+                        && done == Advanced::Drawable
+                    {
+                        item.streamed();
+                    }
                 }
-            } else {
-                i += 1;
             }
         }
         Ok(())
     }
 
-    /// Advances the `i`th queued asset. Returns whether it's drawable, and so done.
+    /// Advances the `i`th queued asset, and says where that left it.
     ///
     /// - Makes its buffers or image if there's room, setting `copying`.
     /// - Copies parts while `spent` is under `budget`.
@@ -659,7 +692,7 @@ impl MeshPass {
         budget: u64,
         spent: &mut u64,
         copying: &mut bool,
-    ) -> Result<bool> {
+    ) -> Result<Advanced> {
         let Self {
             device,
             meshes,
@@ -691,13 +724,18 @@ impl MeshPass {
                             &mut item.warned,
                         )
                     {
-                        return Ok(false);
+                        return Ok(Advanced::Waits);
                     }
                     let index_bytes = item.total - *vertex_bytes;
                     let made = mesh_buffers(device, &item.name, *vertex_bytes, index_bytes);
+                    if let Err(error) = &made
+                        && too_large(error, &item.name, item.total)
+                    {
+                        return Ok(Advanced::Refused);
+                    }
                     let Some(made) = room_for(made, &item.name, item.total, &mut item.warned)?
                     else {
-                        return Ok(false);
+                        return Ok(Advanced::Waits);
                     };
                     *buffers = Some(Box::new(made));
                     *copying = true;
@@ -716,7 +754,7 @@ impl MeshPass {
                     *spent += part;
                 }
                 if copied(vertex_buffer, index_buffer) < item.total {
-                    return Ok(false);
+                    return Ok(Advanced::Waits);
                 }
                 // The last part is copied, so the bytes go, even if something else waits.
                 *vertices = Vec::new();
@@ -724,7 +762,7 @@ impl MeshPass {
                 let vertices_ready = frame.finish_buffer(vertex_buffer)?;
                 let indices_ready = frame.finish_buffer(index_buffer)?;
                 if !(vertices_ready && indices_ready) {
-                    return Ok(false);
+                    return Ok(Advanced::Waits);
                 }
                 let (vertices, indices) = *buffers.take().expect("just there");
                 let mesh = GpuMesh {
@@ -756,7 +794,7 @@ impl MeshPass {
                 }
                 // Old buffers retire until the GPU is done with the frames drawing them.
                 *held = Held::Ready(mesh);
-                Ok(true)
+                Ok(Advanced::Drawable)
             }
             Asset::Texture {
                 size,
@@ -776,7 +814,7 @@ impl MeshPass {
                             &mut item.warned,
                         )
                     {
-                        return Ok(false);
+                        return Ok(Advanced::Waits);
                     }
                     let [width, height] = *size;
                     // A replacement may be compressed where the old image wasn't, or the other way
@@ -784,7 +822,7 @@ impl MeshPass {
                     let refilled =
                         texture.refill(width, height, texels.format(), texels.mipmapped());
                     if room_for(refilled, &item.name, item.total, &mut item.warned)?.is_none() {
-                        return Ok(false);
+                        return Ok(Advanced::Waits);
                     }
                     // Levels are added once the image is there, so a retried refill doesn't make
                     // them again.
@@ -797,13 +835,17 @@ impl MeshPass {
                     *spent += part;
                 }
                 if texture.streamed() < item.total {
-                    return Ok(false);
+                    return Ok(Advanced::Waits);
                 }
                 // The last part is copied, so the pixels go, even if something else waits.
                 *pixels = Vec::new();
                 let finished = frame.finish_texture(texture)?;
                 slot.shown += u64::from(finished);
-                Ok(finished)
+                Ok(if finished {
+                    Advanced::Drawable
+                } else {
+                    Advanced::Waits
+                })
             }
         }
     }

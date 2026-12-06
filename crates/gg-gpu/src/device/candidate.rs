@@ -23,6 +23,8 @@ pub(super) struct Candidate {
     pub(super) driver: String,
     pub(super) vram_mib: u64,
     pub(super) limits: vk::PhysicalDeviceLimits,
+    /// The most bytes a buffer holds ([`buffer_limit`]).
+    pub(super) buffer_limit: u64,
     pub(super) identity: Identity,
     /// A queue family with graphics that can also present to the surface.
     pub(super) graphics: Option<u32>,
@@ -233,6 +235,12 @@ impl Candidate {
             driver,
             vram_mib,
             limits: properties.limits,
+            // The queries are Vulkan 1.3's. A device without 1.4 is refused anyway.
+            buffer_limit: if properties.api_version >= REQUIRED_VERSION {
+                buffer_limit(instance, physical)
+            } else {
+                MIN_BUFFER_LIMIT
+            },
             identity: Identity::new(&properties),
             graphics,
             transfer,
@@ -386,6 +394,40 @@ fn has_depth(instance: &Instance, physical: vk::PhysicalDevice) -> bool {
         | vk::FormatFeatureFlags2::SAMPLED_IMAGE
         | vk::FormatFeatureFlags2::SAMPLED_IMAGE_DEPTH_COMPARISON;
     features3.optimal_tiling_features.contains(needed)
+}
+
+/// The least `maxBufferSize` and `maxMemoryAllocationSize` Vulkan allows: 1 GiB.
+const MIN_BUFFER_LIMIT: u64 = 1 << 30;
+
+/// What a buffer limit is a multiple of: more than any buffer's memory alignment.
+///
+/// VMA allocates a buffer's memory requirements, its size rounded up to that alignment. In whole
+/// 64 KiB, a buffer within the limit stays within `maxMemoryAllocationSize` once rounded, though
+/// that needn't be a power of two (RADV's is 0xFFFFFFFC).
+const BUFFER_LIMIT_ALIGN: u64 = 64 << 10;
+
+/// The most bytes a buffer holds on a device of Vulkan 1.3 or later ([`buffer_limit_of`]).
+fn buffer_limit(instance: &Instance, physical: vk::PhysicalDevice) -> u64 {
+    let mut maintenance3 = vk::PhysicalDeviceMaintenance3Properties::default();
+    let mut maintenance4 = vk::PhysicalDeviceMaintenance4Properties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default()
+        .push_next(&mut maintenance3)
+        .push_next(&mut maintenance4);
+    // SAFETY: the physical device came from this instance. It has Vulkan 1.3, where both
+    // properties are core (since 1.1 and 1.3), and they outlive the call.
+    unsafe { (instance.raw()).get_physical_device_properties2(physical, &mut properties) };
+    let allocation = maintenance3.max_memory_allocation_size;
+    buffer_limit_of(allocation, maintenance4.max_buffer_size)
+}
+
+/// The most bytes a buffer holds, given a device's `maxMemoryAllocationSize` and `maxBufferSize`.
+///
+/// It's the smaller, in whole [`BUFFER_LIMIT_ALIGN`], and at least [`MIN_BUFFER_LIMIT`], which
+/// Vulkan promises of each. Vulkan leaves both to the caller. A buffer past `maxBufferSize` breaks
+/// a valid-usage rule (VUID-VkBufferCreateInfo-size-06409), and memory past
+/// `maxMemoryAllocationSize` may fail to allocate.
+fn buffer_limit_of(max_allocation: u64, max_buffer: u64) -> u64 {
+    max_allocation.min(max_buffer).max(MIN_BUFFER_LIMIT) & !(BUFFER_LIMIT_ALIGN - 1)
 }
 
 /// Whether acceleration structures build from R16G16B16A16_UNORM vertices.
@@ -682,6 +724,7 @@ mod tests {
             driver: String::new(),
             vram_mib,
             limits: vk::PhysicalDeviceLimits::default(),
+            buffer_limit: MIN_BUFFER_LIMIT,
             identity: Identity::new(&vk::PhysicalDeviceProperties::default()),
             graphics: Some(0),
             transfer: None,
@@ -880,5 +923,18 @@ mod tests {
             error.to_string().contains("Some GPU hasn't them"),
             "{error}"
         );
+    }
+
+    /// A buffer limit is the smaller of a device's two, in whole 64 KiB, and never below the 1 GiB
+    /// Vulkan promises of each.
+    #[test]
+    fn buffer_limits_are_the_smaller_in_whole_64_kib() {
+        assert_eq!(buffer_limit_of(1 << 32, 1 << 31), 1 << 31);
+        assert_eq!(buffer_limit_of(u64::MAX, 3 << 30), 3 << 30);
+        // RADV's `maxMemoryAllocationSize`: a buffer that large would round past it.
+        assert_eq!(buffer_limit_of(0xFFFF_FFFC, u64::MAX), 0xFFFF_0000);
+        // A driver that leaves them unset.
+        assert_eq!(buffer_limit_of(0, 0), MIN_BUFFER_LIMIT);
+        assert_eq!(buffer_limit_of(u64::MAX, 1 << 20), MIN_BUFFER_LIMIT);
     }
 }

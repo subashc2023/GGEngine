@@ -210,6 +210,14 @@ pub fn check(validation: &Validation) {
     );
 }
 
+/// Lowers the most bytes `device` makes a buffer of to `bytes`.
+///
+/// The device then acts as a GPU whose `maxBufferSize` or `maxMemoryAllocationSize` is that small.
+/// Real limits are at least 1 GiB, past what a test can cheaply fill.
+pub fn limit_buffers(device: &Device, bytes: u64) {
+    device.limit_buffers(bytes);
+}
+
 /// Waits for a signal that never comes, as a hung GPU without a watchdog leaves a wait.
 ///
 /// The wait warns `gpu.slow_wait` after each `slice`, and fails with `gpu.hang` past `deadline`,

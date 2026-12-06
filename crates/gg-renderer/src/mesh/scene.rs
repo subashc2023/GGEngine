@@ -2,12 +2,14 @@
 //! renderer keeps of them on the GPU.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use bytemuck::{Pod, Zeroable};
 use gg_core::Result;
 use gg_core::math::{Mat3, Mat4, Vec3};
 use gg_gpu::{Device, Faces, Frame, GpuBuffer};
 
+use crate::draws::too_many;
 use crate::{MeshDraw, halves};
 
 /// The world's opaque meshes, as changes since [`Uploads::take_scene`](crate::Uploads::take_scene)
@@ -43,7 +45,9 @@ impl Scene {
     /// Puts in `slot` an instance of `draw` at `transform` with ID `id`, replacing what it held.
     ///
     /// If `draw` culls, the instance draws only its mesh's fronts, like
-    /// [`Draws::push_draw`](crate::Draws::push_draw).
+    /// [`Draws::push_draw`](crate::Draws::push_draw). A renderer keeps 2^21 slots: an instance in a
+    /// slot past 2,097,151 doesn't draw, and the renderer warns `renderer.too_many_draws` once a
+    /// run.
     ///
     /// # Panics
     ///
@@ -169,10 +173,19 @@ pub(crate) struct Kept {
     /// The bytes, and their offsets, a frame writes into the table.
     bytes: Vec<u8>,
     offsets: Vec<u64>,
+    /// Whether an instance set past [`MAX_SLOTS`] was warned of.
+    capped: AtomicBool,
 }
 
 /// The fewest records or slots a GPU table holds.
 const LEAST: usize = 1024;
+
+/// The most slots a renderer keeps of its scene. An instance set in a slot past it is left out, so
+/// it doesn't draw.
+///
+/// It bounds the GPU table to 416 MiB, 208 bytes a slot, and each frame's write to it. The engine's
+/// slots are its entities': an opaque mesh past entity slot 2,097,151 doesn't draw.
+pub(crate) const MAX_SLOTS: u32 = 1 << 21;
 
 /// What `faces` orders by among a mesh's runs with one shader.
 fn faces(faces: Faces) -> u8 {
@@ -219,7 +232,8 @@ impl Kept {
     /// If any instance came, went or changed batch or ID, it reorders. It merges the sorted
     /// arrivals into those that stayed, costing one pass plus the sort. An instance set again keeps
     /// the transform from the frame's first change, where last frame drew it. A frame that doesn't
-    /// begin carries its changes into the next frame, which has the same number.
+    /// begin carries its changes into the next frame, which has the same number. An instance set
+    /// past [`MAX_SLOTS`] is left out, warned of once a run (`renderer.too_many_draws`).
     pub(crate) fn apply(&mut self, changes: &mut Vec<Change>, frame: u64) {
         if changes.is_empty() {
             return;
@@ -227,6 +241,11 @@ impl Kept {
         let _zone = gg_core::zone!();
         for change in changes.drain(..) {
             match change {
+                Change::Set { slot, .. } if slot >= MAX_SLOTS => {
+                    let (most, asked) = (u64::from(MAX_SLOTS), u64::from(slot) + 1);
+                    let past = "opaque meshes in slots past it don't draw";
+                    too_many(&self.capped, "scene slots", (most, asked), past);
+                }
                 Change::Set {
                     slot,
                     transform,
@@ -430,6 +449,8 @@ impl Kept {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::Ordering;
+
     use gg_core::math::Vec3;
 
     use super::*;
@@ -497,6 +518,26 @@ mod tests {
         scene.set(1, Mat4::IDENTITY, &b, 3);
         kept.apply(&mut scene.changes, 4);
         assert_eq!(runs(&kept), vec![(1, 1, both, vec![1])]);
+    }
+
+    /// An instance set past [`MAX_SLOTS`] is left out, warned of, so the table stays within the
+    /// cap. Those within it draw as ever, and removing a slot past it does nothing.
+    #[test]
+    fn slots_past_the_cap_are_left_out() {
+        let a = draw(0);
+        let mut scene = Scene::default();
+        let mut kept = Kept::default();
+        scene.set(3, Mat4::IDENTITY, &a, 1);
+        scene.set(MAX_SLOTS, Mat4::IDENTITY, &a, 2);
+        scene.set(MAX_SLOTS + 5, Mat4::IDENTITY, &a, 3);
+        kept.apply(&mut scene.changes, 1);
+        let want = vec![(0, 0, Faces::Both, vec![3])];
+        assert_eq!(runs(&kept), want);
+        assert_eq!(kept.slots.len(), 4);
+        assert!(kept.capped.load(Ordering::Relaxed), "warned");
+        scene.remove(MAX_SLOTS);
+        kept.apply(&mut scene.changes, 2);
+        assert_eq!(runs(&kept), want);
     }
 
     /// An instance set again into its slot after a clear (as when the engine plays or stops a world

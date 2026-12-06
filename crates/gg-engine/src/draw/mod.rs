@@ -861,11 +861,13 @@ impl Scratch {
                         }
                         (at, sprite)
                     };
-                    // Many sprites are drawn on the job system's threads, unless one is cut.
+                    // Many sprites are drawn on the job system's threads, unless one is cut. Past
+                    // the draws' cap, there are slots for only the first.
                     if items.len() >= 2 * ROWS {
                         let mark = draws.mark();
                         let slots = draws.sprite_slots(items.len());
-                        if fill_sprites(items, slots, &quad) == 0 {
+                        let fitting = &items[..slots.len()];
+                        if fill_sprites(fitting, slots, &quad) == 0 {
                             continue;
                         }
                         draws.take_back(mark);
@@ -2963,5 +2965,50 @@ mod tests {
             &mut Scratch::default(),
         );
         assert_eq!(draws, want);
+    }
+
+    /// A depth's sprites that fill slots on the job system's threads, drawn into draws with room
+    /// for fewer, draw those that fit, in ID order, and drop the rest.
+    #[test]
+    fn sprites_past_the_draws_cap_draw_those_that_fit() {
+        let mut world = World::default();
+        let mut sprites = Vec::new();
+        for i in 0..2 * ROWS + 5 {
+            let (at, sprite) = (at_x(i as f32, 0.0), Sprite::default());
+            sprites.push((world.spawn((at, sprite)), at, sprite));
+        }
+        let room = 100;
+        let full = gg_renderer::MAX_DRAWS - room;
+        let filled = || {
+            let mut draws = Draws::default();
+            assert_eq!(draws.sprite_slots(full).len(), full);
+            draws
+        };
+        let mut want = filled();
+        want.draw_scene();
+        sprites.sort_by_key(|&(entity, ..)| world.id(entity));
+        for &(entity, at, sprite) in &sprites {
+            let id = world.id(entity).expect("alive");
+            sprite_of(&mut want, at.matrix_from(DVec3::ZERO), sprite, id);
+        }
+        let mut draws = filled();
+        draw_world(
+            &world,
+            &Past::default(),
+            &Placed::of(&world, &Past::default(), 1.0),
+            (1.0, DVec3::ZERO),
+            None,
+            Quat::IDENTITY,
+            0,
+            &mut draws,
+            &mut Shaders::default(),
+            &mut Fonts::new(&mut Textures::default()),
+            &mut Scratch::default(),
+        );
+        assert_eq!(
+            (draws.len(), draws.dropped()),
+            (full + room, 2 * ROWS + 5 - room)
+        );
+        assert!(draws == want, "the sprites that fit, in ID order");
     }
 }

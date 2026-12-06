@@ -1,15 +1,98 @@
 //! What a frame draws besides UI, in runs that each render as one instanced draw.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::NoUninit;
 use gg_core::math::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use gg_gpu::Faces;
+use tracing::warn;
 
 use crate::{
     Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Particles, Shader, Shaders, Sprite, halves,
     sprite,
 };
+
+/// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
+/// ([`Draws::dropped`]).
+///
+/// With [`MAX_PARAM_BYTES`], it bounds what a frame uploads for them: 144 MiB of transforms and
+/// IDs, and 128 MiB of parameters, each well within any device's buffer limit (at least 1 GiB).
+pub const MAX_DRAWS: usize = 1 << 21;
+
+/// The most bytes of parameters a [`Draws`] keeps: [`MeshDraw::MAX_PARAMS`] for each of
+/// [`MAX_DRAWS`], 128 MiB. A draw past it is dropped like one past [`MAX_DRAWS`].
+///
+/// A game's shader may take more parameters than a [`MeshDraw`] holds, so fewer of its draws fit.
+pub const MAX_PARAM_BYTES: usize = MAX_DRAWS * MeshDraw::MAX_PARAMS;
+
+/// The most joints a [`Draws`] keeps ([`Draws::skin`]): 64 MiB of matrices. A skin whose joints
+/// would pass it is dropped whole, and counted ([`Draws::dropped_joints`]).
+pub const MAX_JOINTS: usize = 1 << 20;
+
+/// Warns `renderer.too_many_draws` that a frame asked for `asked` of `what`, past the `most` the
+/// renderer keeps, saying what became of those `past` it.
+///
+/// Each of the renderer's caps warns once a run: only the first call through `warned` warns.
+pub(crate) fn too_many(warned: &AtomicBool, what: &str, (most, asked): (u64, u64), past: &str) {
+    if !warned.swap(true, Ordering::Relaxed) {
+        warn!(
+            code = "renderer.too_many_draws",
+            cap = what,
+            most,
+            asked,
+            "A frame asked for {asked} {what}, past the {most} the renderer keeps: {past}. Later \
+             frames past it aren't warned of"
+        );
+    }
+}
+
+/// Whether each cap of a frame's draws and its canvas was warned of ([`too_many`]).
+#[derive(Default)]
+pub(crate) struct Capped {
+    draws: AtomicBool,
+    params: AtomicBool,
+    canvas: AtomicBool,
+    canvas_params: AtomicBool,
+    joints: AtomicBool,
+}
+
+impl Capped {
+    /// Warns of what `draws` and `canvas` dropped past [`MAX_DRAWS`], [`MAX_PARAM_BYTES`] and
+    /// [`MAX_JOINTS`], once a run for each cap.
+    ///
+    /// A cap is warned of when the frame asked past it, so a frame stopped by one cap may also be
+    /// warned of the other.
+    pub(crate) fn warn(&self, draws: &Draws, canvas: &Draws) {
+        let names = ["draws", "bytes of draws' parameters"];
+        warn_draws(draws, [&self.draws, &self.params], names);
+        let names = ["canvas draws", "bytes of canvas draws' parameters"];
+        warn_draws(canvas, [&self.canvas, &self.canvas_params], names);
+        for drawn in [draws, canvas] {
+            if drawn.dropped_joints > 0 {
+                let asked = drawn.joints.len().saturating_add(drawn.dropped_joints) as u64;
+                let (most, past) = (MAX_JOINTS as u64, "the skins past it draw as bound");
+                too_many(&self.joints, "skin joints", (most, asked), past);
+            }
+        }
+    }
+}
+
+/// Warns through `warned` of each cap that `drawn` asked past: [`MAX_DRAWS`], then
+/// [`MAX_PARAM_BYTES`], named `what`.
+fn warn_draws(drawn: &Draws, [draws, params]: [&AtomicBool; 2], [what, what_params]: [&str; 2]) {
+    let past = "the later ones don't draw";
+    let asked = drawn.len().saturating_add(drawn.dropped) as u64;
+    let most = MAX_DRAWS as u64;
+    if asked > most {
+        too_many(draws, what, (most, asked), past);
+    }
+    let asked = drawn.params.len().saturating_add(drawn.dropped_params) as u64;
+    let most = MAX_PARAM_BYTES as u64;
+    if asked > most {
+        too_many(params, what_params, (most, asked), past);
+    }
+}
 
 /// What a frame draws besides UI: meshes, each with a shader for its vertex type, that shader's
 /// parameters, a transform and an ID.
@@ -28,6 +111,11 @@ use crate::{
 ///   else first. Skinned meshes draw where the frame's skins move them ([`skin`](Self::skin)).
 ///   Emitters' particles draw among those that blend, where
 ///   [`push_particles`](Self::push_particles) puts them.
+/// - It keeps at most [`MAX_DRAWS`] draws, [`MAX_PARAM_BYTES`] bytes of their parameters and
+///   [`MAX_JOINTS`] joints. From the first draw that doesn't fit, it keeps no more draws or
+///   emitters until cleared: they're dropped from the end, the draws counted
+///   ([`dropped`](Self::dropped)). A skin that doesn't fit is dropped whole. The renderer warns
+///   `renderer.too_many_draws` once a run for each cap.
 ///
 /// Clearing keeps its memory, so a frame that draws no more than the last allocates nothing.
 #[derive(Debug, Default, PartialEq)]
@@ -48,6 +136,12 @@ pub struct Draws {
     /// starts a run of its own.
     clip: Option<[Vec2; 2]>,
     split: bool,
+    /// Draws dropped since the last clear, and their bytes of parameters. Once it drops one, it
+    /// keeps no more.
+    dropped: usize,
+    dropped_params: usize,
+    /// Joints dropped past [`MAX_JOINTS`] since the last clear, with their skins.
+    dropped_joints: usize,
 }
 
 /// Consecutive draws of one mesh and shader with the same faces and clip: one instanced draw's
@@ -79,6 +173,7 @@ pub struct DrawsMark {
     transforms: usize,
     params: usize,
     split: bool,
+    dropped: (usize, usize),
 }
 
 /// Room for sprites at the end of a [`Draws`], from [`Draws::sprite_slots`], to fill on any
@@ -163,6 +258,9 @@ impl Draws {
         params: P,
         id: u64,
     ) {
+        if !self.keeps_one(size_of::<P>()) {
+            return;
+        }
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.transforms.push(transform);
         self.ids.push(halves(id));
@@ -176,6 +274,9 @@ impl Draws {
     /// A material that isn't double-sided draws only its mesh's fronts. Fronts are triangles
     /// winding counterclockwise, like glTF's, or clockwise where `transform` mirrors them.
     pub fn push_draw(&mut self, transform: Mat4, draw: &MeshDraw, id: u64) {
+        if !self.keeps_one(draw.params().len()) {
+            return;
+        }
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.transforms.push(transform);
         self.ids.push(halves(id));
@@ -213,11 +314,17 @@ impl Draws {
     /// The slots can be split and filled on several threads, in any order. A slot left unfilled
     /// draws a sprite of no size, which shows nothing. [`take_back`](Self::take_back) takes the
     /// room back.
+    ///
+    /// Past [`MAX_DRAWS`] or [`MAX_PARAM_BYTES`], it gives fewer slots than `count`, and counts
+    /// the rest as dropped.
     pub fn sprite_slots(&mut self, count: usize) -> SpriteSlots<'_> {
+        let bytes = size_of::<sprite::Params>();
+        let kept = count.min(self.room(bytes));
+        self.drop_draws(count - kept, bytes);
+        let count = kept;
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.transforms.resize(instance + count, Mat4::ZERO);
         self.ids.resize(instance + count, [0; 2]);
-        let bytes = size_of::<sprite::Params>();
         self.params.resize(start + count * bytes, 0);
         if count > 0 {
             let quad = sprite::QUAD.index;
@@ -239,10 +346,11 @@ impl Draws {
             transforms: self.transforms.len(),
             params: self.params.len(),
             split: self.split,
+            dropped: (self.dropped, self.dropped_params),
         }
     }
 
-    /// Takes back every draw since `mark`.
+    /// Takes back every draw since `mark`, and those dropped since.
     ///
     /// The draws since are those of [`sprite_slots`](Self::sprite_slots) and of the calls that push
     /// or extend meshes and quads. Particles, skins and the scene's place aren't taken back.
@@ -263,6 +371,7 @@ impl Draws {
         self.ids.truncate(mark.transforms);
         self.params.truncate(mark.params);
         self.split = mark.split;
+        (self.dropped, self.dropped_params) = mark.dropped;
     }
 
     /// Draws each of `sprites`, a transform, a sprite and an ID, opaque, cut out below each
@@ -399,22 +508,27 @@ impl Draws {
 
     /// Draws each of `quads`, a transform, parameters and an ID, on the engine's quad with
     /// `shader`. It makes room and joins a run once for all.
+    ///
+    /// The quads past [`MAX_DRAWS`] or [`MAX_PARAM_BYTES`] are dropped. They're still taken from
+    /// `quads`, so whatever taking them does is done.
     fn extend_quads<P: NoUninit>(
         &mut self,
         shader: Shader<sprite::Corner, P>,
-        quads: impl Iterator<Item = (Mat4, P, u64)>,
+        mut quads: impl Iterator<Item = (Mat4, P, u64)>,
     ) {
         let (instance, start) = (self.transforms.len(), self.params.len());
-        let least = quads.size_hint().0;
+        let room = self.room(size_of::<P>());
+        let least = quads.size_hint().0.min(room);
         self.params.reserve(least * size_of::<P>());
         self.ids.reserve(least);
         let (ids, params) = (&mut self.ids, &mut self.params);
-        let transforms = quads.map(|(transform, quad, id)| {
+        let transforms = quads.by_ref().take(room).map(|(transform, quad, id)| {
             ids.push(halves(id));
             params.extend_from_slice(bytemuck::bytes_of(&quad));
             transform
         });
         self.transforms.extend(transforms);
+        self.drop_draws(quads.count(), size_of::<P>());
         if self.transforms.len() > instance {
             let quad = sprite::QUAD.index;
             self.extend_run(quad, shader.index, Faces::Both, instance, start);
@@ -427,7 +541,12 @@ impl Draws {
     /// from the oldest. They test depth without writing it, and write the emitter's ID. A frame
     /// that doesn't draw an emitter, or doesn't render the view, lets go of its particles. A second
     /// draw of one emitter in a frame draws nothing. The canvas draws no particles.
+    ///
+    /// Once a draw has been dropped past the caps, emitters are dropped too, as later draws are.
     pub fn push_particles(&mut self, particles: Particles) {
+        if self.dropped > 0 {
+            return;
+        }
         self.particles.push(particles);
         let (instance, start) = (self.transforms.len(), self.params.len());
         self.runs.push(Run {
@@ -456,10 +575,19 @@ impl Draws {
     /// drawn now. Each vertex blends the matrices by its weights, like glTF's skins. A frame that
     /// doesn't skin the mesh, or gives a mesh not skinned or not yet drawable, draws it as bound. A
     /// joint past those given counts as the last.
+    ///
+    /// A skin whose joints would take the frame's past [`MAX_JOINTS`] is dropped whole, and its
+    /// mesh draws as bound.
     pub fn skin<V>(&mut self, mesh: Mesh<V>, joints: impl IntoIterator<Item = Mat4>) {
         let start = self.joints.len();
-        self.joints.extend(joints);
-        if self.joints.len() > start {
+        let mut joints = joints.into_iter();
+        self.joints
+            .extend(joints.by_ref().take(MAX_JOINTS.saturating_sub(start)));
+        let past = joints.count();
+        if past > 0 {
+            self.dropped_joints += self.joints.len() - start + past;
+            self.joints.truncate(start);
+        } else if self.joints.len() > start {
             self.skins.push((mesh.index, start..self.joints.len()));
         }
     }
@@ -472,13 +600,36 @@ impl Draws {
 
     /// Moves `other`'s draws after these, in order, as though drawn here. It leaves `other` empty
     /// with its memory.
+    ///
+    /// Past [`MAX_DRAWS`], [`MAX_PARAM_BYTES`] and [`MAX_JOINTS`], it drops and counts as drawing
+    /// here would: `other`'s last draws with the emitters after the first of them, and its skins
+    /// that don't fit, whole.
     pub fn append(&mut self, other: &mut Draws) {
-        let joint = self.joints.len();
-        self.joints.append(&mut other.joints);
-        (self.skins).extend(
-            (other.skins.drain(..))
-                .map(|(mesh, joints)| (mesh, joint + joints.start..joint + joints.end)),
-        );
+        // Once it has dropped a draw, `other`'s first emitters come after that draw too.
+        other.keep_first(self.fitting(other), self.dropped == 0);
+        let dropped = std::mem::take(&mut other.dropped);
+        self.count_dropped(dropped, std::mem::take(&mut other.dropped_params));
+        self.dropped_joints += std::mem::take(&mut other.dropped_joints);
+        if self.joints.len() + other.joints.len() <= MAX_JOINTS {
+            let joint = self.joints.len();
+            self.joints.append(&mut other.joints);
+            (self.skins).extend(
+                (other.skins.drain(..))
+                    .map(|(mesh, joints)| (mesh, joint + joints.start..joint + joints.end)),
+            );
+        } else {
+            for (mesh, joints) in other.skins.drain(..) {
+                let count = joints.len();
+                if self.joints.len() + count <= MAX_JOINTS {
+                    let start = self.joints.len();
+                    self.joints.extend_from_slice(&other.joints[joints]);
+                    self.skins.push((mesh, start..self.joints.len()));
+                } else {
+                    self.dropped_joints += count;
+                }
+            }
+            other.joints.clear();
+        }
         let emitter = self.particles.len();
         self.particles.append(&mut other.particles);
         let (instance, start) = (self.transforms.len(), self.params.len());
@@ -521,6 +672,109 @@ impl Draws {
             self.draw_scene();
         }
         (other.clip, other.split) = (None, false);
+    }
+
+    /// How many more draws of `each` bytes of parameters it keeps within [`MAX_DRAWS`] and
+    /// [`MAX_PARAM_BYTES`]: none once it has dropped one.
+    fn room(&self, each: usize) -> usize {
+        if self.dropped > 0 {
+            return 0;
+        }
+        let draws = MAX_DRAWS.saturating_sub(self.transforms.len());
+        let bytes = MAX_PARAM_BYTES.saturating_sub(self.params.len());
+        draws.min(bytes.checked_div(each).unwrap_or(usize::MAX))
+    }
+
+    /// Whether it keeps one more draw of `each` bytes of parameters. If not, the draw counts as
+    /// dropped.
+    fn keeps_one(&mut self, each: usize) -> bool {
+        let keeps = self.room(each) > 0;
+        if !keeps {
+            self.drop_draws(1, each);
+        }
+        keeps
+    }
+
+    /// Counts `count` draws of `each` bytes of parameters as dropped.
+    fn drop_draws(&mut self, count: usize, each: usize) {
+        self.count_dropped(count, count.saturating_mul(each));
+    }
+
+    /// Counts `draws` more draws as dropped, with `params` bytes of parameters.
+    fn count_dropped(&mut self, draws: usize, params: usize) {
+        self.dropped = self.dropped.saturating_add(draws);
+        self.dropped_params = self.dropped_params.saturating_add(params);
+    }
+
+    /// How many of `other`'s first draws it keeps after its own, within [`MAX_DRAWS`] and
+    /// [`MAX_PARAM_BYTES`]: none once it has dropped one.
+    ///
+    /// A run cut short keeps an even share of its parameters for each draw kept, as
+    /// [`keep_first`](Self::keep_first) cuts it.
+    fn fitting(&self, other: &Draws) -> usize {
+        if self.dropped > 0 {
+            return 0;
+        }
+        let mut draws = MAX_DRAWS.saturating_sub(self.transforms.len());
+        let mut bytes = MAX_PARAM_BYTES.saturating_sub(self.params.len());
+        let mut fit = 0;
+        for run in &other.runs {
+            let count = run.instances.len();
+            if count <= draws && run.params.len() <= bytes {
+                fit += count;
+                draws -= count;
+                bytes -= run.params.len();
+                continue;
+            }
+            // It doesn't fit, so it has draws: only draws hold parameters.
+            let each = run.params.len() / count;
+            let room = draws.min(bytes.checked_div(each).unwrap_or(usize::MAX));
+            // Fewer than all of its draws, even where they don't hold their parameters evenly.
+            return fit + room.min(count - 1);
+        }
+        fit
+    }
+
+    /// Keeps only its first `n` draws, and counts the rest as dropped.
+    ///
+    /// A run across the `n`th draw ends there. The runs after go, emitters' particles among them,
+    /// and the scene's place past them comes back to the end. Emitters pushed after the `n`th draw
+    /// and before the first dropped stay if `emitters_at_n`.
+    fn keep_first(&mut self, n: usize, emitters_at_n: bool) {
+        let len = self.transforms.len();
+        if len <= n && emitters_at_n {
+            return;
+        }
+        let held = self.params.len();
+        // Runs cover the draws and their parameters in order, a run of particles covering none.
+        let mut kept = self.runs.partition_point(|run| run.instances.start < n);
+        // Particles pushed after exactly `n` draws came before the first dropped. Particles after
+        // a run across the `n`th draw came after it.
+        while emitters_at_n && (self.runs.get(kept)).is_some_and(|run| run.instances == (n..n)) {
+            kept += 1;
+        }
+        let mut params = (self.runs.get(kept)).map_or(self.params.len(), |run| run.params.start);
+        self.runs.truncate(kept);
+        if let Some(run) = self.runs.last_mut()
+            && run.instances.end > n
+        {
+            // The run across the `n`th draw, so it has draws. Each holds its shader's bytes of
+            // parameters.
+            let each = run.params.len() / run.instances.len();
+            run.instances.end = n;
+            run.params.end = run.params.start + (n - run.instances.start) * each;
+            params = run.params.end;
+        }
+        self.transforms.truncate(n);
+        self.ids.truncate(n);
+        self.params.truncate(params);
+        self.count_dropped(len.saturating_sub(n), held - params);
+        // A run of particles draws the emitter pushed with it, so emitters go in the runs' order.
+        let last = self.runs.iter().rev().find_map(|run| run.particles);
+        self.particles.truncate(last.map_or(0, |last| last + 1));
+        if let Some(at) = &mut self.scene_at {
+            *at = (*at).min(self.runs.len());
+        }
     }
 
     /// Adds the draws from `instance` on, their parameters from `start`, of `mesh` with `shader`
@@ -579,6 +833,18 @@ impl Draws {
         self.transforms.len()
     }
 
+    /// How many draws were dropped past [`MAX_DRAWS`] or [`MAX_PARAM_BYTES`] since the last
+    /// [`clear`](Self::clear).
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    /// How many joints were dropped past [`MAX_JOINTS`] since the last [`clear`](Self::clear),
+    /// with their skins.
+    pub fn dropped_joints(&self) -> usize {
+        self.dropped_joints
+    }
+
     /// Moves draws `draws`, counted from the first, `by` in the space they're in. Clips stay.
     ///
     /// # Panics
@@ -619,7 +885,7 @@ impl Draws {
         self.runs.is_empty()
     }
 
-    /// Forgets every draw.
+    /// Forgets every draw, and those dropped.
     pub fn clear(&mut self) {
         self.runs.clear();
         self.scene_at = None;
@@ -630,6 +896,7 @@ impl Draws {
         self.joints.clear();
         self.particles.clear();
         (self.clip, self.split) = (None, false);
+        (self.dropped, self.dropped_params, self.dropped_joints) = (0, 0, 0);
     }
 }
 
@@ -951,5 +1218,240 @@ mod tests {
         assert!(filled.sprite_slots(0).is_empty());
         filled.take_back(before);
         assert_eq!(filled, two);
+    }
+
+    /// Draws past [`MAX_DRAWS`] are dropped from the end and counted, however they come: pushed,
+    /// extended, as sprite slots or appended. The runs kept end at the cap. Taking back takes the
+    /// count back too, and clearing forgets it. Skins whose joints would pass [`MAX_JOINTS`] are
+    /// dropped whole.
+    #[test]
+    fn draws_past_the_cap_are_dropped_from_the_end() {
+        let mut shaders = Shaders::default();
+        let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0));
+        let sprites = |n: usize| (0..n).map(move |x| (at(x as f32), Sprite::default(), 7));
+        let (square, flat) = (
+            Mesh::<[f32; 3]>::new(1),
+            Shader::<[f32; 3], Vec4>::new(1, true),
+        );
+        let sprite = size_of::<sprite::Params>();
+        let mut draws = Draws::default();
+        assert_eq!(draws.sprite_slots(MAX_DRAWS - 3).len(), MAX_DRAWS - 3);
+        draws.push(square, flat, at(0.0), Vec4::ONE);
+        draws.extend_sprites(sprites(3));
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS, 1));
+        let (last, before) = (MAX_DRAWS - 2, MAX_DRAWS - 3);
+        let kept = [
+            (0, 0, 0..before),
+            (1, 1, before..last),
+            (0, 0, last..MAX_DRAWS),
+        ];
+        assert_eq!(runs(&draws), kept);
+        let params = (MAX_DRAWS - 1) * sprite + size_of::<Vec4>();
+        assert_eq!((draws.params.len(), draws.ids.len()), (params, MAX_DRAWS));
+        // Once full, every way of drawing drops.
+        draws.push(square, flat, at(1.0), Vec4::ONE);
+        draws.push_draw(at(2.0), &MeshDraw::new(square, flat, Vec4::ONE), 9);
+        draws.push_circle(&mut shaders, at(3.0), Circle::default());
+        let circles = iter::repeat_n((at(4.0), Circle::default(), 0), 2);
+        draws.extend_circles(&mut shaders, circles);
+        draws.extend_cut_sprites(&mut shaders, sprites(2));
+        assert!(draws.sprite_slots(4).is_empty());
+        let mut over = Draws::default();
+        over.extend_sprites(sprites(5));
+        draws.append(&mut over);
+        assert!(over.is_empty() && over.dropped() == 0);
+        assert_eq!(
+            (draws.len(), draws.dropped()),
+            (MAX_DRAWS, 1 + 3 + 2 + 2 + 4 + 5)
+        );
+        assert_eq!(runs(&draws), kept);
+        assert_eq!(draws.params.len(), params);
+
+        // Taking back takes the count back, as drawing does when it fills slots it then doesn't
+        // use.
+        draws.clear();
+        assert_eq!(draws.dropped(), 0);
+        assert_eq!(draws.sprite_slots(MAX_DRAWS - 2).len(), MAX_DRAWS - 2);
+        let mark = draws.mark();
+        assert_eq!(draws.sprite_slots(5).len(), 2);
+        assert_eq!(draws.dropped(), 3);
+        draws.take_back(mark);
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS - 2, 0));
+        // An append keeps what fits, from the first draw appended: a sprite that joins the last
+        // run, then a run of squares cut short. The scene's place after them stays.
+        over.extend_sprites(sprites(1));
+        over.push(square, flat, at(1.0), Vec4::ONE);
+        over.push(square, flat, at(2.0), Vec4::ONE);
+        over.draw_scene();
+        over.push_circle(&mut shaders, at(3.0), Circle::default());
+        draws.append(&mut over);
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS, 2));
+        let last = MAX_DRAWS - 1;
+        assert_eq!(runs(&draws), [(0, 0, 0..last), (1, 1, last..MAX_DRAWS)]);
+        assert_eq!(draws.params.len(), last * sprite + size_of::<Vec4>());
+        assert_eq!(draws.scene_at, Some(2));
+
+        let mesh = Mesh::<[f32; 3]>::new(2);
+        draws.skin(mesh, iter::repeat_n(Mat4::IDENTITY, MAX_JOINTS - 1));
+        draws.skin(mesh, [Mat4::IDENTITY; 2]);
+        draws.skin(mesh, [Mat4::IDENTITY]);
+        assert_eq!(draws.skins().count(), 2);
+        assert_eq!(
+            (draws.joints.len(), draws.dropped_joints()),
+            (MAX_JOINTS, 2)
+        );
+        over.skin(mesh, [Mat4::IDENTITY]);
+        draws.append(&mut over);
+        assert_eq!(
+            (draws.joints.len(), draws.dropped_joints()),
+            (MAX_JOINTS, 3)
+        );
+        assert_eq!(over.dropped_joints(), 0);
+        draws.clear();
+        assert_eq!((draws.dropped(), draws.dropped_joints()), (0, 0));
+
+        // Emitters pushed before the first draw dropped stay; those after go with it.
+        assert_eq!(draws.sprite_slots(MAX_DRAWS - 2).len(), MAX_DRAWS - 2);
+        for (id, sprite) in (1..4).zip(sprites(3)) {
+            over.extend_sprites(iter::once(sprite));
+            over.push_particles(emitter(id));
+        }
+        draws.append(&mut over);
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS, 1));
+        let emitters: Vec<_> = draws.particles().iter().map(|emitter| emitter.id).collect();
+        assert_eq!(emitters, [1, 2]);
+        let last = MAX_DRAWS - 1;
+        let kept = [
+            (0, 0, 0..last),
+            (0, 0, last..last),
+            (0, 0, last..MAX_DRAWS),
+            (0, 0, MAX_DRAWS..MAX_DRAWS),
+        ];
+        assert_eq!(runs(&draws), kept);
+        assert_eq!(draws.params.len(), MAX_DRAWS * sprite);
+
+        // A run across the cut ends there, and the emitter after it goes with its draws.
+        draws.clear();
+        assert_eq!(draws.sprite_slots(MAX_DRAWS - 2).len(), MAX_DRAWS - 2);
+        over.extend_sprites(sprites(5));
+        over.push_particles(emitter(4));
+        draws.append(&mut over);
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS, 3));
+        assert!(draws.particles().is_empty());
+        assert_eq!(runs(&draws), [(0, 0, 0..MAX_DRAWS)]);
+        assert_eq!(draws.params.len(), MAX_DRAWS * sprite);
+        // Once a draw is dropped, an emitter pushed is dropped as later draws are, appended or not.
+        draws.push_particles(emitter(5));
+        over.push_particles(emitter(6));
+        over.extend_sprites(sprites(1));
+        draws.append(&mut over);
+        assert!(draws.particles().is_empty() && draws.runs.len() == 1);
+        assert_eq!((draws.len(), draws.dropped()), (MAX_DRAWS, 3 + 1));
+    }
+
+    /// Draws whose parameters would pass [`MAX_PARAM_BYTES`] are dropped as those past
+    /// [`MAX_DRAWS`] are. From the first dropped, later draws and emitters are dropped too, though
+    /// they'd fit. An append keeps a run's first draws whose parameters fit. The cap is warned of
+    /// alone.
+    #[test]
+    fn draws_past_the_cap_of_parameters_are_dropped_from_the_end() {
+        type Wide = [[u8; 4096]; 16];
+        let (square, wide, flat) = (
+            Mesh::<[f32; 3]>::new(1),
+            Shader::<[f32; 3], Wide>::new(1, true),
+            Shader::<[f32; 3], Vec4>::new(2, true),
+        );
+        let each = size_of::<Wide>();
+        let fit = MAX_PARAM_BYTES / each;
+        let mut draws = Draws::default();
+        draws.params.reserve_exact(MAX_PARAM_BYTES);
+        for _ in 0..fit - 1 {
+            draws.push(square, wide, Mat4::IDENTITY, [[1; 4096]; 16]);
+        }
+        let mark = draws.mark();
+        draws.push(square, flat, Mat4::IDENTITY, Vec4::ONE);
+        draws.push(square, wide, Mat4::IDENTITY, [[2; 4096]; 16]);
+        draws.push(square, flat, Mat4::IDENTITY, Vec4::ONE);
+        draws.push_particles(emitter(1));
+        assert_eq!((draws.len(), draws.dropped()), (fit, 2));
+        assert!(draws.particles().is_empty());
+        assert_eq!(runs(&draws), [(1, 1, 0..fit - 1), (1, 2, fit - 1..fit)]);
+        draws.take_back(mark);
+        assert_eq!((draws.len(), draws.dropped()), (fit - 1, 0));
+        // Room for one wide draw's parameters.
+        let mut over = Draws::default();
+        for _ in 0..3 {
+            over.push(square, wide, Mat4::IDENTITY, [[3; 4096]; 16]);
+        }
+        over.push(square, flat, Mat4::IDENTITY, Vec4::ONE);
+        draws.append(&mut over);
+        assert_eq!((draws.len(), draws.dropped()), (fit, 3));
+        assert_eq!(runs(&draws), [(1, 1, 0..fit)]);
+        assert_eq!(draws.params.len(), MAX_PARAM_BYTES);
+        assert_eq!(draws.params[MAX_PARAM_BYTES - 1], 3, "the first appended");
+        let capped = Capped::default();
+        capped.warn(&draws, &Draws::default());
+        let warned = [&capped.draws, &capped.params].map(|flag| flag.load(Ordering::Relaxed));
+        assert_eq!(warned, [false, true], "only the cap of parameters");
+    }
+
+    /// A frame's draws, its canvas and its joints past their caps are each warned of once a run:
+    /// only the first frame past each sets its flag. A cap is warned of only when the frame asked
+    /// past it.
+    #[test]
+    fn each_cap_a_frame_passes_is_warned_of_once() {
+        let capped = Capped::default();
+        let warned = || {
+            let flags = [
+                &capped.draws,
+                &capped.params,
+                &capped.canvas,
+                &capped.canvas_params,
+                &capped.joints,
+            ];
+            flags.map(|warned| warned.load(Ordering::Relaxed))
+        };
+        let (mut draws, mut canvas) = (Draws::default(), Draws::default());
+        capped.warn(&draws, &canvas);
+        assert_eq!(warned(), [false; 5]);
+        draws.dropped = MAX_DRAWS + 1;
+        capped.warn(&draws, &canvas);
+        assert_eq!(warned(), [true, false, false, false, false]);
+        canvas.dropped_joints = 5;
+        capped.warn(&draws, &canvas);
+        assert_eq!(warned(), [true, false, false, false, true]);
+        (canvas.dropped, canvas.dropped_params) = (1, MAX_PARAM_BYTES + 1);
+        capped.warn(&draws, &canvas);
+        assert_eq!(warned(), [true, false, false, true, true]);
+        (draws.dropped, draws.dropped_params) = (MAX_DRAWS + 1, MAX_PARAM_BYTES + 1);
+        canvas.dropped = MAX_DRAWS + 1;
+        capped.warn(&draws, &canvas);
+        assert_eq!(warned(), [true; 5]);
+    }
+
+    /// An emitter of no particles, its ID `id`.
+    fn emitter(id: u64) -> Particles {
+        Particles {
+            id,
+            fresh: false,
+            most: 1,
+            now: 0.0,
+            tick: 1.0 / 64.0,
+            births: crate::Births::none(Mat4::IDENTITY),
+            bursts: crate::Bursts::none(Mat4::IDENTITY),
+            emission: crate::Emission {
+                shape: crate::EmitterShape::Point,
+                speed: [1.0; 2],
+                lifetime: [1.0; 2],
+                spin: [0.0; 2],
+                acceleration: Vec3::ZERO,
+                drag: 0.0,
+                size: [0.1; 2],
+                color: [Vec4::ONE; 2],
+                texture: None,
+                cells: [1, 1],
+                additive: false,
+            },
+        }
     }
 }

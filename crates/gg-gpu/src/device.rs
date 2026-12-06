@@ -6,7 +6,7 @@ use std::ffi::{CStr, CString};
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -164,6 +164,9 @@ pub struct Device {
     raw: ash::Device,
     name: String,
     limits: vk::PhysicalDeviceLimits,
+    /// The most bytes a buffer holds ([`Device::buffer_limit`]). Only the GPU tests lower it
+    /// ([`Device::limit_buffers`]).
+    buffer_limit: AtomicU64,
     /// The GPU and driver the device's pipeline cache data is for.
     identity: Identity,
     /// The cache pipelines are made through, once [`Device::load_pipeline_cache`] has made it.
@@ -534,6 +537,7 @@ impl Device {
             physical,
             name: chosen.name.clone(),
             limits: chosen.limits,
+            buffer_limit: AtomicU64::new(chosen.buffer_limit),
             identity: chosen.identity,
             pipeline_cache: OnceLock::new(),
             allocator: ManuallyDrop::new(allocator),
@@ -811,6 +815,19 @@ impl Device {
     /// The GPU's limits. What's recorded keeps within them.
     pub(crate) fn limits(&self) -> &vk::PhysicalDeviceLimits {
         &self.limits
+    }
+
+    /// The most bytes a buffer holds: the smaller of `maxBufferSize` and
+    /// `maxMemoryAllocationSize`, in whole 64 KiB. It's at least 1 GiB, which Vulkan promises of
+    /// each.
+    pub(crate) fn buffer_limit(&self) -> u64 {
+        self.buffer_limit.load(Ordering::Relaxed)
+    }
+
+    /// Lowers [`Device::buffer_limit`] to `bytes`, as a GPU of smaller limits has it. It never
+    /// raises it.
+    pub(crate) fn limit_buffers(&self, bytes: u64) {
+        self.buffer_limit.fetch_min(bytes, Ordering::Relaxed);
     }
 
     /// Waits until the GPU has finished all the work submitted to it, presents aside.

@@ -91,7 +91,7 @@ pub use data::{
     DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Uploads, Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
-pub use draws::{Draws, DrawsMark, SpriteSlots};
+pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, SpriteSlots};
 pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
 pub use gg_gpu::{
@@ -240,6 +240,8 @@ pub struct Renderer {
     waited: Duration,
     /// What [`Renderer::drawn`] gives.
     drawn: DrawCounts,
+    /// Whether frames' draws past their caps were warned of.
+    capped: draws::Capped,
     /// Per frame in flight, by number: what it drew of the draws it didn't cull, and whether it
     /// culled any. The frame two later adds the culling's counts as they come back.
     counted: [(u64, DrawCounts, bool); 2],
@@ -442,6 +444,7 @@ impl Renderer {
                 failed: false,
                 waited: Duration::ZERO,
                 drawn: DrawCounts::default(),
+                capped: draws::Capped::default(),
                 counted: [(0, DrawCounts::default(), false); 2],
                 lighting: lighting.made()?,
                 skinning: skinning.made()?,
@@ -563,6 +566,8 @@ impl Renderer {
     ///   it goes ahead on its own, so a game comes up on a GPU already past its budget.
     /// - An asset whose buffers or image don't fit in GPU memory warns `renderer.out_of_memory`
     ///   once and waits. It's retried as room comes.
+    /// - A mesh whose buffer would pass the device's `maxBufferSize` or `maxMemoryAllocationSize`
+    ///   never draws. It warns `renderer.mesh_too_large` and leaves the queue.
     /// - A mesh, texture or shader removed draws nothing, or samples as its stand-in, from the
     ///   frame that takes the removal on. An asset replaced while it streams drops that stream for
     ///   its replacement's.
@@ -581,6 +586,16 @@ impl Renderer {
     ///
     /// A replaced shader whose new pipeline can't be made is no error: it warns, and the shader
     /// draws as before.
+    ///
+    /// A frame asking past one of the renderer's caps draws up to it, and warns
+    /// `renderer.too_many_draws` once a run for each. The caps keep each buffer a frame makes
+    /// within the device's limits, except the lights':
+    ///
+    /// - [`MAX_DRAWS`] draws and [`MAX_PARAM_BYTES`] of their parameters in each of `data.draws`
+    ///   and `data.canvas`, and [`MAX_JOINTS`] joints.
+    /// - 2^21 scene slots ([`Scene::set`]).
+    /// - 2^19 culled instances, and 68 MiB of their transforms, IDs and parameters a view.
+    /// - 512 MiB of skinned vertices.
     ///
     /// # Panics
     ///
@@ -698,6 +713,13 @@ impl Renderer {
     #[doc(hidden)]
     pub fn ui_pipelines(&self) -> usize {
         self.ui.pipelines()
+    }
+
+    /// Has the device make buffers of at most `bytes`, as a GPU of a smaller `maxBufferSize` or
+    /// `maxMemoryAllocationSize` would. For the GPU tests, because real limits are at least 1 GiB.
+    #[doc(hidden)]
+    pub fn limit_buffers(&self, bytes: u64) {
+        gg_gpu::harness::limit_buffers(&self.device, bytes);
     }
 
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`.

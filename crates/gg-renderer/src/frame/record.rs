@@ -496,7 +496,7 @@ impl Recorder<'_> {
         };
         let runs = |slot| runs(cull, slot);
         // In fog, a view that culls nothing has nothing opaque to draw before the fog except the
-        // sky, because all it draws blends.
+        // sky. All it draws blends, or is opaque past the culling's budget and draws over the fog.
         let mut counts = if drawn.fog.is_some() && cull.is_none() {
             DrawCounts::default()
         } else {

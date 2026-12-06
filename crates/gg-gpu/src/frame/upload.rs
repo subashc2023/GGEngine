@@ -91,6 +91,15 @@ impl<'a> Frame<'a> {
     /// shaders are trusted with the addresses they're given, see
     /// [`GraphicsDesc::spirv`](crate::GraphicsDesc::spirv).
     ///
+    /// Each upload lies in one of the arena's buffers, and no buffer passes the device's
+    /// `maxBufferSize` or `maxMemoryAllocationSize`, each at least 1 GiB. So a frame's uploads may
+    /// take more than that together, but not one at a time.
+    ///
+    /// # Errors
+    ///
+    /// - `gpu.buffer_too_large` if `bytes` pass that limit. The frame goes on.
+    /// - `gpu.out_of_memory` if the arena must grow and memory has no room.
+    ///
     /// [`Frames`]: crate::Frames
     pub fn upload(&mut self, bytes: &[u8]) -> Result<Upload<'a>> {
         self.frames.arenas[self.slot].upload(&self.frames.device, bytes)
@@ -986,6 +995,8 @@ impl Upload<'_> {
 /// - A frame's own arena holds geometry, data shaders read, and pixels on their way to textures.
 ///   It resets when the frame's slot comes round again. It grows by adding buffers, and the reset
 ///   merges them into one big enough for them all. So frames stop allocating at a steady state.
+/// - Neither grows a buffer past the device's buffer limit ([`Device::buffer_limit`]). A frame
+///   that takes more than the limit keeps adding buffers each time its slot comes round.
 /// - Staging holds the parts of meshes and textures a frame streams. It is emptied as each frame
 ///   is submitted, so that it holds nothing once the parts stop coming.
 pub(super) struct Arena {
@@ -1071,7 +1082,7 @@ impl Arena {
     pub(super) fn reset(&mut self, device: &Arc<Device>) -> Result<()> {
         self.recent = self.recent.max(self.taken);
         self.resets += 1;
-        let room = self.room(self.recent);
+        let room = self.room(self.recent, device.buffer_limit());
         if self.buffers.len() > 1 {
             self.buffers.clear();
             self.grow(device, room)?;
@@ -1088,11 +1099,21 @@ impl Arena {
     }
 
     /// The room an arena keeps for uses that took `taken`: a quarter more, in whole 64 KiB, and
-    /// at least its least buffer.
-    fn room(&self, taken: u64) -> u64 {
+    /// at least its least buffer, but no more than `limit`, the device's buffer limit.
+    fn room(&self, taken: u64, limit: u64) -> u64 {
         (taken + taken / 4)
             .next_multiple_of(64 << 10)
             .max(self.least)
+            .min(limit)
+    }
+
+    /// The bytes of the buffer an upload of `size` adds once the newest, of `last` bytes, is
+    /// full: twice the newest and at least its least buffer, up to `limit`, the device's buffer
+    /// limit, but never less than the upload.
+    ///
+    /// So only an upload past the limit asks for a buffer past it, which `Buffer::new` refuses.
+    fn grown(&self, last: u64, size: u64, limit: u64) -> u64 {
+        (last * 2).max(self.least).min(limit).max(size)
     }
 
     /// Empties the arena and drops its buffers.
@@ -1123,7 +1144,7 @@ impl Arena {
         let mut offset = self.used.next_multiple_of(Self::ALIGNMENT);
         let room = self.buffers.last().map_or(0, Buffer::size);
         if self.buffers.is_empty() || offset + size > room {
-            self.grow(device, (room * 2).max(size).max(self.least))?;
+            self.grow(device, self.grown(room, size, device.buffer_limit()))?;
             offset = 0;
         }
         let buffer = self.buffers.last_mut().expect("the arena just made room");
@@ -1212,10 +1233,42 @@ mod tests {
     #[test]
     fn an_arena_keeps_a_quarter_more_than_its_uses_took() {
         let arena = Arena::frame(0);
-        assert_eq!(arena.room(0), 1 << 20);
-        assert_eq!(arena.room(12_260_880), 15_335_424);
-        assert_eq!(arena.room(8 << 20), 10 << 20);
-        assert!(arena.room(12_260_880) >= 12_260_880 * 5 / 4);
+        let room = |taken| arena.room(taken, u64::MAX);
+        assert_eq!(room(0), 1 << 20);
+        assert_eq!(room(12_260_880), 15_335_424);
+        assert_eq!(room(8 << 20), 10 << 20);
+        assert!(room(12_260_880) >= 12_260_880 * 5 / 4);
+    }
+
+    /// An arena grows by doubling, and keeps a quarter more than its uses took, up to the device's
+    /// buffer limit and no further.
+    ///
+    /// Only an upload past the limit asks for more: its own size, which `Buffer::new` refuses.
+    #[test]
+    fn an_arena_grows_and_keeps_room_up_to_the_buffer_limit() {
+        let arena = Arena::frame(0);
+        // Vulkan's least `maxBufferSize` and `maxMemoryAllocationSize`.
+        let limit = 1 << 30;
+        // 900 MiB of uses would keep 1,125 MiB.
+        assert_eq!(arena.room(900 << 20, limit), limit);
+        assert_eq!(arena.room(8 << 20, limit), 10 << 20);
+        // A full buffer of 768 MiB would double to 1.5 GiB for 16 bytes more.
+        assert_eq!(arena.grown(768 << 20, 16, limit), limit);
+        assert_eq!(arena.grown(1 << 20, 16, limit), 2 << 20);
+        assert_eq!(arena.grown(0, 16, limit), 1 << 20, "its least buffer first");
+        assert_eq!(
+            arena.grown(1 << 20, 5 << 20, limit),
+            5 << 20,
+            "the upload's size"
+        );
+        assert_eq!(
+            arena.grown(512 << 20, limit + 1, limit),
+            limit + 1,
+            "past the limit"
+        );
+        // A limit under the least buffer, as a test lowers it.
+        assert_eq!(arena.grown(0, 16, 4096), 4096);
+        assert_eq!(arena.room(0, 4096), 4096);
     }
 
     /// A buffer's parts are at least 16 bytes, in multiples of 16 within the budget.

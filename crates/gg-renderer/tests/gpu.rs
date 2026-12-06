@@ -207,6 +207,15 @@ fn main() -> ExitCode {
     tests.run("path_traced_without_ray_queries_shows_black", || {
         path_traced_without_ray_queries_shows_black(&log);
     });
+    tests.run("culling_past_its_budget_draws_unculled", || {
+        culling_past_its_budget_draws_unculled(&log);
+    });
+    tests.run("meshes_past_the_buffer_limit_are_refused_for_good", || {
+        meshes_past_the_buffer_limit_are_refused_for_good(&log);
+    });
+    tests.run("draws_past_the_cap_of_parameters_draw_up_to_it", || {
+        draws_past_the_cap_of_parameters_draw_up_to_it(&log);
+    });
     // Models' shading again, by meshlets through the visibility buffer, against the same
     // references.
     CUT_MESHLETS.store(true, Ordering::Relaxed);
@@ -14035,6 +14044,153 @@ fn the_scene_draws_as_draws_do() {
         assert_eq!(scene_counts, draws_counts, "frame {i}'s counts");
         assert!(scene == draws, "frame {i}'s pixels differ");
     }
+}
+
+/// A frame culls at most 2^19 instances, and 68 MiB of them a view, the scene's runs first. Each cap
+/// is warned of once. The culling's buffers stay sized for what it culls.
+///
+/// A green square of the scene is culled. A run of the draws then passes the budget: a gray square
+/// and squares out of view. It draws unculled, after what's culled. Then a run of 2^16 draws, of
+/// 1 KiB of parameters each, passes the budget's bytes, and draws likewise.
+///
+/// A scene past the budget is left to the budget's unit test: its first write would copy 2^19
+/// records, which validation checks pairwise for minutes.
+fn culling_past_its_budget_draws_unculled(log: &Path) {
+    const MOST_CULLED: usize = 1 << 19;
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let huge = (stores.shaders)
+        .add::<[f32; 3], [Vec4; 64]>("huge params", &shader("huge_params.slang"), Blend::Opaque)
+        .expect("a shader");
+    let [green_square, gray_square] = [(); 2].map(|()| square(&mut stores.meshes));
+    let place = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    let green = MeshDraw::new(green_square, flat, Vec4::new(0.0, 1.0, 0.0, 1.0));
+    stores.scene.set(0, place(-0.5, -0.5), &green, 1);
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let mut huge_params = [Vec4::ZERO; 64];
+    huge_params[0] = gray;
+    let warned = || {
+        let log = fs::read_to_string(log).expect("the JSON log");
+        log.matches("\"code\":\"renderer.too_many_draws\"").count()
+    };
+    let before = warned();
+    for (caps, wide) in [false, true].into_iter().enumerate() {
+        let mut draws = Draws::default();
+        draws.draw_scene();
+        let count = if wide { 1 << 16 } else { MOST_CULLED };
+        for i in 0..count {
+            let at = match i {
+                0 => place(-0.5, 0.5),
+                _ => place(1000.0 + i as f32, 0.0),
+            };
+            match wide {
+                true => draws.push(gray_square, huge, at, huge_params),
+                false => draws.push(gray_square, flat, at, gray),
+            }
+        }
+        let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+        let frame = frame_pixels(&mut renderer);
+        let shown = [[16, 16], [48, 16], [16, 48]].map(|at| pixel_at(&frame, MISFIT_SIDE, at));
+        let expected = [[188, 188, 188, 255], CLEARED, [0, 255, 0, 255]];
+        let alike = shown
+            .iter()
+            .zip(expected)
+            .all(|(&pixel, want)| close(pixel, want));
+        assert!(alike, "gray, nothing and green: {shown:?}");
+        // Culled, either run would take its frame's buffers past 400 MB.
+        let bytes = renderer.transient_bytes();
+        assert!(bytes < 16 << 20, "frame buffers of {bytes} bytes");
+        assert_eq!(warned() - before, caps + 1, "each cap warned of once");
+    }
+    shut_down(renderer);
+}
+
+/// A frame's draws past the bytes of parameters they keep draw up to them, warned of once.
+///
+/// 2^17 blending draws of 1 KiB of parameters each fill the 128 MiB: a gray square first, then
+/// squares out of view. A red square past them doesn't show, and the frame renders.
+fn draws_past_the_cap_of_parameters_draw_up_to_it(log: &Path) {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let huge = (stores.shaders)
+        .add::<[f32; 3], [Vec4; 64]>("huge params", &shader("huge_params.slang"), Blend::Alpha)
+        .expect("a shader");
+    let square = square(&mut stores.meshes);
+    let place = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    let colored = |color| {
+        let mut params = [Vec4::ZERO; 64];
+        params[0] = color;
+        params
+    };
+    let (gray, red) = (Vec4::new(0.5, 0.5, 0.5, 1.0), Vec4::new(1.0, 0.0, 0.0, 1.0));
+    let fit = gg_renderer::MAX_PARAM_BYTES / size_of::<[Vec4; 64]>();
+    let mut draws = Draws::default();
+    draws.push(square, huge, place(-0.5, 0.5), colored(gray));
+    for i in 1..fit {
+        draws.push(square, huge, place(1000.0 + i as f32, 0.0), colored(gray));
+    }
+    draws.push(square, huge, place(0.5, 0.5), colored(red));
+    assert_eq!((draws.len(), draws.dropped()), (fit, 1));
+    let warned = || {
+        let log = fs::read_to_string(log).expect("the JSON log");
+        let cap = "\"cap\":\"bytes of draws' parameters\"";
+        log.matches(cap).count()
+    };
+    let before = warned();
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let frame = frame_pixels(&mut renderer);
+    let shown = [[16, 16], [48, 16]].map(|at| pixel_at(&frame, MISFIT_SIDE, at));
+    let gray = [188, 188, 188, 255];
+    assert!(
+        close(shown[0], gray) && close(shown[1], CLEARED),
+        "gray, and no red: {shown:?}"
+    );
+    assert_eq!(warned() - before, 1, "warned once");
+    shut_down(renderer);
+}
+
+/// A mesh whose buffer would pass the device's buffer limit, here lowered to 4 MiB, never draws.
+///
+/// It's refused once for good, warned `renderer.mesh_too_large`, rather than tried again each
+/// frame. So the queue empties, and a square beside it draws as ever.
+fn meshes_past_the_buffer_limit_are_refused_for_good(log: &Path) {
+    const LIMIT: u64 = 4 << 20;
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    renderer.limit_buffers(LIMIT);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    // A square's corners, then unused ones enough to pass the limit.
+    let mut corners = vec![[0.0f32; 3]; (LIMIT / 12) as usize + 1];
+    corners[..4].copy_from_slice(&[
+        [-0.5, -0.5, 0.0],
+        [0.5, -0.5, 0.0],
+        [0.5, 0.5, 0.0],
+        [-0.5, 0.5, 0.0],
+    ]);
+    let large = (stores.meshes)
+        .add("large square", &corners, &[0, 1, 2, 2, 3, 0])
+        .expect("a mesh");
+    let warned = || {
+        let log = fs::read_to_string(log).expect("the JSON log");
+        log.matches("\"code\":\"renderer.mesh_too_large\"").count()
+    };
+    let before = warned();
+    let red = Vec4::new(1.0, 0.0, 0.0, 1.0);
+    let put = |_: &mut Stores, draws: &mut Draws, at| draws.push(large, flat, at, red);
+    let shown = misfit_draws(&mut renderer, &mut stores, (square, flat), put);
+    let gray = [188, 188, 188, 255];
+    assert!(
+        close(shown[0], gray) && close(shown[1], CLEARED),
+        "{shown:?}"
+    );
+    assert_eq!(warned() - before, 1, "warned once");
+    shut_down(renderer);
 }
 
 /// A never-culled wall hides a plate behind it from the depth pyramid.

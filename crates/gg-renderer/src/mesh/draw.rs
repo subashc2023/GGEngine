@@ -334,8 +334,8 @@ pub(crate) enum Runs<'p> {
     Culled(&'p CullPlan, usize),
     /// What the culling's view in that slot kept, then the rest: the game's view's second pass.
     CulledThenRest(&'p CullPlan, usize),
-    /// Only the unculled runs, which are what blends: the game's view's pass after fog. Fog fogs
-    /// the earlier passes.
+    /// Only the unculled runs: the game's view's pass after fog. Fog fogs the earlier passes. The
+    /// unculled runs are what blends, and opaque runs past the culling's budget.
     Rest(&'p CullPlan),
     /// Every run, at CPU-picked levels: the canvas, or a view whose frame culls none.
     All,

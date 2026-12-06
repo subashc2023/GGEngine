@@ -9,13 +9,16 @@
 //! by its indices, outside the visibility buffer. Its motion is only its instance's, not its
 //! joints'.
 
+use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
 use gg_core::label;
 use gg_gpu::{BufferId, ComputePipeline, Device, Frame, Graph, PassId};
 
+use crate::draws::too_many;
 use crate::mesh::MeshPass;
 use crate::{Draws, PackedVertex};
 
@@ -33,6 +36,12 @@ const HEADER_VERTICES: u64 = 2;
 
 /// Each mesh's part of the buffer starts at a multiple of this many bytes.
 const ALIGN: u64 = 16;
+
+/// The most bytes of vertices a frame moves: 512 MiB, some 22 million vertices.
+///
+/// Each separately posed instance takes 24 bytes a vertex, so a world's skins could otherwise
+/// take the buffer past the device's limit. The skins past it draw as bound.
+const MOST_SKINNED: u64 = 512 << 20;
 
 /// `Push` in `shaders/skin.slang`.
 #[repr(C)]
@@ -67,6 +76,8 @@ pub(crate) struct SkinPlan {
 pub(crate) struct Skinning {
     pipeline: ComputePipeline,
     planned: Vec<Planned>,
+    /// Whether skins past [`MOST_SKINNED`] were warned of.
+    capped: AtomicBool,
 }
 
 impl Skinning {
@@ -74,35 +85,30 @@ impl Skinning {
         Ok(Self {
             pipeline: ComputePipeline::new(device, "skin", SPIRV, c"skin_main")?,
             planned: Vec::new(),
+            capped: AtomicBool::new(false),
         })
     }
 
     /// Declares in `graph` the buffer and pass that move `draws`' skins of `meshes`' skinned,
     /// drawable meshes, in order, if any. The pass runs on the graphics queue before the passes
     /// that draw.
+    ///
+    /// Skins move while their vertices fit within [`MOST_SKINNED`]. From the first that doesn't
+    /// fit on, skins draw as bound, warned of once a run (`renderer.too_many_draws`).
     pub(crate) fn plan(
         &mut self,
         graph: &mut Graph,
         draws: &Draws,
         meshes: &MeshPass,
     ) -> Option<SkinPlan> {
-        self.planned.clear();
-        let mut bytes = 0;
-        for (mesh, joints) in &draws.skins {
-            let Some((source, vertices)) = meshes.skinned_mesh(*mesh) else {
-                continue;
-            };
-            let offset = bytes;
-            let size = (HEADER_VERTICES + u64::from(vertices)) * size_of::<PackedVertex>() as u64;
-            bytes = (offset + size).next_multiple_of(ALIGN);
-            let at = |index: usize| u32::try_from(index).expect("fewer than 2^32 joints a frame");
-            self.planned.push(Planned {
-                mesh: *mesh,
-                source,
-                vertices,
-                joints: (at(joints.start), at(joints.end - joints.start)),
-                offset,
-            });
+        let skinned = |mesh| meshes.skinned_mesh(mesh);
+        let (bytes, asked) = plan_skins(&draws.skins, skinned, &mut self.planned);
+        if asked > bytes {
+            let (what, past) = (
+                "bytes of skinned vertices",
+                "the skins past it draw as bound",
+            );
+            too_many(&self.capped, what, (MOST_SKINNED, asked), past);
         }
         if self.planned.is_empty() {
             return None;
@@ -155,5 +161,70 @@ impl Skinning {
             (self.planned.iter()).map(|planned| (planned.mesh, base + planned.offset)),
         );
         Ok(())
+    }
+}
+
+/// Plans into `planned` each of `skins` whose mesh `skinned` gives as drawable, with its vertices
+/// and their count, each moving into its own part of the frame's buffer.
+///
+/// It plans skins while the buffer stays within [`MOST_SKINNED`]. Returns the buffer's bytes, and
+/// what every such skin would take.
+fn plan_skins(
+    skins: &[(u32, Range<usize>)],
+    skinned: impl Fn(u32) -> Option<(u64, u32)>,
+    planned: &mut Vec<Planned>,
+) -> (u64, u64) {
+    planned.clear();
+    let (mut bytes, mut asked) = (0, 0);
+    for (mesh, joints) in skins {
+        let Some((source, vertices)) = skinned(*mesh) else {
+            continue;
+        };
+        let offset = asked;
+        let size = (HEADER_VERTICES + u64::from(vertices)) * size_of::<PackedVertex>() as u64;
+        asked = (offset + size).next_multiple_of(ALIGN);
+        // What's asked only grows, so the skins planned are those before the first past it.
+        if asked > MOST_SKINNED {
+            continue;
+        }
+        bytes = asked;
+        let at = |index: usize| u32::try_from(index).expect("fewer than 2^32 joints a frame");
+        planned.push(Planned {
+            mesh: *mesh,
+            source,
+            vertices,
+            joints: (at(joints.start), at(joints.end - joints.start)),
+            offset,
+        });
+    }
+    (bytes, asked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame moves skins while their vertices fit within [`MOST_SKINNED`], each from a multiple
+    /// of [`ALIGN`]. From the first that doesn't fit on, skins draw as bound.
+    #[test]
+    fn skinning_stops_at_its_most_bytes() {
+        // Meshes 0, 1 and 2 are skinned, of 10, 12 million and 12 million vertices. Mesh 3 isn't
+        // drawable.
+        let skinned = |mesh: u32| match mesh {
+            0 => Some((100, 10)),
+            1 | 2 => Some((200 + u64::from(mesh), 12_000_000)),
+            _ => None,
+        };
+        let skins = [(0, 0..1), (3, 1..2), (1, 2..4), (2, 4..5), (0, 5..6)];
+        let mut planned = Vec::new();
+        let (bytes, asked) = plan_skins(&skins, skinned, &mut planned);
+        let [small, large] = [12, 12_000_002].map(|vertices| vertices * 24);
+        let parts: Vec<_> = (planned.iter())
+            .map(|planned| (planned.mesh, planned.source, planned.joints, planned.offset))
+            .collect();
+        assert_eq!(parts, [(0, 100, (0, 1), 0), (1, 201, (2, 2), small)]);
+        assert_eq!(bytes, small + large);
+        assert!(bytes <= MOST_SKINNED);
+        assert_eq!(asked, small + 2 * large + small);
     }
 }

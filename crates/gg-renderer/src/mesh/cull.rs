@@ -21,6 +21,7 @@ use gg_gpu::{
 use super::draw::{LodView, Uploaded};
 use super::scene::SceneRun;
 use super::{GpuMesh, GpuShader, Held, MAX_LEVELS, MeshPass, PlacedMeshlets, Push, Way, drawable};
+use crate::draws::too_many;
 use crate::shadow::{CASCADES, OUTLINE};
 use crate::{Draws, halves};
 
@@ -73,6 +74,96 @@ fn meshlet_words(placed: &PlacedMeshlets, count: u64) -> u64 {
 /// for a second such run would cost 8 bytes per meshlet per view. The graph's power-of-two
 /// rounding takes six views from 256 MiB to 512 MiB.
 const MOST_MESHLET_WORDS: u64 = MESHLET_DRAW + 2 * MOST_MESHLETS;
+
+/// The most instances a frame culls.
+///
+/// The scene's runs come first, then the draws', each taking what the runs before it left
+/// ([`Budget`]). A scene's run is culled as far as it fits, and its instances past that draw
+/// nothing. A draws' run is culled whole if it fits, and otherwise draws unculled, after what's
+/// culled.
+///
+/// With [`MOST_CULLED_BYTES`], it keeps each of the culling's buffers within any device's limit.
+/// "culled instances" takes at most 472 MiB, 512 MiB as the graph rounds it. "culled draws" takes
+/// at most 672 MiB, for runs of an instance each, which the graph rounds to 1 GiB.
+const MOST_CULLED: u64 = 1 << 19;
+
+/// The most bytes a view keeps of the instances a frame culls: their transforms, IDs and
+/// parameters. It's [`MOST_CULLED`] instances of a [`MeshDraw`](crate::MeshDraw)'s most
+/// parameters, 68 MiB.
+///
+/// A game's shader may take larger parameters, so fewer of its instances fit.
+const MOST_CULLED_BYTES: u64 = MOST_CULLED * (TRANSFORM + ID + crate::MeshDraw::MAX_PARAMS as u64);
+
+/// What a frame's culling has taken of [`MOST_CULLED`] and [`MOST_CULLED_BYTES`], as runs come in
+/// the order culled.
+///
+/// [`MeshPass::cull_bounds`] and [`MeshPass::cull`] take runs alike, so the culling stays within
+/// what was planned. Only runs whose shader the culling counts take any ([`culled_shader`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Budget {
+    taken: u64,
+    bytes: u64,
+    /// Instances it had no room for, and their bytes.
+    refused: u64,
+    refused_bytes: u64,
+}
+
+impl Budget {
+    /// How many of a run's first `count` instances, of `params` bytes of parameters each, fit
+    /// after those taken. It takes them.
+    ///
+    /// It refuses the others: all of them if `whole` and they don't all fit.
+    fn take(&mut self, count: u64, params: u64, whole: bool) -> u64 {
+        let each = (TRANSFORM + ID).saturating_add(params);
+        let room = (MOST_CULLED - self.taken).min((MOST_CULLED_BYTES - self.bytes) / each);
+        let taken = match count.min(room) {
+            fit if whole && fit < count => 0,
+            fit => fit,
+        };
+        self.taken += taken;
+        self.bytes += taken * each;
+        self.refused += count - taken;
+        let refused = (count - taken).saturating_mul(each);
+        self.refused_bytes = self.refused_bytes.saturating_add(refused);
+        taken
+    }
+
+    /// Warns once a run, through `capped`, of each cap a frame's culling asked past.
+    fn warn(&self, capped: &[AtomicBool; 2]) {
+        let past = "the draws' runs past it draw unculled, and the scene's instances past it draw \
+                    nothing";
+        let asked = self.taken + self.refused;
+        if asked > MOST_CULLED {
+            too_many(&capped[0], "culled instances", (MOST_CULLED, asked), past);
+        }
+        let asked = self.bytes.saturating_add(self.refused_bytes);
+        if asked > MOST_CULLED_BYTES {
+            let what = "bytes of culled instances a view keeps";
+            too_many(&capped[1], what, (MOST_CULLED_BYTES, asked), past);
+        }
+    }
+
+    /// How many of a run's `count` instances, of shader `shader` of `shaders`, it culls: a scene's
+    /// run as far as they fit, and a draws' run whole or not at all ([`MOST_CULLED`]). `None` for
+    /// none, as for a shader the culling doesn't count.
+    fn culls(
+        &mut self,
+        shaders: &[Option<GpuShader>],
+        shader: u32,
+        count: usize,
+        scene: bool,
+    ) -> Option<usize> {
+        let params = culled_shader(shaders, shader)?.params_size as u64;
+        let taken = self.take(count as u64, params, !scene);
+        (taken > 0).then_some(taken as usize)
+    }
+}
+
+/// Shader `shader` of `shaders`, if it's there and writes depth: a shader whose runs the culling
+/// counts.
+fn culled_shader(shaders: &[Option<GpuShader>], shader: u32) -> Option<&GpuShader> {
+    (shaders.get(shader as usize)?.as_ref()).filter(|shader| shader.writes_depth)
+}
 
 /// `source_params` of a copy from the scene: `SCENE` in `shaders/gather.slang`.
 const SCENE: u32 = u32::MAX;
@@ -157,6 +248,8 @@ pub(crate) struct Culling {
     /// Runs past them draw by indices. Such runs are a mesh drawable only since the plan, or runs
     /// past [`MOST_MESHLET_WORDS`].
     meshlet_budget: u64,
+    /// Whether runs past [`MOST_CULLED`], then [`MOST_CULLED_BYTES`], were warned of.
+    capped: [AtomicBool; 2],
 }
 
 impl Culling {
@@ -188,6 +281,7 @@ impl Culling {
             pushed: None,
             meshlets_pushed: None,
             meshlet_budget: 0,
+            capped: Default::default(),
         })
     }
 
@@ -831,37 +925,45 @@ fn planes(clip_from_world: &Mat4, clamped: bool) -> [Vec4; 6] {
 impl MeshPass {
     /// The most culling that `draws` and the scene take ([`Bounds::add`]).
     ///
-    /// It counts their runs with opaque shaders. For the runs drawn by meshlets, it counts the
-    /// meshlets of meshes drawable now. `None` if no shader is opaque.
+    /// It counts their runs with opaque shaders, the scene's first, within [`MOST_CULLED`] and
+    /// [`MOST_CULLED_BYTES`] ([`Budget`]). What's past them is warned of once a run
+    /// (`renderer.too_many_draws`). For the runs drawn by meshlets, it counts the meshlets of
+    /// meshes drawable now. `None` if no run is counted.
     pub(crate) fn cull_bounds(&self, draws: &Draws) -> Option<Bounds> {
         let mut bounds = Bounds {
             cascade_meshlets: self.device.mesh_shaders(),
             ..Bounds::default()
         };
-        let frame = (draws.runs.iter()).map(|run| (run.mesh, run.shader, run.instances.len()));
+        let mut budget = Budget::default();
+        // In the order `cull` takes them.
         let scene = self.scene.runs().iter();
-        let scene = scene.map(|run| (run.mesh, run.shader, run.count as usize));
-        for (mesh, shader, count) in frame.chain(scene) {
-            let Some(Some(shader)) = self.shaders.get(shader as usize) else {
+        let scene = scene.map(|run| (run.mesh, run.shader, run.count as usize, true));
+        let frame = draws.runs.iter();
+        let frame = frame.map(|run| (run.mesh, run.shader, run.instances.len(), false));
+        for (mesh, shader, count, of_scene) in scene.chain(frame) {
+            let Some(shader) = culled_shader(&self.shaders, shader) else {
                 continue;
             };
-            if shader.writes_depth {
+            // As `Budget::culls` takes it for `cull`.
+            let count = budget.take(count as u64, shader.params_size as u64, !of_scene);
+            if count > 0 {
                 let mesh = self.meshes.get(mesh as usize).and_then(Held::ready);
                 let placed = mesh.and_then(|mesh| mesh.meshlets.as_ref());
                 let placed = placed.filter(|_| shader.meshlets.is_some());
-                bounds.add(count as u64, (shader.params_size / 4) as u64, placed);
+                bounds.add(count, (shader.params_size / 4) as u64, placed);
             }
         }
+        budget.warn(&self.culling.capped);
         (bounds.runs > 0).then_some(bounds)
     }
 
     /// Culls the runs of `draws` and the scene for the first pass, as `plan` declared.
     ///
     /// It culls the runs with drawable meshes and opaque shaders, for the view (`seen`) and
-    /// `cascades`. It first gathers their instances: `uploaded` for the draws, and the scene's
-    /// table for the scene's own. It records the frame's next passes. Returns whether it culled any
-    /// run. If it culled none, the readback counts nothing. [`MeshPass::cull_second`] culls for the
-    /// second pass.
+    /// `cascades`, within the [`Budget`] as [`MeshPass::cull_bounds`] counted them. It first
+    /// gathers their instances: `uploaded` for the draws, and the scene's table for the scene's
+    /// own. It records the frame's next passes. Returns whether it culled any run. If it culled
+    /// none, the readback counts nothing. [`MeshPass::cull_second`] culls for the second pass.
     ///
     /// # Panics
     ///
@@ -895,12 +997,15 @@ impl MeshPass {
         culling.meshlet_budget = plan.bounds.meshlet_words;
         let mut totals = Totals::default();
         let (registered, warned) = ((&*self.meshes, &*self.shaders), &self.misfit_warned);
+        // As `cull_bounds` took them, so what's culled here is what it counted.
+        let mut budget = Budget::default();
         // The scene's runs come first, so that its instances' gathered places don't move as the
         // draws change. Those places keep what was unhidden.
         for run in self.scene.runs() {
             let source = Source::Scene { first: run.first };
-            let count = run.count as usize;
-            let culled = culling.add(registered, warned, run, count, source, &mut totals);
+            let count = budget.culls(&self.shaders, run.shader, run.count as usize, true);
+            let culled = count
+                .and_then(|count| culling.add(registered, warned, run, count, source, &mut totals));
             culling.of_scene.push(culled);
         }
         for run in &draws.runs {
@@ -908,8 +1013,9 @@ impl MeshPass {
                 first: run.instances.start as u32,
                 params: (run.params.start / 4) as u32,
             };
-            let count = run.instances.len();
-            let culled = culling.add(registered, warned, run, count, source, &mut totals);
+            let count = budget.culls(&self.shaders, run.shader, run.instances.len(), false);
+            let culled = count
+                .and_then(|count| culling.add(registered, warned, run, count, source, &mut totals));
             culling.of_run.push(culled);
         }
         let Totals {
@@ -1525,6 +1631,42 @@ mod tests {
         let first = small_words as u32;
         assert_eq!(drawn, [Some((0, 6)), None, Some((first, 6)), None]);
         assert_eq!(u64::from(totals.meshlet_words), 2 * small_words);
+    }
+
+    /// The culling takes a draws' run whole if it fits what the runs before it left, and a scene's
+    /// run as far as it fits. Instances count against [`MOST_CULLED`], and their bytes against
+    /// [`MOST_CULLED_BYTES`]. Each cap asked past is warned of.
+    #[test]
+    fn culling_takes_runs_as_far_as_its_budget_holds() {
+        // A model's 32 bytes of parameters, a `MeshDraw`'s most, and a game shader's 1 KiB.
+        let (model, most, wide) = (32, 64, 1024);
+        let mut budget = Budget::default();
+        assert_eq!(budget.take(MOST_CULLED - 10, model, true), MOST_CULLED - 10);
+        assert_eq!(budget.take(11, model, true), 0, "a draws' run past it");
+        assert_eq!(budget.take(10, model, true), 10, "what's left");
+        assert_eq!(budget.take(1, model, true), 0, "full");
+        assert_eq!(budget.take(5, model, false), 0, "a scene's run, when full");
+        assert_eq!((budget.taken, budget.refused), (MOST_CULLED, 17));
+        let warned = |budget: &Budget| {
+            let capped: [AtomicBool; 2] = Default::default();
+            budget.warn(&capped);
+            capped.map(AtomicBool::into_inner)
+        };
+        assert_eq!(warned(&budget), [true, false]);
+
+        // Bytes hold 2^19 instances of a `MeshDraw`'s most parameters, and fewer of more.
+        assert_eq!(Budget::default().take(MOST_CULLED, most, true), MOST_CULLED);
+        assert_eq!(Budget::default().take(MOST_CULLED, most + 4, true), 0);
+        let mut budget = Budget::default();
+        let fit = MOST_CULLED_BYTES / (TRANSFORM + ID + wide);
+        // A draws' run past them, then a scene's run as far as it fits.
+        assert_eq!(budget.take(fit + 1, wide, true), 0);
+        assert_eq!(budget.take(fit + 1, wide, false), fit);
+        // What's left holds a few instances of no parameters.
+        let left = (MOST_CULLED_BYTES - fit * (TRANSFORM + ID + wide)) / (TRANSFORM + ID);
+        assert_eq!(budget.take(left + 1, 0, false), left);
+        assert_eq!(budget.refused, fit + 1 + 1 + 1);
+        assert_eq!(warned(&budget), [false, true], "only the bytes");
     }
 
     /// The readback splits into draws, instances and 64-bit triangles.

@@ -517,6 +517,7 @@ impl Renderer {
         let number = self.frames.submitted() + 1;
         // This runs before the frame begins, because a failure after would present it unrendered.
         self.meshes.add_shaders(data.uploads, number)?;
+        self.capped.warn(data.draws, data.canvas);
         // Every frame, rendered or not, so a viewpoint that can't project always panics. A view
         // without an area draws nothing, so its aspect ratio doesn't matter.
         let [width, height] = data.viewport.size;
