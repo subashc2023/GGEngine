@@ -1260,16 +1260,20 @@ fn changed(rapier: &Rapier, linked: &Linked, world: &World) -> Option<Changed> {
     )
 }
 
-/// `character` as its entity's components are now, if its transform or capsule were set since the
-/// last step. Like [`changed`].
+/// `character` as its entity's components are now, if its transform or capsule were set or its
+/// capsule taken away since the last step. Like [`changed`].
 #[cfg(feature = "dev")]
 fn changed_character(rapier: &Rapier, character: &Character, world: &World) -> Option<Changed> {
     let entity = character.entity;
     let transform = kept(*world.get::<Transform>(entity)?, character.transform);
-    let capsule = kept(*world.get::<CapsuleCollider3D>(entity)?, character.capsule);
-    let same = capsule == character.capsule;
+    let capsule = world.get::<CapsuleCollider3D>(entity).copied();
+    let capsule = kept_collider(capsule, Some(character.capsule));
+    let same = capsule == Some(character.capsule);
     let rescaled = transform.scale != character.transform.scale;
-    let made = (!same || rescaled).then(|| capsule.collider(transform.scale));
+    // A character that lost its capsule has none until the next step takes it out.
+    let made = capsule
+        .filter(|_| !same || rescaled)
+        .map(|it| it.collider(transform.scale));
     Changed::of(
         rapier,
         (entity, character.body),

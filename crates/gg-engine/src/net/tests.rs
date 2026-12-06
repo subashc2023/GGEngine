@@ -1132,6 +1132,47 @@ fn a_lockstep_peer_s_full_ring_reuses_its_memory() {
     }
 }
 
+/// A lockstep peer's spares share none of the rewind ring, so they keep none of its replaced copies
+/// alive.
+///
+/// A predicted tick's start goes among the spares as the tick settles or ends, and as a restore
+/// replaces it. Desync reuses a spare at once only while the peers haven't parted and it keeps
+/// fewer than [`MOST_WORLDS`](super::desync::MOST_WORLDS) copies.
+#[test]
+fn a_lockstep_peer_s_spares_share_none_of_the_ring() {
+    use super::desync::MOST_WORLDS;
+    let _real_time = crate::testing::real_time();
+    let (mut host, mut joiner) = rewinding(false, 6);
+    let at = host.next.max(joiner.next) + 8;
+    meet(&mut host, &mut joiner, at);
+    let world = host.cx.world().clone();
+    assert!(
+        crate::rewind::shared(&world) > 0,
+        "the copy shares the ring"
+    );
+    let shared = |net: &Lockstep| net.spares.iter().map(crate::rewind::shared).sum::<usize>();
+    let net = host.net();
+    // Parted: a settled tick's start stays a spare.
+    net.parted = true;
+    net.keep(at - 1, &world);
+    assert_eq!(net.settle(at, &world), None);
+    assert!(net.predicted.is_empty(), "settled");
+    assert_eq!(shared(net), 0, "settled while parted");
+    // Keeping the most copies to compare: an ended tick's start stays a spare.
+    net.parted = false;
+    for tick in (at + 1000..).take(MOST_WORLDS) {
+        net.finish(tick, &world);
+    }
+    assert_eq!(net.worlds.len(), MOST_WORLDS);
+    net.keep(at, &world);
+    net.end_tick(at, &world);
+    assert_eq!(shared(net), 0, "ended keeping the most");
+    // A restore puts every start among the spares.
+    net.keep(at + 1, &world);
+    net.send_world(b"", (0, 0, 0, 0), at + 1);
+    assert_eq!(shared(net), 0, "restored");
+}
+
 /// Rollback peers play a joiner's rewind back alike: the host's rollback takes back what it kept,
 /// with the world, and reruns the ticks on the joiner's held action.
 #[test]

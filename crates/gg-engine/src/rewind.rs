@@ -161,9 +161,10 @@ pub(crate) fn forget(world: &mut World) {
 
 /// Lets go of the ring that `world` shares with the world it was copied from.
 ///
-/// It's for copies that never tick, kept to read or send: lockstep's to compare, a server's to
-/// write states, and a client's of the server's world. Sharing none, they leave the ring to reuse
-/// its memory. The list's memory stays, so the next copy into `world` allocates nothing.
+/// It's for copies that never tick, kept to read, send or reuse: lockstep's to compare and its
+/// spares, a server's to write states, and a client's of the server's world. Sharing none, they
+/// leave the ring to reuse its memory. The list's memory stays, so the next copy into `world`
+/// allocates nothing.
 pub(crate) fn release(world: &mut World) {
     if let Some(kept) = world.resource_mut::<Kept>() {
         kept.worlds.clear();

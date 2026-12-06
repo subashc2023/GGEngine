@@ -799,6 +799,25 @@ pub(super) mod tests {
         assert_eq!(touching(flier), []);
     }
 
+    /// A character that lost its capsule touches nothing before the next step takes it out, and
+    /// asking what touches its ground answers so.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_character_without_a_capsule_touches_nothing() {
+        let mut world = World::default();
+        let ground = floor(&mut world);
+        let stander = character(&mut world, Vec3::new(0.0, ON_FLOOR, 0.0));
+        step(&mut world, 4);
+        let touching = |world: &World, entity| crate::physics::touching(world, entity);
+        assert_eq!(touching(&world, stander), [(ground, false)]);
+        world.remove::<CapsuleCollider3D>(stander).expect("alive");
+        assert_eq!(touching(&world, stander), []);
+        assert!(!touching(&world, ground).contains(&(stander, false)));
+        step(&mut world, 1);
+        let physics = world.resource::<Physics3D>().expect("stepped");
+        assert_eq!(physics.characters.linked.len(), 0);
+    }
+
     /// `touching` right after a teleport shows what a body or a character touches where it is
     /// now, before the next step. What they touched before reads them no longer.
     #[cfg(feature = "dev")]

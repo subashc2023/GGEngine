@@ -798,8 +798,8 @@ impl State {
     /// - Left and right arrows move the caret a character, past a selection. Home and End move it
     ///   to the start and end. Shift selects as far. Ctrl+A selects all.
     /// - Backspace and Delete cut the selection, or the character before or after the caret.
-    /// - Ctrl+C copies the selection and Ctrl+X cuts it too. The copy is kept in
-    ///   [`copied`](Self::copied). Ctrl+V waits for the [`Event::Paste`] that follows.
+    /// - Ctrl+C copies the selection to [`copied`](Self::copied). Ctrl+X does too, and cuts it.
+    ///   Ctrl+V waits for the [`Event::Paste`] that follows.
     /// - Enter presses the field. Space types, because its text event follows.
     ///
     /// Shortcuts take Cmd for Ctrl on macOS. Elsewhere Ctrl+Alt makes none, because it types as

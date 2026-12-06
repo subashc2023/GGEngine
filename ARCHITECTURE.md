@@ -1133,9 +1133,9 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
     that a rewind took back.
   - The ring is a resource the world's copies share, so a SyncTest's rerun and rollback's play
     back alike. Snapshot files and hashes hold none.
-  - Copies that never tick let go of the ring: lockstep's to compare, a server's to write states,
-    and a client's of the server's world. Rollback's and a SyncTest's copies keep it, so the world
-    copies itself afresh each tick ([DEFECTS](docs/DEFECTS.md)).
+  - Copies that never tick let go of the ring: lockstep's to compare and its spares, a server's to
+    write states, and a client's of the server's world. Rollback's and a SyncTest's copies keep it,
+    so the world copies itself afresh each tick ([DEFECTS](docs/DEFECTS.md)).
   - A restore drops the ring, and so does a lockstep host's renewal for its joiner, so the peers
     keep alike from the join. A server keeps its ring as clients join, and a client's goes at each
     correction, so states correct its playback ([DEFECTS](docs/DEFECTS.md)).

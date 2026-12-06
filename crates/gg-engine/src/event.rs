@@ -453,8 +453,7 @@ mod tests {
             (Held::SUPER, "v", true, None),
             (Held::CONTROL, "c", true, None),
             (Held::CONTROL | Held::ALT, "å", true, None),
-            // AltGr: Windows takes left Ctrl+Alt as it, and so do some Linux layouts. Windows
-            // leaves Ctrl out while right Alt is AltGr.
+            // AltGr: Windows takes left Ctrl+Alt as it, and so do some Linux layouts.
             (Held::CONTROL | Held::ALT, "@", false, Some("@")),
             (
                 Held::CONTROL | Held::ALT | Held::SHIFT,
@@ -462,7 +461,9 @@ mod tests {
                 false,
                 Some("|"),
             ),
-            (Held::ALT, "€", false, Some("€")),
+            // Right Alt as AltGr holds neither Ctrl nor Alt. winit on Windows leaves both out, and
+            // Linux's xkb takes it as a level shift, not as Alt.
+            (Held::empty(), "€", false, Some("€")),
             // Option types on macOS, and Super isn't Cmd elsewhere.
             (Held::ALT, "å", true, Some("å")),
             (Held::SUPER, "a", false, Some("a")),

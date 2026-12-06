@@ -55,6 +55,16 @@ pub(super) struct Predicted {
     played: Vec<Sound>,
 }
 
+impl Predicted {
+    /// Its start, to reuse as a spare. It lets go of the rewind ring
+    /// ([`release`](crate::rewind::release)), so a spare keeps alive none of the ring's copies that
+    /// later ticks replace.
+    fn spare(mut self) -> World {
+        crate::rewind::release(&mut self.start);
+        self.start
+    }
+}
+
 /// How a peer finds the other.
 ///
 /// - The host: by connections its listener accepts and its relay pairs it with.
@@ -200,7 +210,7 @@ pub(crate) struct Lockstep {
     ///
     /// With them, a desync names where the worlds parted. The joiner keeps its copy after the
     /// parting tick until its host's comes. `spares` are earlier copies, reused by these and by the
-    /// predicted ticks'.
+    /// predicted ticks'. They share no rewind ring.
     pub(super) worlds: BTreeMap<u64, World>,
     pub(super) spares: Vec<World>,
     /// The joiner's: its host's world after the parting tick as it comes, its tick and lines so
@@ -1384,7 +1394,7 @@ impl Lockstep {
                 return Some(tick);
             }
             let predicted = self.predicted.remove(&tick).expect("it's the first");
-            self.spares.push(predicted.start);
+            self.spares.push(predicted.spare());
             // The world after the tick: as the next tick started, or as it is if that's yet to run.
             let after = self.predicted.remove(&(tick + 1));
             self.finish(tick, after.as_ref().map_or(world, |after| &after.start));
@@ -1489,7 +1499,7 @@ impl Lockstep {
     /// Lets go of its predicted runs and ends it ([`finish`](Self::finish)).
     pub(crate) fn end_tick(&mut self, tick: u64, world: &World) {
         if let Some(predicted) = self.predicted.remove(&tick) {
-            self.spares.push(predicted.start);
+            self.spares.push(predicted.spare());
         }
         self.finish(tick, world);
     }
@@ -1501,8 +1511,7 @@ impl Lockstep {
         let kept = mem::take(&mut self.worlds).into_values();
         self.spares.extend(kept);
         let predicted = mem::take(&mut self.predicted).into_values();
-        self.spares
-            .extend(predicted.map(|predicted| predicted.start));
+        self.spares.extend(predicted.map(Predicted::spare));
     }
 
     fn near(&self, tick: u64) -> bool {

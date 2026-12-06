@@ -27,9 +27,11 @@ impl Input {
         self.keys.contains(&key)
     }
 
-    /// Whether the shortcut modifier (copy, paste) is down.
+    /// Whether the platform's command modifier is down: Cmd on macOS ([`Key::SuperLeft`] or
+    /// [`Key::SuperRight`]), and Ctrl elsewhere.
     ///
-    /// It is Cmd on macOS ([`Key::SuperLeft`] or [`Key::SuperRight`]), and Ctrl elsewhere.
+    /// Outside macOS it counts Ctrl with Alt too, which Windows and some Linux layouts take as
+    /// AltGr to type a character. The engine's paste and text fields leave Ctrl with Alt out.
     pub fn command_down(&self) -> bool {
         let [left, right] = if cfg!(target_os = "macos") {
             [Key::SuperLeft, Key::SuperRight]
