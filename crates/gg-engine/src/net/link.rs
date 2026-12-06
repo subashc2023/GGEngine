@@ -147,9 +147,11 @@ impl Link {
     ///
     /// An `accepted` link is lost unless the other end's hello comes within [`HELLO`]
     /// ([`hello_came`](Self::hello_came)). A `relayed` link sends its packets through the relay.
-    /// The link reads the time from `clock`.
+    /// The link reads the time from `clock`. The reading thread reads `first` before `stream`:
+    /// what the handshake already read ([`secure::first_frame`]).
     pub(super) fn new(
         stream: TcpStream,
+        first: Vec<u8>,
         keys: Keys,
         accepted: bool,
         relayed: Option<Relayed>,
@@ -178,7 +180,7 @@ impl Link {
         let (to, unwritten) =
             write_from(stream.try_clone()?, Arc::clone(&keys), written, presence)?;
         let read = Counted {
-            stream,
+            stream: io::Cursor::new(first).chain(stream),
             bytes: Arc::clone(&traffic.read),
         };
         let mut reader = Opened::new(BufReader::new(read), Arc::clone(&keys));

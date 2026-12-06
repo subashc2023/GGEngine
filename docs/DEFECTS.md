@@ -136,7 +136,7 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 
 | Defect | Fix | Worth it when |
 |---|---|---|
-| A flood of connections costs a thread each. Each accepted connection holds a thread until its handshake ends, up to 5 s | Handshakes on one polling thread, capped per address | Sessions listen where strangers reach them |
+| A flood of connections costs a thread each. Each accepted connection holds a thread until its handshake and first frame end, up to 5 s each. A recorded first message played again holds one for 5 s | Handshakes on one polling thread, capped per address | Sessions listen where strangers reach them |
 | An undo across a join applies only on the host and forces a resync (`net.desync`). A joiner's restored world starts the authors' logs afresh, while the host keeps its own | Send the logs with the world, or reset the host's logs too | An agent undoes across a join |
 | Each peer tick hashes and copies the whole world, and keeps the copy until the other peer's hash comes. For the sandbox's 100,000: ~5.5 ms a hash, and 0.5 ms and 20 MB a copy. Slow links and rollback keep more copies. Without commands, a tick still allocates 8 times: 3 for the hash and copy, 5 for inputs' maps | PLAN's *Cheaper hashes and snapshots* row; reuse the hash's line and the inputs' entries, like packets reuse their text | Large networked worlds, or ticks that mustn't allocate |
 | A tool API edit to a paused lockstep peer waits for a step, and so does its answer | Agree on a point between ticks and apply the edit there | Someone edits a paused networked game |

@@ -30,6 +30,9 @@ use snow::{Builder, StatelessTransportState};
 /// first message (`psk0`) lets the end that took the connection refuse a run without the code at
 /// the first message, before any work of its own. X25519, ChaCha20-Poly1305 and BLAKE2s are fast
 /// without the CPU's AES instructions.
+///
+/// The first message holds nothing fresh, so one recorded on the way passes again. So that end
+/// counts the connection only once its first frame opens ([`first_frame`]).
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s";
 
 /// The prologue both ends' handshakes are bound to.
@@ -233,6 +236,32 @@ pub(super) fn handshake<S: Read + Write>(
     state
         .into_stateless_transport_mode()
         .map_err(io::Error::other)
+}
+
+/// Reads the other end's first frame from `stream`, and returns it as it came if it opens under
+/// `keys`.
+///
+/// The end that took a connection reads it after the handshake. Only the end that made the keys
+/// can seal it, so it shows the handshake wasn't a recorded first message played again. The frame
+/// is returned whole, length first, for the link's [`Opened`] to read again.
+///
+/// Fails with:
+///
+/// - `InvalidData` at a frame that doesn't open;
+/// - `UnexpectedEof` where the other end closed the connection;
+/// - the stream's errors.
+pub(super) fn first_frame(stream: &mut impl Read, keys: &Keys) -> io::Result<Vec<u8>> {
+    let mut frame = vec![0; 2 + MOST];
+    let size = read_frame(stream, &mut frame[2..])?
+        .ok_or_else(|| io::Error::new(ErrorKind::UnexpectedEof, "it closed the connection"))?;
+    let opened = keys.read_message(0, &frame[2..2 + size], &mut vec![0; MOST]);
+    opened.map_err(|_| {
+        let why = "its first frame doesn't open under the handshake's keys";
+        io::Error::new(ErrorKind::InvalidData, why)
+    })?;
+    let length = u16::try_from(size).expect("a frame is at most 65,535 bytes");
+    frame[..2].copy_from_slice(&length.to_be_bytes());
+    Ok(frame[..2 + size].to_vec())
 }
 
 /// Reads a frame into `frame` and returns its length, or `None` if the stream ends between frames.

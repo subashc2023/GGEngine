@@ -353,6 +353,7 @@ impl Client {
         let hello = |link: &Link| hello(PROTOCOL, self.app, build, layers, data, link.port());
         let link = Link::new(
             shaken.stream,
+            shaken.first,
             shaken.keys,
             false,
             shaken.relayed,

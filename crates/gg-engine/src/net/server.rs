@@ -240,6 +240,7 @@ impl Server {
             self.numbered += 1;
             match Link::new(
                 shaken.stream,
+                shaken.first,
                 shaken.keys,
                 true,
                 shaken.relayed,
@@ -897,7 +898,8 @@ mod tests {
         let logged = crate::testing::logged();
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
-        let mut link = Link::new(stream, keys, true, None, Clock::default()).expect("a link");
+        let mut link =
+            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
         let mut client = Remote {
             number: 0,
@@ -967,6 +969,25 @@ mod tests {
         assert_eq!(flooded.flooded(holds), Err(None));
     }
 
+    /// A first handshake message played again makes no client.
+    ///
+    /// The server answers it, because it holds nothing fresh. A connection becomes a client only
+    /// once a frame sealed under the handshake's keys opens.
+    #[test]
+    fn a_first_handshake_message_played_again_makes_no_client() {
+        use super::super::tests::{played_again, recorded_first_message};
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let address = server.listening.expect("listening");
+        let _replayed = played_again(address, &recorded_first_message());
+        for next in 0..30 {
+            server.turn(next);
+            assert!(server.clients.is_empty(), "a replay became a client");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// The server counts a client's inputs that apply after their tick, and the most ticks after.
     ///
     /// Inputs applied at their tick aren't late.
@@ -976,7 +997,8 @@ mod tests {
         let listen = crate::args::Listen::at("127.0.0.1:0");
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let [_other, (stream, keys)] = secure::linked();
-        let mut link = Link::new(stream, keys, true, None, Clock::default()).expect("a link");
+        let mut link =
+            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
         link.joined = true;
         let inputs = (10..14).map(|tick| (tick, Vec::new()));
         server.clients.push(Remote {

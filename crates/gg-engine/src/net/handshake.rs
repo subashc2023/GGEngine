@@ -337,6 +337,9 @@ pub(super) type Handshaken = io::Result<Shaken>;
 
 pub(super) struct Shaken {
     pub(super) stream: TcpStream,
+    /// The other end's first frame, already read and opened ([`secure::first_frame`]), for the
+    /// link to read first. Empty on the end that made the connection.
+    pub(super) first: Vec<u8>,
     pub(super) keys: Keys,
     pub(super) relayed: Option<Relayed>,
 }
@@ -351,8 +354,9 @@ pub(super) struct Relayed {
 /// The connections a host or server accepts ([`listen`]), each once its handshake has ended.
 ///
 /// Each handshake runs on its own thread. So a slow connection holds neither the main thread, nor
-/// another connection, nor a joiner's place before it has shown it holds the code. This also tells
-/// the accepting thread the session is gone. That thread ends as the next connection comes.
+/// another connection, nor a joiner's place before its first frame has opened ([`shake`]). This
+/// also tells the accepting thread the session is gone. That thread ends as the next connection
+/// comes.
 pub(super) struct Accepted {
     handshaken: Receiver<Handshaken>,
     /// What the relay last answered the thread that registers the session's room, if any.
@@ -368,9 +372,11 @@ impl Accepted {
 
 /// Runs [`secure::handshake`] on `stream`, keyed by `code`.
 ///
-/// It runs as the end that made the connection, or, if `accepted`, the end that took it. It waits
-/// at most [`HELLO`] for the other's part. Returns the stream with its keys, and where it's
-/// `relayed`.
+/// It runs as the end that made the connection, or, if `accepted`, the end that took it. The end
+/// that took it then reads the other's first frame ([`secure::first_frame`]). A first message
+/// recorded on the way passes the handshake again, and only that frame shows the other end made
+/// the keys. It waits at most [`HELLO`] for each of the other's parts. Returns the stream with its
+/// keys, and where it's `relayed`.
 fn shake(
     mut stream: TcpStream,
     code: &Code,
@@ -379,19 +385,26 @@ fn shake(
 ) -> Handshaken {
     stream.set_read_timeout(Some(HELLO))?;
     stream.set_write_timeout(Some(HELLO))?;
-    match secure::handshake(&mut stream, code, accepted) {
-        Ok(keys) => Ok(Shaken {
-            stream,
-            keys,
-            relayed,
-        }),
-        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            let secs = HELLO.as_secs();
-            let why = format!("its part of the handshake didn't come within {secs} s");
-            Err(io::Error::new(error.kind(), why))
+    let late = |what: &str, error: io::Error| match error.kind() {
+        ErrorKind::WouldBlock | ErrorKind::TimedOut => {
+            let why = format!("{what} didn't come within {} s", HELLO.as_secs());
+            io::Error::new(error.kind(), why)
         }
-        Err(error) => Err(error),
-    }
+        _ => error,
+    };
+    let keys = secure::handshake(&mut stream, code, accepted)
+        .map_err(|error| late("its part of the handshake", error))?;
+    let first = if accepted {
+        secure::first_frame(&mut stream, &keys).map_err(|error| late("its first frame", error))?
+    } else {
+        Vec::new()
+    };
+    Ok(Shaken {
+        stream,
+        first,
+        keys,
+        relayed,
+    })
 }
 
 /// Connects to `what` where `endpoint` says, on its own thread, after `after`.

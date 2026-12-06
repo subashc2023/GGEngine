@@ -2485,8 +2485,10 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut ours = Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link");
-    let mut theirs = Link::new(made, made_keys, false, None, Clock::default()).expect("a link");
+    let mut ours =
+        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
+    let mut theirs =
+        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
     ours.packets_from(theirs.port());
     theirs.packets_from(ours.port());
     let (socket, to) = (theirs.udp.try_clone().expect("a socket"), theirs.other);
@@ -2527,8 +2529,8 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     let _real_time = crate::testing::real_time();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
     let mut ends = [
-        Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link"),
-        Link::new(made, made_keys, false, None, Clock::default()).expect("a link"),
+        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link"),
+        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link"),
     ];
     let ports = [ends[0].port(), ends[1].port()];
     ends[0].packets_from(ports[1]);
@@ -2583,7 +2585,8 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
 fn a_link_s_stream_holds_none_of_its_lines() {
     let _real_time = crate::testing::real_time();
     let [(mut made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut link = Link::new(taken, taken_keys, true, None, Clock::default()).expect("a link");
+    let mut link =
+        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
     let text = "world 1234 1238 2 50124\ngg-snapshot 2\nend\n";
     link.send(text.to_owned()).expect("sent");
     let mut bytes = vec![0; 2 + text.len() + 16];
@@ -2616,6 +2619,78 @@ fn stranger(host: &mut Peer) -> (TcpStream, Sealer) {
     }
     let (stream, keys) = made.join().expect("made").expect("a handshake");
     (stream, Sealer::new(Arc::new(keys)))
+}
+
+/// A joiner's first handshake message, as one on its way records it.
+///
+/// It holds only the code's key and the joiner's own key, so no host need answer it.
+pub(super) fn recorded_first_message() -> Vec<u8> {
+    struct Recording(Vec<u8>);
+    impl std::io::Read for Recording {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Ok(0)
+        }
+    }
+    impl std::io::Write for Recording {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut recording = Recording(Vec::new());
+    let unanswered = secure::handshake(&mut recording, &TESTED, false);
+    assert!(unanswered.is_err(), "nothing answers it");
+    recording.0
+}
+
+/// Plays `first`, a recorded first handshake message, again on a new connection to `address`.
+///
+/// Returns the connection, held open, once its answer has come. The answer shows the handshake
+/// passed.
+pub(super) fn played_again(address: std::net::SocketAddr, first: &[u8]) -> TcpStream {
+    use std::io::Write as _;
+    let mut stream = TcpStream::connect(address).expect("connected");
+    stream.set_read_timeout(Some(LOST)).expect("a timeout");
+    stream.write_all(first).expect("played again");
+    // A frame of 48 bytes: a key and an empty payload's tag.
+    let mut answer = [0; 50];
+    stream.read_exact(&mut answer).expect("answered");
+    stream
+}
+
+/// A first handshake message played again takes no joiner's place, and holds up no joiner.
+///
+/// NNpsk0's first message holds nothing fresh, so the host answers one recorded on the way. A
+/// connection counts only once a frame sealed under the handshake's keys opens. The one playing
+/// the message again can't seal one, because it lacks the key the message was made with.
+#[test]
+fn a_first_handshake_message_played_again_takes_no_joiner_s_place() {
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let address = host.net().listening.expect("listening");
+    let first = recorded_first_message();
+    // Played again and again, each on a connection held open.
+    let mut replays = Vec::new();
+    for _ in 0..3 {
+        replays.push(played_again(address, &first));
+        for _ in 0..30 {
+            host.turn();
+            assert!(
+                host.net().link.is_none(),
+                "a replay took the joiner's place"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let start = Instant::now();
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    assert!(start.elapsed() < HELLO, "the joiner waited out a replay");
+    drop(replays);
 }
 
 /// A line as long as [`MAX_LINE`] is read.
@@ -2656,13 +2731,16 @@ fn a_line_past_the_most_drops_its_connection() {
 
 /// A connection that says no hello within [`HELLO`] of the host taking it is lost.
 ///
-/// That frees the joiner's place.
+/// That frees the joiner's place. The host takes it once its first frame opens, here a `k`.
 #[test]
 fn a_connection_that_says_no_hello_is_lost() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
-    let _stranger = stranger(&mut host);
+    let (mut stranger, mut sealer) = stranger(&mut host);
+    sealer
+        .write(&mut stranger, b"k\n")
+        .expect("said it's there");
     let start = Instant::now();
     while host.net().link.is_none() {
         assert!(start.elapsed() < Duration::from_secs(10), "never taken");

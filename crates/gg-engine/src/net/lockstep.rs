@@ -529,6 +529,7 @@ impl Lockstep {
                     };
                     match Link::new(
                         shaken.stream,
+                        shaken.first,
                         shaken.keys,
                         true,
                         shaken.relayed,
@@ -582,6 +583,7 @@ impl Lockstep {
         let hello = |link: &Link| hello(protocol, self.app, build, layers, data, link.port());
         let link = Link::new(
             shaken.stream,
+            shaken.first,
             shaken.keys,
             false,
             shaken.relayed,

@@ -1258,10 +1258,12 @@ A game can also host and join sessions from its own UI, so its players need no f
     bytes differ between machines, because rustc writes paths into them.
 - **A session is kept to the runs given its code** (`--code` or `GG_CODE`, 80 random bits).
   - The code keys each connection's Noise `NNpsk0` handshake, through `snow`.
-  - The handshake refuses a run without the code at its first message, before the run takes a
-    joiner's place.
+  - The handshake refuses a run without the code at its first message.
+  - The first message holds nothing fresh, so one recorded on the way passes again. So a
+    connection takes a joiner's place, or becomes a client, only once its first frame opens under
+    the handshake's keys. A recording can't seal one.
   - The handshake's keys seal the stream and each packet (ChaCha20-Poly1305). So what the runs send
-    can't be read, forged or played again.
+    after the handshake can't be read, forged or played again.
   - Each end's own keys go into the handshake's keys. So a code found later opens no link made
     before.
   - Why not QUIC: it would rewrite every link for congestion control and migration, which the
