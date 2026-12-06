@@ -1372,6 +1372,76 @@ mod tests {
         until(&mut server, &mut clients, |_, clients| clients[0].joined());
     }
 
+    /// A server of `game`, rooted at `dir`, and where its clients connect.
+    fn serving(dir: &Path, game: Game) -> (Node, Net) {
+        let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+        let mut server = Node::of(&serve, Context::seeded(1).root(dir), game);
+        let address = match server.stack.session_mut() {
+            Some(Session::Server(server)) => server.listening.expect("listening").to_string(),
+            _ => panic!("a server"),
+        };
+        let connect = Net::Connect(crate::args::Endpoint::Address(address));
+        (server, connect)
+    }
+
+    /// A client's world takes its server's saves, so its scripts load what the server's do. The
+    /// client writes no saves file, though: its own file stays as it was, and it says so once
+    /// (`script.unsaved`).
+    #[test]
+    fn a_client_writes_no_saves_file_while_its_world_takes_its_server_s_saves() {
+        use super::super::tests::{OWN_SAVES, spin};
+        use crate::luau::saves;
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        // The server's scripts save as `served`, which the client's never do.
+        let served = spin(1, true).replace("\"spun\"", "\"served\"");
+        let (server_dir, game) = Game::scripted("net-client-saves-server", &served);
+        let (mut server, connect) = serving(&server_dir.0, game);
+        let (client_dir, game) = Game::scripted("net-client-saves-client", &spin(1, true));
+        let state = client_dir.0.join("state");
+        fs::create_dir_all(&state).expect("a directory");
+        let file = state.join(saves::FILE);
+        fs::write(&file, OWN_SAVES).expect("written");
+        let mut cx = Context::seeded(2).root(&client_dir.0);
+        cx.keep_state_in(state);
+        let mut clients = [Node::of(&connect, cx, game)];
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        let took = saves::line(clients[0].cx.world()).unwrap_or_default();
+        assert!(took.contains("served"), "the server's saves: {took}");
+        let joined = clients[0].stepper.ticks;
+        until(&mut server, &mut clients, |_, clients| {
+            clients[0].stepper.ticks > joined + 10
+        });
+        let read = fs::read_to_string(&file).expect("a file");
+        assert_eq!(read, OWN_SAVES, "the client's own, as it was");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let unsaved = codes.iter().filter(|code| *code == "script.unsaved");
+        assert_eq!(unsaved.count(), 1, "the client's, once: {codes:?}");
+    }
+
+    /// A client runs its own scripts, never its server's text, which a stranger may have written.
+    /// It warns `net.scripts_differ` where they differ.
+    #[test]
+    fn a_client_runs_its_own_scripts_whatever_its_server_s_hold() {
+        use super::super::tests::spin;
+
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let (server_dir, game) = Game::scripted("net-own-scripts-server", &spin(1, false));
+        let (mut server, connect) = serving(&server_dir.0, game);
+        let (client_dir, game) = Game::scripted("net-own-scripts-client", &spin(100, false));
+        let cx = Context::seeded(2).root(&client_dir.0);
+        let mut clients = [Node::of(&connect, cx, game)];
+        let own = clients[0].cx.hosts.applied();
+        assert_ne!(own, server.cx.hosts.applied());
+        until(&mut server, &mut clients, |_, clients| clients[0].joined());
+        assert_eq!(clients[0].cx.hosts.applied(), own, "the client's own");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let differ = codes.iter().filter(|code| *code == "net.scripts_differ");
+        assert_eq!(differ.count(), 1, "{codes:?}");
+    }
+
     /// A server's full ring reuses its memory: the copy it writes states from shares none of the
     /// ring, so no tick copies the world afresh.
     #[test]

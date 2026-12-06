@@ -3372,3 +3372,49 @@ fn a_script_strikes_swarmers_and_finds_the_nearest() {
     assert_eq!(code_of(&ran), Some("mod.ungranted"));
     assert_eq!(health(&world, near), Some(1), "a refused strike hits none");
 }
+
+/// A game's VM holds at most 1 GiB, as a mod's holds its 64 MiB, so a script allocating without end
+/// can't take the process's memory. A tick past the limit fails as a script error, and the next
+/// tick goes on.
+///
+/// A small limit stands in for the game's here, so the test allocates little.
+#[test]
+fn a_game_s_script_past_its_vm_s_memory_fails_and_the_next_tick_goes_on() {
+    let mut host = Host::new(None).expect("Luau starts");
+    // Setting a limit gives back the one the VM was made with.
+    let made_with = host.lua.set_memory_limit(1 << 30).expect("a limit");
+    assert_eq!(made_with, 1 << 30, "the game's VM's limit");
+    host.limit_memory(8 << 20);
+    let logged = crate::testing::logged();
+    let mut world = World::default();
+    let text = "local Grow = gg.declare(\"Grow\", { megabytes = 0, ticks = 0 })\n\
+        function Grow.tick(entity, dt)\n\
+            local held = {}\n\
+            for i = 1, entity[Grow.megabytes] do held[i] = string.rep(\"x\", 1048576) end\n\
+            entity[Grow.ticks] = entity[Grow.ticks] + 1\n\
+        end\n\
+        return Grow\n";
+    host.load(&mut world, "scripts/grow.luau", text.to_owned())
+        .expect("loads");
+    let grower = world.spawn(());
+    world.add_default(grower, "Grow").expect("added");
+    let ticks = |world: &World| world.get_field(grower, "Grow", "ticks").expect("a field");
+    let megabytes = |world: &mut World, megabytes: f64| {
+        let megabytes = Value::F64(megabytes);
+        (world.set_field(grower, "Grow", "megabytes", &megabytes)).expect("set");
+    };
+    megabytes(&mut world, 16.0);
+    host.run(&mut world);
+    assert_eq!(ticks(&world), Value::F64(0.0), "the tick past it failed");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert_eq!(codes, ["script.error"]);
+    assert!(
+        host.lua.used_memory() <= 8 << 20,
+        "{}",
+        host.lua.used_memory()
+    );
+    megabytes(&mut world, 2.0);
+    host.run(&mut world);
+    host.run(&mut world);
+    assert_eq!(ticks(&world), Value::F64(2.0), "the ticks after went on");
+}

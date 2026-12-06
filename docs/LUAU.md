@@ -643,7 +643,9 @@ save: a table under a name.
   (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
   as it starts. A file that can't be read or written warns `script.bad_saves`, and the run goes on.
 - A recording holds the saves its run started with, so a replay starts from them.
-- A lockstep joiner takes its host's saves.
+- A lockstep joiner's world takes its host's saves, and a server's client's its server's, so each
+  run's scripts load alike. Such a run writes no saves file for the rest of the run: the player's
+  own file stays as it was. If the run keeps state, its first save logs `script.unsaved`.
 
 ```lua
 local Run = gg.component("Run")
@@ -832,8 +834,8 @@ once its chunk has run.
   - Interrupts come at each call and each turn of a loop.
   - Past the budget, the call fails: a chunk with `script.bad`, a tick with `script.error`.
   - A mod's calls in a tick share one budget.
-- **Memory.** A game's scripts' VM has no limit. A mod's VM holds at most 64 MiB; past that, an
-  allocation fails as an error does.
+- **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
+  as an error does. The limit counts only the VM's own memory, not what scripts put in the world.
 - **Garbage.** It is collected at set points between calls, not by Luau's clock, so weak tables
   hold alike everywhere.
 - **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs,
@@ -1060,6 +1062,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
+| `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |

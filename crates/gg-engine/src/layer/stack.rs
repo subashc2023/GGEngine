@@ -57,6 +57,10 @@ pub(crate) struct Stack {
     sync_test: Option<SyncTest>,
     /// Whether a layer called [`Context::fail`]. The context tells it as the layers detach.
     failed: bool,
+    /// Whether a lockstep host's or a server's world has taken the place of the run's own
+    /// ([`Context::took_world`]). It lasts the run, so a restart in place's context takes it too
+    /// ([`tell_session`](Self::tell_session)).
+    took_world: bool,
     unstepped: Unstepped,
     /// A lockstep peer's restart in place due before the next tick. The tick waits for it
     /// ([`take_due_restart`](Self::take_due_restart)).
@@ -501,16 +505,28 @@ impl Stack {
                 let snapshot = Snapshot::parse(text, from, net.app());
                 // The server chooses a client's player. Its layers pick it up as it restores.
                 cx.player = net.player();
+                let client = matches!(net, Session::Client(_));
                 let ticks = snapshot.and_then(|snapshot| {
+                    // The run writes no saves file from here on (ARCHITECTURE.md's Trust). A
+                    // restore that fails below still leaves the other run's mods in place, and a
+                    // joiner's host's scripts, which play on once the player leaves.
+                    self.took_world = true;
+                    cx.took_world = true;
                     // Its textures go by the host's names, even if this run's disk holds ID files.
                     #[cfg(feature = "dev")]
                     cx.name_as(
                         (snapshot.names.iter()).map(|(path, name)| (name.clone(), path.clone())),
                     );
                     cx.load_restored(snapshot.added());
-                    // Its host's scripts replace its own files' scripts. Its world's components
-                    // follow the host's scripts. Its host's mods replace its own.
-                    cx.hosts.take(&mut cx.world, &snapshot.scripts);
+                    // A joiner's host's scripts replace its own files' scripts, and its world's
+                    // components follow them. A client keeps its own: a server is a stranger,
+                    // whose text runs as no client's game code (ARCHITECTURE.md's Trust). The
+                    // other run's mods replace the run's own, held to its own grant.
+                    if client {
+                        scripts_differ(cx, &snapshot.scripts);
+                    } else {
+                        cx.hosts.take(&mut cx.world, &snapshot.scripts);
+                    }
                     cx.mods.take(&mut cx.world, &snapshot.mods);
                     self.restore_in_place(cx, &snapshot)
                 });
@@ -569,6 +585,7 @@ impl Stack {
         cx.served = self.served();
         cx.client = matches!(self.net, Some(Session::Client(_)));
         cx.follows |= self.joins();
+        cx.took_world |= self.took_world;
     }
 
     /// Whether the run hosts, serves or plays alone, rather than joining or connecting.
@@ -857,6 +874,8 @@ impl Stack {
         serves: bool,
     ) -> Result<(u64, bool)> {
         let _zone = gg_core::zone!();
+        // A joiner's or a client's snapshot holds its host's or server's world, saves included.
+        self.took_world |= self.joins();
         self.tell_session(cx);
         // A script whose file fails loads as the snapshot held it.
         cx.hosts.keep(&snapshot.scripts);
@@ -867,7 +886,8 @@ impl Stack {
         // A joiner's textures go by its host's names, and its scripts and mods are its host's.
         // Its snapshot keeps them so, whatever its own files hold. So a restart in place, which
         // doesn't rejoin, goes on as its host does. Otherwise its host's world replaces them as
-        // it rejoins.
+        // it rejoins. A client's mods are its server's too, but its scripts are its files', as
+        // when it joins.
         #[cfg(feature = "dev")]
         if self.joins() {
             let names = snapshot.names.iter();
@@ -883,7 +903,9 @@ impl Stack {
         #[cfg(not(feature = "dev"))]
         let in_place = false;
         if self.joins() || in_place {
-            cx.hosts.take(&mut cx.world, &snapshot.scripts);
+            if !matches!(self.net, Some(Session::Client(_))) {
+                cx.hosts.take(&mut cx.world, &snapshot.scripts);
+            }
             cx.mods.take(&mut cx.world, &snapshot.mods);
         }
         #[cfg(feature = "dev")]
@@ -1684,6 +1706,23 @@ impl Stack {
             }
         }
         handled
+    }
+}
+
+/// Warns `net.scripts_differ` if `scripts` (path, text), a server's, differ from those `cx`'s
+/// client loaded from its files, which it runs instead.
+///
+/// A build without `dev` joins only a server of its own source and package, so a fair server's
+/// scripts are its own. A development client's files may hold others. Its predictions then part
+/// from the server's, and the server's states correct them.
+fn scripts_differ(cx: &Context, scripts: &[(String, String)]) {
+    if let Some(script) = cx.hosts.differs(scripts) {
+        warn!(
+            code = "net.scripts_differ",
+            script,
+            "The server's scripts differ from this client's files at {script}: the client runs its \
+             own, and the server's states correct what it predicts"
+        );
     }
 }
 

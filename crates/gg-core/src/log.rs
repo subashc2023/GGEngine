@@ -41,6 +41,13 @@ const MOST_EVENTS: usize = 10_000;
 const MOST_BYTES: usize = 8 << 20;
 const MOST_LINE: usize = 1 << 20;
 
+/// The most bytes of lines the JSON log's file takes: 1 GiB.
+///
+/// Past it the file ends with a `log.full` line, and the console and [`EVENTS`] go on. So no run's
+/// log fills a disk, as a lockstep host's script printing without end on its joiner would
+/// (ARCHITECTURE.md's Trust). Earlier runs' files stay (docs/DEFECTS.md).
+const MOST_FILE: u64 = 1 << 30;
+
 /// The JSON log's last events.
 pub static EVENTS: Events = Events::new();
 
@@ -49,7 +56,8 @@ pub static EVENTS: Events = Events::new();
 /// Returns `None` without `dir`. Returns `None` too if the log file can't be made, and warns why.
 ///
 /// Lines go as JSON to [`EVENTS`] and, given `dir`, to a file in it. The file is named by `name`,
-/// the time and the process ID. If `console`, lines also go colored to stderr.
+/// the time and the process ID. It takes at most 1 GiB of lines, then ends with a `log.full` line.
+/// If `console`, lines also go colored to stderr.
 ///
 /// Without `console`, nothing reaches stderr. An embedded game's tool reads both its stderr and its
 /// events, so it would show each event twice.
@@ -76,7 +84,10 @@ pub fn init(name: &str, dir: Option<&Path>, console: bool) -> Option<PathBuf> {
             .with_writer(io::stderr)
     });
     let (file, created) = match dir.map(|dir| create(name, dir)) {
-        Some(Ok((path, file))) => (Some(Mutex::new(file)), Some(Ok(path))),
+        Some(Ok((path, file))) => (
+            Some(Mutex::new(Filed::new(file, MOST_FILE))),
+            Some(Ok(path)),
+        ),
         Some(Err(failure)) => (None, Some(Err(failure))),
         None => (None, None),
     };
@@ -340,12 +351,55 @@ impl Default for Events {
 
 /// The JSON layer's writer. It writes to `events`, and to the file if the file was made.
 struct Tee {
-    file: Option<Mutex<File>>,
+    file: Option<Mutex<Filed>>,
     events: &'static Events,
 }
 
+/// The JSON log's file, the bytes of lines written to it, and the most it takes ([`MOST_FILE`]
+/// but in tests).
+struct Filed {
+    file: File,
+    written: u64,
+    most: u64,
+}
+
+impl Filed {
+    fn new(file: File, most: u64) -> Self {
+        Self {
+            file,
+            written: 0,
+            most,
+        }
+    }
+
+    /// Writes `line`, an event's whole line, while the file's lines stay within its most.
+    ///
+    /// The line that would pass the most is written as a `log.full` line instead, and the file
+    /// takes nothing after it.
+    fn write_line(&mut self, line: &[u8]) -> io::Result<()> {
+        if self.written >= self.most {
+            return Ok(());
+        }
+        let written = self.written + line.len() as u64;
+        if written <= self.most {
+            self.written = written;
+            return io::Write::write_all(&mut self.file, line);
+        }
+        self.written = self.most;
+        let mut time = String::new();
+        let _ = SystemTime.format_time(&mut Writer::new(&mut time));
+        let full = format!(
+            "{{\"timestamp\":\"{time}\",\"level\":\"WARN\",\"code\":\"log.full\",\"message\":\"The \
+             log's file has taken its most, {} bytes: later events go only to the console and to \
+             those kept in memory\",\"target\":\"gg_core::log\"}}\n",
+            self.most
+        );
+        io::Write::write_all(&mut self.file, full.as_bytes())
+    }
+}
+
 struct TeeWriter<'a> {
-    file: Option<&'a Mutex<File>>,
+    file: Option<&'a Mutex<Filed>>,
     events: &'static Events,
     level: Level,
 }
@@ -378,7 +432,7 @@ impl io::Write for TeeWriter<'_> {
         let written = match self.file {
             Some(file) => (file.lock())
                 .unwrap_or_else(PoisonError::into_inner)
-                .write_all(buf),
+                .write_line(buf),
             None => Ok(()),
         };
         if let Ok(text) = std::str::from_utf8(buf) {
@@ -719,6 +773,40 @@ mod tests {
         assert_eq!(all_from(&events, None).end, 0);
         events.push(Level::ERROR, &line(1));
         assert_eq!(lines(&all_from(&events, None)), [line(1)]);
+    }
+
+    /// The log's file takes lines up to its most, then a `log.full` line, then none. The events kept
+    /// in memory go on.
+    #[test]
+    fn the_log_s_file_takes_lines_up_to_its_most_then_says_it_is_full() {
+        use std::io::Write as _;
+
+        let path = std::env::temp_dir().join(format!("gg-log-full-{}.jsonl", std::process::id()));
+        let file = File::create(&path).expect("a file");
+        let events: &'static Events = Box::leak(Box::default());
+        let tee = Tee {
+            file: Some(Mutex::new(Filed::new(file, 100))),
+            events,
+        };
+        // 40 bytes each, so two fit and a third doesn't.
+        let line = |n: usize| format!("{{\"n\":{n},\"x\":\"{}\"}}\n", "x".repeat(25));
+        assert_eq!(line(0).len(), 40);
+        for n in 0..4 {
+            tee.make_writer()
+                .write_all(line(n).as_bytes())
+                .expect("written");
+        }
+        let text = std::fs::read_to_string(&path).expect("the file");
+        let _ = std::fs::remove_file(&path);
+        let written: Vec<&str> = text.lines().collect();
+        assert_eq!(written.len(), 3, "{text}");
+        assert_eq!(written[..2], [line(0).trim_end(), line(1).trim_end()]);
+        assert!(
+            written[2].contains("\"code\":\"log.full\""),
+            "{}",
+            written[2]
+        );
+        assert_eq!(all_from(events, None).lines.len(), 4, "kept in memory");
     }
 
     #[test]

@@ -361,6 +361,8 @@ the details.
   - Scripts keep what outlives a scene or a run as saves (`gg.save`). The world holds them as a
     saved resource, and the run writes them to the player's data folder once the tick has run. A
     recording holds the saves its run started with, so a replay reads no disk.
+  - A run whose world a lockstep host or a server sent writes no saves for the rest of the run.
+    Its world's saves are the other run's, and the player's own file stays as it was.
   - Script state is numbers, bools, vectors, entities and strings, and scripts reach Rust's
     strings and fieldless enums by name. Declared rotations, colors and lists wait until a game
     needs them.
@@ -379,7 +381,11 @@ the details.
       information.
     - A budget of interrupts per call fails a loop that never ends, alike on every peer. Otherwise
       the loop would hang the game, which `gg run` would restart into.
-    - Ticks don't allocate.
+    - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
+      for a mod's. Otherwise a script allocating without end would end the process.
+    - Ticks don't allocate, except for a string or table Rust gives a script, such as a text
+      field's read. Under the memory limit, mlua makes each in a protected call, whose garbage the
+      set points collect.
   - Luau doesn't guard against crafted bytecode. So mods ship as source, and only a game's own
     packages hold bytecode.
 - **Scripts are debugged where they run**, through the tool API's `debug`, with Luau's own hooks:
@@ -1211,6 +1217,8 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Each applies once, at a tick run on both peers' inputs. So the authors' logs undo through a
     world taken back.
   - Only the host watches scene files and scripts, and the host picks each patch's tick.
+  - So both peers refuse a joiner's edit of a script or a scene file's text, its scene file's save
+    and its renewal (`net.bad_command`). A joiner's text never runs as its host's game code.
   - So only the host saves a scene. It writes the file and keeps nothing. Its watch then sends the
     save to both peers like any other save.
   - Why the host keeps nothing: a kept save would part the host's last applied text from the
@@ -1245,6 +1253,11 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Where a state's hash differs from its prediction, the client takes its world back to the
     server's. It then runs the later ticks again, like rollback does.
   - Commands of a queue that edits go only to the server.
+  - A client runs its own scripts, never its server's text ([Trust](#trust)). It loads them only as
+    it starts, so a script saved during a session reaches a client at its next start.
+  - A development client whose scripts differ from its server's warns `net.scripts_differ` as it
+    joins. Its predictions then part from the server's, and states correct them. Where their
+    components differ, it may also log `snapshot.changed` and `net.desync`.
 - **Each client sees the cells near its own streaming sources.** Its streaming sources are those
   whose `Owner` names its player.
   - The client's states, its hash (`World::hash_seen`) and its physics hold only that view.
@@ -1305,6 +1318,28 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Each packet of inputs repeats the inputs the other end hasn't said it has. So a lost packet
     loses no inputs.
 
+## Trust
+
+A run takes each party that reaches it as trusted, as a friend, or as a stranger.
+
+- **A friend** may cheat, desync (`net.desync`), stall the session or end it. It must not crash the
+  other run, nor do lasting damage: harm that outlasts the run, as to its files, saves or settings.
+- **A stranger** is defended against in full. It must not crash or hang the run, do lasting
+  damage, run code with the game's grants, or pass its grant.
+
+| Who | Is | So |
+|---|---|---|
+| The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
+| A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file. Only the host sends scripts, scene files and renewals |
+| A mod | A stranger | It's held to its grant, budget, prints and memory ([Game code](#game-code)'s Mods) |
+| A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file. It holds its server's mods to its own grant |
+| Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
+
+- An allocation past its VM's memory limit fails as a script error. The limit bounds only the VM's
+  own heap, not what scripts add to the world.
+- A run's log file stops at 1 GiB ([Diagnostics](#diagnostics)). Each run writes its own file.
+- Known gaps are [DEFECTS.md](docs/DEFECTS.md) rows whose last column says they're due.
+
 ## Diagnostics
 
 Diagnostics are data, so agents and tools can act on them as reliably as people read them.
@@ -1313,7 +1348,8 @@ Diagnostics are data, so agents and tools can act on them as reliably as people 
   - A run prints readable lines to stderr. It keeps stdout for machine-readable output.
   - A run writes every event as a JSON line to a file, and logs the file's path as it starts
     ([log.rs](crates/gg-core/src/log.rs); for where, see `log_dir` in [gg-engine's
-    root](crates/gg-engine/src/lib.rs)).
+    root](crates/gg-engine/src/lib.rs)). The file takes at most 1 GiB of lines, then ends with
+    `log.full`.
   - A run's last events stay in memory for the tool API's `logs`.
   - An embedded run prints no lines, because its tool shows its events.
 - **Errors and warnings name their subject.** Each one carries:

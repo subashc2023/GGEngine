@@ -356,6 +356,8 @@ impl Context {
             copied: None,
             served: false,
             client: false,
+            took_world: false,
+            told_unsaved: false,
             scene_seen: 0,
             refused_seen: 0,
             cells: CellRun::default(),
@@ -592,7 +594,7 @@ impl Context {
     }
 
     /// Keeps the user's state in `dir` instead of the OS's directory, for a test's context.
-    #[cfg(all(test, feature = "dev"))]
+    #[cfg(test)]
     pub(crate) fn keep_state_in(&mut self, dir: PathBuf) {
         self.state = Some(dir);
     }

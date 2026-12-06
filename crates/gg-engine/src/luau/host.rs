@@ -43,6 +43,24 @@ use crate::{Entity, Tick, World};
 /// a larger live heap lets its garbage grow to the live heap's size.
 const LEAST_GARBAGE: usize = 1 << 20;
 
+/// The most memory a game's VM may hold: 1 GiB. An allocation past it fails as an error.
+///
+/// So a script that allocates without end fails, and the run goes on: one a lockstep host sends
+/// its joiner too (ARCHITECTURE.md's Trust). Without a limit, a failed allocation ends the
+/// process. The limit bounds only the VM's own heap, not what scripts add to the world.
+///
+/// A game's scripts keep their state in the world. Their VM holds their code, what their chunks
+/// keep, and a tick's garbage until a set point collects it. 1 GiB is far past that, and is the
+/// most world a joiner takes, scripts included (`MAX_WORLD`). [`Host::collect`]'s goal stays
+/// halfway to the limit, so it collects as it would without one below a live heap of a third of
+/// it. Every peer's VM has the limit, so a script fails alike on each, unless their VMs hold
+/// different garbage (docs/DEFECTS.md).
+///
+/// The limit costs time and garbage: mlua makes each string or table that Rust gives a script in
+/// a protected call, which leaves two closures of garbage for a set point to collect. So a text
+/// field's read allocates, even of a string the VM holds.
+pub(super) const GAME_MEMORY: usize = 1 << 30;
+
 /// The globals scripts go without.
 ///
 /// - What reads the clock, the VM's state or garbage.
@@ -61,16 +79,16 @@ const REMOVED: [&str; 7] = [
 impl Host {
     /// A VM for scripts with the globals [`Scripts`] lists.
     ///
-    /// It is a game's VM, or a mod's when `held` and `limit` (the mod's memory) are given.
+    /// It is a game's VM, held to [`GAME_MEMORY`], or a mod's when `held` and `limit` (the mod's
+    /// memory) are given.
     ///
     /// Fails with `script.vm` if Luau can't start, such as for want of memory.
     pub(super) fn new(held: Option<(Held, usize)>) -> Result<Self> {
         let vm = |error: mlua::Error| Error::new("script.vm", format!("Luau can't start: {error}"));
         let lua = Self::vm(held.is_none()).map_err(vm)?;
         let (held, limit) = held.unzip();
-        if let Some(limit) = limit {
-            lua.set_memory_limit(limit).map_err(vm)?;
-        }
+        let limit = limit.unwrap_or(GAME_MEMORY);
+        lua.set_memory_limit(limit).map_err(vm)?;
         let mut host = Self {
             shared: Shared {
                 world: RefCell::new(World::default()),
@@ -270,7 +288,17 @@ impl Host {
         self.lua.gc_stop();
         let alive = self.lua.used_memory();
         let goal = alive + alive.max(LEAST_GARBAGE);
-        self.goal = (self.limit).map_or(goal, |limit| goal.min(alive.midpoint(limit.max(alive))));
+        self.goal = goal.min(alive.midpoint(self.limit.max(alive)));
+    }
+
+    /// Holds the VM to `limit` bytes in place of its own limit, for a test that passes it.
+    #[cfg(test)]
+    pub(super) fn limit_memory(&mut self, limit: usize) {
+        self.lua
+            .set_memory_limit(limit)
+            .expect("a VM of mlua's allocator");
+        self.limit = limit;
+        self.collect(true);
     }
 
     /// Loads the script `text` at `name`, a path from the project's root. Returns the component

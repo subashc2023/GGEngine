@@ -628,6 +628,13 @@ pub struct Context {
     /// Its world's cells come in only with its server's states: see
     /// [`stream_cells`](Self::stream_cells).
     pub(crate) client: bool,
+    /// Whether a lockstep host's or a server's world has come to take the place of the run's own.
+    ///
+    /// It's set once that world reads, before its restore, which may fail with the other run's code
+    /// already loaded. It holds for the rest of the run, so the run writes no saves file: its
+    /// world's saves are the other run's (`follow_scripts`).
+    pub(crate) took_world: bool,
+    told_unsaved: bool,
     scene_seen: u64,
     /// How many refused scene changes the world's ticks had asked for, when a tick last took them
     /// as final.

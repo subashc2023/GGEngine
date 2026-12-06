@@ -125,6 +125,41 @@ impl Layer for Game {
     }
 }
 
+/// A script declaring `Spin`, which adds `step` to its count each tick and saves the count as
+/// `spun` if `saves`.
+pub(super) fn spin(step: u32, saves: bool) -> String {
+    let save = if saves {
+        "gg.save(\"spun\", { count = entity[Spin.count] })"
+    } else {
+        ""
+    };
+    format!(
+        "local Spin = gg.declare(\"Spin\", {{ count = 0 }})\n\
+         function Spin.tick(entity, dt)\n\
+             entity[Spin.count] = entity[Spin.count] + {step}\n\
+             {save}\n\
+         end\n\
+         return Spin\n"
+    )
+}
+
+impl Game {
+    /// A game that loads the script `text` from `scripts/spin.luau`, in a scratch folder named
+    /// `name`, and that folder. The folder is for the run's root.
+    pub(super) fn scripted(name: &str, text: &str) -> (crate::dirs::tests::Scratch, Self) {
+        let dir = crate::dirs::tests::Scratch::new(name);
+        std::fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
+        let path = dir.0.join("scripts").join("spin.luau");
+        std::fs::write(&path, text).expect("written");
+        let scripts = crate::Scripts::new().expect("Luau starts");
+        let game = Self {
+            script: Some((scripts, path)),
+            ..Self::default()
+        };
+        (dir, game)
+    }
+}
+
 struct Peer {
     stack: Stack,
     cx: Context,
@@ -3316,6 +3351,79 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     assert_eq!(joiner.cx.hosts.applied(), applied);
 }
 
+/// A joiner's edits of a script's or a scene file's text, its renewal and its scene file's save are
+/// refused on both peers, because only the host watches files. So a joiner's text never runs as
+/// its host's game code, which could write the host's saves file.
+///
+/// Such an edit is refused before the textures it names load.
+#[cfg(feature = "dev")]
+#[test]
+fn a_joiner_s_host_only_edits_and_saves_are_refused_on_both_peers() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (host_dir, ours) = Game::scripted("net-script-edit-host", &spin(1, false));
+    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
+    let (joiner_dir, theirs) = Game::scripted("net-script-edit-joiner", &spin(1, false));
+    let address = host.net().listening.expect("listening").to_string();
+    let cx = Context::seeded(2).root(&joiner_dir.0);
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Endpoint::Address(address)),
+        cx,
+        theirs,
+    );
+    join(&mut host, &mut joiner);
+    let applied = host.cx.hosts.applied();
+    let scene = || ("scenes/main.ron".to_owned(), "(entities: {})".to_owned());
+    let edits = [
+        Edit::Script {
+            path: "scripts/spin.luau".to_owned(),
+            text: spin(100, true),
+        },
+        Edit::Scene {
+            path: scene().0,
+            text: scene().1,
+        },
+        Edit::Renew,
+    ];
+    let tickets: Vec<_> = (edits.into_iter())
+        .map(|edit| joiner.net().offer(edit))
+        .collect();
+    let (author, text) = scene();
+    joiner.net().offer_save(author, text);
+    until(&mut host, &mut joiner, |_, joiner| {
+        tickets.iter().all(|&ticket| joiner.net().is_done(ticket))
+    });
+    for &ticket in &tickets {
+        let (_, done) = joiner.net().done(ticket).expect("done");
+        assert_eq!(
+            done.err().map(|error| error.code()),
+            Some("net.bad_command")
+        );
+    }
+    // A forged edit naming a texture, which the host would load as a stand-in. It's for a tick 16
+    // past the joiner's inputs sent, which it marks whole, so the host takes it. Inputs coming
+    // first would mark the tick whole, and the host would drop the forged line unseen.
+    let tick = joiner.net().tagged + 16;
+    joiner.net().send(format!(
+        "e {tick} Variant(\"Script\", [(\"path\", String(\"scripts/spin.luau\")), (\"text\", \
+         String(\"\")), (\"x\", Texture(\"forged.png\"))])\nt {tick}\n"
+    ));
+    let at = (host.next.max(joiner.next) + 2).max(tick + 2);
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.hosts.applied(), applied, "the host's own scripts");
+    assert_eq!(joiner.cx.hosts.applied(), applied);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let forged = host.cx.world().assets().texture("forged.png");
+    assert!(forged.is_none(), "its texture never loaded");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let refused = codes.iter().filter(|code| *code == "net.bad_command");
+    assert_eq!(
+        refused.count(),
+        9,
+        "four by each peer, and the forged edit by the host: {codes:?}"
+    );
+}
+
 /// A script added to the host's folder of scripts loads on both peers before the same tick. The
 /// joiner's folder lacks the file, and the joiner doesn't look.
 #[cfg(feature = "dev")]
@@ -3439,6 +3547,159 @@ fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
     );
 }
 
+/// What a run kept of its scripts' saves before it joined: a file that isn't the host's.
+pub(super) const OWN_SAVES: &str = "[(name: \"own\", value: (kept: true))]";
+
+/// A joiner's world takes its host's saves, so its scripts load what the host's do. The joiner
+/// writes no saves file, though: its own file stays as it was, and it says so once
+/// (`script.unsaved`). The host, which never joined, writes its own.
+#[test]
+fn a_joiner_writes_no_saves_file_while_its_world_takes_its_host_s_saves() {
+    use std::fs;
+
+    use crate::luau::saves;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (host_dir, ours) = Game::scripted("net-saves-host", &spin(1, true));
+    let mut cx = Context::seeded(1).root(&host_dir.0);
+    cx.keep_state_in(host_dir.0.join("state"));
+    let mut host = Peer::host(cx, ours, 10);
+    let host_file = host_dir.0.join("state").join(saves::FILE);
+    assert!(host_file.exists(), "the host keeps its saves");
+    let (joiner_dir, theirs) = Game::scripted("net-saves-joiner", &spin(1, true));
+    let state = joiner_dir.0.join("state");
+    fs::create_dir_all(&state).expect("a directory");
+    let joiner_file = state.join(saves::FILE);
+    fs::write(&joiner_file, OWN_SAVES).expect("written");
+    let mut cx = Context::seeded(2).root(&joiner_dir.0);
+    cx.keep_state_in(state);
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Endpoint::Address(address)),
+        cx,
+        theirs,
+    );
+    join(&mut host, &mut joiner);
+    let at = host.next.max(joiner.next) + 5;
+    meet(&mut host, &mut joiner, at);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let saved = saves::line(host.cx.world()).expect("saves");
+    assert_eq!(saves::line(joiner.cx.world()).as_ref(), Some(&saved));
+    let read = |file: &std::path::Path| fs::read_to_string(file).expect("a file");
+    assert_eq!(read(&joiner_file), OWN_SAVES, "the joiner's own, as it was");
+    assert_eq!(
+        read(&host_file),
+        saved,
+        "the host's, as its last tick left them"
+    );
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let unsaved = codes.iter().filter(|code| *code == "script.unsaved");
+    assert_eq!(unsaved.count(), 1, "the joiner's, once: {codes:?}");
+}
+
+/// A joiner whose host's world fails to restore writes no saves file either.
+///
+/// It took the host's scripts before the world failed, and they play on once the player leaves the
+/// lost session. Their saves leave the joiner's own file as it was.
+#[test]
+fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
+    use std::fs;
+
+    use crate::luau::saves;
+
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    // The host's scripts save as `hostile`, which the joiner's never do.
+    let hostile = spin(1, true).replace("\"spun\"", "\"hostile\"");
+    let (host_dir, ours) = Game::scripted("net-failed-restore-host", &hostile);
+    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
+    let (joiner_dir, theirs) = Game::scripted("net-failed-restore-joiner", &spin(1, true));
+    let state = joiner_dir.0.join("state");
+    fs::create_dir_all(&state).expect("a directory");
+    let joiner_file = state.join(saves::FILE);
+    fs::write(&joiner_file, OWN_SAVES).expect("written");
+    let mut cx = Context::seeded(2).root(&joiner_dir.0);
+    cx.keep_state_in(state);
+    let address = host.net().listening.expect("listening").to_string();
+    let mut joiner = Peer::new(
+        &Net::Join(crate::args::Endpoint::Address(address)),
+        cx,
+        theirs,
+    );
+    // The host owes its world. It sends one whose header and scripts read, but whose world's bytes
+    // aren't a world's.
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never owed");
+        let next = host.next;
+        if matches!(host.net().turn(next), Turn::Send) {
+            break;
+        }
+        joiner.turn();
+        pause(&mut host);
+    }
+    let scripts = host.cx.hosts.applied();
+    let mods = host.cx.mods.applied();
+    let (app, names) = (host.net().app(), host.stack.names().to_vec());
+    let of = crate::snapshot::Of {
+        world: host.cx.world(),
+        scenes: &host.cx.scenes.files,
+        cached: &host.cx.scenes.cached,
+        open: &host.cx.scenes.open,
+        scripts: &scripts,
+        mods: &mods,
+        seen: None,
+    };
+    let playing = crate::snapshot::Run::Playing;
+    let mut text = crate::snapshot::write(&of, &playing, app, &names, host.next).expect("written");
+    let at = text
+        .windows(7)
+        .position(|w| w == b"\nworld ")
+        .expect("a world line")
+        + 1;
+    let eol = at
+        + text[at..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("its end");
+    let line = std::str::from_utf8(&text[at..eol]).expect("text");
+    let bytes: usize = line
+        .split(' ')
+        .nth(1)
+        .expect("a count")
+        .parse()
+        .expect("a number");
+    text[eol + 1..eol + 1 + bytes].fill(0xff);
+    let next = host.next;
+    host.net().send_world(&text, (0, 0, 0, 0), next);
+    let start = Instant::now();
+    while joiner.phase() != Some(SessionPhase::Lost) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            joiner.phase()
+        );
+        joiner.turn();
+        let next = host.next;
+        let _ = host.net().turn(next);
+        pause(&mut host);
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(
+        codes.iter().any(|code| code == "snapshot.syntax"),
+        "{codes:?}"
+    );
+    assert!(joiner.cx.took_world);
+    // The player leaves the lost session, and plays on alone.
+    joiner.cx.leave();
+    for _ in 0..5 {
+        joiner.turn();
+    }
+    let read = fs::read_to_string(&joiner_file).expect("a file");
+    assert_eq!(read, OWN_SAVES, "the joiner's own, as it was");
+}
+
 /// `gg run` gives patches to both peers alike.
 ///
 /// - The host's patch, while it plays alone, applies before the tick its delay on from its next.
@@ -3545,7 +3806,8 @@ fn patches_apply_before_the_ticks_the_host_chooses(rollback: bool) {
 /// - The host chooses the tick, and the tick waits for the restart on both peers.
 /// - Each peer then writes its snapshot, of the world the tick before left.
 /// - Each tears down. It drops its world copies with its layers, but keeps its session.
-/// - Built again and restored, each runs that tick next, with its layers told of the session.
+/// - Built again and restored, each runs that tick next, with its layers told of the session. The
+///   joiner's world is still its host's, so it still writes no saves.
 /// - The worlds hash alike after.
 ///
 /// A rollback peer refuses the restart. Here the patch itself doesn't apply, because no process
@@ -3610,6 +3872,7 @@ fn restarts_in_place_fall_due_on_both_lockstep_peers_before_the_tick_the_host_ch
         assert_eq!(ticks, chosen, "the ticks carry on");
         assert_eq!(peer.cx.world().hash(), hash);
         assert_eq!(peer.cx.player(), Some(player as u8));
+        assert_eq!(peer.cx.took_world, player == 1, "the joiner's alone");
         assert_eq!(*networked.borrow(), [("restored", true)]);
     }
     let at = chosen + 10;

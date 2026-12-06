@@ -259,11 +259,23 @@ impl Context {
     /// Applies what the scripts asked of the run in the tick, taking it: writes their saves to
     /// the player's data folder, and ends the run like [`exit`](Self::exit).
     ///
-    /// A run that keeps no state writes nothing. A write that fails warns `script.bad_saves`, and
-    /// the run goes on.
+    /// A run that keeps no state writes nothing. Nor does a run that took a lockstep host's or a
+    /// server's world (`took_world`), whose saves are that run's: the player's own file stays as it
+    /// was. Such a run that keeps state logs `script.unsaved` at its first save. A write that fails
+    /// warns `script.bad_saves`, and the run goes on.
     fn follow_scripts(&mut self) {
         let asked = saves::take_asked(&mut self.world);
-        if asked.save
+        if asked.save && self.took_world {
+            if self.state.is_some() && !std::mem::replace(&mut self.told_unsaved, true) {
+                info!(
+                    code = "script.unsaved",
+                    file = saves::FILE,
+                    "The scripts saved, but this run writes no saves file: its world, saves \
+                     included, came from a lockstep host or a server. The player's own file stays \
+                     as it was"
+                );
+            }
+        } else if asked.save
             && let Some(line) = saves::line(&self.world)
             && let Err(error) = self.save_state(saves::FILE, line.as_bytes())
         {

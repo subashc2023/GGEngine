@@ -208,6 +208,9 @@ const BUDGET: u32 = 1_000_000;
 /// script code runs outside such a call: the engine checks what a chunk returns and keeps without
 /// calling its metamethods.
 ///
+/// The VM holds at most 1 GiB (`GAME_MEMORY`). An allocation past it fails the call as an error,
+/// so a script allocating without end doesn't end the process.
+///
 /// A development build that serves the tool API debugs scripts through it (see gg-api's `debug`).
 /// A script stops inside its tick, and the main thread waits until a client resumes it. A script
 /// runs slower while the debugger is armed (a breakpoint placed, a pause or a step asked). It is
@@ -230,8 +233,8 @@ struct Host {
     /// The serial of the world whose component types the handles name, and the types' revision.
     /// Another VM's reload moves the revision on by declaring its type again.
     resolved: Option<(u64, u64)>,
-    /// The VM's memory limit, only for a mod's.
-    limit: Option<usize>,
+    /// The VM's memory limit: a mod's, or [`GAME_MEMORY`](host::GAME_MEMORY) for a game's.
+    limit: usize,
     /// What the VM may hold before the next set point collects garbage.
     goal: usize,
     /// What left a script's component, taken from the world for its `removed`. Kept for its
@@ -1052,11 +1055,28 @@ impl Hosts {
     /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does.
     ///
     /// Scripts whose text is unchanged stay. A lockstep joiner runs its host's scripts in place of
-    /// its own files'. The host's scripts come with the host's world.
+    /// its own files'. The host's scripts come with the host's world. A server's client keeps its
+    /// own, because a server is a stranger (ARCHITECTURE.md's Trust).
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
         for (path, text) in scripts {
             let _ = self.reload(world, path, text.clone());
         }
+    }
+
+    /// The first path, in path order, at which `scripts` (path, text) and the scripts and modules
+    /// loaded here differ: one side lacks it, or holds another text. `None` where none differs.
+    pub(crate) fn differs(&self, scripts: &[(String, String)]) -> Option<String> {
+        let ours: BTreeMap<String, String> = self.applied().into_iter().collect();
+        let theirs: BTreeMap<&str, &str> = (scripts.iter())
+            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .collect();
+        let mut paths: Vec<&str> = (ours.keys().map(String::as_str))
+            .chain(theirs.keys().copied())
+            .collect();
+        paths.sort_unstable();
+        let differs =
+            |path: &&str| ours.get(*path).map(String::as_str) != theirs.get(path).copied();
+        paths.into_iter().find(differs).map(str::to_owned)
     }
 }
 

@@ -46,6 +46,15 @@ use crate::{Context, Sound, Tick, World};
 pub(super) const LOCKSTEP: &str = "gg-lockstep 12";
 const ROLLBACK: &str = "gg-rollback 12";
 
+/// Why both peers refuse a joiner's edit of a script or a scene file's text, its renewal, and its
+/// scene file's save (`net.bad_command`).
+///
+/// Only the host watches files and renews, so a joiner sends none of these. A joiner's script
+/// would otherwise run as its host's game code, which could write the host's saves file: lasting
+/// damage that a friend mustn't do (ARCHITECTURE.md's Trust).
+const HOSTS_ALONE: &str = "only the host sends scripts, scene files' texts and saves, and \
+                           renewals, because only the host watches files";
+
 /// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
 ///
 /// Rollback reruns the tick if the real inputs hold something. A rerun doesn't play the sounds
@@ -1306,13 +1315,23 @@ impl Lockstep {
             }
             for (ticket, edit) in mem::take(&mut peer.edits) {
                 let read = Text::parse(&edit, 1).and_then(|text| {
+                    // Refused before the textures it names load.
+                    if player == 1
+                        && let Text::Variant(name, _) = &text
+                        && matches!(name.as_str(), "Script" | "Scene" | "Renew")
+                    {
+                        return Err(Error::new("net.bad_command", HOSTS_ALONE));
+                    }
                     cx.load_followed(&text);
                     Edit::from_value(&text.value(cx.world()))
                 });
                 match read {
                     Ok(edit) => merged.inputs.push((ticket, Outside::Edit(edit))),
                     Err(error) => {
-                        warn!(code = "net.bad_command", "A peer's edit isn't one: {error}");
+                        warn!(
+                            code = "net.bad_command",
+                            "A peer's edit is refused: {error}"
+                        );
                         if let Some(ticket) = ticket {
                             self.done.push((ticket, tick, Err(error)));
                         }
@@ -1320,6 +1339,13 @@ impl Lockstep {
                 }
             }
             for (ticket, scene) in mem::take(&mut peer.scenes) {
+                if player == 1 {
+                    warn!(
+                        code = "net.bad_command",
+                        "A peer's scene file is refused: {HOSTS_ALONE}"
+                    );
+                    continue;
+                }
                 let read = Text::parse(&scene, 1).map(|text| text.value(cx.world()));
                 let saved = match &read {
                     Ok(Value::List(strings)) => match &strings[..] {

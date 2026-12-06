@@ -15,7 +15,8 @@
 //!   ID file changed) reads them by these names. A lockstep joiner takes these names as its own,
 //!   because its host's world comes named by them;
 //! - the scripts the layers loaded: path from the project's root, and text as last applied. A
-//!   lockstep joiner runs these in place of its own. A restored run reads its files;
+//!   lockstep joiner runs these in place of its own, and a server's client keeps its own. A
+//!   restored run reads its files;
 //! - the mods: manifest text, then each script's path in its folder and text. A lockstep joiner
 //!   runs these in place of its own. A restored run loads the mods installed;
 //! - the scene files' texts the run keeps for scene changes

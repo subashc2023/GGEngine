@@ -483,8 +483,8 @@ impl RunMods {
     /// Has each of the run's [`Mods`] run `mods` in place of those it loaded, unless they're the
     /// same.
     ///
-    /// A lockstep joiner calls this, because its host's mods come with the host's world. Their
-    /// data stage runs again, so the joiner's data becomes its host's.
+    /// A lockstep joiner or a server's client calls this, because the other run's mods come with
+    /// its world. Their data stage runs again, so the run's data becomes the other run's.
     pub(crate) fn take(&self, world: &mut World, mods: &[ModText]) {
         for set in self.sets.iter().filter_map(Weak::upgrade) {
             let mut set = set.borrow_mut();

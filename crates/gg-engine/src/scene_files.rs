@@ -898,7 +898,13 @@ mod open_scene {
     /// `scene.cell_out`, naming the file, when the file is there but hasn't come in. That is a cell
     /// refused, or not yet in, that a root was moved into, and a save would lose its entities.
     ///
-    /// Fails with `scene.no_root` in a run without an asset root, and when `cell_written` fails.
+    /// Fails with:
+    ///
+    /// - `scene.bad_path` for a cells' folder that isn't a path inside the asset root, as
+    ///   [`list_cells`](crate::cells::list_cells) refuses. The folder is world state, which a
+    ///   lockstep peer's edit or a mod may set, and a save writes nothing outside the root;
+    /// - `scene.no_root` in a run without an asset root;
+    /// - when `cell_written` fails.
     fn cell_saves(
         world: &World,
         (cached, made): (&[SceneFile], Option<&MadeCells>),
@@ -907,6 +913,14 @@ mod open_scene {
         let Some((folder, roots)) = streaming(world) else {
             return Ok(Vec::new());
         };
+        if !package::inside(folder) || folder.chars().any(char::is_control) {
+            let message = format!(
+                "the world's cells' folder `{folder}` isn't a folder's path from the asset root, \
+                 `/` between its parts, none of them empty, `.` or `..`, nor holding `\\`, `:` or \
+                 a control character, so its cells' files would be written outside the root"
+            );
+            return Err(Error::new("scene.bad_path", message));
+        }
         let Some(root) = root else {
             let message = "there's no asset root to save the world's cells' files under";
             return Err(Error::new("scene.no_root", message));

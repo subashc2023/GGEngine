@@ -1953,6 +1953,42 @@ fn a_world_s_save_is_refused_what_would_lose_a_cell_s_file() {
     assert_eq!(file_ids(&scenes.join("cells/100_0_0.ron")), held);
 }
 
+/// A world's save is refused, writing nothing, while its cells' folder reaches outside the asset
+/// root.
+///
+/// The folder is world state, which a lockstep joiner's edit sets on its host too, or a mod. So a
+/// save never writes cells' files where they would point.
+#[test]
+fn a_world_s_save_is_refused_while_its_cells_folder_reaches_outside_the_root() {
+    let dir = Scratch::new("open-scene-world-outside");
+    let scenes = world_project(&dir.0);
+    // A folder beside the project's, which a save could write cells' files in.
+    let beside = format!("gg-open-scene-world-outside-cells-{}", std::process::id());
+    let outside = Scratch(dir.0.with_file_name(&beside));
+    fs::create_dir_all(&outside.0).expect("a directory");
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    let main = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
+    let folder = Operation::Set {
+        entity: EntityId::new(0xa0).expect("an ID"),
+        component: "Cells".into(),
+        path: "folder".to_owned(),
+        value: Value::String(format!("../{beside}")),
+    };
+    let operations = vec![set_x(id_of(1), 16.0), folder];
+    apply(&mut cx, &mut stack, "agent", operations);
+    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code());
+    let written: Vec<_> = (fs::read_dir(&outside.0).expect("listed").flatten())
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(written.is_empty(), "written outside the root: {written:?}");
+    assert_eq!(refused, Err("scene.bad_path"));
+    let now = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
+    assert_eq!(now, main, "nothing written");
+}
+
 /// New and open from a world leave none of its cells' entities, and its cells' state empty.
 #[test]
 fn new_and_open_from_a_world_leave_none_of_its_cells() {
