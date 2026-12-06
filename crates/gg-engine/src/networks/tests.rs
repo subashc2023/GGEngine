@@ -250,8 +250,8 @@ fn networks_no_piece_names_go_alike_in_copies() {
 }
 
 /// A piece moving between tables, as one does that sleeps or wakes, keeps its network without a
-/// rebuild, and what it draws still counts. A piece gone as another comes in one tick rebuilds.
-/// A copy, which looks afresh, steps alike throughout.
+/// rebuild, and what it draws still counts. A piece gone as another comes in one tick floods its
+/// network again. A copy, which looks afresh, steps alike throughout.
 #[test]
 fn pieces_moving_between_tables_keep_their_networks() {
     let mut world = World::default();
@@ -267,8 +267,7 @@ fn pieces_moving_between_tables_keep_their_networks() {
         .collect();
     step_networks(&mut world);
     let mut copy = world.clone();
-    let rebuilt = |world: &World| world.resource::<Networks<Power>>().expect("kept").rebuilt;
-    let before = rebuilt(&world);
+    let before = work::<Power>(&world);
     for tick in 0..16 {
         let piece = pieces[1 + tick % 7];
         for world in [&mut world, &mut copy] {
@@ -283,9 +282,9 @@ fn pieces_moving_between_tables_keep_their_networks() {
         assert_eq!(world.hash(), copy.hash(), "tick {tick}");
     }
     assert_eq!(
-        rebuilt(&world),
+        work::<Power>(&world),
         before,
-        "moves between tables rebuild nothing"
+        "moves between tables flood nothing"
     );
     let asked: u64 = pieces
         .iter()
@@ -298,10 +297,248 @@ fn pieces_moving_between_tables_keep_their_networks() {
         step_networks(world);
     }
     assert_eq!(
-        rebuilt(&world),
-        before + 1,
-        "a piece gone and one new rebuild"
+        work::<Power>(&world),
+        [before[0], before[1] + 8],
+        "a piece gone and one new flood their network"
     );
     assert_eq!(network::<Power>(&world, pieces[0]).pieces, 8);
     assert_eq!(world.hash(), copy.hash());
+}
+
+/// How many times `world`'s networks of pieces of kind `P` were made whole, and how many pieces
+/// changes flooded since.
+fn work<P: Piece>(world: &World) -> [u64; 2] {
+    let networks = world.resource::<Networks<P>>().expect("kept");
+    [networks.rebuilt, networks.flooded]
+}
+
+/// A change costs the networks it touches: a pipe joining a long row floods itself alone, and one
+/// taken from a short row floods the rest of that row alone.
+#[test]
+fn a_change_floods_only_the_networks_it_touches() {
+    let mut world = World::default();
+    (0..500).for_each(|x| _ = pipe(&mut world, x as f32, 0.0, 0));
+    let short: Vec<Entity> = (0..5)
+        .map(|x| pipe(&mut world, x as f32, 10.0, 0))
+        .collect();
+    step_networks(&mut world);
+    let [rebuilt, flooded] = work::<Pipe>(&world);
+    let joined = pipe(&mut world, 500.0, 0.0, 0);
+    step_networks(&mut world);
+    assert_eq!(
+        work::<Pipe>(&world),
+        [rebuilt, flooded + 1],
+        "a pipe joined"
+    );
+    assert_eq!(network::<Pipe>(&world, joined).pieces, 501);
+    world.despawn(short[2]).expect("alive");
+    step_networks(&mut world);
+    assert_eq!(
+        work::<Pipe>(&world),
+        [rebuilt, flooded + 5],
+        "a pipe taken away"
+    );
+    assert_eq!(count::<PipeNetwork>(&world), 3);
+}
+
+/// Fluid poured past a network's capacity, or left past it as a pipe's capacity falls, spills at
+/// the next tick, in a world and alike in its copy, which makes its networks afresh.
+#[test]
+fn fluid_past_capacity_spills_alike_in_a_world_and_its_copy() {
+    let mut world = World::default();
+    let pipes = [0.0, 1.0].map(|x| pipe(&mut world, x, 0.0, 0));
+    step_networks(&mut world);
+    let whole = world.get::<Pipe>(pipes[0]).expect("a pipe").network;
+    let whole = whole.expect("in a network");
+    world.get_mut::<PipeNetwork>(whole).expect("there").contents = 500;
+    let mut copy = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut copy);
+    assert_eq!(
+        network::<Pipe>(&world, pipes[0]).contents,
+        200,
+        "poured past"
+    );
+    assert_eq!(world.hash(), copy.hash(), "poured past");
+    world.get_mut::<Pipe>(pipes[1]).expect("a pipe").capacity = 0;
+    let mut copy = world.clone();
+    step_networks(&mut world);
+    step_networks(&mut copy);
+    assert_eq!(
+        network::<Pipe>(&world, pipes[0]).contents,
+        100,
+        "capacity fell"
+    );
+    assert_eq!(world.hash(), copy.hash(), "capacity fell");
+}
+
+/// A seeded xorshift, so a run's changes are the same each time.
+struct Random(u64);
+
+impl Random {
+    /// A number below `n`.
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0 % n
+    }
+
+    /// A place on a tile of a 14 by 14 square, a quarter of them off the tiles' middles.
+    fn at(&mut self) -> Transform {
+        let off = if self.below(4) == 0 { 0.5 } else { 0.0 };
+        at(self.below(14) as f32 + off, self.below(14) as f32)
+    }
+
+    fn pipe(&mut self) -> Pipe {
+        Pipe {
+            capacity: [0, 50, 100][self.below(3) as usize],
+            fluid: self.below(2) as u32,
+            flow: self.below(11) as i32 - 5,
+            reach: [1.0, 1.5][self.below(2) as usize],
+            network: None,
+        }
+    }
+
+    fn power(&mut self) -> Power {
+        Power {
+            produce: self.below(3) as u32 * 50,
+            consume: self.below(4) as u32 * 20,
+            reach: [1.0, 1.5, 4.0][self.below(3) as usize],
+            network: None,
+        }
+    }
+}
+
+/// Every piece's and network's component of kind `P`, by ID, to compare worlds field for field.
+type State<P> = (Vec<(EntityId, P)>, Vec<(EntityId, <P as Piece>::Network)>);
+
+fn state<P: Piece + Clone>(world: &World) -> State<P>
+where
+    P::Network: Clone,
+{
+    let id = |entity| world.id(entity).expect("alive");
+    let mut pieces: Vec<_> = (world.query::<(Entity, &P)>())
+        .map(|(entity, piece)| (id(entity), piece.clone()))
+        .collect();
+    let mut networks: Vec<_> = (world.query::<(Entity, &P::Network)>())
+        .map(|(entity, network)| (id(entity), network.clone()))
+        .collect();
+    pieces.sort_by_key(|&(id, _)| id);
+    networks.sort_by_key(|&(id, _)| id);
+    (pieces, networks)
+}
+
+/// One of the changes a game makes to pieces, picked at random: one added, taken away, moved,
+/// changed in reach, kind or flow, put to sleep or woken, parented or made a root again, or given
+/// a network's name; or fluid poured past a network's capacity.
+fn change(world: &mut World, random: &mut Random) {
+    let id = |world: &World, entity| world.id(entity).expect("alive");
+    let mut pieces: Vec<(EntityId, Entity)> = (world.query::<(Entity, &Pipe)>())
+        .map(|(entity, _)| entity)
+        .chain(world.query::<(Entity, &Power)>().map(|(entity, _)| entity))
+        .map(|entity| (id(world, entity), entity))
+        .collect();
+    pieces.sort_unstable();
+    if pieces.is_empty() {
+        world.spawn((random.at(), random.pipe()));
+        return;
+    }
+    let picked = pieces[random.below(pieces.len() as u64) as usize].1;
+    match random.below(12) {
+        0 | 1 => _ = world.spawn((random.at(), random.pipe())),
+        2 | 3 => _ = world.spawn((random.at(), random.power())),
+        4 | 5 => world.despawn(picked).expect("alive"),
+        6 => *world.get_mut::<Transform>(picked).expect("alive") = random.at(),
+        7 => {
+            let at = world.get_mut::<Transform>(picked).expect("alive");
+            at.translation.x += 1.0;
+        }
+        8 => {
+            if let Some(pipe) = world.get_mut::<Pipe>(picked) {
+                pipe.fluid = 1 - pipe.fluid;
+            } else {
+                let power = world.get_mut::<Power>(picked).expect("a piece");
+                power.reach = [0.5, 1.0, 1.5, 4.0][random.below(4) as usize];
+            }
+        }
+        9 => {
+            let flow = random.below(11) as i32 - 5;
+            if let Some(pipe) = world.get_mut::<Pipe>(picked) {
+                pipe.flow = flow;
+                pipe.capacity = [0, 50, 100][random.below(3) as usize];
+            } else {
+                let power = world.get_mut::<Power>(picked).expect("a piece");
+                power.consume = flow.unsigned_abs() * 10;
+            }
+        }
+        10 => match world.get::<crate::Asleep>(picked) {
+            Some(_) => _ = world.wake(picked).expect("alive"),
+            None => world.sleep(picked, None).expect("alive"),
+        },
+        _ => match random.below(3) {
+            // A child isn't a piece: its place is its parent's.
+            0 => {
+                let parent = world.get::<Parent>(picked).is_some();
+                let other = pieces[random.below(pieces.len() as u64) as usize].1;
+                let to = (!parent).then_some(other).filter(|&other| other != picked);
+                _ = world.set_parent(picked, to);
+            }
+            // A new piece named its network, as one copied from another is.
+            1 => {
+                let at = random.at();
+                match world.get::<Pipe>(picked).cloned() {
+                    Some(pipe) => _ = world.spawn((at, pipe)),
+                    None => {
+                        let power = world.get::<Power>(picked).cloned();
+                        world.spawn((at, power.expect("a piece")));
+                    }
+                }
+            }
+            _ => {
+                let pipe = world.get::<Pipe>(picked).and_then(|pipe| pipe.network);
+                if let Some(network) = pipe.and_then(|n| world.get_mut::<PipeNetwork>(n)) {
+                    network.contents = network.capacity + 50;
+                }
+            }
+        },
+    }
+}
+
+/// Random changes to pipes and power keep their networks as a copy's made afresh, field for field
+/// and hash for hash, with no network made whole after the first step.
+fn changed_at_random(changes: u32) -> crate::ecs::WorldHash {
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let mut world = World::seeded(7);
+    for _ in 0..120 {
+        world.spawn((random.at(), random.pipe()));
+        world.spawn((random.at(), random.power()));
+    }
+    step_networks(&mut world);
+    for at in 0..changes {
+        for _ in 0..1 + random.below(3) {
+            change(&mut world, &mut random);
+        }
+        let mut afresh = world.clone();
+        step_networks(&mut world);
+        step_networks(&mut afresh);
+        assert_eq!(state::<Pipe>(&world), state::<Pipe>(&afresh), "change {at}");
+        assert_eq!(
+            state::<Power>(&world),
+            state::<Power>(&afresh),
+            "change {at}"
+        );
+        assert_eq!(world.hash(), afresh.hash(), "change {at}");
+    }
+    let rebuilt = [work::<Pipe>(&world)[0], work::<Power>(&world)[0]];
+    assert_eq!(rebuilt, [1, 1], "made whole only at first");
+    world.hash()
+}
+
+/// Networks kept up to date by changes equal networks made afresh after every change, on one
+/// thread and on four.
+#[test]
+fn networks_kept_by_changes_match_networks_made_afresh() {
+    let hashes = [1, 4].map(|threads| crate::jobs::on_threads(threads, || changed_at_random(300)));
+    assert_eq!(hashes[0], hashes[1]);
 }

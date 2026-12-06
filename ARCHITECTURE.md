@@ -1752,7 +1752,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
 | `ChunkIndex<T>` | Root entities with a `T`, by 32-unit chunk, sorted by ID | The rows changed since it last looked |
 | `Asleep` | A row's tick to wake at, or none | The rows that fell asleep or wake |
 | `Belt` | A line's items as gaps to the item ahead | About one gap's change a line |
-| `Pipe`, `Power` | Networks of pieces that reach each other | The networks, and the pieces changed |
+| `Pipe`, `Power` | Networks of pieces that reach each other | The networks, and what changes touch |
 | `Machine` | A craft of a mods' recipe: its inputs held, its end, its outputs put, its rest | The machines whose rest ends |
 
 - **State is components; what's kept about it is resources whose copies are empty.** Items,
@@ -1782,13 +1782,16 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
     again each tick.
   - Items draw where the tick left them, culled by the straight-down view, a line at a time and
     then an item at a time.
-- **Networks are rebuilt only when a piece joins, leaves, moves or changes what it connects to.**
-  Between rebuilds, sums change by what changed rows add and take. Sums are integers, so the
-  incremental sums equal fresh ones bit for bit.
-  - A rebuild is a function of the pieces alone: networks in order of their least piece ID, each
-    keeping the entity its first member named if no network took it first. So a world rebuilding
-    afresh and one rebuilding from the last tick agree.
-  - Fluid is one pool per network, as Factorio 2.0's fluid segments are. Power is producers and
+- **A change to a network costs what it touches.** A piece new or moved joins the networks it
+  reaches whole, and a piece gone or moved floods again only the network it left. Otherwise sums
+  change by what changed rows add and take. Sums are integers, so they equal fresh ones bit for
+  bit.
+  - Networks are a function of the pieces alone: in order of their least piece ID, each keeping
+    the entity its first member named if no network took it first. So a copied, restored or
+    loaded world, which makes every network afresh once, agrees with one kept by changes. A test
+    holds the two equal through random changes.
+  - Fluid is one pool per network, as Factorio 2.0's fluid segments are. Fluid past capacity
+    spills at the next tick, as it would in a network made afresh. Power is producers and
     consumers with a satisfaction, and nothing stored.
 - **Machines craft what mods' data says.** A `Machine` names a `machine` and a `recipe` of the
   frozen `Data`, by name, so scene files and mods name them alike. A visit reads the prototypes

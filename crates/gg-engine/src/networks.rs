@@ -1,16 +1,17 @@
 //! Pipes and power as networks: pieces that reach each other form a network, which a tick solves
 //! as a whole, so a tick costs the networks, not the pieces.
 //!
-//! A network is rebuilt only as a piece joins, leaves, moves or changes what it connects to.
-//! Between, the pieces' flows are summed per network and kept up to date from the pieces that
-//! changed. Each network's state is a component on an entity of its own, which the step makes and
-//! despawns, so the hash, snapshots, peers and scenes carry it like any other.
+//! A piece that joins joins the networks it reaches, and a piece that leaves or moves floods again
+//! the network it left; other networks stay as they are. Between, the pieces' flows are summed per
+//! network and kept up to date from the pieces that changed. Each network's state is a component
+//! on an entity of its own, which the step makes and despawns, so the hash, snapshots, peers and
+//! scenes carry it like any other.
 
 use std::marker::PhantomData;
 
 use gg_core::math::DVec2;
 
-use crate::ecs::{ComponentId, Writable};
+use crate::ecs::{ComponentId, RUN, Table, Writable};
 use crate::{Component, Entity, EntityId, Parent, Reflect, Transform, World};
 
 /// A piece of pipe: it holds fluid, and a pump or drain moves fluid in or out of its network.
@@ -50,7 +51,8 @@ pub struct Pipe {
 pub struct PipeNetwork {
     /// Its pipes' fluid.
     pub fluid: u32,
-    /// Units of fluid it holds. A change by code or a tool pours fluid in or out.
+    /// Units of fluid it holds. A change by code or a tool pours fluid in or out; what's past its
+    /// capacity spills at the next tick.
     pub contents: u64,
     /// Units it holds when full: its pipes' capacities summed.
     pub capacity: u64,
@@ -205,7 +207,8 @@ impl Piece for Pipe {
         held: Option<u64>,
     ) {
         let [capacity, pumped, drained] = sums;
-        let mut contents = held.map_or(network.contents, |held| held.min(capacity));
+        // Past capacity spills, so a network made afresh holds what one kept holds.
+        let mut contents = held.unwrap_or(network.contents).min(capacity);
         let added = pumped.min(capacity.saturating_sub(contents));
         contents += added;
         let taken = drained.min(contents);
@@ -272,14 +275,23 @@ fn share(part: u64, whole: u64) -> f32 {
     }
 }
 
-/// Steps every network of [`Pipe`]s and of [`Power`] once: rebuilds those whose pieces joined, left,
-/// moved or changed what they connect to, then solves each network's tick.
+/// Steps every network of [`Pipe`]s and of [`Power`] once: brings the networks up to date with the
+/// pieces that joined, left, moved or changed what they connect to, then solves each network's tick.
 ///
-/// A tick costs the networks, and the pieces that changed since the last. A rebuild costs every
-/// piece of the kind, and finds which reach which through their [`ChunkIndex`](crate::ChunkIndex).
-/// Networks go in order of their pieces' least ID, and their entities spawn in that order, so every
-/// run and peer steps alike. The world keeps what it knows as resources whose copies are empty: a
-/// restored world looks at every piece once, and finds the networks its pieces name.
+/// A tick costs the networks, and what changed since the last:
+///
+/// - A piece new or moved costs the pieces near it, and joins the networks it reaches whole.
+/// - A piece gone or moved floods again the network it left, which costs that network's pieces.
+/// - Networks joined into one cost the pieces of all but the one of least ID: each names the
+///   network it's in now.
+/// - A world copied, restored or loaded makes every network afresh once, which costs every piece of
+///   the kind.
+///
+/// Pieces find which reach which through their [`ChunkIndex`](crate::ChunkIndex). Networks go in
+/// order of their pieces' least ID, and those made spawn their entities in that order, so every run
+/// and peer steps alike, and networks kept by changes equal networks made afresh. The world keeps
+/// what it knows as resources whose copies are empty: a restored world looks at every piece once,
+/// and finds the networks its pieces name.
 pub fn step_networks(world: &mut World) {
     let _zone = gg_core::zone!();
     step::<Pipe>(world);
@@ -306,52 +318,78 @@ fn step<P: Piece>(world: &mut World) {
     }
 }
 
-/// What [`step_networks`] knows of a world's networks of one kind of piece, and a rebuild's scratch,
+/// What [`step_networks`] knows of a world's networks of one kind of piece, and a change's scratch,
 /// kept for its memory.
 struct Networks<P> {
     /// The serial of the world looked at, and its change tick when last looked.
     seen: Option<(u64, u64)>,
     /// Each slot's piece, by slot.
     pieces: Vec<Kept>,
-    /// The networks, by their pieces' least ID.
+    /// The networks, by handle. A free handle's entity is [`Entity::DEAD`]. Handles are this
+    /// resource's own: nothing in the world depends on them.
     networks: Vec<Network>,
+    free: Vec<u32>,
+    /// Each network's handle, by its entity's slot; stale where `networks` names another entity.
+    handles: Vec<u32>,
+    /// Each table of pieces' entities when last looked at, by table index. Taking a row out moves
+    /// the last row into its place without marking it, so a row whose entity differs is looked at
+    /// again.
+    tables: Vec<Vec<Entity>>,
+    /// Entities whose rows hold others since the last look, to see whether they're still pieces.
+    left: Vec<Entity>,
+    /// Pieces new or moved since the last look, and pieces kept that are gone.
+    changed: Vec<Entity>,
+    gone_pieces: Vec<Entity>,
+    /// How many pieces there are.
+    count: usize,
+    /// The most reach of any piece since the last rebuild, or more: how far a piece new or moved
+    /// looks for pieces that reach it.
+    most: f64,
+    /// Rebuilds of every network and the pieces changes flooded, for tests; and the changes, whose
+    /// count stamps the networks each touched.
+    rebuilt: u64,
+    flooded: u64,
+    changes: u64,
+    /// A rebuild's or a change's pieces, and the networks a change joins whole, by ID.
+    found: Vec<Found>,
+    /// Their sets: each found's parent, by index in `found`.
+    parents: Vec<u32>,
+    /// The index in `found` of each slot's piece; stale where `found` holds another entity there.
+    at: Vec<u32>,
+    /// The found, by set, each set's by ID, and where each set starts in it.
+    members: Vec<u32>,
+    starts: Vec<u32>,
+    /// The networks before, and the index of each among them by its entity's slot; stale where
+    /// `olds` holds another entity there.
+    olds: Vec<Old>,
+    old_at: Vec<u32>,
+    /// The networks a change touched, by handle, and those made, by handle in order of their least
+    /// ID, with what each carries over.
+    touched: Vec<u32>,
+    made: Vec<u32>,
+    carried: Vec<u64>,
     /// A rebuild's networks by their entities' slots, and the entities with a network component
     /// that no network holds, by ID.
     ours: Vec<Entity>,
     gone: Vec<(EntityId, Entity)>,
-    /// How many pieces the last rebuild found. Between rebuilds, the pieces are those it found
-    /// while their count stays and every piece that joined a table since is one of them, as a piece
-    /// does that moves between tables when it sleeps or wakes.
-    count: usize,
-    /// Rebuilds so far, for tests.
-    rebuilt: u64,
-    /// A rebuild's pieces, by ID.
-    found: Vec<Found>,
-    /// A rebuild's sets: each found piece's parent, by index in `found`.
-    parents: Vec<u32>,
-    /// A rebuild's index in `found` of each slot's piece, or `u32::MAX`.
-    at: Vec<u32>,
-    /// A rebuild's found pieces, by set, each set's by ID, and where each set starts in it.
-    members: Vec<u32>,
-    starts: Vec<u32>,
-    /// A rebuild's networks as they were, and the index of each slot's among them, or `u32::MAX`.
-    olds: Vec<Old>,
-    old_at: Vec<u32>,
-    /// What each network carries over a rebuild.
-    carried: Vec<u64>,
+    /// The pieces near one.
+    near: Vec<Entity>,
     kind: PhantomData<fn() -> P>,
 }
 
 /// A piece as last looked at.
 #[derive(Clone, Copy)]
 struct Kept {
+    /// The piece, or [`Entity::DEAD`] once gone.
     entity: Entity,
     at: DVec2,
     reach: u32,
     kind: u32,
     sums: [u64; 3],
-    /// Its network's index.
+    /// Its network's handle.
     network: u32,
+    /// The slot of the next piece of its network, or `u32::MAX`.
+    next: u32,
 }
 
 impl Kept {
@@ -362,22 +400,32 @@ impl Kept {
         kind: 0,
         sums: [0; 3],
         network: u32::MAX,
+        next: u32::MAX,
     };
 }
 
-/// A network: its entity, and its pieces' count and sums.
+/// A network: its entity, and its pieces' count, sums and least ID.
 #[derive(Clone, Copy)]
 struct Network {
     entity: Entity,
     kind: u32,
     pieces: u32,
     sums: [u64; 3],
+    least: EntityId,
+    /// The slot of its first piece, or `u32::MAX`: the rest link through [`Kept::next`].
+    first: u32,
+    /// The change that last touched it, and its index in that change's `found` if it joins whole,
+    /// else `u32::MAX`.
+    touched: u64,
+    found: u32,
 }
 
-/// A piece found by a rebuild.
+/// A piece a rebuild or a change found, or a network a change joins whole.
 #[derive(Clone, Copy)]
 struct Found {
+    /// The piece's ID, or the network's least.
     id: EntityId,
+    /// The piece, or the network's entity.
     entity: Entity,
     at: DVec2,
     reach: f32,
@@ -385,15 +433,46 @@ struct Found {
     sums: [u64; 3],
     /// The network its piece names, as it was, if that's there.
     was: Option<Entity>,
+    /// The pieces it stands for: 1, or the network's.
+    pieces: u32,
+    /// The handle of the network it stands for, or `u32::MAX` for a piece.
+    whole: u32,
+    /// Whether it's new or moved, so it looks for the pieces that reach it too.
+    both: bool,
+    /// Its network's index in `made`.
+    made: u32,
 }
 
-/// A network as it was before a rebuild.
+impl Found {
+    fn piece<P: Piece>(world: &World, entity: Entity, got: &P, at: DVec2, both: bool) -> Self {
+        let was = got.network();
+        Self {
+            id: world.id(entity).expect("a row's entity is alive"),
+            entity,
+            at,
+            reach: got.reach(),
+            kind: got.kind(),
+            sums: got.sums(),
+            was: was.filter(|&was| world.get::<P::Network>(was).is_some()),
+            pieces: 1,
+            whole: u32::MAX,
+            both,
+            made: u32::MAX,
+        }
+    }
+}
+
+/// A network as it was before a rebuild or a change.
 #[derive(Clone, Copy)]
 struct Old {
+    entity: Entity,
+    /// Its handle, or `u32::MAX` in a rebuild; and whether it joins whole, so keeps its list.
+    handle: u32,
+    whole: bool,
     /// What it held, and its pieces' capacities now.
     held: u64,
     capacity: u64,
-    /// What it gave the networks now, and the first of them, its least ID's.
+    /// What it gave the networks now, and the first of them, its least ID's, by index in `made`.
     given: u64,
     first: u32,
     /// Whether a network now holds its entity.
@@ -406,10 +485,17 @@ impl<P> Default for Networks<P> {
             seen: None,
             pieces: Vec::new(),
             networks: Vec::new(),
-            ours: Vec::new(),
-            gone: Vec::new(),
+            free: Vec::new(),
+            handles: Vec::new(),
+            tables: Vec::new(),
+            left: Vec::new(),
+            changed: Vec::new(),
+            gone_pieces: Vec::new(),
             count: 0,
+            most: 0.0,
             rebuilt: 0,
+            flooded: 0,
+            changes: 0,
             found: Vec::new(),
             parents: Vec::new(),
             at: Vec::new(),
@@ -417,7 +503,12 @@ impl<P> Default for Networks<P> {
             starts: Vec::new(),
             olds: Vec::new(),
             old_at: Vec::new(),
+            touched: Vec::new(),
+            made: Vec::new(),
             carried: Vec::new(),
+            ours: Vec::new(),
+            gone: Vec::new(),
+            near: Vec::new(),
             kind: PhantomData,
         }
     }
@@ -432,12 +523,41 @@ impl<P> Clone for Networks<P> {
     fn clone_from(&mut self, _: &Self) {
         self.seen = None;
         self.networks.clear();
+        self.free.clear();
+    }
+}
+
+/// Whether `rows` are pieces: root entities with a piece and a transform.
+fn holds(
+    rows: &Table,
+    piece: ComponentId,
+    transform: ComponentId,
+    parent: Option<ComponentId>,
+) -> bool {
+    rows.has(piece) && rows.has(transform) && !parent.is_some_and(|parent| rows.has(parent))
+}
+
+/// Pushes onto `left` each of `known`, a table's entities when last looked at, whose row holds
+/// another of `entities` now. Runs alike are passed whole.
+fn left_rows(known: &[Entity], entities: &[Entity], left: &mut Vec<Entity>) {
+    for run in 0..known.len().div_ceil(RUN) {
+        let rows = run * RUN..known.len().min((run + 1) * RUN);
+        let now = rows.start.min(entities.len())..rows.end.min(entities.len());
+        if known[rows.clone()] == entities[now] {
+            continue;
+        }
+        for row in rows {
+            if entities.get(row) != Some(&known[row]) {
+                left.push(known[row]);
+            }
+        }
     }
 }
 
 impl<P: Piece> Networks<P> {
-    /// Brings the networks up to date with `world`'s pieces, rebuilding them if their pieces joined,
-    /// left, moved or changed what they connect to. Returns whether it looked at a change.
+    /// Brings the networks up to date with `world`'s pieces: joins the pieces new or moved into the
+    /// networks they reach, and floods again the networks pieces left, or rebuilds every network
+    /// for a world it hasn't looked at. Returns whether it looked at a change.
     fn update(&mut self, world: &mut World) -> bool {
         let now = world.change_tick();
         let since = match self.seen {
@@ -455,15 +575,27 @@ impl<P: Piece> Networks<P> {
         let mut rebuild = since.is_none();
         let mut looked = since.is_none();
         self.pieces.resize(world.slots(), Kept::NONE);
-        let mut count = 0;
-        for rows in world.tables() {
-            if !(rows.has(piece) && rows.has(transform) && !parent.is_some_and(|p| rows.has(p))) {
+        self.tables.resize_with(world.tables().len(), Vec::new);
+        self.left.clear();
+        self.changed.clear();
+        let (mut count, mut joined) = (0, 0);
+        for (index, rows) in world.tables().iter().enumerate() {
+            // A table's components never change, so it holds pieces always or never.
+            if !holds(rows, piece, transform, parent) {
                 continue;
             }
             count += rows.entities().len();
             let Some(since) = since.filter(|_| !rebuild) else {
                 continue;
             };
+            let entities = rows.entities();
+            let known = &mut self.tables[index];
+            if entities.len() != known.len() || rows.joined().since(since) {
+                looked = true;
+                left_rows(known, entities, &mut self.left);
+                known.clear();
+                known.extend_from_slice(entities);
+            }
             let marks = [
                 rows.joined(),
                 rows.changed(piece).expect("it has pieces"),
@@ -477,24 +609,29 @@ impl<P: Piece> Networks<P> {
             let transforms = rows
                 .column::<Transform>(transform)
                 .expect("it has transforms");
-            let entities = rows.entities();
             for row in crate::ecs::marked_since(&marks, entities.len(), since) {
                 let (entity, got, at) = (entities[row], &pieces[row], &transforms[row]);
-                // A piece that joined this table is one the last rebuild found, moved here, or
-                // new, which rebuilds.
+                // A piece that joined this table is one kept, moved here, or new.
                 let kept = self.pieces[entity.slot()];
-                let network = self.networks.get(kept.network as usize);
-                let same = kept.entity == entity
-                    && kept.at == at.translation.truncate()
-                    && kept.reach == got.reach().to_bits()
-                    && kept.kind == got.kind()
-                    && network.is_some_and(|network| got.network() == Some(network.entity));
-                if !same {
+                if kept.entity != entity {
+                    self.changed.push(entity);
+                    joined += 1;
+                    continue;
+                }
+                // Only the step names a piece's network, so another name rebuilds.
+                let network = &mut self.networks[kept.network as usize];
+                if got.network() != Some(network.entity) {
                     rebuild = true;
                     break;
                 }
+                let moved = kept.at != at.translation.truncate()
+                    || kept.reach != got.reach().to_bits()
+                    || kept.kind != got.kind();
+                if moved {
+                    self.changed.push(entity);
+                    continue;
+                }
                 // Sums only change, so a network's are its pieces' whatever the order.
-                let network = &mut self.networks[kept.network as usize];
                 let sums = got.sums();
                 for (sum, (new, old)) in network.sums.iter_mut().zip(sums.iter().zip(kept.sums)) {
                     *sum = *sum - old + new;
@@ -502,25 +639,46 @@ impl<P: Piece> Networks<P> {
                 self.pieces[entity.slot()].sums = sums;
             }
         }
-        // Every piece now is one found, so the same count is the same pieces. Fewer or more is a
-        // piece gone or new.
-        if count != self.count {
-            (rebuild, looked) = (true, true);
-        }
         // A network's entity despawned, its component taken away, or another entity given one,
         // rebuilds them.
         if !rebuild {
-            let gone = |network: &Network| world.get::<P::Network>(network.entity).is_none();
+            let live = self.networks.len() - self.free.len();
+            let gone = |network: &Network| {
+                network.entity != Entity::DEAD && world.get::<P::Network>(network.entity).is_none()
+            };
             let held = world.component::<P::Network>().map_or(0, |id| {
                 let tables = world.tables().iter().filter(|rows| rows.has(id));
                 tables.map(|rows| rows.entities().len()).sum()
             });
-            rebuild = held != self.networks.len() || self.networks.iter().any(gone);
+            rebuild = held != live || self.networks.iter().any(gone);
+        }
+        if !rebuild && looked {
+            // The pieces gone: those kept whose rows hold others, and that are in no table of
+            // pieces now.
+            self.gone_pieces.clear();
+            for &entity in &self.left {
+                let still = world.table_row(entity).is_some_and(|(table, _)| {
+                    holds(&world.tables()[table as usize], piece, transform, parent)
+                });
+                if self.pieces[entity.slot()].entity == entity && !still {
+                    self.gone_pieces.push(entity);
+                }
+            }
+            // Every piece now is one kept or one new, so the count says what tracking missed.
+            let expected = self.count + joined - self.gone_pieces.len();
+            debug_assert_eq!(count, expected, "the pieces are those kept and new");
+            if count != expected {
+                rebuild = true;
+            } else if !self.changed.is_empty() || !self.gone_pieces.is_empty() {
+                self.rejoin(world);
+                self.make(world, false);
+                self.count = count;
+            }
         }
         if rebuild {
             looked = true;
             self.find(world, piece, transform, parent);
-            self.rebuild(world);
+            self.make(world, true);
         }
         if looked {
             self.seen = Some((world.serial(), now));
@@ -528,8 +686,7 @@ impl<P: Piece> Networks<P> {
         looked
     }
 
-    /// Finds every piece, by ID, and joins those that reach each other into sets: each found piece's
-    /// `parents` entry is its set's root, the set's least ID.
+    /// Finds every piece, by ID, for a rebuild, and joins those that reach each other into sets.
     fn find(
         &mut self,
         world: &World,
@@ -538,54 +695,240 @@ impl<P: Piece> Networks<P> {
         parent: Option<ComponentId>,
     ) {
         self.found.clear();
-        for rows in world.tables() {
-            if !(rows.has(piece) && rows.has(transform) && !parent.is_some_and(|p| rows.has(p))) {
+        for (index, rows) in world.tables().iter().enumerate() {
+            let known = &mut self.tables[index];
+            known.clear();
+            if !holds(rows, piece, transform, parent) {
                 continue;
             }
+            known.extend_from_slice(rows.entities());
             let pieces = rows.column::<P>(piece).expect("it has pieces");
             let transforms = rows
                 .column::<Transform>(transform)
                 .expect("it has transforms");
             let rows = rows.entities().iter().zip(pieces.iter().zip(transforms));
             for (&entity, (got, at)) in rows {
-                let was = got.network();
-                self.found.push(Found {
-                    id: world.id(entity).expect("a row's entity is alive"),
-                    entity,
-                    at: at.translation.truncate(),
-                    reach: got.reach(),
-                    kind: got.kind(),
-                    sums: got.sums(),
-                    was: was.filter(|&was| world.get::<P::Network>(was).is_some()),
-                });
+                let at = at.translation.truncate();
+                self.found.push(Found::piece(world, entity, got, at, false));
             }
         }
         self.found.sort_unstable_by_key(|found| found.id);
         self.count = self.found.len();
         // Only the pieces found are kept, so a piece gone since can't pass for one found.
         self.pieces.fill(Kept::NONE);
-        self.at.clear();
         self.at.resize(world.slots(), u32::MAX);
+        self.most = 0.0;
         for (index, found) in self.found.iter().enumerate() {
             self.at[found.entity.slot()] = index as u32;
-        }
-        let count = self.found.len() as u32;
-        self.parents.clear();
-        self.parents.extend(0..count);
-        let index = world.resource::<crate::ChunkIndex<P>>();
-        let index = index.expect("brought up to date");
-        for (a, found) in self.found.iter().enumerate() {
             let reach = f64::from(found.reach);
-            if reach.is_nan() || reach < 0.0 {
-                continue;
+            if reach >= 0.0 {
+                self.most = self.most.max(reach);
             }
-            for other in index.in_radius(found.at, reach) {
-                let b = self.at[other.slot()];
-                if b != u32::MAX && self.found[b as usize].kind == found.kind {
-                    union(&mut self.parents, a as u32, b);
+        }
+        let index = world.resource::<crate::ChunkIndex<P>>();
+        self.join(index.expect("brought up to date"));
+    }
+
+    /// Finds what a change touched, by ID, and joins those that reach each other into sets: the
+    /// pieces of the networks pieces left, moved from or name, flooded again; the pieces new; and
+    /// the networks those new or moved reach, or are reached by, whole. Other networks keep theirs.
+    fn rejoin(&mut self, world: &World) {
+        let _zone = gg_core::zone!("rejoin networks");
+        self.changes += 1;
+        self.touched.clear();
+        self.found.clear();
+        // The networks pieces left. A piece gone stays in its network's list until it's made again.
+        for at in 0..self.gone_pieces.len() {
+            let kept = &mut self.pieces[self.gone_pieces[at].slot()];
+            kept.entity = Entity::DEAD;
+            let network = kept.network;
+            self.touch(network);
+        }
+        // The networks pieces moved from, and those pieces new name, which they take a share of.
+        for at in 0..self.changed.len() {
+            let entity = self.changed[at];
+            let kept = self.pieces[entity.slot()];
+            let named = (world.get::<P>(entity).and_then(Piece::network))
+                .and_then(|named| self.handle(named));
+            if kept.entity == entity {
+                self.touch(kept.network);
+            } else if let Some(named) = named {
+                self.touch(named);
+            }
+        }
+        for at in 0..self.touched.len() {
+            let mut slot = self.networks[self.touched[at] as usize].first;
+            while slot != u32::MAX {
+                let kept = self.pieces[slot as usize];
+                slot = kept.next;
+                if kept.entity != Entity::DEAD {
+                    self.found_piece(world, kept.entity, Some(kept));
                 }
             }
         }
+        for at in 0..self.changed.len() {
+            let entity = self.changed[at];
+            if self.pieces[entity.slot()].entity != entity {
+                self.found_piece(world, entity, None);
+            }
+        }
+        let pieces = self.found.len();
+        self.flooded += pieces as u64;
+        self.at.resize(world.slots(), u32::MAX);
+        for (index, found) in self.found.iter().enumerate() {
+            self.at[found.entity.slot()] = index as u32;
+            let reach = f64::from(found.reach);
+            if found.both && reach >= 0.0 {
+                self.most = self.most.max(reach);
+            }
+        }
+        // The networks the pieces new or moved reach, or are reached by, join whole: their own
+        // pieces still reach each other, and nothing else changed near them.
+        let index = world.resource::<crate::ChunkIndex<P>>();
+        let index = index.expect("brought up to date");
+        let mut near = std::mem::take(&mut self.near);
+        for a in 0..pieces {
+            let found = self.found[a];
+            if !found.both {
+                continue;
+            }
+            self.near(index, &found, &mut near);
+            for &other in &near {
+                if self.index_of(other).is_some() {
+                    continue;
+                }
+                let kept = self.pieces[other.slot()];
+                let network = self.networks[kept.network as usize];
+                if kept.kind != found.kind || network.touched == self.changes {
+                    continue;
+                }
+                self.touch(kept.network);
+                self.found.push(Found {
+                    id: network.least,
+                    entity: network.entity,
+                    at: DVec2::ZERO,
+                    reach: 0.0,
+                    kind: network.kind,
+                    sums: network.sums,
+                    was: Some(network.entity),
+                    pieces: network.pieces,
+                    whole: kept.network,
+                    both: false,
+                    made: u32::MAX,
+                });
+            }
+        }
+        self.near = near;
+        self.found.sort_unstable_by_key(|found| found.id);
+        for (index, found) in self.found.iter().enumerate() {
+            match found.whole {
+                u32::MAX => self.at[found.entity.slot()] = index as u32,
+                whole => self.networks[whole as usize].found = index as u32,
+            }
+        }
+        self.join(index);
+    }
+
+    /// Puts network `handle` among those the current change touched, once.
+    fn touch(&mut self, handle: u32) {
+        let network = &mut self.networks[handle as usize];
+        if network.touched != self.changes {
+            network.touched = self.changes;
+            network.found = u32::MAX;
+            self.touched.push(handle);
+        }
+    }
+
+    /// Finds piece `entity` for a change: new, or `kept` as last looked at.
+    fn found_piece(&mut self, world: &World, entity: Entity, kept: Option<Kept>) {
+        let got = world.get::<P>(entity).expect("a piece");
+        let at = world.get::<Transform>(entity).expect("a piece");
+        let at = at.translation.truncate();
+        let both = kept.is_none_or(|kept| {
+            kept.at != at || kept.reach != got.reach().to_bits() || kept.kind != got.kind()
+        });
+        self.found.push(Found::piece(world, entity, got, at, both));
+    }
+
+    /// Network entity `entity`'s handle, if it's one of ours.
+    fn handle(&self, entity: Entity) -> Option<u32> {
+        let handle = *self.handles.get(entity.slot())?;
+        let network = self.networks.get(handle as usize)?;
+        (network.entity == entity).then_some(handle)
+    }
+
+    /// Piece `entity`'s index in `found`, if found.
+    fn index_of(&self, entity: Entity) -> Option<u32> {
+        let at = *self.at.get(entity.slot())?;
+        let found = self.found.get(at as usize)?;
+        (found.entity == entity && found.whole == u32::MAX).then_some(at)
+    }
+
+    /// Network entity `entity`'s index in `olds`, if there.
+    fn old_index(&self, entity: Entity) -> Option<usize> {
+        let at = *self.old_at.get(entity.slot())? as usize;
+        let old = self.olds.get(at)?;
+        (old.entity == entity).then_some(at)
+    }
+
+    /// Sets `near` to the pieces that found piece `a` reaches, then those that reach it.
+    fn near(&self, index: &crate::ChunkIndex<P>, a: &Found, near: &mut Vec<Entity>) {
+        near.clear();
+        let reach = f64::from(a.reach);
+        if reach >= 0.0 {
+            near.extend(index.in_radius(a.at, reach));
+        }
+        self.reaching(index, a, near);
+    }
+
+    /// Pushes onto `near` the pieces that reach found piece `a`: those whose own look, as a
+    /// rebuild's, finds it. They are within the most reach of any.
+    fn reaching(&self, index: &crate::ChunkIndex<P>, a: &Found, near: &mut Vec<Entity>) {
+        // A look finds only pieces the index holds.
+        if index.position(a.entity).is_none() {
+            return;
+        }
+        for other in index.in_radius(a.at, self.most) {
+            let reach = match self.index_of(other) {
+                Some(b) => self.found[b as usize].reach,
+                None => f32::from_bits(self.pieces[other.slot()].reach),
+            };
+            let (reach, at) = (f64::from(reach), index.position(other).expect("held"));
+            // As `in_radius` measures, from the piece found to the middle of the look.
+            if reach >= 0.0 && a.at.distance_squared(at) <= reach * reach {
+                near.push(other);
+            }
+        }
+    }
+
+    /// Joins the found pieces that reach each other, and the networks found whole they reach, into
+    /// sets: each found's `parents` entry is its set's root, the set's least ID. Then lists each
+    /// set's members by ID.
+    fn join(&mut self, index: &crate::ChunkIndex<P>) {
+        let count = self.found.len() as u32;
+        self.parents.clear();
+        self.parents.extend(0..count);
+        let mut near = std::mem::take(&mut self.near);
+        for a in 0..count {
+            let found = self.found[a as usize];
+            if found.whole != u32::MAX {
+                continue;
+            }
+            let reach = f64::from(found.reach);
+            if reach >= 0.0 {
+                for other in index.in_radius(found.at, reach) {
+                    self.union_with(a, other);
+                }
+            }
+            if found.both {
+                near.clear();
+                self.reaching(index, &found, &mut near);
+                for &other in &near {
+                    self.union_with(a, other);
+                }
+            }
+        }
+        self.near = near;
         for a in 0..count {
             let root = find(&mut self.parents, a);
             self.parents[a as usize] = root;
@@ -611,89 +954,164 @@ impl<P: Piece> Networks<P> {
         self.starts[0] = 0;
     }
 
-    /// Makes the networks of the sets `find` found: which entity holds each, its pieces' sums, and
-    /// what it carries over from the networks before.
-    fn rebuild(&mut self, world: &mut World) {
-        let _zone = gg_core::zone!("rebuild networks");
-        self.rebuilt += 1;
+    /// Joins found `a`'s set with piece `other`'s, if they're of one kind.
+    fn union_with(&mut self, a: u32, other: Entity) {
+        let b = match self.index_of(other) {
+            Some(b) => b,
+            // A piece of a network found whole, or of a network of another kind.
+            None => {
+                let network = &self.networks[self.pieces[other.slot()].network as usize];
+                if network.touched != self.changes || network.found == u32::MAX {
+                    let kind = self.found[a as usize].kind;
+                    debug_assert_ne!(network.kind, kind, "a network out of a change's reach");
+                    return;
+                }
+                network.found
+            }
+        };
+        if self.found[b as usize].kind == self.found[a as usize].kind {
+            union(&mut self.parents, a, b);
+        }
+    }
+
+    /// Makes the networks of the sets found: which entity holds each, its pieces' sums, and what it
+    /// carries over from the networks before. A rebuild makes every network; a change only those
+    /// it touched.
+    fn make(&mut self, world: &mut World, whole: bool) {
+        let _zone = gg_core::zone!("make networks");
+        if whole {
+            self.rebuilt += 1;
+            self.networks.clear();
+            self.free.clear();
+        }
         // The networks before, by where their pieces first name them, and what each held.
         self.olds.clear();
-        self.old_at.clear();
         self.old_at.resize(world.slots(), u32::MAX);
-        for found in &self.found {
+        for at in 0..self.found.len() {
+            let found = self.found[at];
             let Some(was) = found.was else { continue };
-            let at = &mut self.old_at[was.slot()];
-            if *at == u32::MAX {
-                *at = self.olds.len() as u32;
-                let network = world.get::<P::Network>(was).expect("found there");
-                self.olds.push(Old {
-                    held: P::held(network),
-                    capacity: 0,
-                    given: 0,
-                    first: u32::MAX,
-                    taken: false,
-                });
-            }
-            self.olds[*at as usize].capacity += found.sums[0];
+            let old = match self.old_index(was) {
+                Some(old) => old,
+                None => {
+                    let network = world.get::<P::Network>(was).expect("found there");
+                    self.old_at[was.slot()] = self.olds.len() as u32;
+                    self.olds.push(Old {
+                        entity: was,
+                        handle: self.handle(was).unwrap_or(u32::MAX),
+                        whole: found.whole != u32::MAX,
+                        held: P::held(network),
+                        capacity: 0,
+                        given: 0,
+                        first: u32::MAX,
+                        taken: false,
+                    });
+                    self.olds.len() - 1
+                }
+            };
+            self.olds[old].capacity += found.sums[0];
         }
-        self.networks.clear();
+        self.made.clear();
         for root in 0..self.found.len() {
             if self.parents[root] != root as u32 {
                 continue;
             }
             let range = self.starts[root] as usize..self.starts[root + 1] as usize;
-            let mut sums = [0u64; 3];
-            let mut entity = None;
+            let (mut sums, mut pieces, mut taken) = ([0u64; 3], 0, None);
             for &b in &self.members[range.clone()] {
                 let found = &self.found[b as usize];
                 for (sum, add) in sums.iter_mut().zip(found.sums) {
                     *sum += add;
                 }
+                pieces += found.pieces;
                 // The first network before, by its members' IDs, that no network took yet.
-                if entity.is_none()
+                if taken.is_none()
                     && let Some(was) = found.was
                 {
                     let old = &mut self.olds[self.old_at[was.slot()] as usize];
                     if !old.taken {
                         old.taken = true;
-                        entity = Some(was);
+                        taken = Some(*old);
                     }
                 }
             }
-            let entity = entity.unwrap_or_else(|| world.spawn(P::Network::default()));
-            let index = self.networks.len() as u32;
-            self.networks.push(Network {
+            // A network joined whole that keeps its entity keeps its pieces' list.
+            let (entity, handle, mut list) = match taken {
+                Some(old) if old.whole => {
+                    let first = self.networks[old.handle as usize].first;
+                    (old.entity, old.handle, first)
+                }
+                Some(old) => (old.entity, old.handle, u32::MAX),
+                None => (world.spawn(P::Network::default()), u32::MAX, u32::MAX),
+            };
+            let mut network = Network {
                 entity,
                 kind: self.found[root].kind,
-                pieces: range.len() as u32,
+                pieces,
                 sums,
-            });
-            for &b in &self.members[range] {
-                let found = self.found[b as usize];
-                self.pieces[found.entity.slot()] = Kept {
-                    entity: found.entity,
-                    at: found.at,
-                    reach: found.reach.to_bits(),
-                    kind: found.kind,
-                    sums: found.sums,
-                    network: index,
-                };
-                if found.was != Some(entity) {
-                    let got = world.get_mut::<P>(found.entity).expect("found");
-                    got.set_network(Some(entity));
+                least: self.found[root].id,
+                first: u32::MAX,
+                touched: self.changes,
+                found: u32::MAX,
+            };
+            let handle = match handle {
+                u32::MAX => self.free.pop().unwrap_or_else(|| {
+                    self.networks.push(network);
+                    self.networks.len() as u32 - 1
+                }),
+                handle => handle,
+            };
+            let made = self.made.len() as u32;
+            self.made.push(handle);
+            for at in range {
+                let b = self.members[at] as usize;
+                self.found[b].made = made;
+                let found = self.found[b];
+                if found.whole == u32::MAX {
+                    let slot = found.entity.slot();
+                    self.pieces[slot] = Kept {
+                        entity: found.entity,
+                        at: found.at,
+                        reach: found.reach.to_bits(),
+                        kind: found.kind,
+                        sums: found.sums,
+                        network: handle,
+                        next: list,
+                    };
+                    list = slot as u32;
+                    if found.was != Some(entity) {
+                        let got = world.get_mut::<P>(found.entity).expect("found");
+                        got.set_network(Some(entity));
+                    }
+                } else if found.whole != handle {
+                    // A network joined whole to another: its pieces name the other now.
+                    let mut slot = self.networks[found.whole as usize].first;
+                    while slot != u32::MAX {
+                        let kept = &mut self.pieces[slot as usize];
+                        let next = std::mem::replace(&mut kept.next, list);
+                        kept.network = handle;
+                        list = slot;
+                        let got = world.get_mut::<P>(kept.entity).expect("kept");
+                        got.set_network(Some(entity));
+                        slot = next;
+                    }
                 }
             }
+            network.first = list;
+            self.networks[handle as usize] = network;
+            if self.handles.len() <= entity.slot() {
+                self.handles.resize(world.slots(), u32::MAX);
+            }
+            self.handles[entity.slot()] = handle;
         }
         // What each network before held, shared among the networks its pieces are in now by their
         // capacities, rounded down, the rest to the network its least ID is in.
         self.carried.clear();
-        self.carried.resize(self.networks.len(), 0);
+        self.carried.resize(self.made.len(), 0);
         for found in &self.found {
             let Some(was) = found.was else { continue };
             let old = &mut self.olds[self.old_at[was.slot()] as usize];
-            let network = self.pieces[found.entity.slot()].network;
             if old.first == u32::MAX {
-                old.first = network;
+                old.first = found.made;
             }
             let share = match old.capacity {
                 0 => 0,
@@ -702,13 +1120,14 @@ impl<P: Piece> Networks<P> {
                     (share / u128::from(capacity)) as u64
                 }
             };
-            self.carried[network as usize] += share;
+            self.carried[found.made as usize] += share;
             old.given += share;
         }
         for old in &self.olds {
             self.carried[old.first as usize] += old.held - old.given;
         }
-        for (network, &carried) in self.networks.iter().zip(&self.carried) {
+        for (&handle, &carried) in self.made.iter().zip(&self.carried) {
+            let network = self.networks[handle as usize];
             let got = world.get::<P::Network>(network.entity).expect("made");
             let mut set = got.clone();
             let sums = [network.sums[0], 0, 0];
@@ -718,17 +1137,33 @@ impl<P: Piece> Networks<P> {
             }
         }
         // Every other entity with a network component goes, by ID, whatever the networks before
-        // were. So a world rebuilding afresh, as a copy does, ends as one rebuilding from its last
-        // tick.
-        self.ours.clear();
-        self.ours.resize(world.slots(), Entity::DEAD);
-        for network in &self.networks {
-            self.ours[network.entity.slot()] = network.entity;
-        }
+        // were: after a rebuild, any; after a change, those it touched. So a world rebuilding
+        // afresh, as a copy does, ends as one kept by changes.
         self.gone.clear();
-        for (entity, _) in world.query::<(Entity, &P::Network)>() {
-            if self.ours[entity.slot()] != entity {
+        if whole {
+            self.ours.clear();
+            self.ours.resize(world.slots(), Entity::DEAD);
+            for network in &self.networks {
+                self.ours[network.entity.slot()] = network.entity;
+            }
+            for (entity, _) in world.query::<(Entity, &P::Network)>() {
+                if self.ours[entity.slot()] != entity {
+                    self.gone.push((world.id(entity).expect("alive"), entity));
+                }
+            }
+        } else {
+            for at in 0..self.touched.len() {
+                let handle = self.touched[at];
+                let entity = self.networks[handle as usize].entity;
+                if self
+                    .old_index(entity)
+                    .is_some_and(|old| self.olds[old].taken)
+                {
+                    continue;
+                }
                 self.gone.push((world.id(entity).expect("alive"), entity));
+                self.networks[handle as usize].entity = Entity::DEAD;
+                self.free.push(handle);
             }
         }
         self.gone.sort_unstable_by_key(|&(id, _)| id);
