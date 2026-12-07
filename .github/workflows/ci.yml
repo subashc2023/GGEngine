@@ -3,8 +3,9 @@ name: CI
 # Not for a change to the docs alone, except the Markdown that tests read: docs/LUAU.md, which a
 # test checks against the code; CLAUDE.md, the skills and the subagents, which `gg new` copies; and
 # the AGENTS.md files, whose links a test follows, with ARCHITECTURE.md and README.md, the headings
-# they link to.
+# they link to. By hand too, for a push whose run GitHub never started.
 on:
+  workflow_dispatch:
   push:
     paths:
       - "**"

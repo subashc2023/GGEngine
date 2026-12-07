@@ -3618,22 +3618,15 @@ fn a_held_input_lets_go_after_exactly_its_ticks() {
     }
     let (refused, running, paused, clicked) = client.join().expect("the client didn't panic");
     assert_eq!(refused, "api.bad_params");
-    // The first tick and count of each run of ticks with W down.
-    let mut held: Vec<(u64, u64)> = Vec::new();
-    for &(number, down) in &ticks {
-        match held.last_mut() {
-            Some((first, count)) if down && *first + *count == number => *count += 1,
-            _ if down => held.push((number, 1)),
-            _ => {}
-        }
-    }
-    assert_eq!(
-        held.iter().map(|&(_, count)| count).collect::<Vec<_>>(),
-        [4, 2]
-    );
+    // W was down through the 4 ticks before the first answer and the 2 before the second. No tick
+    // runs between the two holds if the pause comes in the frame that answers the first.
+    let down: Vec<u64> = (ticks.iter())
+        .filter_map(|&(number, down)| down.then_some(number))
+        .collect();
+    let held = (running.ticks - 4..running.ticks).chain(paused.ticks - 2..paused.ticks);
+    assert_eq!(down, held.collect::<Vec<_>>());
     assert!(running.held.is_empty(), "let go of: {:?}", running.held);
-    assert_eq!((running.ticks, running.paused), (held[0].0 + 4, false));
-    assert_eq!((paused.ticks, paused.paused), (held[1].0 + 2, true));
+    assert!(!running.paused && paused.paused);
     assert_eq!((clicked.ticks, clicked.paused), (paused.ticks + 3, true));
     assert!(running.cursor_grabbed && paused.cursor_grabbed);
     assert!(!cx.input().key_down(Key::KeyW));
