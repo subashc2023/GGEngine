@@ -244,9 +244,11 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
 /// is.
 ///
 /// It pays for its search's steps, which the navmesh and the ends tell alike on every peer, and
-/// stops the search where the budget would ([`World::find_path_within`]). Its VM's first search in
-/// a pass brings the navmesh up to date. Later searches in the pass plan on the navmesh that left,
-/// so a script that moves static colliders bakes it at most once a pass.
+/// stops the search where the budget would ([`World::find_path_within`]).
+///
+/// A game's search brings the navmesh up to date first, as [`World::find_path`] does. Of a mod's
+/// searches, only a pass's first does. Later ones plan on the navmesh it left, so a mod that moves
+/// static colliders bakes it at most once a pass.
 pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result<Lua_> {
     shared(|shared| {
         shared.needs(
@@ -254,7 +256,7 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
             || "a path, which reads where every static collider is,".to_owned(),
         )?;
         let mut world = shared.world.borrow_mut();
-        let refresh = !shared.navigated.replace(true);
+        let refresh = shared.held.is_none() || !shared.navigated.replace(true);
         let most = hooks::searches(super::left());
         let (from, to) = (vec3_of(from), vec3_of(to));
         let (corners, steps) = world.find_path_within(from, to, refresh, Some(most));

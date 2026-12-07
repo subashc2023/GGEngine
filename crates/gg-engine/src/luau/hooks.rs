@@ -2472,10 +2472,10 @@ thread_local! {
 /// The most strings [`TEXTS`] keeps room for between sorts: 1.5 MiB, and half as much to merge.
 ///
 /// So a script that sorts a list of up to so many each tick allocates only for its first sort, as
-/// a frame mustn't. A sort of more strings runs past its budget anyway, in any order: the merge
-/// sort isn't adaptive, and each merge compares at least as often as its shorter half has strings,
-/// (n/2)·log2 n times in all for strings in order. With their reads and writes back, a sort of more
-/// than about 31,000 strings runs past a budget.
+/// a frame mustn't. A game's sort of more strings allocates each time. A mod's runs past its budget,
+/// in any order: the merge sort isn't adaptive, and each merge compares at least as often as its
+/// shorter half has strings, (n/2)·log2 n times in all for strings in order. With their reads and
+/// writes back, a mod sorts at most about 31,000 strings.
 const KEPT_TEXTS: usize = 1 << 16;
 
 /// Reads the `n` values of the list at argument 1 and, if all are strings, sorts them as Luau's

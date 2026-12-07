@@ -102,7 +102,7 @@ fn refused(name: &str, text: &str) -> Error {
 }
 
 /// What loading `text` as the script `scripts/refused.luau` gives: the component it declares, or
-/// why it's refused.
+/// why it's refused. Its budget is a mod's, which loops of few turns pass.
 fn ran(name: &str, text: &str) -> gg_core::Result<String> {
     let dir = Scratch::new(&format!("luau-refused-{name}"));
     fs::create_dir_all(dir.0.join("scripts")).expect("a directory");
@@ -111,6 +111,7 @@ fn ran(name: &str, text: &str) -> gg_core::Result<String> {
     let path = dir.0.join("scripts/refused.luau");
     fs::write(&path, text).expect("written");
     let mut host = Scripts::new().expect("Luau starts");
+    host.host.borrow_mut().limit_budget();
     host.load(&mut cx, &path)
 }
 
@@ -770,6 +771,74 @@ fn a_call_into_a_script_that_never_returns_fails_past_its_budget() {
         default(cx.world(), "Looped", "n"),
         Some(Value::F64(100_000.0))
     );
+}
+
+/// A call into a game's script has room for its world: a tick lists 100,000 entities, saves a list
+/// of 100,000 values and loads it. A mod's tick of the same script runs past its budget.
+///
+/// Where a game's call had a mod's budget, it listed fewer than 50,000, and a save of more than
+/// about 30,000 values never loaded.
+#[test]
+fn a_game_s_call_has_room_for_its_world() {
+    let text = "local Crowd = gg.declare(\"Crowd\", { on = false })\n\
+        function Crowd.tick(entity, dt)\n\
+            if not entity[Crowd.on] then return end\n\
+            local listed = gg.each(\"Crowd\")\n\
+            gg.save(\"list\", table.create(99999, 1))\n\
+            local loaded = gg.load(\"list\")\n\
+            assert(#listed == 100000 and #loaded == 99999)\n\
+            entity[Crowd.on] = false\n\
+        end\n\
+        return Crowd\n";
+    let held = Held::new("crowd".to_owned(), Grant::all());
+    for (held, fits) in [(None, true), (Some((held, 1 << 26)), false)] {
+        let logged = crate::testing::logged();
+        let mut host = Host::new(held).expect("Luau starts");
+        let mut world = World::default();
+        host.load(&mut world, "scripts/crowd.luau", text.to_owned())
+            .expect("loads");
+        let crowd: Vec<Entity> = (0..100_000).map(|_| world.spawn(())).collect();
+        for &entity in &crowd {
+            world.add_default(entity, "Crowd").expect("added");
+        }
+        // The first, so a mod's whole budget is left for it.
+        (world.set_field(crowd[0], "Crowd", "on", &Value::Bool(true))).expect("set");
+        host.run(&mut world);
+        let on = world.get_field(crowd[0], "Crowd", "on").expect("a field");
+        assert_eq!(on, Value::Bool(!fits), "fits: {fits}");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes.is_empty(), fits, "{codes:?}");
+    }
+}
+
+/// A call into a game's script that never ends still fails: a loop after a million turns, as soon
+/// as a mod's would, whatever each turn costs, and a pattern that backtracks without end, which
+/// turns no loop of Luau's, past the call's 64 million interrupts.
+#[test]
+fn a_game_s_call_that_never_ends_fails() {
+    let mut host = Host::new(None).expect("Luau starts");
+    let mut world = World::default();
+    let mut failed = |text: &str| {
+        let loaded = host.load(&mut world, "scripts/never.luau", text.to_owned());
+        loaded.expect_err("past the budget").to_string()
+    };
+    let turns = "scripts/never.luau:2: the call into the script ran past its budget of 1000000 \
+                 calls, returns and turns of a loop";
+    for text in [
+        "local x = 0\nwhile true do x += 1 end",
+        // `pcall` catches the failure, and the next turn fails.
+        "local function never() while true do end end\nwhile true do pcall(never) end",
+        // Each turn's body costs 4 interrupts more.
+        &format!("local x = 0\nwhile true do {} end", "x += 1 ".repeat(12)),
+    ] {
+        let message = failed(text);
+        assert!(message.contains(turns), "{text}: {message}");
+    }
+    let pattern = "local a = string.rep(\"a\", 60)\nlocal f = a:find(\"a*a*a*a*a*a*a*a*a*a*b\")";
+    let message = failed(pattern);
+    let over = "scripts/never.luau:2: the call into the script ran past its budget of 64000000 of \
+                Luau's interrupts";
+    assert!(message.contains(over), "{message}");
 }
 
 /// No script code runs outside a call into a script, the only place a script's budget holds.
@@ -2211,6 +2280,7 @@ fn a_type_s_handles_share_one_copy_of_its_name() {
 #[test]
 fn a_field_s_write_pays_for_its_string() {
     let mut host = Host::new(None).expect("Luau starts");
+    host.limit_budget();
     let logged = crate::testing::logged();
     let mut world = World::default();
     let text = "local Label = gg.declare(\"Label\", { writes = 64, text = \"\", ticks = 0 })\n\
@@ -2246,6 +2316,7 @@ fn a_field_s_write_pays_for_its_string() {
 #[test]
 fn a_field_s_read_pays_for_its_string() {
     let mut host = Host::new(None).expect("Luau starts");
+    host.limit_budget();
     let logged = crate::testing::logged();
     let mut world = World::default();
     let text = "local Label = gg.declare(\"Label\", { reads = 64, text = \"\", ticks = 0 })\n\
@@ -3327,7 +3398,7 @@ pub(super) fn called<R: mlua::FromLuaMulti>(
 }
 
 /// Runs `text` as [`called`] does, within `budget` interrupts.
-fn called_within<R: mlua::FromLuaMulti>(
+pub(super) fn called_within<R: mlua::FromLuaMulti>(
     host: &mut Host,
     world: &mut World,
     text: &str,
@@ -3337,6 +3408,7 @@ fn called_within<R: mlua::FromLuaMulti>(
     let Host { lua, shared, .. } = host;
     super::host::lent(shared, world, || {
         shared.budget.set(budget);
+        shared.turns.set(budget);
         shared.room.start();
         lua.load(text).call(args)
     })
@@ -5183,6 +5255,7 @@ fn ran_out(setup: &str, args: &str, work: &str, turns: u32) -> (f64, u32, Vec<St
     );
     let logged = crate::testing::logged();
     let mut host = Host::new(None).expect("Luau starts");
+    host.limit_budget();
     let mut world = World::default();
     host.load(&mut world, "measured.luau", text).expect("loads");
     let entity = world.spawn(());
@@ -5411,6 +5484,7 @@ fn luau_s_own_work_pays_by_its_size() {
         let body = format!("{line}\n").repeat(lines);
         let text = format!("{setup}\n{body}return gg.declare(\"Measured\", {{}})");
         let mut host = Host::new(None).expect("Luau starts");
+        host.limit_budget();
         let loaded = host.load(&mut World::default(), "straight.luau", text);
         let error = loaded.expect_err(name).to_string();
         // The line it failed at, as the error names it.
@@ -5513,6 +5587,7 @@ fn charges_last_about_a_loop_s_budget() {
         let mut least = f64::MAX;
         for _ in 0..3 {
             let mut host = Host::new(None).expect("Luau starts");
+            host.limit_budget();
             let mut world = World::default();
             let start = Instant::now();
             let loaded = host.load(&mut world, "measured.luau", text.clone());
@@ -5533,6 +5608,7 @@ fn charges_last_about_a_loop_s_budget() {
         for _ in 0..3 {
             let logged = crate::testing::logged();
             let mut host = Host::new(None).expect("Luau starts");
+            host.limit_budget();
             let mut world = World::default();
             host.load(&mut world, "measured.luau", text.clone())
                 .expect("loads");
@@ -7241,7 +7317,7 @@ fn a_need_pays_for_the_needs() {
 /// A tick's scripts find a grid made, whether a frame drew it or not, so a paint pays alike: a
 /// paint of a few cells on a grid of 1,024 by 1,024 a scene loaded unmade fits its tick in a world
 /// no frame drew, as in one a frame drew. A paint after the script changed the grid's seed, in
-/// the same tick, pays for making the grid again, and runs past its budget.
+/// the same tick, pays for making the grid again, and runs past a mod's budget.
 ///
 /// Where the paint found the grid as the frames left it, the undrawn world's paint paid for making
 /// it, and failed its tick, so a headless peer or a replay failed where the windowed run went on.
@@ -7270,6 +7346,7 @@ fn drawn_and_undrawn_worlds_pay_alike() {
     for drawn in [true, false] {
         let dir = Scratch::new("luau-drawn-alike");
         let (mut cx, mut scripts) = loaded(&dir, &[("scripts/painter.luau", painter)]);
+        scripts.host.borrow_mut().limit_budget();
         let world = cx.world_mut();
         // As a scene loads it: its shapes without its cells.
         let grid = Sand {
@@ -7335,7 +7412,7 @@ fn a_mod_s_walk_of_happenings_pays_first() {
 /// made, and a mod's type pays for its walk of the tick's events before it walks. A `removed`
 /// hook's table pays as it's made too.
 ///
-/// - A game's type given an event of 40,000 fields fails its `received` past the budget.
+/// - A game's type given an event of 40,000 fields fails its `received` past a mod's budget.
 /// - A mod's hundred types that receive, among 50,000 events none of them is sent, run past the
 ///   mod's budget.
 /// - A mod's type of 2,000 fields taken from 20 entities runs past the mod's budget in its
@@ -7351,6 +7428,7 @@ fn deliveries_pay_where_they_re_made() {
     // A game's type sent a wide event.
     let mut world = World::default();
     let mut host = Host::new(None).expect("Luau starts");
+    host.limit_budget();
     let heard = "local Heard = gg.declare(\"Heard\", { heard = false })\n\
                  function Heard.received(entity, name, event) entity[Heard.heard] = true end\n\
                  return Heard";
@@ -7514,4 +7592,53 @@ fn a_path_s_search_pays_for_its_steps() {
     let looped = format!("{ends}for i = 1, 2000 do local p = gg.find_path(from, to) end");
     let ran = called::<()>(&mut host, &mut world, &looped, ());
     assert!(over(&ran), "{ran:?}");
+}
+
+/// A game's `gg.find_path` plans on the colliders as they are at each search: after a script moves
+/// a wall between a path's ends, its next search in the same pass goes round it. A mod's goes
+/// through, on the navmesh its first search in the pass left, and its next pass's goes round.
+#[test]
+fn a_game_s_paths_see_its_own_moves_at_once() {
+    use crate::{BodyType, BoxCollider3D, NavMeshVolume, RigidBody3D, Transform};
+
+    let fixed = || RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    let placed = |x: f64, y: f64, scale: Vec3| Transform {
+        translation: DVec3::new(x, y, 0.0),
+        scale,
+        ..Transform::IDENTITY
+    };
+    let held = Held::new("walls".to_owned(), Grant::all());
+    for (held, after) in [(None, true), (Some((held, 1 << 26)), false)] {
+        let mut host = Host::new(held).expect("Luau starts");
+        let mut world = World::default();
+        let floor = placed(0.0, -0.5, Vec3::new(20.0, 1.0, 20.0));
+        world.spawn((floor, fixed(), BoxCollider3D::default()));
+        // A wall far from the floor.
+        let wall = placed(60.0, 1.0, Vec3::new(1.0, 2.0, 10.0));
+        let wall = world.spawn((wall, fixed(), BoxCollider3D::default()));
+        let volume = NavMeshVolume {
+            size: Vec3::new(22.0, 4.0, 22.0),
+            ..NavMeshVolume::default()
+        };
+        world.spawn((Transform::IDENTITY, volume));
+        let corners = "local function corners()\n\
+                return #gg.find_path(vector.create(-5, 0, 0), vector.create(5, 0, 0))\n\
+            end\n";
+        let moving = format!(
+            "{corners}local wall = ...\n\
+             local before = corners()\n\
+             wall[gg.component(\"Transform\").translation] = vector.create(0, 1, 0)\n\
+             return before, corners()"
+        );
+        let (before, then): (usize, usize) =
+            called(&mut host, &mut world, &moving, of(wall)).expect("paths");
+        assert_eq!(before, 1, "straight");
+        assert_eq!(then > 1, after, "{then} corners in the same pass");
+        let next = format!("{corners}return corners()");
+        let next: usize = called(&mut host, &mut world, &next, ()).expect("a path");
+        assert!(next > 1, "{next} corners in the next pass");
+    }
 }

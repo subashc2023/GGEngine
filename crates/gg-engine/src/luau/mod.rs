@@ -81,12 +81,22 @@ scoped_tls::scoped_thread_local! {
     static SHARED: Shared
 }
 
-/// The most Luau interrupts a call into a script takes before it fails, as [`Scripts`] says.
+/// The most Luau interrupts a mod's calls in a tick, or a stage of its load, take before they fail.
 ///
 /// Luau interrupts once per call and loop turn, and the engine's patch of it charges more for its
 /// own work by its size ([`hooks`]). The budget is far above a tick's work, yet a loop that never
-/// ends fails soon, even in a debug build.
+/// ends fails soon, even in a debug build: in about 2.4 ms in a release build on an M5 Max.
+///
+/// A call into a game's script passes at most as many of Luau's safepoints, its calls, returns and
+/// loop turns, however much each costs ([`Shared::turns`]). So such a loop fails as soon there.
 const BUDGET: u32 = 1_000_000;
+
+/// The most Luau interrupts a call into a game's script takes before it fails, as [`Scripts`] says.
+///
+/// It's far above [`BUDGET`], because a game's own work is as large as its world. It loads the
+/// largest save: a million values at 32 interrupts each, and 64 MiB of strings at one for 16 bytes,
+/// are about 36 million. All of it lasts about 130 ms in a release build.
+const GAME_BUDGET: u32 = 64 * BUDGET;
 
 /// A layer's Luau scripts, loaded from files in the layer's `load`.
 ///
@@ -208,10 +218,11 @@ const BUDGET: u32 = 1_000_000;
 ///   and after ticks once the scripts have allocated as much as the VM holds alive. So weak tables
 ///   hold alike everywhere.
 ///
-/// Each call into a script takes at most a million of Luau's interrupts, alike on every platform.
-/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game.
-/// Luau's own work and a library call pay from the budget for their work, and an engine call for
-/// its arguments and what it reads of the world, by their sizes, as docs/LUAU.md's sandbox lists.
+/// Each call into a script takes at most 64 million of Luau's interrupts, alike on every platform,
+/// and at most a million calls, returns and loop turns. A call is a tick, or a chunk as it loads.
+/// So a loop that never ends doesn't hang the game. Luau's own work and a library call pay from the
+/// budget for their work, and an engine call for its arguments and what it reads of the world, by
+/// their sizes, as docs/LUAU.md's sandbox lists.
 /// No script code runs outside such a call: the engine checks what a chunk returns and keeps
 /// without calling its metamethods.
 ///
@@ -351,13 +362,20 @@ struct Shared {
     /// The same handles' bits, by their type's name, as `fields` keeps it, and then their field's
     /// ([`fields::Handled`]). So a table of handles finds each without a scan.
     handled: RefCell<BTreeMap<Rc<str>, fields::Handled>>,
-    /// Whether a path's search in this pass refreshed the navmesh ([`World::find_path`]): later
-    /// searches in the pass plan on the navmesh it left. Each lend of the world starts a pass.
+    /// Whether a mod's search for a path in this pass refreshed the navmesh ([`api::find_path`]):
+    /// its later searches in the pass plan on the navmesh that left. Each lend of the world starts
+    /// a pass.
     navigated: Cell<bool>,
     loading: RefCell<Option<Loading>>,
-    /// The interrupts left of the running call's [`BUDGET`]. For a mod, the interrupts left of its
+    /// What `budget` starts with: [`GAME_BUDGET`] for a game's call, or [`BUDGET`] for a mod's
+    /// calls in a tick.
+    whole: u32,
+    /// The interrupts left of the running call's budget. For a mod, the interrupts left of its
     /// calls this tick, or of its load's stage.
     budget: Cell<u32>,
+    /// The safepoints a game's running call has left, of [`BUDGET`]. A mod's stays whole, because
+    /// each safepoint takes at least one interrupt of its budget.
+    turns: Cell<u32>,
     /// `None` for a game's own scripts, which reach everything.
     held: Option<Held>,
     /// At most [`NAMES`] names scripts gave calls that take one (`gg.set_param`, `gg.each`,
@@ -483,6 +501,12 @@ impl Shared {
         let _ = lua.set_memory_limit(limit);
     }
 
+    /// Gives a game's call, or a mod's calls in a tick, their whole budget.
+    fn refill(&self) {
+        self.budget.set(self.whole);
+        self.turns.set(BUDGET);
+    }
+
     /// Takes `interrupts` from the running call's budget, for work an engine call does on a
     /// script's values, such as walking a table's pairs. So a call refused after its walk has paid
     /// for it.
@@ -502,7 +526,8 @@ impl Shared {
             None => "the call into the script ran past its",
         };
         Err(mlua::Error::runtime(format!(
-            "{what} budget of {BUDGET} of Luau's interrupts: {}",
+            "{what} budget of {} of Luau's interrupts: {}",
+            self.whole,
             doing()
         )))
     }
@@ -519,19 +544,27 @@ enum Interrupt {
 /// Counts `interrupts` against the running call's budget: a safepoint's own, and those of the work
 /// it pays for, such as a callee's code ([`hooks`]).
 ///
-/// The call fails past its budget, which it leaves empty. In a development build, it stops there if
-/// a pause is asked. Script code outside any call into a script has no budget, so it fails at once.
+/// The call fails past its budget, which it leaves empty. So does a game's call past its
+/// [`turns`](Shared::turns). In a development build, it stops there if a pause is asked. Script code
+/// outside any call into a script has no budget, so it fails at once.
 fn interrupted(interrupts: u32) -> Interrupt {
     if !SHARED.is_set() {
         return Interrupt::Over;
     }
     SHARED.with(|shared| {
-        let left = shared.budget.get();
-        let Some(after) = left.checked_sub(interrupts) else {
-            shared.budget.set(0);
+        let after = shared.budget.get().checked_sub(interrupts);
+        let within = after.filter(|_| match &shared.held {
+            None => {
+                let turns = shared.turns.get();
+                shared.turns.set(turns.saturating_sub(1));
+                turns > 0
+            }
+            Some(_) => true,
+        });
+        shared.budget.set(within.unwrap_or(0));
+        if within.is_none() {
             return Interrupt::Over;
-        };
-        shared.budget.set(after);
+        }
         #[cfg(feature = "dev")]
         if shared.hooked.pausing() {
             return Interrupt::Pause;
@@ -646,10 +679,13 @@ fn caller(lua: &Lua) -> (String, u32) {
 
 /// The error of a call that ran past its budget at `line` of `script`.
 ///
-/// A mod's call runs past its mod's budget for the tick, or for its load's stage. The error also
-/// covers script code that ran there outside any call into a script. It names `script`, Luau's
-/// name of the chunk, up to 255 bytes, by its first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN)
-/// bytes, as the engine's other errors name a file loading: a mod's path comes from a stranger.
+/// A mod's call runs past its mod's budget for the tick, or for its load's stage. A game's call
+/// runs past its budget, or past its safepoints ([`Shared::turns`]). The error also covers script
+/// code that ran there outside any call into a script.
+///
+/// It names `script`, Luau's name of the chunk, up to 255 bytes, by its first
+/// [`NAME_SHOWN`](crate::reflect::NAME_SHOWN) bytes, as the engine's other errors name a file
+/// loading: a mod's path comes from a stranger.
 fn over_budget(script: &str, line: u32) -> String {
     let script = crate::reflect::shown(script);
     if !SHARED.is_set() {
@@ -658,17 +694,24 @@ fn over_budget(script: &str, line: u32) -> String {
              budget of Luau's interrupts"
         );
     }
-    let (held, loading) = SHARED.with(|shared| {
+    let (held, loading, whole, turns) = SHARED.with(|shared| {
         let loading = (shared.loading.try_borrow()).is_ok_and(|loading| loading.is_some());
-        (shared.held.is_some(), loading)
+        let held = shared.held.is_some();
+        (held, loading, shared.whole, shared.turns.get())
     });
     let what = match (held, loading) {
         (true, true) => "the mod's load ran past its budget",
         (true, false) => "the mod's calls this tick ran past their budget",
         (false, _) => "the call into the script ran past its budget",
     };
+    if turns == 0 {
+        return format!(
+            "{script}:{line}: {what} of {BUDGET} calls, returns and turns of a loop, as a loop \
+             that never ends would"
+        );
+    }
     format!(
-        "{script}:{line}: {what} of {BUDGET} of Luau's interrupts, as a loop that never ends \
+        "{script}:{line}: {what} of {whole} of Luau's interrupts, as a loop that never ends \
          would; interrupts come at each call and each turn of a loop, and Luau's own work, library \
          calls and engine calls take them for their work by its size"
     )

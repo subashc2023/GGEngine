@@ -1172,6 +1172,7 @@ mod tests {
              data.extend({ { type = \"thing\", name = \"big\", values = values } })";
         let data = staged(&[script]).expect("staged");
         let mut host = Host::new(None).expect("Luau starts");
+        host.limit_budget();
         *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
         let mut world = World::default();
         let reading = |reads: u32| {
@@ -1201,6 +1202,7 @@ mod tests {
         let script = "data.extend({ { type = \"item\", name = string.rep(\"i\", 1048576) } })";
         let data = staged(&[script]).expect("staged");
         let mut host = Host::new(None).expect("Luau starts");
+        host.limit_budget();
         *host.shared.data.borrow_mut() = std::rc::Rc::new(std::cell::RefCell::new(data));
         let mut world = World::default();
         let reading = |reads: u32| {
@@ -1251,6 +1253,7 @@ mod tests {
         let data = std::rc::Rc::new(std::cell::RefCell::new(staged(&[script]).expect("staged")));
         let made = least(&|| {
             let mut host = Host::new(None).expect("Luau starts");
+            host.limit_budget();
             *host.shared.data.borrow_mut() = data.clone();
             let mut world = World::default();
             let text = "while true do local d = gg.data(\"thing\", \"big\") end".to_owned();

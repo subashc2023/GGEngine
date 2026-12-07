@@ -28,8 +28,9 @@ use super::fields::{
 };
 use super::hooks::Code;
 use super::{
-    BUDGET, Chunk, Declaring, Field, Heard, Held, Host, Loaded, Loading, SHARED, Shared, action,
-    contacts, data, entities, events, factory, finding, hooks, modules, random, room, saves, ui,
+    BUDGET, Chunk, Declaring, Field, GAME_BUDGET, Heard, Held, Host, Loaded, Loading, SHARED,
+    Shared, action, contacts, data, entities, events, factory, finding, hooks, modules, random,
+    room, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -88,6 +89,10 @@ impl Host {
         let lua = Self::vm(held.is_none()).map_err(vm)?;
         let (held, limit) = held.unzip();
         let limit = limit.unwrap_or(GAME_MEMORY);
+        let whole = match held {
+            Some(_) => BUDGET,
+            None => GAME_BUDGET,
+        };
         lua.set_memory_limit(limit).map_err(vm)?;
         let mut host = Self {
             shared: Shared {
@@ -99,7 +104,9 @@ impl Host {
                 handled: RefCell::default(),
                 navigated: Cell::new(false),
                 loading: RefCell::new(None),
-                budget: Cell::new(BUDGET),
+                whole,
+                budget: Cell::new(whole),
+                turns: Cell::new(BUDGET),
                 held,
                 names: RefCell::default(),
                 names_full: Cell::new(false),
@@ -313,6 +320,13 @@ impl Host {
         self.shared.limit.set(limit);
         self.shared.keeps(&self.lua, 0);
         self.collect(true);
+    }
+
+    /// Gives a game's calls a mod's budget, [`BUDGET`], for a test of what work pays.
+    #[cfg(test)]
+    pub(super) fn limit_budget(&mut self) {
+        self.shared.whole = BUDGET;
+        self.shared.refill();
     }
 
     /// Loads the script `text` at `name`, a path from the project's root. Returns the component
@@ -533,7 +547,7 @@ impl Host {
             ..
         } = self;
         // A mod's calls this tick share one budget.
-        shared.budget.set(BUDGET);
+        shared.refill();
         shared.room.start();
         shared.fresh.borrow_mut().clear();
         // Events tell of every entity sent one, with values of any type, so a mod receives them
@@ -1010,7 +1024,7 @@ fn start(
 /// Readies a call into a script: a game's call gets its own budget.
 pub(super) fn calling(shared: &Shared) {
     if shared.held.is_none() {
-        shared.budget.set(BUDGET);
+        shared.refill();
     }
     #[cfg(feature = "dev")]
     shared.hooked.call();
@@ -1242,8 +1256,9 @@ pub(super) fn settle<const N: usize>(
 /// Runs `f` with `world` lent to the functions Luau calls, in place of `shared`'s world.
 ///
 /// `world` is taken back after, even when a panic unwinds. Each lend is a pass: a tick's scripts,
-/// a chunk, or a stage of a mod's load. Calls that charge as if their caches lasted one pass
-/// (`gg.find`, `gg.each` and `gg.find_path`) start it afresh, so every peer pays alike.
+/// a chunk, or a stage of a mod's load. `gg.find` and `gg.each` charge as if their caches lasted
+/// one pass, and a mod's `gg.find_path` refreshes the navmesh once a pass: each starts the pass
+/// afresh, so every peer runs and pays alike.
 pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R) -> R {
     struct Back<'a> {
         world: &'a mut World,

@@ -269,11 +269,11 @@ components they gained.
     that spawns or renames and then finds pays for a sort each time.
   - A sort by name pays for the bytes its comparisons may compare: at most every name's
     ⌈log2 n⌉ times among n named entities, however alike their starts.
-  - So a call's budget holds `gg.each` of fewer than 50,000 entities, and of fewer than about
-    20,000 where it pays for a sort. It holds a `gg.find` that pays for a sort among fewer than
-    about 30,000 named entities of names a few bytes long, and 28,000 of 16-byte names. Past
-    those, each pass's first such call fails, however much the VM keeps: a game with more keeps
-    its own lists.
+  - A call into a game's script has budget for either among a million entities, sorts included.
+  - A mod's budget for a tick holds `gg.each` of fewer than 50,000 entities, and of fewer than
+    about 20,000 where it pays for a sort. It holds a `gg.find` that pays for a sort among fewer
+    than about 30,000 named entities of names a few bytes long, and 28,000 of 16-byte names. Past
+    those, each pass's first such call fails, however much the VM keeps.
 
 ```lua
 local Transform = gg.component("Transform")
@@ -661,15 +661,17 @@ save: a table under a name.
 
 - The world keeps the saves, so a scene change keeps them, and snapshots, rollback and lockstep
   joiners have them. A save is how a script carries state from one scene to the next.
-- All saves together hold at most 1,000,000 values, tables included, and 64 MiB of strings, keys
-  and names included. A table or string held in two places counts twice.
-  - A save past either is `script.bad_argument`, naming the save, unless it holds no more than the
-    save it replaces. So saves from before the limits load and save again. One save alone still
-    holds no more than the limits, and fails where its read runs past the call's budget.
+- A save holds at most 1,000,000 values, tables included, and 64 MiB of strings, its keys and name
+  included. A table or string held in two places counts twice. A game with more splits it over
+  several names.
+  - A save past either is `script.bad_argument`, naming the save.
+  - A mod's save is refused too where it would take all saves together, the game's included, past
+    either, unless it holds no more than the save it replaces. A game's own saves have no such
+    pool, so nothing a mod saves keeps a game from saving.
   - `gg.load` pays first for what it makes, as `gg.data` does: 32 interrupts a value, tables
-    included, and an interrupt for 16 bytes of strings ([budget](#the-sandbox)). So a save of more
-    than about 30,000 values doesn't load in one call: the load runs past the budget before it
-    makes any of it.
+    included, and an interrupt for 16 bytes of strings ([budget](#the-sandbox)). A call into a
+    game's script has budget for the largest save. A mod loads no save of more than about 30,000
+    values: the load runs past the mod's budget before it makes any of it.
   - Reading a table to save costs the call about an interrupt a value ([budget](#the-sandbox)):
     one for each table and each of its pairs, one for each 16 slots of its room, and one for each
     value of a table held again. A save refused has paid for what it read.
@@ -867,13 +869,15 @@ once its chunk has run.
   - It cuts at 4096 bytes with `[cut at 4096 bytes of N]`.
   - A mod's lines carry `"mod"`.
   - Past 32 lines a second of ticks, a mod's lines go unprinted and `mod.unprinted` warns.
-- **Budget.** A call into a script takes at most 1,000,000 of Luau's interrupts.
+- **Budget.** A call into a game's script takes at most 64,000,000 of Luau's interrupts. A mod's
+  calls in a tick share 1,000,000.
   - A call is one entity's tick, or a chunk as it loads.
-  - Interrupts come at each call, return and turn of a loop.
+  - Interrupts come at each call, return and turn of a loop. A game's call also fails past
+    1,000,000 of those, whatever each costs, so a loop that never ends fails as soon as a mod's.
   - Luau's own work pays too, by its size, as the engine's patch of Luau charges it. Each kind of
-    work is priced so that a budget of it lasts about as long as a budget of an empty loop: some
-    2 ms in a release build. A rehash of a large hash part lasts far longer
-    ([DEFECTS.md](DEFECTS.md)).
+    work is priced so that a million interrupts of it last about as long as a million turns of an
+    empty loop: some 2 ms in a release build, so a game's whole budget lasts some 130 ms. A rehash
+    of a large hash part lasts far longer ([DEFECTS.md](DEFECTS.md)).
 
     | Work | Costs |
     | :- | :- |
@@ -896,9 +900,9 @@ once its chunk has run.
       or `table.remove`. So does the next call, return or loop turn.
     - A call pays for its callee's whole code as it enters, however little of it runs. So the
       calls of a mod's tick, which share one budget, spend it at their entries: 3,000 calls of a
-      function of 1,000 instructions cost about 1.1 million interrupts, past the budget. A chunk of
-      more than about 2.7 million instructions can't load, as its entry alone costs the budget
-      ([DEFECTS.md](DEFECTS.md)).
+      function of 1,000 instructions cost about 1.1 million interrupts, past the budget. A mod's
+      chunk of more than about 2.7 million instructions can't load, as its entry alone costs the
+      budget ([DEFECTS.md](DEFECTS.md)).
   - A library call pays for its work too, by its arguments' sizes, priced alike.
 
     | Work | Costs |
@@ -1009,9 +1013,10 @@ once its chunk has run.
     made: they're made before the scripts run, as a frame makes them, so a headless run, a replay
     and every peer find them alike. A paint pays to make a grid only after a write of the same
     pass changed it, such as of its seed, size or shapes.
-  - `gg.find_path`'s search stops where its budget runs out, and the call fails. A VM's first
-    search in a pass brings the navmesh up to date: later searches in the pass plan on the navmesh
-    it left, though a script moved a static collider since.
+  - `gg.find_path`'s search stops where its budget runs out, and the call fails. A game's search
+    sees every static collider where it is now. Of a mod's, a pass's first brings the navmesh up to
+    date: later searches in the pass plan on the navmesh it left, though the mod moved a static
+    collider since.
   - `gg.find` and `gg.each` pay as if what their VM keeps were made afresh at each pass of its
     scripts (a tick's, a chunk's): what a joiner's VM, a restored run or a rollback's rerun keep
     differs. A find pays for a sort of the named entities, unless the pass's last find checked

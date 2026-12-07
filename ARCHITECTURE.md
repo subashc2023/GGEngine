@@ -394,6 +394,9 @@ the details.
       where
       [DEFECTS.md](docs/DEFECTS.md)'s Scripts says. So a loop of calls on long strings or tables
       fails alike, and a call that does little fits.
+    - A call into a game's script has 64 times the budget of a mod's whole tick, because a game's
+      own work is as large as its world. It also has a most of calls, returns and loop turns, so its
+      endless loop fails as soon as a mod's.
     - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
       for a mod's. Otherwise a script allocating without end would end the process.
     - Ticks don't allocate, except for a string or table Rust gives a script, such as a text
@@ -1439,7 +1442,7 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
   heap, which holds the engine's errors a script gets, as strings. What the VM keeps outside its
   heap for as long as it lives, its handles, lowers its limit as they're made.
 - What a mod's scripts add to the world fails past 1 GiB of world (`script.world_full`), declared
-  defaults included. A game's own scripts add without bound, like Rust code.
+  defaults included. A game's own scripts add and save without bound, like Rust code.
   - The world is measured from its content, never from capacities or a VM's memory, so every peer
     refuses at the same call. It counts each table, empty or not, what rapier keeps for each body,
     collider, character and joint, scripts' components that left their entities, and the most that

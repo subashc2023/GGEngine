@@ -34,12 +34,12 @@ const DEPTH: usize = 8;
 /// The longest name of a save, in bytes.
 const NAME: usize = 64;
 
-/// The most values all saves hold together, tables included. A table held in two places counts
-/// twice, as its copies do.
+/// The most values a save holds, tables included, and all saves together after a mod's save. A
+/// table held in two places counts twice, as its copies do.
 const MOST_VALUES: usize = 1_000_000;
 
-/// The most bytes of strings all saves hold together, keys and the saves' names included. A string
-/// held in two places counts twice.
+/// The most bytes of strings a save holds, its keys and name included, and all saves together after
+/// a mod's save. A string held in two places counts twice.
 const MOST_TEXT: usize = 64 << 20;
 
 /// What the scripts saved with `gg.save`, by name, each a table's value.
@@ -48,8 +48,9 @@ const MOST_TEXT: usize = 64 << 20;
 /// leaves it. The hash doesn't read it, like the world's other resources. What scripts do with it
 /// shows in the hash.
 ///
-/// It keeps what each save holds, so `gg.save` holds them together to [`MOST_VALUES`] and
-/// [`MOST_TEXT`]. [`load`](Saved::load) counts them again.
+/// It keeps what each save holds, so a mod's `gg.save` holds them together to [`MOST_VALUES`] and
+/// [`MOST_TEXT`]. A game's own scripts save as much as they like under several names, as they add
+/// to the world. [`load`](Saved::load) counts them again.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Saves {
     saved: BTreeMap<String, Kept>,
@@ -232,9 +233,10 @@ fn name_of(call: &str, name: &Lua_) -> mlua::Result<String> {
 /// once the tick has run.
 ///
 /// The table is walked once and counted at each place that holds a table ([`Reader`]). The walk
-/// pays the call's budget as it goes, so a save refused pays for what it walked. Then the save is
-/// held with the others to [`MOST_VALUES`] and [`MOST_TEXT`], a mod's copy is counted against the
-/// world's room ([`room::adds`]), and only then is it copied.
+/// pays the call's budget as it goes, so a save refused pays for what it walked. Each save alone is
+/// held to [`MOST_VALUES`] and [`MOST_TEXT`]. A mod's is then held to them with all the others
+/// ([`fits`]), and its copy is counted against the world's room ([`room::adds`]). Only then is it
+/// copied.
 ///
 /// A mod needs `write` of the whole world, because the game's own scripts read the saves.
 fn save(lua: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
@@ -256,7 +258,9 @@ fn save(lua: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
         let held = saves.map_or(Size::default(), |saves| saves.size);
         let old = saves.and_then(|saves| saves.saved.get(&name));
         let old = old.map_or(Size::default(), |kept| kept.size);
-        fits(&name, held, old, size)?;
+        if shared.held.is_some() {
+            fits(&name, held, old, size)?;
+        }
         let more = size.bytes().saturating_sub(old.bytes());
         room::adds(shared, &world, |_, _| more)?;
         let value = reader.copy(root);
@@ -270,18 +274,20 @@ fn save(lua: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
     })
 }
 
-/// Fails with `script.bad_argument` where save `name`, holding `size` in place of `old`, would take
-/// what all saves hold, `held`, past [`MOST_VALUES`] or [`MOST_TEXT`]. A save holding no more than
-/// `old` of either passes, so saves past the most from before it save again.
+/// Fails with `script.bad_argument` where a mod's save `name`, holding `size` in place of `old`,
+/// would take what all saves hold, `held`, past [`MOST_VALUES`] or [`MOST_TEXT`]. A save holding no
+/// more than `old` of either passes, so a mod replaces a save though a game's pass the most.
 fn fits(name: &str, held: Size, old: Size, size: Size) -> mlua::Result<()> {
     let values = held.values - old.values + size.values;
     let text = held.text - old.text + size.text;
     let past = if values > MOST_VALUES && size.values > old.values {
-        format!("{values} values, past the most all saves hold together, {MOST_VALUES}")
+        format!(
+            "{values} values, past the most all saves hold together after a mod's, {MOST_VALUES}"
+        )
     } else if text > MOST_TEXT && size.text > old.text {
         format!(
-            "{text} bytes of strings, past the most all saves hold together, {MOST_TEXT}, keys \
-             and names included"
+            "{text} bytes of strings, past the most all saves hold together after a mod's, \
+             {MOST_TEXT}, keys and names included"
         )
     } else {
         return Ok(());
@@ -297,8 +303,8 @@ fn fits(name: &str, held: Size, old: Size, size: Size) -> mlua::Result<()> {
 ///
 /// A mod needs `read` of the whole world, because the game's own scripts save. It pays first for
 /// what it makes, by what the save holds, as `gg.data` pays for its values
-/// ([`hooks::made_values`]). So a save larger than a call's budget
-/// doesn't load.
+/// ([`hooks::made_values`]). A game's call has room for the largest save. A mod's, whose budget is
+/// smaller, loads none of more than about 30,000 values.
 fn load(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
     shared(|shared| {
         entities::ticking(shared, "loads saves")?;
@@ -551,21 +557,21 @@ impl<'s> Reader<'s> {
 
     /// Counts `more` toward the save's copy.
     ///
-    /// Fails with `script.bad_argument` past [`MOST_VALUES`] or [`MOST_TEXT`], which all saves
-    /// hold together.
+    /// Fails with `script.bad_argument` past [`MOST_VALUES`] or [`MOST_TEXT`], for a game's save
+    /// too: a small table held at many places could copy past the process's memory.
     fn count(&mut self, more: Size) -> mlua::Result<()> {
         self.size.values = self.size.values.saturating_add(more.values);
         self.size.text = self.size.text.saturating_add(more.text);
         if self.size.values > MOST_VALUES {
             return Err(self.bad(&format!(
-                "holds more than {MOST_VALUES} values, the most all saves hold together; a table \
-                 held in two places counts twice"
+                "holds more than {MOST_VALUES} values, the most a save holds; a table held in two \
+                 places counts twice"
             )));
         }
         if self.size.text > MOST_TEXT {
             return Err(self.bad(&format!(
                 "holds more than {MOST_TEXT} bytes of strings, keys and its name included, the \
-                 most all saves hold together; a string held in two places counts twice"
+                 most a save holds; a string held in two places counts twice"
             )));
         }
         Ok(())
@@ -675,8 +681,8 @@ pub(crate) fn put(world: &mut World, line: &str) -> Result<()> {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::super::tests::{called, code_of};
-    use super::super::{Held, Host};
+    use super::super::tests::{called, called_within, code_of};
+    use super::super::{GAME_BUDGET, Held, Host};
     use super::*;
     use crate::grant::Grant;
 
@@ -712,12 +718,14 @@ mod tests {
         }
     }
 
-    /// All saves together hold at most a million values and 64 MiB of strings, names included. A
-    /// save past either is refused unless it holds no more than the save it replaces. So saves
-    /// from before the limits still load, and save again as large.
+    /// A mod's save leaves all saves together at most a million values and 64 MiB of strings, names
+    /// included. One past either is refused unless it holds no more than the save it replaces. So
+    /// saves past the limits still load, and a mod saves them again as large.
     #[test]
-    fn saves_together_hold_at_most_a_million_values_and_64_mib_of_strings() {
-        let mut host = Host::new(None).expect("Luau starts");
+    fn a_mod_s_saves_hold_all_to_a_million_values_and_64_mib_of_strings() {
+        // Memory for the 40 MiB strings its calls are given.
+        let held = Held::new("saver".to_owned(), Grant::all());
+        let mut host = Host::new(Some((held, 1 << 28))).expect("Luau starts");
         let mut world = World::default();
         // 600,001 values, the table's included.
         saving(&mut host, &mut world, "a", "table.create(600000, 1)").expect("within");
@@ -740,7 +748,7 @@ mod tests {
         assert_eq!(code_of(&refused), Some("script.bad_argument"));
         strings(&mut host, &mut world, "t", 23).expect("within");
 
-        // Saves from before the limits: two of 600,000 numbers each.
+        // Saves past the limits, as a game's: two of 600,000 numbers each.
         let numbers = Value::List(vec![Value::F64(1.0); 600_000]);
         let save = |name: &str| {
             Value::Struct(vec![
@@ -756,6 +764,40 @@ mod tests {
         let refused = saving(&mut host, &mut world, "c", "{}");
         assert_eq!(code_of(&refused), Some("script.bad_argument"));
         saving(&mut host, &mut world, "a", "{ 4 }").expect("smaller");
+    }
+
+    /// A game's own saves share no pool, with mods' or with each other: two names hold 600,000
+    /// values each, and then, beside a mod's save that filled the pool, a third saves. Each save
+    /// alone holds at most a million values.
+    ///
+    /// Where all saves shared one pool, the second failed, and so did any beside the mod's.
+    #[test]
+    fn a_game_s_saves_share_no_pool() {
+        let mut game = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        for name in ["a", "b"] {
+            saving(&mut game, &mut world, name, "table.create(600000, 1)").expect("saved");
+        }
+        let alone = "gg.save(\"c\", table.create(1000000, 1))";
+        let alone = called_within::<()>(&mut game, &mut world, alone, (), GAME_BUDGET);
+        let message = alone.expect_err("past a save's most").to_string();
+        assert!(
+            message.contains("1000000 values, the most a save holds"),
+            "{message}"
+        );
+
+        let mut world = World::default();
+        let held = Held::new("saver".to_owned(), Grant::all());
+        let mut modded = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+        // Two, as one of a million values runs past a mod's budget.
+        for name in ["m", "n"] {
+            saving(&mut modded, &mut world, name, "table.create(499999, 1)").expect("within");
+        }
+        let full = saving(&mut modded, &mut world, "o", "{}");
+        assert_eq!(code_of(&full), Some("script.bad_argument"), "full");
+        saving(&mut game, &mut world, "a", "{ 1 }").expect("beside a mod's");
+        let loaded = called::<usize>(&mut game, &mut world, "return #gg.load(\"a\")", ());
+        assert_eq!(loaded.expect("loaded"), 1);
     }
 
     /// A table held in two places saves as two copies of it do, so the walk once changes no save's
