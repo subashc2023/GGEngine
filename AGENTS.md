@@ -102,7 +102,8 @@ without `dev` use the package's.
 ### Running games, debugging, sound and art
 
 Four skills hold how to work on a game, in [.claude/skills](.claude/skills). Claude Code loads one
-as its task needs it; another agent reads its `SKILL.md` before that task.
+as its task needs it, and so does Pi once it trusts the project. Another agent reads its `SKILL.md`
+before that task.
 
 | Skill | Read it before |
 |---|---|

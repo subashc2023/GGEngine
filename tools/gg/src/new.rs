@@ -1167,6 +1167,14 @@ mod tests {
                 .map(|name| name.trim_end_matches(".md"))
                 .expect("a skill's folder or a subagent's file");
             assert!(agents.contains(&format!("`{name}`")), "{name}");
+            // Pi loads no skill whose header isn't YAML, where `: ` can't be in unquoted text.
+            let description = (text.lines())
+                .find_map(|line| line.strip_prefix("description: "))
+                .expect("a description");
+            assert!(
+                description.starts_with('"') || !description.contains(": "),
+                "{file}'s description needs quotes"
+            );
         }
         assert!(agents.contains("\ngg setup\n"), "{agents}");
         assert!(

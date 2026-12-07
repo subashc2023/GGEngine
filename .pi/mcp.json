@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "gg": {
+      "command": "target/debug/gg",
+      "args": ["mcp"],
+      "cwd": ".",
+      "description": "The gg tool API on a game running under `gg run`: status, logs, captures, pixels, entities, scenes, art"
+    }
+  }
+}
