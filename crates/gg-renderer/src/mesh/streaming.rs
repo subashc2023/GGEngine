@@ -476,6 +476,20 @@ impl MeshPass {
         self.meshlet_table.write(&self.device, frame)
     }
 
+    /// Makes the scene's GPU tables anew where its slots or order outgrew them, before the frame
+    /// begins. A table that fails to be made stays as it was, and one made waits beside the old
+    /// until a frame begins.
+    pub(crate) fn grow_scene(&mut self) -> Result<()> {
+        self.scene.grow(&self.device)
+    }
+
+    /// The most bytes [`MeshPass::upload`] takes of the frame's arena for what the world can
+    /// grow: the scene's changes and `uploads`' texture writes.
+    pub(crate) fn upload_bytes(&self, uploads: &Uploads) -> u64 {
+        let writes = uploads.write_bytes.len() + 16 * uploads.writes.len();
+        self.scene.pending_bytes() + writes as u64
+    }
+
     /// The materials table's address, which the frame's data carries. 0 before any is added.
     pub(crate) fn materials_address(&self) -> u64 {
         self.materials.address()

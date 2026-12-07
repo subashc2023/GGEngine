@@ -173,9 +173,12 @@ pub(crate) struct History {
 impl History {
     /// Makes its images again at `size`, if they're another size or none yet. The frame then
     /// resolves against none.
-    pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<()> {
+    ///
+    /// Returns whether it made them. The caller then [forgets](TaaPass::forget) the frame before,
+    /// because a frame that didn't begin leaves the next frame its number.
+    pub(crate) fn prepare(&mut self, device: &Arc<Device>, size: [u32; 2]) -> Result<bool> {
         if (self.images.as_ref()).is_some_and(|images| images[0].size() == size) {
-            return Ok(());
+            return Ok(false);
         }
         // Those there retire until the GPU is done with them.
         self.images = None;
@@ -188,13 +191,13 @@ impl History {
             image("taa flicker 0")?,
             image("taa flicker 1")?,
         ]);
-        Ok(())
+        Ok(true)
     }
 
     /// Lets its images go, so a view that stopped antialiasing doesn't hold 48 bytes a pixel.
     ///
-    /// They retire until the GPU is done with them. The next resolving frame follows a gap, so it
-    /// resolves against none.
+    /// They retire until the GPU is done with them. The next resolving frame makes them again, so
+    /// it resolves against none.
     pub(crate) fn release(&mut self) {
         self.images = None;
     }
@@ -257,7 +260,8 @@ impl TaaPass {
 
     /// Forgets the frame before, so the next resolving frame shows only what it draws.
     ///
-    /// A cut calls it, because the history holds what the view saw before it.
+    /// A cut calls it, because the history holds what the view saw before it. So does a frame
+    /// whose [`History`] is made again or let go, because the history then holds nothing.
     pub(crate) fn forget(&mut self) {
         self.last = None;
     }

@@ -1047,7 +1047,12 @@ impl Drawing {
             textures: &mut delta,
             pixels_per_point: 1.0,
         };
-        renderer.render(data, ui, &mut [])?;
+        // A headless renderer renders every frame but one that GPU memory has no room for, which
+        // would leave the last frame's image to read back.
+        if !renderer.render(data, ui, &mut [])? {
+            let message = "GPU memory has no room for a frame of the bake";
+            return Err(Error::new("gpu.out_of_memory", message));
+        }
         Ok(())
     }
 

@@ -8,6 +8,7 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::fmt;
 use std::ptr;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use ash::{ext, vk};
 use gg_core::Result;
@@ -114,6 +115,9 @@ pub(crate) struct Allocator {
     /// The functions [`name_memory`] names memory through. VMA borrows them until the allocator is
     /// destroyed.
     _debug_utils: Option<Box<ext::debug_utils::Device>>,
+    /// The most bytes its allocations may hold together ([`Allocator::limit`]). Only the GPU
+    /// tests lower it, from `u64::MAX`.
+    limit: AtomicU64,
 }
 
 // SAFETY: VMA synchronizes the allocator itself, because it isn't made externally synchronized.
@@ -212,7 +216,34 @@ impl Allocator {
         Ok(Self {
             raw,
             _debug_utils: debug_utils,
+            limit: AtomicU64::new(u64::MAX),
         })
+    }
+
+    /// Has later buffers, and memory for images to share ([`Allocator::allocate_memory`]), fail
+    /// with `gpu.out_of_memory` past `headroom` bytes more than its allocations hold now. So it
+    /// acts as a GPU whose memory runs out there would.
+    pub(crate) fn limit(&self, headroom: u64) {
+        let held = self.allocated();
+        self.limit
+            .store(held.saturating_add(headroom), Ordering::Relaxed);
+    }
+
+    /// The bytes its allocations hold, in every heap.
+    fn allocated(&self) -> u64 {
+        (self.heap_budgets().iter())
+            .map(|&(_, _, allocated)| allocated)
+            .sum()
+    }
+
+    /// Fails `call` for `subject` as Vulkan does for want of memory, if `bytes` more would pass
+    /// [`Allocator::limit`]. The subject is made only for the failure.
+    fn within_limit(&self, bytes: u64, call: &str, subject: impl FnOnce() -> String) -> Result<()> {
+        let limit = self.limit.load(Ordering::Relaxed);
+        if limit != u64::MAX && self.allocated().saturating_add(bytes) > limit {
+            return check(call, subject(), vk::Result::ERROR_OUT_OF_DEVICE_MEMORY);
+        }
+        Ok(())
     }
 
     /// Makes the buffer `name` and binds memory to it.
@@ -222,6 +253,9 @@ impl Allocator {
         memory: Memory,
         name: &str,
     ) -> Result<(vk::Buffer, Allocation)> {
+        let size = info.size;
+        let subject = || format!("buffer {name:?} of {size} bytes in {memory:?} memory");
+        self.within_limit(size, "vmaCreateBuffer", subject)?;
         let mut buffer = vk::Buffer::null();
         let mut raw = ptr::null_mut();
         // SAFETY: zero is valid for every field of this plain-data struct, which VMA fills.
@@ -238,7 +272,6 @@ impl Allocator {
                 &mut allocation_info,
             )
         };
-        let size = info.size;
         check(
             "vmaCreateBuffer",
             format_args!("buffer {name:?} of {size} bytes in {memory:?} memory"),
@@ -291,6 +324,9 @@ impl Allocator {
         requirements: &vk::MemoryRequirements,
         name: &str,
     ) -> Result<Allocation> {
+        let size = requirements.size;
+        let subject = || format!("{name:?}, {size} bytes");
+        self.within_limit(size, "vmaAllocateMemory", subject)?;
         // Its own memory, so freeing it gives the memory back when the images' sizes change.
         let info = VmaAllocationCreateInfo {
             flags: VmaAllocationCreateFlagBits::VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT.0 as u32,
@@ -312,7 +348,6 @@ impl Allocator {
                 &mut allocation_info,
             )
         };
-        let size = requirements.size;
         check(
             "vmaAllocateMemory",
             format_args!("{name:?}, {size} bytes"),

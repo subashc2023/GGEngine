@@ -995,10 +995,15 @@ impl Upload<'_> {
 /// - A frame's own arena holds geometry, data shaders read, and pixels on their way to textures.
 ///   It resets when the frame's slot comes round again. It grows by adding buffers, and the reset
 ///   merges them into one big enough for them all. So frames stop allocating at a steady state.
+/// - A reset also makes room for what the frame says it will take ([`Frames::reserve`]), before
+///   the frame acquires anything.
 /// - Neither grows a buffer past the device's buffer limit ([`Device::buffer_limit`]). A frame
-///   that takes more than the limit keeps adding buffers each time its slot comes round.
+///   that takes more than the limit, unreserved, keeps adding buffers each time its slot comes
+///   round.
 /// - Staging holds the parts of meshes and textures a frame streams. It is emptied as each frame
 ///   is submitted, so that it holds nothing once the parts stop coming.
+///
+/// [`Frames::reserve`]: crate::Frames::reserve
 pub(super) struct Arena {
     usage: vk::BufferUsageFlags,
     memory: Memory,
@@ -1006,9 +1011,10 @@ pub(super) struct Arena {
     name: String,
     /// The least a new buffer holds.
     least: u64,
-    /// The newest buffer last; only it has room.
+    /// Uploads fill the buffer at `current`, then those after it, which are empty.
     buffers: Vec<Buffer>,
-    /// How much of the newest buffer is used.
+    current: usize,
+    /// How much of the buffer at `current` is used.
     used: u64,
     /// What the uploads since it was last emptied took, each from a multiple of the alignment.
     taken: u64,
@@ -1065,6 +1071,7 @@ impl Arena {
             name,
             least,
             buffers: Vec::new(),
+            current: 0,
             used: 0,
             taken: 0,
             peak: 0,
@@ -1073,29 +1080,86 @@ impl Arena {
         }
     }
 
-    /// Empties the arena, once the GPU has finished the frame that last used it.
+    /// Empties the arena, once the GPU has finished the frame that last used it, and makes room
+    /// for the `reserve` bytes its next uses will take.
     ///
     /// An arena that grew past one buffer merges into one with [`room`](Self::room) for the most
-    /// its window's uses took. So it holds about a quarter more than its uses take, not the sum of
-    /// its doublings. At the end of a window, an arena holding more than twice that room shrinks
-    /// to it. The buffers let go retire until the GPU has finished what used them.
-    pub(super) fn reset(&mut self, device: &Arc<Device>) -> Result<()> {
+    /// its window's uses took or reserved. So it holds about a quarter more than its uses take, not
+    /// the sum of its doublings. At the end of a window, an arena holding more than twice that room
+    /// shrinks to it. A reserve past the device's buffer limit takes buffers of the limit, one more
+    /// than it fills, for what uploads leave at each buffer's end. Such buffers past what the
+    /// reserve takes are kept until the window's end.
+    ///
+    /// The new buffers are made before the old ones go, and the old ones retire until the GPU has
+    /// finished what used them. If memory has no room for a buffer of that room, it tries one of
+    /// exactly the reserve. If that fails too, it keeps the old buffers, and goes on with them if
+    /// they [take](Self::takes) the reserve. Otherwise it fails, keeping no record of the reserve.
+    pub(super) fn reset(&mut self, device: &Arc<Device>, reserve: u64) -> Result<()> {
         self.recent = self.recent.max(self.taken);
         self.resets += 1;
-        let room = self.room(self.recent, device.buffer_limit());
-        if self.buffers.len() > 1 {
-            self.buffers.clear();
-            self.grow(device, room)?;
-        } else if self.resets >= Self::WINDOW {
-            if self.held() > 2 * room {
-                self.buffers.clear();
-                self.grow(device, room)?;
+        (self.current, self.used, self.taken) = (0, 0, 0);
+        let limit = device.buffer_limit();
+        let window = self.resets >= Self::WINDOW;
+        let remade = if reserve > limit {
+            let len = self.buffers.len() as u64;
+            let count = reserve.div_ceil(limit) + 1;
+            if self.takes(reserve, limit) && !(window && len > count) {
+                Ok(())
+            } else {
+                self.remake(device, limit, count)
             }
+        } else {
+            let room = self.room(self.recent.max(reserve), limit);
+            if self.buffers.len() > 1 || self.held() < reserve || (window && self.held() > 2 * room)
+            {
+                let exact = reserve.max(self.least);
+                self.remake(device, room, 1).or_else(|error| {
+                    if exact < room && !self.takes(reserve, limit) {
+                        self.remake(device, exact, 1)
+                    } else {
+                        Err(error)
+                    }
+                })
+            } else {
+                Ok(())
+            }
+        };
+        if remade.is_err() && !self.takes(reserve, limit) {
+            return remade;
+        }
+        self.recent = self.recent.max(reserve);
+        if window {
             (self.recent, self.resets) = (0, 0);
         }
-        self.used = 0;
-        self.taken = 0;
         Ok(())
+    }
+
+    /// Replaces its buffers with `count` new ones of `size` bytes. If any fails to be made, it
+    /// keeps the buffers it had, and the new ones made go.
+    fn remake(&mut self, device: &Arc<Device>, size: u64, count: u64) -> Result<()> {
+        let (usage, memory, name) = (self.usage, self.memory, &self.name);
+        let mut made = Vec::new();
+        for _ in 0..count {
+            made.push(Buffer::new(device, size, usage, memory, name)?);
+        }
+        self.buffers = made;
+        Ok(())
+    }
+
+    /// Whether its buffers take `reserve` bytes of uploads however a frame splits them, as
+    /// [`upload`](Self::upload) places them.
+    ///
+    /// An upload that doesn't fit at the end of one buffer moves to the next, leaving the end
+    /// unused. So up to `limit`, the device's buffer limit, one buffer must hold the whole reserve.
+    /// Past it, the reserve takes as many buffers of the limit as [`reset`](Self::reset) makes.
+    fn takes(&self, reserve: u64, limit: u64) -> bool {
+        if reserve > limit {
+            let count = reserve.div_ceil(limit) + 1;
+            self.buffers.len() as u64 >= count
+                && self.buffers.iter().all(|buffer| buffer.size() == limit)
+        } else {
+            reserve == 0 || self.buffers.iter().any(|buffer| buffer.size() >= reserve)
+        }
     }
 
     /// The room an arena keeps for uses that took `taken`: a quarter more, in whole 64 KiB, and
@@ -1122,6 +1186,7 @@ impl Arena {
     /// recorded.
     pub(super) fn clear(&mut self) {
         self.buffers.clear();
+        self.current = 0;
         self.used = 0;
         self.taken = 0;
     }
@@ -1142,12 +1207,20 @@ impl Arena {
     fn upload<'a>(&mut self, device: &Arc<Device>, bytes: &[u8]) -> Result<Upload<'a>> {
         let size = bytes.len() as u64;
         let mut offset = self.used.next_multiple_of(Self::ALIGNMENT);
-        let room = self.buffers.last().map_or(0, Buffer::size);
-        if self.buffers.is_empty() || offset + size > room {
-            self.grow(device, self.grown(room, size, device.buffer_limit()))?;
+        let fits = |buffer: &Buffer| offset + size <= buffer.size();
+        if !self.buffers.get(self.current).is_some_and(fits) {
+            // The first empty buffer after it that holds the upload, else a new one.
+            let after = self.current + 1..self.buffers.len();
+            match after.into_iter().find(|&i| size <= self.buffers[i].size()) {
+                Some(i) => self.current = i,
+                None => {
+                    let last = self.buffers.last().map_or(0, Buffer::size);
+                    self.grow(device, self.grown(last, size, device.buffer_limit()))?;
+                }
+            }
             offset = 0;
         }
-        let buffer = self.buffers.last_mut().expect("the arena just made room");
+        let buffer = &mut self.buffers[self.current];
         buffer.write(offset, bytes);
         self.used = offset + size;
         self.taken += size.next_multiple_of(Self::ALIGNMENT);
@@ -1162,9 +1235,11 @@ impl Arena {
         })
     }
 
+    /// Adds a buffer of `size` bytes, which uploads fill next.
     fn grow(&mut self, device: &Arc<Device>, size: u64) -> Result<()> {
         let buffer = Buffer::new(device, size, self.usage, self.memory, &self.name)?;
         self.buffers.push(buffer);
+        self.current = self.buffers.len() - 1;
         self.used = 0;
         Ok(())
     }

@@ -1,11 +1,13 @@
 //! A frame: which passes it runs, planned into its render graph, and their recording.
 
 use std::iter;
+use std::time::Duration;
 
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
-use gg_core::{Result, label};
+use gg_core::{Error, Result, label};
 use gg_gpu::{
-    ColorImage, Frame, ImageId, PassId, RenderPass, Target, Texture as GpuTexture, TextureFormat,
+    ColorImage, Frame, Frames, ImageId, PassId, RenderPass, Target, Texture as GpuTexture,
+    TextureFormat,
 };
 use tracing::warn;
 
@@ -58,6 +60,74 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
         );
         *missing = Some(name.to_owned());
     }
+}
+
+/// The most bytes a frame takes of its arena for what the world can grow, and 1 MiB for the rest.
+///
+/// That is the scene's changes and the texture writes. If the frame renders the `view`, it's also
+/// the draws' and the canvas's arrays, the skins' joints, the lights, the emitters and the
+/// culling's runs.
+fn arena_bytes(
+    data: &RenderData<'_>,
+    view: Option<&ViewPasses>,
+    meshes: &MeshPass,
+    lighting: &Lighting,
+    particles: &ParticlePass,
+) -> u64 {
+    let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
+    let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
+    if let Some(view) = view {
+        for draws in [data.draws, data.canvas] {
+            bytes += aligned(size_of_val(draws.transforms.as_slice()))
+                + aligned(size_of_val(draws.ids.as_slice()))
+                + aligned(draws.params.len());
+        }
+        bytes += aligned(size_of_val(data.draws.joints.as_slice()))
+            + aligned(size_of_val(lighting.lights()))
+            + particles.upload_bytes()
+            + (view.before.cull.as_ref()).map_or(0, CullPlan::upload_bytes);
+    }
+    bytes
+}
+
+/// How long a skipped frame pauses before it returns: about a 60 Hz display's frame.
+///
+/// A skipped frame presents nothing, so no display paces a run of them. Without the pause, the
+/// loop would spin, trying the allocations that failed each time round.
+const SKIPPED_PAUSE: Duration = Duration::from_millis(16);
+
+/// Skips frame `number`, which GPU memory had no room for before it acquired anything: returns
+/// `false`, as for a frame with nothing to render into, after [`SKIPPED_PAUSE`]. Any other
+/// `error` passes.
+///
+/// It warns `renderer.frame_skipped` once for each run of skipped frames, kept in `skipping`. It
+/// [settles](Frames::settle) the frames, so what was let go of since the last frame, such as
+/// TAA's history at a resize, is freed before the next frame tries again.
+fn skipped(
+    frames: &mut Frames,
+    skipping: &mut bool,
+    particles: &mut ParticlePass,
+    number: u64,
+    error: Error,
+) -> Result<bool> {
+    if error.code() != "gpu.out_of_memory" || frames.failed() {
+        return Err(error);
+    }
+    frames.settle()?;
+    if !*skipping {
+        warn!(
+            code = "renderer.frame_skipped",
+            frame = number,
+            "Frame {number} doesn't fit in GPU memory, so it's skipped: {error:#}. The window keeps \
+             its last image. Later frames that don't fit aren't warned of until one fits"
+        );
+        *skipping = true;
+    }
+    // The births the frame planned aren't written, and the pool keeps its name from before.
+    particles.skipped();
+    let _zone = gg_core::zone!("skipped frame's pause");
+    std::thread::sleep(SKIPPED_PAUSE);
+    Ok(false)
 }
 
 /// Maps the canvas's space ([`RenderData::canvas`]) of a view `size` pixels across and down to
@@ -541,14 +611,18 @@ impl Renderer {
         }
         let modes = self.modes(&data, renders_view)?;
         // A frame rendering the view without antialiasing lets TAA's history go, as AO's and
-        // reflections' below.
+        // reflections' below. History made again, or let go, holds none of the frame before. A
+        // frame that doesn't begin leaves its number to the next, so TAA forgets that frame here.
         let (jitter, view_projection) = if antialiased {
-            self.history.prepare(&self.device, rendered)?;
+            if self.history.prepare(&self.device, rendered)? {
+                self.taa.forget();
+            }
             let jitter = taa::normalized(self.taa.offset(), rendered);
             (jitter, taa::jitter(jitter) * unjittered)
         } else {
             if renders_view {
                 self.history.release();
+                self.taa.forget();
             }
             (Vec2::ZERO, unjittered)
         };
@@ -593,7 +667,16 @@ impl Renderer {
             image_sun,
         );
         if renders_view {
-            self.lighting.order(shining, &data.viewpoint);
+            // Shadows are cast from the lights as they shine, an image sky's sun among them. Under
+            // a risen atmosphere they're cast from the lights before dimming instead. So the
+            // atmosphere's sun casts shadows while it's up, however dim, and none once it's set.
+            // Both lists hold the same lights in one order, so the caster's index is the same.
+            let casters = match &atmosphere {
+                Some(seen) if !seen.set() => data.lights,
+                _ => shining,
+            };
+            let caster = shadow::caster(casters);
+            self.lighting.order(shining, caster, &data.viewpoint);
         } else {
             // The pool goes undeclared, so the graph lets go of it.
             self.particles.forget();
@@ -722,6 +805,15 @@ impl Renderer {
             let pass = graph.render(label!("window")).clear(target, black).add();
             self.window_passes.push(pass);
         }
+        // Room for what the world can grow is found before anything is acquired. So a frame that
+        // GPU memory has no room for is skipped whole, rather than failing midway.
+        if let Err(error) = self.meshes.grow_scene() {
+            let (skipping, particles) = (&mut self.skipping, &mut self.particles);
+            return skipped(&mut self.frames, skipping, particles, number, error);
+        }
+        let (meshes, lighting, particles) = (&self.meshes, &self.lighting, &self.particles);
+        let bytes = arena_bytes(&data, view.as_ref(), meshes, lighting, particles);
+        self.frames.reserve(bytes);
         let target = match &mut self.output {
             Output::Window(swapchain) => Target::Swapchain(swapchain),
             Output::Offscreen(image, _) => Target::Image(image),
@@ -750,11 +842,24 @@ impl Renderer {
             .chain(accumulated.into_iter().flatten())
             .chain(aired.into_iter().flatten())
             .chain(lit.into_iter().flatten());
-        let Some(mut frame) = self.frames.begin(targets, &self.graph)? else {
-            // The births the frame planned aren't written.
-            self.particles.forget();
-            return Ok(false);
+        let mut frame = {
+            // Taken apart whole, so a frame that failed to begin borrows the frames no more.
+            let begun = self.frames.begin(targets, &self.graph);
+            let (begun, failed) =
+                begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
+            if let Some(error) = failed {
+                drop(begun);
+                let (skipping, particles) = (&mut self.skipping, &mut self.particles);
+                return skipped(&mut self.frames, skipping, particles, number, error);
+            }
+            let Some(frame) = begun else {
+                // The births the frame planned aren't written.
+                self.particles.forget();
+                return Ok(false);
+            };
+            frame
         };
+        self.skipping = false;
         // The frame two before has finished, and what it read with it.
         self.picks.answer(frame.ids_read());
         let (finished, read) = frame.buffer_read(mesh::COUNTS);

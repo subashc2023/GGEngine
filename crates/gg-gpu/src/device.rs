@@ -96,6 +96,18 @@ impl Retirement {
         }
     }
 
+    /// Notes that the frame after `frame` began but recorded nothing, so `frame` is again the last
+    /// begun.
+    ///
+    /// The resources retired since can't be used in a frame that recorded nothing, so they retire
+    /// with `frame` instead.
+    fn unbegin(&mut self, frame: u64) {
+        self.begun = frame;
+        for (last, _, _) in &mut self.resources {
+            *last = (*last).min(frame);
+        }
+    }
+
     /// Takes the resources whose frames and copies have all finished, to destroy.
     fn sweep(&mut self) -> impl Iterator<Item = Retired> + '_ {
         let (finished, transfers_finished) = (self.finished, self.transfers_finished);
@@ -1024,11 +1036,24 @@ impl Device {
         retirement.claimed &= retirement.begun > 0;
     }
 
-    /// Notes that `frame` began recording, so resources retired from now on may be used in it.
+    /// Notes that `frame` is beginning, so resources retired from now on may be used in it.
+    ///
     /// The one [`Frames`](crate::Frames) that claimed the frames numbers them from 1.
     pub(crate) fn frame_begun(&self, frame: u64) {
         self.lock_retirement().begun = frame;
         self.allocator.set_frame(frame as u32);
+    }
+
+    /// Notes that the frame begun after `frame` recorded nothing and won't be submitted, so
+    /// `frame` is again the last begun, and the next frame begins under the same number.
+    ///
+    /// The resources retired since retire with `frame` instead. Those whose frames and copies have
+    /// finished are destroyed.
+    pub(crate) fn frame_unbegun(&self, frame: u64) {
+        let mut retirement = self.lock_retirement();
+        retirement.unbegin(frame);
+        self.allocator.set_frame(frame as u32);
+        self.sweep(&mut retirement);
     }
 
     /// Notes that the GPU has finished `frame` and the frames before it. Destroys the resources
@@ -1778,5 +1803,24 @@ mod tests {
         retirement.transfers_finished = 4;
         assert_eq!(numbers(retirement.sweep()), [5]);
         assert!(retirement.resources.is_empty());
+    }
+
+    /// What a frame that began but recorded nothing let go of waits only for the frame before.
+    #[test]
+    fn a_frame_that_recorded_nothing_holds_nothing_it_let_go_of() {
+        let pipeline = |n: u64| Retired::Pipeline(vk::Pipeline::from_raw(n));
+        let mut retirement = Retirement::default();
+        // Frame 4 was submitted and frame 3 finished. Frame 5 begins, lets go of two pipelines,
+        // then fails before it records.
+        (retirement.begun, retirement.finished) = (4, 3);
+        assert!(retirement.retire(pipeline(1)).is_none());
+        retirement.begun = 5;
+        assert!(retirement.retire(pipeline(2)).is_none());
+        retirement.unbegin(4);
+        assert_eq!(retirement.begun, 4);
+        retirement.finished = 4;
+        assert_eq!(numbers(retirement.sweep()), [1, 2]);
+        // A resource let go of now goes at once.
+        assert!(retirement.retire(pipeline(3)).is_some());
     }
 }

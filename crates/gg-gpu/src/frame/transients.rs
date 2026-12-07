@@ -8,8 +8,8 @@
 //! - An image declared anew goes in a block it fits whose images it doesn't overlap, or else in a
 //!   new block.
 //! - An image declared at another size replaces the one made, at once.
-//! - An image no frame has declared for [`UNDECLARED_FRAMES`] frames in a row is retired. So turning
-//!   a pass off frees its images, and toggling it doesn't remake them each time.
+//! - An image no frame begun has declared for [`UNDECLARED_FRAMES`] frames in a row is retired. So
+//!   turning a pass off frees its images, and toggling it doesn't remake them each time.
 //! - Of two kept images whose uses now overlap in a block, the later declared is made again.
 //! - A block left without images is retired.
 //!
@@ -21,6 +21,10 @@
 //! name no larger, and is filled with zeros before its first use. Each buffer remembers what its
 //! last use on each queue left, and its uses across the two queues. Frames plan their batches by
 //! those uses.
+//!
+//! What a frame leaves undeclared goes only once the frame begins ([`Transients::let_go`]). So a
+//! frame that fails to begin, such as for want of memory, keeps every buffer the frames before it
+//! had, and every image it leaves undeclared. Only images it replaces or makes again go at once.
 
 use std::sync::Arc;
 
@@ -151,11 +155,11 @@ impl Transients {
 
     /// Readies the images for `graph`'s own.
     ///
-    /// Images made for an earlier frame are kept if each was made by name, kind and size, the
-    /// uses of images sharing a block don't overlap, and no kept image has gone undeclared for
-    /// [`UNDECLARED_FRAMES`] frames. Otherwise new images are made in new blocks. The old ones
-    /// retire until the frames using them have finished. Each image is undefined until a pass of
-    /// the frame writes it.
+    /// Images made for an earlier frame are kept if each was made by name, kind and size, and the
+    /// uses of images sharing a block don't overlap. Otherwise new images are made in new blocks.
+    /// The old ones retire until the frames using them have finished. Each image is undefined
+    /// until a pass of the frame writes it. What the graph leaves undeclared stays until
+    /// [`Transients::let_go`].
     pub(crate) fn prepare(&mut self, graph: &Graph) -> Result<()> {
         let _zone = gg_core::zone!();
         self.lifetimes.clear();
@@ -178,19 +182,7 @@ impl Transients {
             matched &= found.is_some();
             self.of.push(found);
         }
-        let mut stale = false;
-        for (made, &taken) in self.made.iter_mut().zip(&self.taken) {
-            made.undeclared = if taken {
-                0
-            } else {
-                made.undeclared.saturating_add(1)
-            };
-            if made.undeclared >= UNDECLARED_FRAMES {
-                stale = true;
-                trace!(name = made.name, "Transient image left undeclared retires");
-            }
-        }
-        if !matched || stale || self.overlap() {
+        if !matched || self.overlap() {
             self.remake(graph)?;
         }
         for made in &mut self.made {
@@ -201,45 +193,92 @@ impl Transients {
 
     /// Readies the buffers for `graph`'s own.
     ///
-    /// Each takes the buffer made earlier of the same name if that buffer holds enough bytes.
-    /// Otherwise it gets a new one of [`buffer_size`] bytes. So a buffer declared a little larger
-    /// than last frame's isn't remade every frame. Old buffers that no buffer of the graph's takes
-    /// retire until the frames using them have finished.
+    /// Each takes the smallest buffer made earlier of its name that holds enough bytes. Otherwise
+    /// it gets a new one of [`buffer_size`] bytes. So a buffer declared a little larger than last
+    /// frame's isn't remade every frame. Buffers that no buffer of the graph's takes stay until
+    /// [`Transients::let_go`].
+    ///
+    /// If a new buffer fails to be made, those made before it in the call go. The buffers made for
+    /// earlier frames stay, so a graph that memory has no room for leaves them to the next.
     ///
     /// Fails with `gpu.buffer_too_large` if a buffer is declared past the device's buffer limit.
     fn prepare_buffers(&mut self, graph: &Graph) -> Result<()> {
-        let wanted = |made: &MadeBuffer| {
-            (graph.buffers.iter())
-                .any(|decl| decl.name == made.name && decl.size <= made.buffer.size())
-        };
-        self.buffers.retain(wanted);
+        let before = self.buffers.len();
         self.buffer_of.clear();
         for decl in &graph.buffers {
-            let found = self.buffers.iter().position(|made| made.name == decl.name);
-            let index = match found {
-                Some(found) => found,
-                None => {
-                    let usage = vk::BufferUsageFlags::STORAGE_BUFFER
-                        | vk::BufferUsageFlags::INDIRECT_BUFFER
-                        | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
-                        | vk::BufferUsageFlags::TRANSFER_SRC
-                        | vk::BufferUsageFlags::TRANSFER_DST;
-                    let size = buffer_size(decl.size, self.device.buffer_limit());
-                    let buffer = Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name)?;
-                    trace!(name = decl.name, bytes = size, "Transient buffer made");
-                    self.buffers.push(MadeBuffer {
-                        name: decl.name,
-                        buffer,
-                        hazards: [Hazard::default(); 2],
-                        crossing: Crossing::default(),
-                        filled: false,
-                    });
-                    self.buffers.len() - 1
+            let fitting = (self.buffers.iter().enumerate())
+                .filter(|(_, made)| made.name == decl.name && decl.size <= made.buffer.size())
+                .min_by_key(|(_, made)| made.buffer.size());
+            if let Some((found, _)) = fitting {
+                self.buffer_of.push(found);
+                continue;
+            }
+            let usage = vk::BufferUsageFlags::STORAGE_BUFFER
+                | vk::BufferUsageFlags::INDIRECT_BUFFER
+                | vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS
+                | vk::BufferUsageFlags::TRANSFER_SRC
+                | vk::BufferUsageFlags::TRANSFER_DST;
+            let size = buffer_size(decl.size, self.device.buffer_limit());
+            let buffer = match Buffer::new(&self.device, size, usage, Memory::Gpu, decl.name) {
+                Ok(buffer) => buffer,
+                Err(error) => {
+                    self.buffers.truncate(before);
+                    return Err(error);
                 }
             };
-            self.buffer_of.push(index);
+            trace!(name = decl.name, bytes = size, "Transient buffer made");
+            self.buffers.push(MadeBuffer {
+                name: decl.name,
+                buffer,
+                hazards: [Hazard::default(); 2],
+                crossing: Crossing::default(),
+                filled: false,
+            });
+            self.buffer_of.push(self.buffers.len() - 1);
         }
         Ok(())
+    }
+
+    /// Lets go of what the graph last [prepared](Transients::prepare) leaves undeclared, once its
+    /// frame has begun.
+    ///
+    /// Images left undeclared by [`UNDECLARED_FRAMES`] frames begun in a row retire, with the
+    /// blocks they leave empty. So do the buffers that no buffer of the graph's took. They retire
+    /// until the frames using them have finished.
+    pub(crate) fn let_go(&mut self) {
+        let mut i = 0;
+        let mut retired = false;
+        while i < self.made.len() {
+            let made = &mut self.made[i];
+            made.undeclared = if self.taken[i] {
+                0
+            } else {
+                made.undeclared.saturating_add(1)
+            };
+            if made.undeclared >= UNDECLARED_FRAMES {
+                trace!(name = made.name, "Transient image left undeclared retires");
+                // The last made image takes its index, and is counted next.
+                self.remove_made(i);
+                retired = true;
+            } else {
+                i += 1;
+            }
+        }
+        if retired {
+            self.remove_empty_blocks();
+        }
+        let mut i = 0;
+        while i < self.buffers.len() {
+            if self.buffer_of.contains(&i) {
+                i += 1;
+                continue;
+            }
+            // Dropped, it retires.
+            self.buffers.remove(i);
+            for of in &mut self.buffer_of {
+                *of -= usize::from(*of > i);
+            }
+        }
     }
 
     /// Whether the uses of two of the graph's images overlap in a block they share.
@@ -257,10 +296,10 @@ impl Transients {
 
     /// Makes what changed of the images for `graph`'s own, as the [module](self) says.
     ///
-    /// It retires the images that went stale or were replaced, and the later of two kept images
-    /// whose uses overlap in a block. Then it places each image not made yet: in the smallest kept
-    /// block it fits whose images' uses it doesn't overlap, else with the rest in new blocks.
-    /// Blocks left empty retire.
+    /// It retires the images that were replaced, and the later of two kept images whose uses
+    /// overlap in a block. Then it places each image not made yet: in the smallest kept block it
+    /// fits whose images' uses it doesn't overlap, else with the rest in new blocks. Blocks left
+    /// empty retire.
     fn remake(&mut self, graph: &Graph) -> Result<()> {
         // Sizes are checked before anything retires, so a refused graph leaves the images made
         // before.
@@ -278,7 +317,7 @@ impl Transients {
                         && of.is_none()
                 })
             };
-            if !self.taken[i] && (made.undeclared >= UNDECLARED_FRAMES || replaced()) {
+            if !self.taken[i] && replaced() {
                 self.remove_made(i);
             } else {
                 i += 1;
@@ -348,6 +387,14 @@ impl Transients {
         for (i, block) in placed {
             self.make(graph, i, block)?;
         }
+        self.remove_empty_blocks();
+        let (images, blocks, bytes) = (self.made.len(), self.blocks.len(), self.bytes());
+        trace!(images, blocks, bytes, "Transient images made");
+        Ok(())
+    }
+
+    /// Retires the blocks that hold no image.
+    fn remove_empty_blocks(&mut self) {
         let mut block = 0;
         while block < self.blocks.len() {
             if self.made.iter().any(|made| made.block == block) {
@@ -356,9 +403,6 @@ impl Transients {
                 self.remove_block(block);
             }
         }
-        let (images, blocks, bytes) = (self.made.len(), self.blocks.len(), self.bytes());
-        trace!(images, blocks, bytes, "Transient images made");
-        Ok(())
     }
 
     /// The made image of the later declared of two of the graph's images whose uses overlap in a

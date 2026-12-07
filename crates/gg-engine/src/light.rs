@@ -35,7 +35,8 @@ pub enum LightKind {
 /// Ancestors carry it.
 ///
 /// - Materials shade by every light each frame, following glTF's metallic-roughness model, scaled
-///   by the environment's exposure.
+///   by the environment's exposure. A frame keeps at most 4,096 lights: past that, the shadows'
+///   caster, then directional lights, then those nearest the view.
 /// - Without lights, models draw unlit in base colors.
 /// - An entity with a light but no [`Transform`] lights nothing.
 /// - A model's nodes have the lights its file gives them.

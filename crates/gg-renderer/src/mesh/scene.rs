@@ -145,7 +145,9 @@ pub(crate) struct SceneRun {
 ///
 /// It keeps each slot's instance, and the instance's record on the CPU and in a GPU table. It keeps
 /// the instances by batch then ID on both. A GPU table full of slots is made again at twice the
-/// size from the CPU's records. The old table retires until the GPU is done with it.
+/// size before a frame begins, and filled from the CPU's records once one does. The old table
+/// retires then, until the GPU is done with it. Its slots end at the last that holds an instance,
+/// and a table taken never shrinks.
 #[derive(Default)]
 pub(crate) struct Kept {
     /// By slot: its instance, if any.
@@ -170,6 +172,10 @@ pub(crate) struct Kept {
     /// The GPU's records table and its room. The next field holds the order's, likewise.
     table: Option<(GpuBuffer, usize)>,
     ordered: Option<(GpuBuffer, usize)>,
+    /// Tables [`Kept::grow`] made, which wait beside the old ones until a frame begins. The next
+    /// field holds the order's.
+    grown: Option<(GpuBuffer, usize)>,
+    grown_order: Option<(GpuBuffer, usize)>,
     /// The bytes, and their offsets, a frame writes into the table.
     bytes: Vec<u8>,
     offsets: Vec<u64>,
@@ -179,6 +185,11 @@ pub(crate) struct Kept {
 
 /// The fewest records or slots a GPU table holds.
 const LEAST: usize = 1024;
+
+/// The room of `table`, 0 for none.
+fn room(table: &Option<(GpuBuffer, usize)>) -> usize {
+    table.as_ref().map_or(0, |&(_, room)| room)
+}
 
 /// The most slots a renderer keeps of its scene. An instance set in a slot past it is left out, so
 /// it doesn't draw.
@@ -233,7 +244,8 @@ impl Kept {
     /// arrivals into those that stayed, costing one pass plus the sort. An instance set again keeps
     /// the transform from the frame's first change, where last frame drew it. A frame that doesn't
     /// begin carries its changes into the next frame, which has the same number. An instance set
-    /// past [`MAX_SLOTS`] is left out, warned of once a run (`renderer.too_many_draws`).
+    /// past [`MAX_SLOTS`] is left out, warned of once a run (`renderer.too_many_draws`). Slots the
+    /// changes empty are [forgotten](Self::forget_emptied).
     pub(crate) fn apply(&mut self, changes: &mut Vec<Change>, frame: u64) {
         if changes.is_empty() {
             return;
@@ -321,6 +333,7 @@ impl Kept {
         if self.added.is_empty() && !self.removed {
             return;
         }
+        let emptied = self.removed;
         // Those that stayed are still in order. The arrivals are sorted, then merged into them.
         let slots = &self.slots;
         let held = |member: &Member| slots[member.slot as usize] == Some(*member);
@@ -367,6 +380,28 @@ impl Kept {
             first += count;
         }
         self.reordered = true;
+        if emptied {
+            self.forget_emptied();
+        }
+    }
+
+    /// Lets go of what emptied slots hold: their records waiting to be written, and the slots past
+    /// the last that holds an instance. It allocates nothing.
+    ///
+    /// So the GPU table needs room only up to the last held slot, and a frame writes only held
+    /// slots' records. A world that drops its instances needs no room for them, even in a run of
+    /// frames skipped for want of memory.
+    fn forget_emptied(&mut self) {
+        let (slots, dirty) = (&self.slots, &mut self.dirty);
+        self.changed.retain(|&slot| {
+            let held = slots[slot as usize].is_some();
+            dirty[slot as usize] &= held;
+            held
+        });
+        let len = (slots.iter().rposition(Option::is_some)).map_or(0, |last| last + 1);
+        self.slots.truncate(len);
+        self.records.truncate(len);
+        self.dirty.truncate(len);
     }
 
     /// In draw order.
@@ -390,25 +425,88 @@ impl Kept {
         })
     }
 
-    /// Writes to its GPU tables what changed since last time, before the frame's passes read them.
+    /// Makes its GPU tables anew where slots or the order outgrew them, or where none existed, so
+    /// a frame finds the memory before it begins.
     ///
-    /// It writes changed records at their slots, and the whole order if it changed. If slots
-    /// outgrew the old table, or none existed, it writes every record into a new table.
-    pub(crate) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+    /// The new tables wait beside the old ones until [`Kept::write`] takes them, in a frame that
+    /// has begun. So a frame skipped after this call leaves the old tables, and the records they
+    /// hold, to the next. Both new tables are made before either is kept. So if one fails to be
+    /// made, the other retires, to be made by a later call.
+    pub(crate) fn grow(&mut self, device: &Arc<Device>) -> Result<()> {
         let slots = self.slots.len();
-        if self.table.as_ref().is_none_or(|&(_, room)| room < slots) && slots > 0 {
+        let table = if room(&self.table).max(room(&self.grown)) < slots && slots > 0 {
             let room = slots.next_power_of_two().max(LEAST);
-            // The old table retires until the GPU is done with the frames reading it.
             let table = GpuBuffer::new(device, room as u64 * RECORD, "scene")?;
-            self.table = Some((table, room));
-            // Every record, written whole below.
-            for (slot, dirty) in self.dirty.iter_mut().enumerate() {
-                if !*dirty {
+            Some((table, room))
+        } else {
+            None
+        };
+        let len = self.order.len();
+        let ordered = if self.reordered
+            && len > 0
+            && room(&self.ordered).max(room(&self.grown_order)) < len
+        {
+            let room = len.next_power_of_two().max(LEAST);
+            let ordered = GpuBuffer::new(device, room as u64 * 4, "scene order")?;
+            Some((ordered, room))
+        } else {
+            None
+        };
+        // A table grown before, in a frame that was skipped, is too small now. No frame read it.
+        if table.is_some() {
+            self.grown = table;
+        }
+        if ordered.is_some() {
+            self.grown_order = ordered;
+        }
+        Ok(())
+    }
+
+    /// Takes the tables [`Kept::grow`] made in place of the old ones, where slots or the order
+    /// still outgrow those, and lets go of the rest. Every held slot's record is then written whole
+    /// into the new table.
+    fn take_grown(&mut self) {
+        if let Some(grown) = self.grown.take()
+            && room(&self.table) < self.slots.len()
+        {
+            // The old table retires until the GPU is done with the frames reading it. An empty
+            // slot isn't in the order, so no frame reads its record.
+            self.table = Some(grown);
+            let slots = self.dirty.iter_mut().zip(&self.slots).enumerate();
+            for (slot, (dirty, held)) in slots {
+                if !*dirty && held.is_some() {
                     *dirty = true;
                     self.changed.push(slot as u32);
                 }
             }
         }
+        if let Some(grown) = self.grown_order.take()
+            && room(&self.ordered) < self.order.len()
+        {
+            self.ordered = Some(grown);
+        }
+    }
+
+    /// The bytes [`Kept::write`] would upload to the frame's arena: changed records and the order.
+    /// While slots outgrow the table, that's every held slot's record, for the new table.
+    pub(crate) fn pending_bytes(&self) -> u64 {
+        let order = if self.reordered { self.order.len() } else { 0 };
+        let records = if room(&self.table) < self.slots.len() {
+            self.slots.iter().filter(|slot| slot.is_some()).count()
+        } else {
+            self.changed.len()
+        };
+        let records = records as u64 * RECORD;
+        records.next_multiple_of(16) + (order as u64 * 4).next_multiple_of(16)
+    }
+
+    /// Writes to its GPU tables what changed since last time, before the frame's passes read them.
+    ///
+    /// It writes changed records at their slots, and the whole order if it changed. It first
+    /// makes tables that [`Kept::grow`] didn't, and takes those it made.
+    pub(crate) fn write(&mut self, device: &Arc<Device>, frame: &mut Frame<'_>) -> Result<()> {
+        self.grow(device)?;
+        self.take_grown();
         if !self.changed.is_empty()
             && let Some((table, _)) = &mut self.table
         {
@@ -425,13 +523,7 @@ impl Kept {
             frame.write_buffer_pieces(table, RECORD, &self.offsets, &self.bytes)?;
         }
         if self.reordered && !self.order.is_empty() {
-            let len = self.order.len();
-            if self.ordered.as_ref().is_none_or(|&(_, room)| room < len) {
-                let room = len.next_power_of_two().max(LEAST);
-                let ordered = GpuBuffer::new(device, room as u64 * 4, "scene order")?;
-                self.ordered = Some((ordered, room));
-            }
-            let (ordered, _) = self.ordered.as_mut().expect("just made");
+            let (ordered, _) = self.ordered.as_mut().expect("made by `grow`, and taken");
             frame.write_buffer(ordered, 0, bytemuck::cast_slice(&self.order))?;
             self.reordered = false;
         }
@@ -563,6 +655,44 @@ mod tests {
         scene.set(1, Mat4::IDENTITY, &a, 2);
         kept.apply(&mut scene.changes, 3);
         assert_eq!(runs(&kept), want, "after a removal");
+    }
+
+    /// Emptied slots hold no room: their records aren't written, and the slots end at the last that
+    /// holds an instance.
+    ///
+    /// Slot 1,000's removal leaves slot 3 alone, and a clear leaves nothing. A slot emptied and set
+    /// again in one frame's changes is written once.
+    #[test]
+    fn emptied_slots_hold_no_room() {
+        let a = draw(0);
+        let mut scene = Scene::default();
+        let mut kept = Kept::default();
+        for slot in [3, 500, 1000] {
+            scene.set(slot, Mat4::IDENTITY, &a, u64::from(slot));
+        }
+        kept.apply(&mut scene.changes, 1);
+        assert_eq!(kept.changed, [3, 500, 1000]);
+        assert_eq!(kept.pending_bytes(), 3 * RECORD + 16);
+
+        scene.remove(1000);
+        scene.remove(500);
+        scene.set(500, Mat4::IDENTITY, &a, 7);
+        kept.apply(&mut scene.changes, 2);
+        let lens = |kept: &Kept| [kept.slots.len(), kept.records.len(), kept.dirty.len()];
+        assert_eq!(kept.changed, [3, 500]);
+        assert_eq!(lens(&kept), [501; 3]);
+
+        scene.remove(500);
+        kept.apply(&mut scene.changes, 3);
+        assert_eq!(kept.changed, [3]);
+        assert_eq!(lens(&kept), [4; 3]);
+        let waiting = kept.dirty.iter().filter(|&&dirty| dirty).count();
+        assert_eq!(waiting, 1, "only slot 3's record waits");
+
+        scene.clear();
+        kept.apply(&mut scene.changes, 4);
+        assert!(kept.changed.is_empty() && kept.slots.is_empty());
+        assert_eq!(kept.pending_bytes(), 0);
     }
 
     /// A record keeps last frame's transform from a frame's first change, and the frame it changed

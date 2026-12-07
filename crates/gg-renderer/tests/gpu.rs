@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use bytemuck::NoUninit;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
@@ -216,6 +217,25 @@ fn main() -> ExitCode {
     tests.run("draws_past_the_cap_of_parameters_draw_up_to_it", || {
         draws_past_the_cap_of_parameters_draw_up_to_it(&log);
     });
+    tests.run("lights_past_the_cap_keep_the_sun_and_the_nearest", || {
+        lights_past_the_cap_keep_the_sun_and_the_nearest(&log);
+    });
+    tests.run("frames_whose_buffers_dont_fit_are_skipped", || {
+        frames_whose_buffers_dont_fit_are_skipped(&log);
+    });
+    run!(
+        tests,
+        a_world_that_fit_draws_again_after_a_skipped_spike,
+        a_world_that_fit_draws_again_after_two_different_spikes,
+        a_world_draws_again_after_a_skipped_frame_grew_its_particle_pool,
+        a_world_draws_again_after_a_skipped_frame_grew_its_scene_table,
+        a_taa_view_draws_again_after_a_skipped_frame_at_another_size,
+        a_taa_view_draws_again_after_a_skipped_frame_without_antialiasing,
+        skipped_frames_free_what_they_let_go_of,
+        a_scene_whose_tables_grow_halfway_holds_nothing_it_made,
+        a_scene_that_empties_its_last_slot_draws_again,
+        records_of_emptied_slots_hold_no_room,
+    );
     // Models' shading again, by meshlets through the visibility buffer, against the same
     // references.
     CUT_MESHLETS.store(true, Ordering::Relaxed);
@@ -14152,6 +14172,643 @@ fn draws_past_the_cap_of_parameters_draw_up_to_it(log: &Path) {
     );
     assert_eq!(warned() - before, 1, "warned once");
     shut_down(renderer);
+}
+
+/// A frame of more lights than the renderer keeps shades by the sun and the nearest, warned of once.
+///
+/// A white square faces a green sun and a red light just in front of it. 40,000 blue lights far
+/// off come before the red one, and the sun comes last. All of them would take the lights'
+/// clusters past the device's buffer limit, here lowered to 16 MiB. The lights' unit tests check
+/// the order they're kept in.
+fn lights_past_the_cap_keep_the_sun_and_the_nearest(log: &Path) {
+    const SIZE: u32 = 32;
+    let mut renderer = renderer(SIZE, SIZE);
+    renderer.limit_buffers(16 << 20);
+    let mut stores = Stores::default();
+    let square = model_square(&mut stores.meshes);
+    let white = Material {
+        workflow: metallic(0.0, 1.0),
+        ..Material::default()
+    };
+    let white = stores.materials.add(&white);
+    let white = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
+    let mut draws = Draws::default();
+    draws.push_draw(Mat4::from_scale(Vec3::splat(4.0)), &white, 0);
+    let point = |position, color| Light {
+        kind: LightKind::Point,
+        position,
+        direction: Vec3::NEG_Z,
+        color,
+        range: Some(0.5),
+        shadow_distance: None,
+    };
+    let far = (0..40_000).map(|i| point(Vec3::new(1000.0 + i as f32, 0.0, 0.0), Vec3::Z));
+    let red = Light {
+        range: Some(5.0),
+        ..point(Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 0.0))
+    };
+    let green_sun = Light {
+        color: Vec3::new(0.0, 2.0, 0.0),
+        ..sun(Vec3::NEG_Z, Some(20.0))
+    };
+    stores.lights = far.chain([red, green_sun]).collect();
+    let viewpoint = Viewpoint {
+        position: DVec3::new(0.0, 0.0, 3.0),
+        projection: Projection::Perspective {
+            fov: PI / 3.0,
+            near: 0.5,
+        },
+        ..Viewpoint::default()
+    };
+    let warned = || {
+        let log = fs::read_to_string(log).expect("the JSON log");
+        log.matches("\"cap\":\"lights\"").count()
+    };
+    let before = warned();
+    let viewport = filling([SIZE; 2]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &draws));
+    let [red, green, _, _] = pixel_at(&frame_pixels(&mut renderer), SIZE, [SIZE / 2; 2]);
+    assert!(
+        red > 100 && green > 100,
+        "lit red and green: {red}, {green}"
+    );
+    assert_eq!(warned() - before, 1, "warned once");
+    shut_down(renderer);
+}
+
+/// A frame whose buffers GPU memory has no room for is skipped, and the next that fits draws.
+///
+/// Memory runs out 16 MiB past what a frame of a gray square holds. A frame adding 2^19 squares
+/// out of view would upload 44 MiB of them. It renders nothing, pausing 16 ms, and warns
+/// `renderer.frame_skipped` once while frames go on not fitting. The square alone then draws as
+/// before. A later frame that doesn't fit warns again. So does one whose scene's table would grow
+/// to 52 MiB, for an instance in slot 2^17. Once that instance is removed, the square draws again.
+fn frames_whose_buffers_dont_fit_are_skipped(log: &Path) {
+    let render = render_or_skip;
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = (stores.shaders)
+        .add::<[f32; 3], Vec4>("flat blended", &shader("flat_color.slang"), Blend::Alpha)
+        .expect("a shader");
+    let opaque = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let place = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let mut small = Draws::default();
+    small.push(square, flat, place(-0.5, 0.5), gray);
+    let mut large = Draws::default();
+    large.push(square, flat, place(-0.5, 0.5), gray);
+    for i in 1..1 << 19 {
+        large.push(square, flat, place(1000.0 + i as f32, 0.0), gray);
+    }
+    let warned = || {
+        let log = fs::read_to_string(log).expect("the JSON log");
+        log.matches("\"code\":\"renderer.frame_skipped\"").count()
+    };
+    let before = warned();
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &small);
+    let drawn = frame_pixels(&mut renderer);
+    renderer.limit_memory(16 << 20);
+    for _ in 0..2 {
+        let start = Instant::now();
+        assert!(!render(&mut renderer, &mut stores, &large), "skipped");
+        assert!(start.elapsed() >= Duration::from_millis(16), "paused");
+    }
+    assert_eq!(warned() - before, 1, "warned once");
+    assert!(render(&mut renderer, &mut stores, &small), "drawn");
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    assert!(!render(&mut renderer, &mut stores, &large), "skipped again");
+    assert_eq!(warned() - before, 2, "warned again");
+    assert!(render(&mut renderer, &mut stores, &small), "drawn again");
+    let far = MeshDraw::new(square, opaque, gray);
+    stores.scene.set(1 << 17, place(1000.0, 0.0), &far, 1);
+    assert!(
+        !render(&mut renderer, &mut stores, &small),
+        "the scene skipped"
+    );
+    assert_eq!(warned() - before, 3, "the scene warned");
+    stores.scene.remove(1 << 17);
+    assert!(render(&mut renderer, &mut stores, &small), "drawn again");
+    assert!(
+        frame_pixels(&mut renderer) == drawn,
+        "drawn as before again"
+    );
+    shut_down(renderer);
+}
+
+/// A world that drew under a memory limit draws again as before, the frame after a spike that
+/// didn't fit.
+///
+/// Memory runs out 1 MiB past what a world of 2^16 squares holds, once both frames in flight have
+/// settled. A frame of 2^19 squares is skipped. Blended, its squares would grow the frame's arena;
+/// opaque, the culling's buffers first. Neither growth lets go of what the 2^16 squares drew with.
+fn a_world_that_fit_draws_again_after_a_skipped_spike() {
+    for blended in [true, false] {
+        let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+        let mut stores = Stores::default();
+        let shader = if blended {
+            (stores.shaders)
+                .add::<[f32; 3], Vec4>("flat blended", &shader("flat_color.slang"), Blend::Alpha)
+                .expect("a shader")
+        } else {
+            flat_shader(&mut stores.shaders)
+        };
+        let square = square(&mut stores.meshes);
+        let place = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+        let world = |count: u32| {
+            let mut draws = Draws::default();
+            draws.push(square, shader, place(-0.5, 0.5), gray);
+            for i in 1..count {
+                draws.push(square, shader, place(1000.0 + i as f32, 0.0), gray);
+            }
+            draws
+        };
+        let (medium, large) = (world(1 << 16), world(1 << 19));
+        let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+        settle(&mut renderer, &mut stores, viewport, viewpoint, &medium);
+        for _ in 0..4 {
+            render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &medium));
+        }
+        let drawn = frame_pixels(&mut renderer);
+        renderer.limit_memory(1 << 20);
+        for i in 0..4 {
+            let rendered = render_or_skip(&mut renderer, &mut stores, &medium);
+            assert!(rendered, "blended {blended}: frame {i} within the limit");
+        }
+        let skipped = !render_or_skip(&mut renderer, &mut stores, &large);
+        assert!(skipped, "blended {blended}: the spike skipped");
+        let rendered = render_or_skip(&mut renderer, &mut stores, &medium);
+        assert!(rendered, "blended {blended}: drawn again");
+        let same = frame_pixels(&mut renderer) == drawn;
+        assert!(same, "blended {blended}: drawn as before");
+        shut_down(renderer);
+    }
+}
+
+/// A world that fit draws again as before after two different spikes, each skipped.
+///
+/// The world is a gray square in scene slot 0 and 4,096 point lights far off, whose clusters take
+/// 2 MiB. Memory runs out 512 KiB past it.
+///
+/// - Frames without the lights, of 2^19 blended squares more, are skipped. They keep the clusters.
+/// - Frames with an instance in slot 8,191, which would grow the scene's table to 1.6 MiB, are
+///   skipped.
+///
+/// Had the first spike let go of the clusters, the table would take their room, and the world
+/// would find none.
+fn a_world_that_fit_draws_again_after_two_different_spikes() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let opaque = flat_shader(&mut stores.shaders);
+    let blended = (stores.shaders)
+        .add::<[f32; 3], Vec4>("flat blended", &shader("flat_color.slang"), Blend::Alpha)
+        .expect("a shader");
+    let square = square(&mut stores.meshes);
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let instance = MeshDraw::new(square, opaque, gray);
+    let place = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    stores.scene.set(0, place(-0.5, 0.5), &instance, 1);
+    let mut world = Draws::default();
+    world.draw_scene();
+    let mut squares = Draws::default();
+    squares.draw_scene();
+    for i in 0..1 << 19 {
+        squares.push(square, blended, place(1000.0 + i as f32, 0.0), gray);
+    }
+    let point = |i: u32| Light {
+        kind: LightKind::Point,
+        position: Vec3::new(1000.0 + i as f32, 0.0, 0.0),
+        direction: Vec3::NEG_Z,
+        color: Vec3::ONE,
+        range: Some(0.5),
+        shadow_distance: None,
+    };
+    stores.lights = (0..4096).map(point).collect();
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &world);
+    for _ in 0..4 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &world));
+    }
+    let drawn = frame_pixels(&mut renderer);
+    renderer.limit_memory(512 << 10);
+    let mut render =
+        |stores: &mut Stores, draws: &Draws| render_or_skip(&mut renderer, stores, draws);
+    for i in 0..4 {
+        assert!(render(&mut stores, &world), "frame {i} within the limit");
+    }
+    let lights = std::mem::take(&mut stores.lights);
+    for i in 0..2 {
+        assert!(
+            !render(&mut stores, &squares),
+            "the squares' frame {i} skipped"
+        );
+    }
+    stores.lights = lights;
+    stores.scene.set(8191, place(1000.0, 0.0), &instance, 2);
+    for i in 0..2 {
+        assert!(
+            !render(&mut stores, &world),
+            "the table's frame {i} skipped"
+        );
+    }
+    stores.scene.remove(8191);
+    for i in 0..8 {
+        assert!(render(&mut stores, &world), "frame {i} drawn again");
+    }
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    shut_down(renderer);
+}
+
+/// A world draws again as before after a skipped frame grew its particle pool.
+///
+/// The world is a gray square and an emitter of up to 96 particles, none born. Memory runs out
+/// 64 KiB past it. A frame adding an emitter of up to 2^19 particles grows the pool past that, so
+/// it's skipped. Had the pool kept the name it grew under, the world would declare a new pool
+/// beside the one held, which doesn't fit.
+fn a_world_draws_again_after_a_skipped_frame_grew_its_particle_pool() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let opaque = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let at = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    let emission = Emission {
+        shape: EmitterShape::Point,
+        speed: [0.0; 2],
+        lifetime: [1.0, 1.0],
+        spin: [0.0; 2],
+        acceleration: Vec3::ZERO,
+        drag: 0.0,
+        size: [0.1, 0.1],
+        color: [gray, gray],
+        texture: None,
+        cells: [1, 1],
+        additive: false,
+    };
+    let emitter = |id: u64, most: u32| Particles {
+        id,
+        fresh: false,
+        most,
+        now: 16.0,
+        tick: 1.0 / 64.0,
+        births: Births::none(at),
+        bursts: Bursts::none(at),
+        emission,
+    };
+    let place = Mat4::from_translation(Vec3::new(-0.5, 0.5, 0.0));
+    let mut world = Draws::default();
+    world.push(square, opaque, place, gray);
+    world.push_particles(emitter(1, 96));
+    let mut spike = Draws::default();
+    spike.push(square, opaque, place, gray);
+    spike.push_particles(emitter(1, 96));
+    spike.push_particles(emitter(2, 1 << 19));
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &world);
+    for _ in 0..4 {
+        render_without_ui(&mut renderer, stores.data(viewport, viewpoint, &world));
+    }
+    let drawn = frame_pixels(&mut renderer);
+    renderer.limit_memory(64 << 10);
+    for i in 0..4 {
+        let rendered = render_or_skip(&mut renderer, &mut stores, &world);
+        assert!(rendered, "frame {i} within the limit");
+    }
+    let skipped = !render_or_skip(&mut renderer, &mut stores, &spike);
+    assert!(skipped, "the spike skipped");
+    for i in 0..16 {
+        let rendered = render_or_skip(&mut renderer, &mut stores, &world);
+        assert!(rendered, "frame {i} drawn again");
+    }
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    shut_down(renderer);
+}
+
+/// A world draws again as before after a skipped frame grew its scene's table.
+///
+/// The world is a scene of 8,192 instances, which fills its table. An instance in slot 8,192
+/// grows the tables to 16,384 slots: 3.3 MiB of 208-byte records and 4-byte order. Memory runs
+/// out 448 KiB past room for those beside the world, so the frame makes them. It's skipped,
+/// because the 1.6 MiB of every record written into the new table doesn't fit beside them. Once
+/// that instance is removed, the old table holds the world again, and the next 70 frames draw.
+/// Had the skipped frame put the new table in place of the old, the world would need the new
+/// table and every record written, which doesn't fit.
+///
+/// The test catches that only while the room past the new tables is short of what that world
+/// would need: about 1 MiB on MoltenVK. That's all buffers, so the test assumes a driver rounds a
+/// buffer's memory by at most a few KiB.
+fn a_world_draws_again_after_a_skipped_frame_grew_its_scene_table() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let (draws, gray, _) = scene_of_one(&mut renderer, &mut stores);
+    let far = |slot: u32| Mat4::from_translation(Vec3::new(1000.0 + slot as f32, 0.0, 0.0));
+    // 512 a frame, so no arena grows to hold all 8,193 records at once.
+    for chunk in 0..16 {
+        for slot in (chunk * 512).max(1)..(chunk + 1) * 512 {
+            stores
+                .scene
+                .set(slot, far(slot), &gray, u64::from(slot) + 1);
+        }
+        let rendered = render_or_skip(&mut renderer, &mut stores, &draws);
+        assert!(rendered, "chunk {chunk} drawn");
+    }
+    // Until what the chunks let go of has gone.
+    for i in 0..8 {
+        let rendered = render_or_skip(&mut renderer, &mut stores, &draws);
+        assert!(rendered, "settling frame {i} drawn");
+    }
+    let drawn = frame_pixels(&mut renderer);
+    let grown = 16_384 * (208 + 4);
+    renderer.limit_memory(grown + (448 << 10));
+    for i in 0..4 {
+        let rendered = render_or_skip(&mut renderer, &mut stores, &draws);
+        assert!(rendered, "frame {i} within the limit");
+    }
+    stores.scene.set(8192, far(8192), &gray, 9000);
+    let skipped = !render_or_skip(&mut renderer, &mut stores, &draws);
+    assert!(skipped, "the table's frame skipped");
+    stores.scene.remove(8192);
+    let again = (0..70)
+        .filter(|_| render_or_skip(&mut renderer, &mut stores, &draws))
+        .count();
+    assert_eq!(again, 70, "frames drawn again of 70");
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    shut_down(renderer);
+}
+
+/// A view under TAA draws again at its size after a frame at another size was skipped.
+///
+/// A gray square draws antialiased in a view 32 pixels across, never drawn larger. Memory runs out
+/// 64 KiB past it, so a frame of the view 64 pixels across is skipped, after making TAA's history
+/// at that size, as a window resized can ask. A skipped frame leaves its number to the next. Had
+/// TAA kept the frame before, the next frame at 32 pixels would resolve against history made again
+/// and never written, which panics.
+fn a_taa_view_draws_again_after_a_skipped_frame_at_another_size() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let (draws, _) = settled_square(&mut renderer, &mut stores, 32);
+    let frame = |renderer: &mut Renderer, stores: &mut Stores, side: u32| {
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(filling([side; 2]), Viewpoint::default(), &draws)
+        };
+        rendered(renderer, data)
+    };
+    for i in 0..8 {
+        assert!(frame(&mut renderer, &mut stores, 32), "frame {i} drawn");
+    }
+    renderer.limit_memory(64 << 10);
+    let skipped = !frame(&mut renderer, &mut stores, MISFIT_SIDE);
+    assert!(skipped, "the frame at {MISFIT_SIDE} pixels skipped");
+    for i in 0..4 {
+        let drawn = frame(&mut renderer, &mut stores, 32);
+        assert!(drawn, "frame {i} back at 32 pixels drawn");
+    }
+    shut_down(renderer);
+}
+
+/// A view under TAA draws again after a skipped frame without antialiasing let its history go.
+///
+/// A gray square draws antialiased. Memory runs out 16 MiB past it. A frame without antialiasing,
+/// as a server's states can ask, is skipped for an instance in scene slot 2^17, whose table would
+/// take 52 MiB. That frame lets TAA's history go, and leaves its number to the next. Once the
+/// instance is removed, the view antialiases again. Had TAA kept the frame before, the next frame
+/// would resolve against history made again and never written, which panics.
+fn a_taa_view_draws_again_after_a_skipped_frame_without_antialiasing() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let (draws, gray) = settled_square(&mut renderer, &mut stores, MISFIT_SIDE);
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    let frame = |renderer: &mut Renderer, stores: &mut Stores, antialiasing| {
+        let data = RenderData {
+            antialiasing,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        rendered(renderer, data)
+    };
+    for i in 0..8 {
+        assert!(
+            frame(&mut renderer, &mut stores, Antialiasing::Taa),
+            "frame {i} drawn"
+        );
+    }
+    renderer.limit_memory(16 << 20);
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    stores.scene.set(1 << 17, far, &gray, 1);
+    let skipped = !frame(&mut renderer, &mut stores, Antialiasing::None);
+    assert!(skipped, "the frame without antialiasing skipped");
+    stores.scene.remove(1 << 17);
+    for i in 0..4 {
+        let drawn = frame(&mut renderer, &mut stores, Antialiasing::Taa);
+        assert!(drawn, "frame {i} antialiased again drawn");
+    }
+    shut_down(renderer);
+}
+
+/// Draws of a gray square, settled in a view `side` pixels square, and the square's draw.
+fn settled_square(renderer: &mut Renderer, stores: &mut Stores, side: u32) -> (Draws, MeshDraw) {
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let mut draws = Draws::default();
+    draws.push(square, flat, Mat4::IDENTITY, gray);
+    settle(
+        renderer,
+        stores,
+        filling([side; 2]),
+        Viewpoint::default(),
+        &draws,
+    );
+    (draws, MeshDraw::new(square, flat, gray))
+}
+
+/// Frames skipped before they begin free what they let go of.
+///
+/// Memory runs out 16 MiB past what a frame of a gray square holds. An instance in scene slot 2^17
+/// would grow the scene's table to 52 MiB, so 60 frames are skipped before they begin. Under TAA,
+/// each sizes the view anew, from 32 to 63 pixels across, which lets go of TAA's history. The
+/// memory held stays within 1 MiB of the first skipped frame's. Holding each history took about
+/// 11 MB more.
+fn skipped_frames_free_what_they_let_go_of() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = Vec4::new(0.5, 0.5, 0.5, 1.0);
+    let mut draws = Draws::default();
+    draws.push(square, flat, Mat4::IDENTITY, gray);
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    renderer.limit_memory(16 << 20);
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    let instance = MeshDraw::new(square, flat, gray);
+    stores.scene.set(1 << 17, far, &instance, 1);
+    let mut held = Vec::new();
+    for i in 0..60 {
+        let side = 32 + i % 32;
+        let data = RenderData {
+            antialiasing: Antialiasing::Taa,
+            ..stores.data(filling([side; 2]), viewpoint, &draws)
+        };
+        assert!(!rendered(&mut renderer, data), "frame {i} skipped");
+        held.push(renderer.memory_budget().allocated);
+    }
+    let (first, most) = (held[0], held.iter().max().copied().unwrap_or(0));
+    assert!(
+        most < first + (1 << 20),
+        "{first} bytes held after the first skipped frame, {most} at most after"
+    );
+    shut_down(renderer);
+}
+
+/// A scene whose records table grows, but whose order's table memory has no room for, keeps its
+/// old tables and holds nothing it made.
+///
+/// A scene of an instance in slot 0 has tables of 1,024 slots. 1,025 instances would grow the
+/// records table to 2,048 slots of 208 bytes, and the order's to 8 KiB. Memory runs out 4 KiB past
+/// the records table, so the frame is skipped as the order's table fails. Once memory has room,
+/// the scene draws as before.
+fn a_scene_whose_tables_grow_halfway_holds_nothing_it_made() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let (draws, gray, drawn) = scene_of_one(&mut renderer, &mut stores);
+    // Until what streaming let go of, such as its staging, has gone.
+    for _ in 0..4 {
+        assert!(
+            render_or_skip(&mut renderer, &mut stores, &draws),
+            "settled"
+        );
+    }
+    let held = renderer.memory_budget().allocated;
+    renderer.limit_memory(2048 * 208 + (4 << 10));
+    for slot in 1..=1024 {
+        let far = Mat4::from_translation(Vec3::new(1000.0 + slot as f32, 0.0, 0.0));
+        stores.scene.set(slot, far, &gray, u64::from(slot) + 1);
+    }
+    assert!(
+        !render_or_skip(&mut renderer, &mut stores, &draws),
+        "skipped"
+    );
+    let allocated = renderer.memory_budget().allocated;
+    assert!(
+        allocated <= held,
+        "{held} bytes held before, {allocated} after"
+    );
+    renderer.limit_memory(u64::MAX);
+    assert!(render_or_skip(&mut renderer, &mut stores, &draws), "drawn");
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    shut_down(renderer);
+}
+
+/// A scene that empties its last slot needs a table only up to the slot held before it.
+///
+/// Memory runs out 16 MiB past what a scene of an instance in slot 0 holds. An instance in slot
+/// 2^17 would grow the scene's table to 52 MiB, so its frame is skipped. Once it's removed, the
+/// scene draws as before.
+fn a_scene_that_empties_its_last_slot_draws_again() {
+    let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+    let mut stores = Stores::default();
+    let (draws, gray, drawn) = scene_of_one(&mut renderer, &mut stores);
+    renderer.limit_memory(16 << 20);
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    stores.scene.set(1 << 17, far, &gray, 2);
+    assert!(
+        !render_or_skip(&mut renderer, &mut stores, &draws),
+        "skipped"
+    );
+    stores.scene.remove(1 << 17);
+    for i in 0..4 {
+        let rendered = render_or_skip(&mut renderer, &mut stores, &draws);
+        assert!(rendered, "frame {i} drawn again");
+    }
+    assert!(frame_pixels(&mut renderer) == drawn, "drawn as before");
+    shut_down(renderer);
+}
+
+/// Records waiting to be written hold no room once their slots empty, and a table made anew
+/// writes only the slots that hold instances.
+///
+/// - The scene's table holds 2^18 slots, and memory runs out 16 MiB past it. A frame of 2^17
+///   instances more is skipped. Once they're removed, their 26 MiB of records go unwritten, and
+///   the scene draws as before.
+/// - Memory runs out 60 MiB past a scene of an instance in slot 0. An instance in slot 2^17 grows
+///   the table to 52 MiB. The frame writes the two instances' records, not 26 MiB for every slot,
+///   so it draws. Once that instance is removed, the scene draws as before.
+fn records_of_emptied_slots_hold_no_room() {
+    const FAR: u32 = 1 << 17;
+    let far = |slot: u32| Mat4::from_translation(Vec3::new(1000.0 + slot as f32, 0.0, 0.0));
+    for many in [true, false] {
+        let mut renderer = renderer(MISFIT_SIDE, MISFIT_SIDE);
+        let mut stores = Stores::default();
+        let (draws, gray, drawn) = scene_of_one(&mut renderer, &mut stores);
+        let render =
+            |renderer: &mut Renderer, stores: &mut Stores| render_or_skip(renderer, stores, &draws);
+        if many {
+            stores.scene.set(FAR, far(FAR), &gray, 2);
+            assert!(render(&mut renderer, &mut stores), "the table grown");
+            stores.scene.remove(FAR);
+            assert!(render(&mut renderer, &mut stores), "the instance gone");
+            renderer.limit_memory(16 << 20);
+            for slot in 1..=FAR {
+                stores
+                    .scene
+                    .set(slot, far(slot), &gray, u64::from(slot) + 1);
+            }
+            let skipped = !render(&mut renderer, &mut stores);
+            assert!(skipped, "2^17 instances skipped");
+            for slot in 1..=FAR {
+                stores.scene.remove(slot);
+            }
+        } else {
+            renderer.limit_memory(60 << 20);
+            stores.scene.set(FAR, far(FAR), &gray, 2);
+            let rendered = render(&mut renderer, &mut stores);
+            assert!(rendered, "the table grown, and two records written");
+            stores.scene.remove(FAR);
+        }
+        for i in 0..4 {
+            let rendered = render(&mut renderer, &mut stores);
+            assert!(rendered, "many {many}: frame {i} drawn again");
+        }
+        let same = frame_pixels(&mut renderer) == drawn;
+        assert!(same, "many {many}: drawn as before");
+        shut_down(renderer);
+    }
+}
+
+/// A scene of a gray square in slot 0, settled in a [`MISFIT_SIDE`] square: draws showing the
+/// scene, the square's draw, and the frame's pixels.
+fn scene_of_one(renderer: &mut Renderer, stores: &mut Stores) -> (Draws, MeshDraw, Vec<u8>) {
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let gray = MeshDraw::new(square, flat, Vec4::new(0.5, 0.5, 0.5, 1.0));
+    let mut draws = Draws::default();
+    draws.draw_scene();
+    let place = Mat4::from_translation(Vec3::new(-0.5, 0.5, 0.0));
+    stores.scene.set(0, place, &gray, 1);
+    let viewport = filling([MISFIT_SIDE; 2]);
+    settle(renderer, stores, viewport, Viewpoint::default(), &draws);
+    (draws, gray, frame_pixels(renderer))
+}
+
+/// Renders a frame of `draws` into a [`MISFIT_SIDE`] square, or none: `false` if it was skipped.
+fn render_or_skip(renderer: &mut Renderer, stores: &mut Stores, draws: &Draws) -> bool {
+    let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+    rendered(renderer, stores.data(viewport, viewpoint, draws))
+}
+
+/// Renders a frame of `data` without UI, or none: `false` if it was skipped.
+fn rendered(renderer: &mut Renderer, data: RenderData<'_>) -> bool {
+    let mut textures = egui::TexturesDelta::default();
+    let ui = Ui {
+        primitives: &[],
+        textures: &mut textures,
+        pixels_per_point: 1.0,
+    };
+    renderer.render(data, ui, &mut []).expect("a frame or none")
 }
 
 /// A mesh whose buffer would pass the device's buffer limit, here lowered to 4 MiB, never draws.

@@ -356,6 +356,18 @@ impl Bounds {
         }
     }
 
+    /// What a frame's culling uploads to its arena, at most: each run and its levels, each
+    /// block and its copy, and `views` views.
+    fn upload_bytes(&self, views: u64) -> u64 {
+        let run = size_of::<GpuRun>() + MAX_LEVELS * size_of::<GpuLevel>();
+        let block = size_of::<[u32; 2]>() + size_of::<GpuCopy>();
+        // Five uploads, each from a multiple of 16.
+        self.runs * run as u64
+            + self.blocks * block as u64
+            + views * size_of::<GpuView>() as u64
+            + 5 * 16
+    }
+
     /// Per view: kept transforms, IDs and parameters.
     fn kept_bytes(&self) -> u64 {
         self.instances * (TRANSFORM + ID) + self.params_words * 4
@@ -443,6 +455,11 @@ struct SecondPass {
 }
 
 impl CullPlan {
+    /// The most bytes the culling takes of the frame's arena.
+    pub(crate) fn upload_bytes(&self) -> u64 {
+        self.bounds.upload_bytes(self.views as u64)
+    }
+
     /// Declares the culling of runs within `bounds` for the view's two passes, and for the cascades
     /// if `cascades`.
     ///

@@ -218,6 +218,15 @@ pub fn limit_buffers(device: &Device, bytes: u64) {
     device.limit_buffers(bytes);
 }
 
+/// Has `device`'s later buffers, and memory for a frame's images, fail with `gpu.out_of_memory`
+/// past `headroom` bytes more than its allocations hold now.
+///
+/// The device then acts as a GPU whose memory runs out there. Real memory runs out past what a
+/// test can cheaply fill.
+pub fn limit_memory(device: &Device, headroom: u64) {
+    device.allocator().limit(headroom);
+}
+
 /// Waits for a signal that never comes, as a hung GPU without a watchdog leaves a wait.
 ///
 /// The wait warns `gpu.slow_wait` after each `slice`, and fails with `gpu.hang` past `deadline`,

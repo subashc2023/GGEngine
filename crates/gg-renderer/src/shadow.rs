@@ -101,10 +101,16 @@ pub(crate) struct Cascades {
 }
 
 impl Cascades {
-    /// The cascades of [`caster`]'s light among `lights`, fitted to `viewpoint` at `aspect` (width
-    /// over height). `None` if no light casts, or the view sees nothing within the distance.
-    pub(crate) fn fit(lights: &[Light], viewpoint: &Viewpoint, aspect: f32) -> Option<Self> {
-        let (light, direction, distance) = caster(lights)?;
+    /// The cascades of a light that casts, fitted to `viewpoint` at `aspect` (width over height).
+    /// `None` if the view sees nothing within the distance.
+    ///
+    /// The light is [`caster`]'s, given as its index as shaders read the lights, its unit
+    /// direction and its shadow distance.
+    pub(crate) fn fit(
+        (light, direction, distance): (u32, Vec3, f32),
+        viewpoint: &Viewpoint,
+        aspect: f32,
+    ) -> Option<Self> {
         // Any up but one along the light.
         let up = if direction.y.abs() > 0.99 {
             Vec3::Z
@@ -160,7 +166,7 @@ impl Cascades {
             snapped.extend(center.z).extend(radius)
         });
         Some(Self {
-            light: crate::light::shader_index(lights, light),
+            light,
             light_from_world,
             spheres,
             outline: outline(corners),
@@ -372,6 +378,14 @@ mod tests {
         }
     }
 
+    /// The cascades of [`caster`]'s light among `lights`, all of which shaders read, fitted to
+    /// `viewpoint` at `aspect`.
+    fn fitted(lights: &[Light], viewpoint: &Viewpoint, aspect: f32) -> Option<Cascades> {
+        let (i, direction, distance) = caster(lights)?;
+        let light = crate::light::shader_index(lights, i);
+        Cascades::fit((light, direction, distance), viewpoint, aspect)
+    }
+
     /// With perspective, seeing a third of a turn from bottom to top, from 0.1 ahead.
     fn looking(position: Vec3, rotation: Quat) -> Viewpoint {
         Viewpoint {
@@ -403,7 +417,7 @@ mod tests {
             sun(down, Some(50.0), 2.0),
             sun(down, Some(50.0), 2.0),
         ];
-        let fit = |lights| Cascades::fit(lights, &view, 1.5).map(|cascades| cascades.light);
+        let fit = |lights| fitted(lights, &view, 1.5).map(|cascades| cascades.light);
         assert_eq!(
             fit(&lights),
             Some(6),
@@ -436,7 +450,7 @@ mod tests {
                 Vec3::new(-0.01, 0.0, 0.0),
             ] {
                 let view = looking(position, rotation);
-                let cascades = Cascades::fit(&lights, &view, aspect).expect("a light casts");
+                let cascades = fitted(&lights, &view, aspect).expect("a light casts");
                 let radii = cascades.spheres.map(|sphere| sphere.w);
                 assert_eq!(
                     *sizes.get_or_insert(radii),
@@ -515,7 +529,7 @@ mod tests {
                 .all(|plane| plane.truncate().dot(p) + plane.w >= by)
         };
         let down = [sun(Vec3::NEG_Y, Some(50.0), 1.0)];
-        let cascades = Cascades::fit(&down, &view, aspect).expect("a light casts");
+        let cascades = fitted(&down, &view, aspect).expect("a light casts");
         let last = CASCADES - 1;
         let in_box = |p: Vec3| {
             let at = cascades.clip_from_world(last).project_point3(p);
@@ -536,7 +550,7 @@ mod tests {
             Vec3::new(-1.0, -0.1, 0.4),
         ] {
             let lights = [sun(direction.normalize(), Some(50.0), 1.0)];
-            let cascades = Cascades::fit(&lights, &view, aspect).expect("a light casts");
+            let cascades = fitted(&lights, &view, aspect).expect("a light casts");
             for i in 0..CASCADES {
                 let texel = 2.0 * cascades.spheres[i].w / MAP_SIZE as f32;
                 let casters = cascades.casters(i);
@@ -577,7 +591,7 @@ mod tests {
             ..looking(Vec3::ZERO, Quat::IDENTITY)
         };
         let reach = |view| {
-            let cascades = Cascades::fit(&lights, &view, 1.0).expect("a light casts");
+            let cascades = fitted(&lights, &view, 1.0).expect("a light casts");
             (cascades.fade_from, cascades.reach)
         };
         for (view, expected) in [

@@ -236,6 +236,9 @@ pub struct Renderer {
     /// Set once rendering fails. A failure can leave the GPU's copies of meshes and textures
     /// unfinished.
     failed: bool,
+    /// Whether the frames since the last that began were skipped for want of GPU memory, and
+    /// warned of.
+    skipping: bool,
     /// What [`Renderer::waited`] gives.
     waited: Duration,
     /// What [`Renderer::drawn`] gives.
@@ -442,6 +445,7 @@ impl Renderer {
                 half_size_occlusion: settings.half_size_occlusion,
                 capture: settings.capture,
                 failed: false,
+                skipping: false,
                 waited: Duration::ZERO,
                 drawn: DrawCounts::default(),
                 capped: draws::Capped::default(),
@@ -549,8 +553,15 @@ impl Renderer {
     /// says. Then it outlines what `data.outline` says from this frame's IDs.
     ///
     /// Returns `false` when there was nothing to render into, such as when the window is minimized.
-    /// The meshes and textures then stay in `data.uploads`. The UIs' texture changes and the picks
-    /// wait for the next frame that renders.
+    /// It does so too when GPU memory has no room for the frame's buffers. The meshes and textures
+    /// then stay in `data.uploads`. The UIs' texture changes and the picks wait for the next frame
+    /// that renders.
+    ///
+    /// The frame finds memory for what the world can grow before it acquires an image. That is its
+    /// graph's buffers and images, the scene's table, and room for its uploads. A frame that
+    /// memory has no room for is skipped, and the window keeps its last image. Each run of skipped
+    /// frames warns `renderer.frame_skipped` once. A skipped frame pauses 16 ms before it returns,
+    /// because no display paces a frame that presents nothing.
     ///
     /// Streaming:
     ///
@@ -580,7 +591,7 @@ impl Renderer {
     ///
     /// - Any error ends the renderer, which can then only be dropped. A failed frame can leave the
     ///   GPU's copies of meshes and textures unfinished, so every later call fails with
-    ///   `renderer.failed`.
+    ///   `renderer.failed`. A frame skipped for want of memory is no error.
     /// - A capture that fails to start, such as while another is under way (`gpu.capture_busy`),
     ///   or that RenderDoc doesn't make (`gpu.capture_failed`). It leaves the renderer as it was.
     ///
@@ -589,13 +600,15 @@ impl Renderer {
     ///
     /// A frame asking past one of the renderer's caps draws up to it, and warns
     /// `renderer.too_many_draws` once a run for each. The caps keep each buffer a frame makes
-    /// within the device's limits, except the lights':
+    /// within the device's limits:
     ///
     /// - [`MAX_DRAWS`] draws and [`MAX_PARAM_BYTES`] of their parameters in each of `data.draws`
     ///   and `data.canvas`, and [`MAX_JOINTS`] joints.
     /// - 2^21 scene slots ([`Scene::set`]).
     /// - 2^19 culled instances, and 68 MiB of their transforms, IDs and parameters a view.
     /// - 512 MiB of skinned vertices.
+    /// - 4,096 lights. Past it, the frame keeps the shadows' caster, then directional lights, then
+    ///   those nearest the view.
     ///
     /// # Panics
     ///
@@ -720,6 +733,14 @@ impl Renderer {
     #[doc(hidden)]
     pub fn limit_buffers(&self, bytes: u64) {
         gg_gpu::harness::limit_buffers(&self.device, bytes);
+    }
+
+    /// Has the device's later buffers, and memory for a frame's images, fail for want of memory
+    /// past `headroom` bytes more than they hold now. For the GPU tests, as a GPU whose memory runs
+    /// out there.
+    #[doc(hidden)]
+    pub fn limit_memory(&self, headroom: u64) {
+        gg_gpu::harness::limit_memory(&self.device, headroom);
     }
 
     /// The GPU's name, such as `NVIDIA GeForce RTX 4090`.

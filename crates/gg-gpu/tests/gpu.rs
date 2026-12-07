@@ -71,6 +71,11 @@ fn main() -> ExitCode {
         missed_signals_end_waits_with_a_code(&log),
         images_past_the_devices_most_are_refused,
         buffers_past_the_devices_limit_are_refused,
+        a_frame_finds_its_reserve_before_it_begins,
+        a_frame_that_doesnt_fit_holds_nothing_it_made,
+        an_arena_goes_on_only_with_buffers_that_take_its_reserve,
+        what_the_gpu_finished_goes_as_the_next_frame_begins,
+        skipped_frames_let_go_of_nothing_the_frames_before_had,
         forgotten_frames_and_passes_are_caught(&log),
         another_devices_objects_are_refused,
         frames_that_began_none_leave_the_device_to_another,
@@ -2687,6 +2692,279 @@ fn buffers_past_the_devices_limit_are_refused() {
     let arenas = frames.arenas();
     assert_eq!(arenas.peak, 11 << 19);
     assert!(arenas.held <= LIMIT, "{arenas:?}");
+}
+
+/// A frame's arena makes room for what it reserves as it begins, in buffers within the device's
+/// buffer limit, here lowered to 3 MiB.
+///
+/// - 7 MiB reserved take four buffers of 3 MiB, so uploads of 2, 2, 2 and 1 MiB need no more
+///   memory once the frame has begun.
+/// - A reserve that memory has no room for fails the frame before it begins, with
+///   `gpu.out_of_memory`. The frames haven't failed, and the next frame that fits begins.
+/// - A later reserve of 4 MiB takes three of the four buffers, so it needs no memory.
+fn a_frame_finds_its_reserve_before_it_begins() {
+    const LIMIT: u64 = 3 << 20;
+    let device = device();
+    harness::limit_buffers(&device, LIMIT);
+    let mut image = ColorImage::new(&device, 1, 1, "reserve target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    frames.reserve(7 << 20);
+    let mut frame = frames
+        .begin([Target::Image(&mut image)], &graph)
+        .expect("a frame")
+        .expect("an offscreen image can always be rendered into");
+    harness::limit_memory(&device, 0);
+    for len in [2 << 20, 2 << 20, 2 << 20, 1 << 20] {
+        frame
+            .upload(&vec![1; len])
+            .expect("an upload in the reserve");
+    }
+    drop(frame.render(passes[0]));
+    frame.submit().expect("the frame's submission");
+    frames.reserve(16 << 20);
+    let error = (frames.begin([Target::Image(&mut image)], &graph))
+        .err()
+        .expect("no room");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert!(!frames.failed());
+    harness::limit_memory(&device, u64::MAX);
+    let frame = frames.begin([Target::Image(&mut image)], &graph);
+    let mut frame = frame.expect("a frame").expect("an offscreen image");
+    drop(frame.render(passes[0]));
+    frame.submit().expect("the frame's submission");
+    harness::limit_memory(&device, 0);
+    frames.reserve(4 << 20);
+    let frame = frames.begin([Target::Image(&mut image)], &graph);
+    let mut frame = frame
+        .expect("the buffers kept")
+        .expect("an offscreen image");
+    drop(frame.render(passes[0]));
+    frame.submit().expect("the frame's submission");
+}
+
+/// A frame that memory has no room for holds nothing it made, and keeps what the frames before it
+/// made.
+///
+/// Memory has room for one more buffer of 3 MiB, the device's buffer limit here.
+///
+/// - A graph whose two buffers of 1 MiB grow to 3 MiB each fails after making the first. The
+///   buffers of 1 MiB stay, and the frame after needs no memory.
+/// - A reserve of 7 MiB, in four buffers of the limit, fails after making the first. The frame
+///   after then has room for its reserve of 2 MiB, which an arena keeps a quarter more for.
+/// - Where memory has room for a reserve but not for a quarter more, the arena takes the reserve.
+/// - An arena that can't grow keeps what it had, so the frame after needs no memory.
+fn a_frame_that_doesnt_fit_holds_nothing_it_made() {
+    const LIMIT: u64 = 3 << 20;
+    let device = device();
+    harness::limit_buffers(&device, LIMIT);
+    let mut image = ColorImage::new(&device, 1, 1, "unfitting target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let graph = |size: u64| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let (first, second) = (graph.buffer("first", size), graph.buffer("second", size));
+        let written = (graph.compute(label!("write")))
+            .write_buffer(first)
+            .write_buffer(second)
+            .add();
+        let cleared = graph.render(label!("clear")).clear(target, [0.0; 4]).add();
+        (graph, written, cleared)
+    };
+    let render = |frames: &mut Frames, image: &mut ColorImage, graph: &(Graph, PassId, PassId)| {
+        let (graph, written, cleared) = graph;
+        let frame = frames.begin([Target::Image(image)], graph)?;
+        let mut frame = frame.expect("an offscreen image can always be rendered into");
+        drop(frame.compute(*written));
+        drop(frame.render(*cleared));
+        frame.submit()
+    };
+    let (small, large) = (graph(1 << 20), graph(LIMIT));
+    for _ in 0..2 {
+        render(&mut frames, &mut image, &small).expect("a frame");
+    }
+    let allocated = || device.memory_budget().allocated;
+    let before = allocated();
+    harness::limit_memory(&device, LIMIT + (1 << 19));
+    let error = render(&mut frames, &mut image, &large).expect_err("no room for the second");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert_eq!(
+        allocated(),
+        before,
+        "the graph's first buffer of 3 MiB went"
+    );
+    harness::limit_memory(&device, 0);
+    render(&mut frames, &mut image, &small).expect("the buffers of 1 MiB kept");
+    // The arenas are empty, because no frame so far reserved or uploaded anything.
+    harness::limit_memory(&device, LIMIT + (1 << 20));
+    let mut reserving = |bytes: u64| {
+        frames.reserve(bytes);
+        render(&mut frames, &mut image, &small)
+    };
+    let error = reserving(7 << 20).expect_err("no room for the second");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    reserving(2 << 20).expect("room once the first went");
+    harness::limit_memory(&device, (2 << 20) + (1 << 18));
+    reserving(2 << 20).expect("room for the reserve alone");
+    let error = reserving(7 << 20).expect_err("no room for the first");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    harness::limit_memory(&device, 0);
+    reserving(2 << 20).expect("the arena's buffer kept");
+    assert!(!frames.failed());
+}
+
+/// An arena that can't remake its buffers goes on with the old ones only if they take its reserve
+/// as a frame places its uploads. Otherwise the frame fails as it begins, rather than as it
+/// uploads.
+///
+/// The device's buffer limit is lowered to 3 MiB, and memory has no room for more buffers.
+///
+/// - Buffers of 1 and 2 MiB hold a reserve of 2.5 MiB in all. But uploads of 0.4, 0.7 and 1.4 MiB
+///   leave the first buffer's end unused, and the last upload doesn't fit.
+/// - Two buffers of the limit hold a reserve of 4 MiB in all. But uploads of 0.5, 2.6 and 0.9 MiB
+///   take three buffers. Three, as a reserve past the limit takes, need no memory.
+fn an_arena_goes_on_only_with_buffers_that_take_its_reserve() {
+    const LIMIT: u64 = 3 << 20;
+    const TENTH: u64 = (1 << 20) / 10;
+    let device = device();
+    harness::limit_buffers(&device, LIMIT);
+    let mut image = ColorImage::new(&device, 1, 1, "reserve target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    // A frame reserving `reserve` that makes uploads of `tenths` of a MiB, or the begin's error.
+    let mut render = |frames: &mut Frames, reserve: u64, tenths: &[u64]| {
+        frames.reserve(reserve);
+        let frame = frames.begin([Target::Image(&mut image)], &graph)?;
+        let mut frame = frame.expect("an offscreen image can always be rendered into");
+        for &tenths in tenths {
+            let bytes = vec![1; (tenths * TENTH) as usize];
+            frame.upload(&bytes).expect("an upload in the reserve");
+        }
+        drop(frame.render(passes[0]));
+        frame.submit().expect("the frame's submission");
+        Ok::<_, gg_core::Error>(())
+    };
+    // Slot 0's arena grows to buffers of 1 and 2 MiB.
+    render(&mut frames, 0, &[10, 10]).expect("a frame");
+    render(&mut frames, 0, &[]).expect("a frame");
+    harness::limit_memory(&device, 0);
+    let error = render(&mut frames, 25 * TENTH, &[4, 7, 14]).expect_err("no room as placed");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    assert!(!frames.failed());
+    // Merged into one buffer, they take it.
+    harness::limit_memory(&device, u64::MAX);
+    render(&mut frames, 25 * TENTH, &[4, 7, 14]).expect("a frame");
+    // Slot 1's arena grows to two buffers of the limit.
+    render(&mut frames, 0, &[30, 30]).expect("a frame");
+    render(&mut frames, 0, &[]).expect("a frame");
+    harness::limit_memory(&device, 0);
+    let error = render(&mut frames, 40 * TENTH, &[5, 26, 9]).expect_err("two buffers of three");
+    assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+    harness::limit_memory(&device, u64::MAX);
+    render(&mut frames, 40 * TENTH, &[5, 26, 9]).expect("a frame");
+    render(&mut frames, 0, &[]).expect("a frame");
+    harness::limit_memory(&device, 0);
+    render(&mut frames, 40 * TENTH, &[5, 26, 9]).expect("three buffers of the limit kept");
+    assert!(!frames.failed());
+}
+
+/// What frames let go of goes as the next frame begins, once the GPU has finished the frames that
+/// may use it.
+///
+/// A buffer dropped after the GPU finished the last frame goes as the next begins. It doesn't wait
+/// for that frame's slot to come round.
+fn what_the_gpu_finished_goes_as_the_next_frame_begins() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "finished target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    let (graph, passes) = clearing(1, [0.0; 4]);
+    let mut render = || {
+        let frame = frames.begin([Target::Image(&mut image)], &graph);
+        let mut frame = frame.expect("a frame").expect("an offscreen image");
+        drop(frame.render(passes[0]));
+        frame.submit().expect("the frame's submission");
+    };
+    render();
+    let buffer = GpuBuffer::new(&device, 1 << 20, "dropped").expect("a buffer");
+    // The read waits for the GPU to finish the frame.
+    let mut read = ColorImage::new(&device, 1, 1, "waited").expect("an image");
+    read.read_back().expect("a read");
+    let held = device.memory_budget().allocated;
+    drop(buffer);
+    render();
+    let allocated = device.memory_budget().allocated;
+    assert!(allocated + (1 << 20) <= held, "{allocated} of {held} bytes");
+}
+
+/// Runs of frames skipped for want of memory let go of nothing the frames before them had. So a
+/// graph that fit before begins again with no more memory, after two different spikes.
+///
+/// A graph writes a buffer of 1 MiB and samples an image of 2 MiB. Memory then has no room for
+/// more, and each frame reserves 16 MiB, so it's skipped.
+///
+/// - Frames of a graph that declares neither are skipped [`UNDECLARED_FRAMES`] times and more.
+/// - Frames of another, with a buffer of 1 MiB under another name, are skipped too.
+///
+/// Had the first run let go of the buffer or the image, the second's buffer would take that room,
+/// and the first graph would find none.
+fn skipped_frames_let_go_of_nothing_the_frames_before_had() {
+    let device = device();
+    let mut image = ColorImage::new(&device, 1, 1, "skipped target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    // A graph writing a buffer named `buffer` and sampling an image, each if given.
+    let graph_of = |buffer: Option<&'static str>, sampled: bool| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let written = buffer.map(|name| {
+            let buffer = graph.buffer(name, 1 << 20);
+            graph.compute(label!("write")).write_buffer(buffer).add()
+        });
+        let sampled = sampled.then(|| graph.color("sampled", [1024, 512]));
+        let cleared = sampled.map(|sampled| {
+            (graph.render(label!("clear")))
+                .clear(sampled, [1.0; 4])
+                .add()
+        });
+        let mut last = graph.render(label!("sample")).clear(target, [0.0; 4]);
+        if let Some(sampled) = sampled {
+            last = last.sample(sampled);
+        }
+        let last = last.add();
+        (graph, written, cleared, last)
+    };
+    type Shape = (Graph, Option<PassId>, Option<PassId>, PassId);
+    let render = |frames: &mut Frames, image: &mut ColorImage, graph: &Shape| {
+        let (graph, written, cleared, last) = graph;
+        let frame = frames.begin([Target::Image(image)], graph)?;
+        let mut frame = frame.expect("an offscreen image can always be rendered into");
+        if let Some(pass) = written {
+            drop(frame.compute(*pass));
+        }
+        if let Some(pass) = cleared {
+            drop(frame.render(*pass));
+        }
+        drop(frame.render(*last));
+        frame.submit()
+    };
+    let fit = graph_of(Some("kept"), true);
+    let (first, second) = (graph_of(None, false), graph_of(Some("spike"), false));
+    for _ in 0..2 {
+        render(&mut frames, &mut image, &fit).expect("a frame");
+    }
+    harness::limit_memory(&device, 0);
+    let runs = [(&first, UNDECLARED_FRAMES + 2), (&second, 4)];
+    for (graph, skips) in runs {
+        for _ in 0..skips {
+            frames.reserve(16 << 20);
+            let error = render(&mut frames, &mut image, graph).expect_err("no room");
+            assert_eq!(error.code(), "gpu.out_of_memory", "{error:#}");
+        }
+    }
+    for i in 0..4 {
+        let rendered = render(&mut frames, &mut image, &fit);
+        rendered.unwrap_or_else(|error| panic!("frame {i} after the spikes: {error:#}"));
+    }
+    assert!(!frames.failed());
 }
 
 /// Forgotten frames and passes are caught.

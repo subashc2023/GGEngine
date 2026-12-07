@@ -163,6 +163,8 @@ pub struct Frames {
     buffer_barriers: Vec<vk::BufferMemoryBarrier2<'static>>,
     /// The last frame's list of targets, emptied. The next frame reuses its memory.
     spare_targets: Vec<Target<'static>>,
+    /// The bytes the next frame begun takes of its arena ([`Frames::reserve`]).
+    reserve: u64,
     scratch: Scratch,
     /// How long the last `begin` waited, as [`Frames::waited`] describes.
     waited: Duration,
@@ -375,6 +377,7 @@ impl Frames {
             barriers: Vec::new(),
             buffer_barriers: Vec::new(),
             spare_targets: Vec::new(),
+            reserve: 0,
             scratch: Scratch::default(),
             waited: Duration::ZERO,
             recording: false,
@@ -463,8 +466,21 @@ impl Frames {
     /// Fails before anything is acquired:
     ///
     /// - With the first target's error.
-    /// - If the graph's images can't be made, such as with `gpu.image_too_large` for a side past
-    ///   the device's limit.
+    /// - If the graph's images or buffers can't be made, such as with `gpu.image_too_large` for a
+    ///   side past the device's limit, or `gpu.out_of_memory`.
+    /// - With `gpu.out_of_memory` if the slot's arena can't hold what [`Frames::reserve`] asked.
+    ///
+    /// A frame whose graph or arena didn't fit leaves the frames as one with nothing to render into
+    /// does: they haven't [`failed`](Frames::failed), and the next frame may begin.
+    ///
+    /// - It keeps the arena's buffers, and the graph's buffers and images, that the frames before
+    ///   it had. Only an image it declares at another size, or makes again because its uses now
+    ///   overlap another's, goes at once. So a graph that fit before needs no more memory to fit
+    ///   again, unless such an image of its own went.
+    /// - What it made stays too, until frames that begin go without it: a buffer for one such
+    ///   frame, an image for [`UNDECLARED_FRAMES`] in a row.
+    /// - It [settles](Frames::settle), so what it let go of is destroyed before the next frame
+    ///   begins.
     ///
     /// Fails with `gpu.frame_failed` once a frame has failed in one of these ways:
     ///
@@ -502,27 +518,16 @@ impl Frames {
             ));
         }
         let slot = (self.submitted % FRAMES_IN_FLIGHT) as usize;
+        let reserve = std::mem::take(&mut self.reserve);
         self.waited = Duration::ZERO;
         if let Some(previous) = self.submitted.checked_sub(FRAMES_IN_FLIGHT) {
             let start = Instant::now();
             self.wait(previous + 1)?;
             self.waited = start.elapsed();
-            self.device.frames_finished(previous + 1);
         }
-        if self.transfer_timeline != vk::Semaphore::null() {
-            // SAFETY: the timeline semaphore is live.
-            let finished = unsafe {
-                self.device
-                    .raw()
-                    .get_semaphore_counter_value(self.transfer_timeline)
-            }
-            .map_err(vk_failed(
-                "vkGetSemaphoreCounterValue",
-                "semaphore \"upload timeline\"",
-            ))?;
-            self.transfers_finished = finished;
-            self.device.transfers_finished(finished);
-        }
+        // Frames past the one waited for may have finished too, such as the last before a run of
+        // frames that didn't begin. What they were the last to use goes now.
+        self.note_finished()?;
         self.transfer_wait = 0;
         // SAFETY: the slot's last frame has finished, so no submitted frame that the GPU may still
         // run uses its set.
@@ -554,13 +559,9 @@ impl Frames {
         check_targets(graph, &list);
         if let Err(error) = self.transients.prepare(graph) {
             self.spare_targets = emptied(list);
+            self.unbegin(true)?;
             return Err(error);
         }
-        // What the frame leaves of the buffers and the timelines takes effect only once it begins.
-        let transients = &self.transients;
-        let computes = self.device.compute_family().is_some();
-        let crossing = |buffer| transients.crossing(BufferId(buffer as u32));
-        self.plan.make(graph, computes, crossing, self.timelines);
         let acquired = &mut self.slots[slot].acquired;
         while acquired.len() < list.len() {
             let name = format!("frame {slot} target {} image acquired", acquired.len());
@@ -578,6 +579,24 @@ impl Frames {
             unsafe { self.device.set_name(semaphore, &name) };
             acquired.push(semaphore);
         }
+        // The arena makes room before any image is acquired, so a frame whose uploads don't fit
+        // fails while it can still be dropped. Buffers it lets go retire with the frame begun.
+        self.device.frame_begun(self.submitted + 1);
+        if let Err(error) = self.arenas[slot].reset(&self.device, reserve) {
+            self.spare_targets = emptied(list);
+            self.unbegin(true)?;
+            return Err(error);
+        }
+        // What the graph leaves undeclared goes, as the frame begins. Only `start` can still fail
+        // the frame for want of memory: acquiring, a swapchain made again as it acquires, the
+        // command pool it resets, or the command buffers it allocates and begins. A frame that
+        // failed above kept it for the next.
+        self.transients.let_go();
+        // What the frame leaves of the buffers and the timelines takes effect only once it begins.
+        let transients = &self.transients;
+        let computes = self.device.compute_family().is_some();
+        let crossing = |buffer| transients.crossing(BufferId(buffer as u32));
+        self.plan.make(graph, computes, crossing, self.timelines);
         self.images.clear();
         if let Err(error) = self.start(slot, &mut list) {
             // A swapchain image acquired before the failure goes unpresented, and its semaphore
@@ -585,10 +604,12 @@ impl Frames {
             self.failed |= (list.iter().zip(&self.images))
                 .any(|(target, image)| matches!(target, Target::Swapchain(_)) && image.is_some());
             self.spare_targets = emptied(list);
+            self.unbegin(false)?;
             return Err(error);
         }
         if self.images.is_empty() {
             self.spare_targets = emptied(list);
+            self.unbegin(false)?;
             return Ok(None);
         }
         self.timelines = self.plan.timelines;
@@ -613,11 +634,69 @@ impl Frames {
         }))
     }
 
+    /// Leaves the frames as before a begin that recorded nothing: the last frame submitted is again
+    /// the last begun, and what the begin let go of retires with it.
+    ///
+    /// With `settle`, for a begin that failed before it acquired anything, it also
+    /// [settles](Frames::settle). So what the begin let go of is destroyed now, and a frame that
+    /// didn't fit in memory leaves the next as much room as the frames before it had.
+    fn unbegin(&mut self, settle: bool) -> Result<()> {
+        self.device.frame_unbegun(self.submitted);
+        if settle {
+            let start = Instant::now();
+            self.settle()?;
+            self.waited += start.elapsed();
+        }
+        Ok(())
+    }
+
+    /// Waits for the GPU to finish the frames submitted, and destroys what they and the finished
+    /// copies were the last to use.
+    ///
+    /// A frame skipped before it begins calls it, so what was let go of since the last frame is
+    /// freed before the next tries again. Otherwise only the next [`Frames::begin`] frees it,
+    /// and a run of skipped frames would hold all of it.
+    ///
+    /// # Errors
+    ///
+    /// - The wait fails, such as with `gpu.hang` past its deadline, or with the device's loss.
+    pub fn settle(&mut self) -> Result<()> {
+        if self.submitted > 0 {
+            self.wait(self.submitted)?;
+        }
+        self.note_finished()
+    }
+
+    /// Notes how far the GPU has got through the frames and the copies, without waiting, and
+    /// destroys what the finished ones were the last to use.
+    fn note_finished(&mut self) -> Result<()> {
+        // SAFETY: the timeline semaphore is live.
+        let finished =
+            unsafe { self.device.raw().get_semaphore_counter_value(self.timeline) }.map_err(
+                vk_failed("vkGetSemaphoreCounterValue", "semaphore \"frame timeline\""),
+            )?;
+        self.device.frames_finished(finished);
+        if self.transfer_timeline != vk::Semaphore::null() {
+            // SAFETY: the timeline semaphore is live.
+            let finished = unsafe {
+                self.device
+                    .raw()
+                    .get_semaphore_counter_value(self.transfer_timeline)
+            }
+            .map_err(vk_failed(
+                "vkGetSemaphoreCounterValue",
+                "semaphore \"upload timeline\"",
+            ))?;
+            self.transfers_finished = finished;
+            self.device.transfers_finished(finished);
+        }
+        Ok(())
+    }
+
     /// Acquires `targets`' images into `images`, as [`Frames::begin`] says.
     ///
-    /// If the first target has an image, readies slot `slot`'s arena and the planned batches'
-    /// commands and timestamps, and begins recording the commands. `images` stays empty if the
-    /// first target has no image.
+    /// If the first target has an image, readies the planned batches' commands and timestamps, and
+    /// begins recording the commands. `images` stays empty if the first target has no image.
     fn start(&mut self, slot: usize, targets: &mut [Target<'_>]) -> Result<()> {
         for (i, target) in targets.iter_mut().enumerate() {
             let acquired = self.slots[slot].acquired[i];
@@ -661,8 +740,6 @@ impl Frames {
             }
             self.images.push(image);
         }
-        self.device.frame_begun(self.submitted + 1);
-        self.arenas[slot].reset(&self.device)?;
         let device = &self.device;
         let raw = device.raw();
         let Slot {
@@ -799,6 +876,22 @@ impl Frames {
     /// A [`Frames::begin`] that returns `None` begins no frame.
     pub fn submitted(&self) -> u64 {
         self.submitted
+    }
+
+    /// Has the next frame begun make room in its arena for `bytes` of uploads, before it acquires
+    /// anything.
+    ///
+    /// So a frame whose uploads GPU memory has no room for fails as it begins, when it can still
+    /// be dropped, rather than as it uploads. Uploads past `bytes` grow the arena as they come.
+    /// Only the next [`Frames::begin`] takes it, whether or not that frame begins.
+    pub fn reserve(&mut self, bytes: u64) {
+        self.reserve = bytes;
+    }
+
+    /// Whether a frame failed in a way that keeps any frame from beginning again, as
+    /// [`Frames::begin`] lists. Then the frames can only be dropped.
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     /// What the frames' arenas hold, and the most a frame has taken of its own arena. See

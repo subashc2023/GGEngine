@@ -50,13 +50,14 @@ impl Light {
     }
 }
 
-/// The index of `lights[i]` as shaders read them: those [`Light::everywhere`] first, then the rest,
-/// each in order.
+/// The index of `lights[i]` as shaders read them, if a frame keeps all of `lights`: those
+/// [`Light::everywhere`] first, then the rest, each in order.
 ///
 /// # Panics
 ///
 /// - `i` is past the lights.
 /// - There are 2^32 lights or more.
+#[cfg(test)]
 pub(crate) fn shader_index(lights: &[Light], i: usize) -> u32 {
     let everywhere = lights[i].everywhere();
     let alike = (lights[..i].iter())

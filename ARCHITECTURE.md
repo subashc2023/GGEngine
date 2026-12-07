@@ -390,7 +390,8 @@ the details.
     - A budget of interrupts per call fails a loop that never ends, alike on every peer. Otherwise
       the loop would hang the game, which `gg run` would restart into. Luau's own work and a
       library call pay from it for their work as the work grows, and an engine call for its
-      arguments, by their sizes ([Technology](#technology)), except where
+      arguments and what it reads of the world, by their sizes ([Technology](#technology)), except
+      where
       [DEFECTS.md](docs/DEFECTS.md)'s Scripts says. So a loop of calls on long strings or tables
       fails alike, and a call that does little fits.
     - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
@@ -2239,8 +2240,8 @@ nothing.
 ### The graph and the GPU
 
 - The graph's own images last a frame and share memory where their uses don't overlap.
-  - Their memory is kept for later frames that declare them alike. An image left undeclared for
-    gg-gpu's `UNDECLARED_FRAMES` (60) frames in a row frees its memory, like shadow maps once
+  - Their memory is kept for later frames that declare them alike. An image left undeclared by
+    gg-gpu's `UNDECLARED_FRAMES` (60) frames begun in a row frees its memory, like shadow maps once
     shadows stop.
 - The graph's buffers last from frame to frame by name and start as zeros. The culling's record of
   what was unhidden is one.
@@ -2248,6 +2249,26 @@ nothing.
   in whole 64 KiB. One asked past that fails with `gpu.buffer_too_large` before Vulkan sees it.
   - The frames' arenas and the graph's buffers grow to the limit and no further.
   - A mesh past it never draws, warned of once (`renderer.mesh_too_large`).
+- A frame finds GPU memory for what the world can grow before it acquires an image. That is the
+  graph's buffers and images, the scene's table, and room in its arena for the frame's uploads
+  (gg-gpu's `Frames::reserve`).
+  - A frame that memory has no room for is skipped, and the run goes on. The window keeps its last
+    image. Each run of skipped frames warns `renderer.frame_skipped` once.
+  - A skipped frame keeps the arena's buffers, the graph's buffers and images, and the scene's
+    tables that the frames before it had. Only an image it declares at another size, or makes
+    again because its uses now overlap another's, goes at once.
+  - What a skipped frame made stays held until frames that begin go without it. A graph buffer
+    goes with the first such frame, and an image after 60 in a row. A scene's table it grew waits
+    beside the old one, and the next frame that begins takes it or lets it go. So a world that drew
+    before a run of skipped frames needs no more memory after it, unless the run replaced its
+    images, or rendered the view without TAA, ambient occlusion, reflections or an atmosphere,
+    whose kept images it let go of: making those again can end the run.
+  - The scene's table needs room only up to its last held slot, and a frame writes only held slots'
+    records. So a world that drops its instances needs no room for them.
+  - Each skipped frame waits for the frames before it to finish, so what it let go of is freed
+    before the next frame tries.
+  - A skipped frame pauses 16 ms, because no display paces a frame that presents nothing.
+  - Memory running out elsewhere ends the renderer ([DEFECTS.md](docs/DEFECTS.md)).
 - Compute-queue passes run on a compute queue when the device has a compute family separate from
   graphics and uploads, like the RTX 4090 and AMD's GPUs. Otherwise they run on the graphics queue,
   like on lavapipe.
@@ -2278,9 +2299,8 @@ nothing.
     a draw) and 2^20 skins' joints. Skinning moves at most 512 MiB of vertices.
   - Past a cap, later draws and emitters don't draw, and skins that don't fit draw as bound. Each
     cap warns `renderer.too_many_draws` once a run.
-  - These caps, with the scene's and the culling's, keep each buffer a frame makes within the
-    device's limits, each at least 1 GiB. The lights' clusters are the exception
-    ([DEFECTS.md](docs/DEFECTS.md)).
+  - These caps, with the scene's, the culling's and the lights', keep each buffer a frame makes
+    within the device's limits, each at least 1 GiB.
   - Text is capped before it's shaped ([font.rs](crates/gg-engine/src/font.rs)).
     - A text draws, measures and wraps only its first 64 KiB (`engine.text_too_long`).
     - A frame lays out at most 1 MiB of text, in the order drawn: the layers' own, the canvas's
@@ -2446,7 +2466,10 @@ nothing.
 - Models shade by glTF's metallic-roughness BRDF. Lights are KHR_lights_punctual's, binned into
   clusters.
   - Each point shades by the lights that light everywhere, then by its cluster's lights, in the
-    frame's order. So the sum is what every light would add.
+    frame's order. So the sum is what every light the frame keeps would add.
+  - A frame keeps at most 4,096 lights. Past that it keeps the shadows' caster, then directional
+    lights, then those nearest the view, where their ranges reach. A light at NaN is never the
+    nearest. The cap warns `renderer.too_many_draws` once a run.
 - GGX's specular light scattered more than once comes back by fits to the path tracer's walk.
   glTF's BRDF loses this light.
   - In the sky's light, the fit is Kulla and Conty's form. In each light's light, it is their lobe.
@@ -2597,6 +2620,7 @@ it by numbers. It's not a mode games ship with.
   - A change that fails warns.
 - A rendering error ends the renderer, because a failed frame can leave copies half done.
   - A reloaded shader whose pipeline can't be made only warns.
+  - A frame skipped for want of GPU memory began nothing, so it's no error.
 
 ### State outside the world
 

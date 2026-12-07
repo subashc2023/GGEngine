@@ -146,7 +146,7 @@ pub(super) fn plan_view(
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
 ) -> ViewPasses {
-    let mut before = plan_before(graph, meshes, skinning, particles, lighting, data, viewing);
+    let mut before = plan_before(graph, meshes, skinning, particles, lighting, data);
     let drawn = plan_draws(graph, &mut before, data, viewing);
     let Before {
         skin,
@@ -180,19 +180,12 @@ fn plan_before(
     particles: &mut ParticlePass,
     lighting: &Lighting,
     data: &RenderData<'_>,
-    viewing: &Viewing<'_>,
 ) -> Before {
     let skin = skinning.plan(graph, data.draws, meshes);
     let particles = particles.plan(graph, data.draws);
     let aspect = data.viewport.aspect();
-    // Shadows are cast from the lights as they shine, an image sky's sun among them. Under a risen
-    // atmosphere they're cast from the lights before dimming instead. So the atmosphere's sun casts
-    // shadows while it's up, however dim, and none once it's set.
-    let casters = match &viewing.atmosphere {
-        Some(seen) if !seen.set() => data.lights,
-        _ => viewing.shining,
-    };
-    let cascades = Cascades::fit(casters, &data.viewpoint, aspect);
+    let cascades =
+        (lighting.caster()).and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect));
     let cull = (meshes.cull_bounds(data.draws))
         .map(|bounds| CullPlan::new(graph, bounds, cascades.is_some()));
     let shadows = cascades.map(|cascades| {

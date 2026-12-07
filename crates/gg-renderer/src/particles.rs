@@ -190,7 +190,8 @@ pub struct Particles {
     /// burst.
     ///
     /// A frame's oldest births past that aren't drawn. Past [`MAX_PARTICLES`], only the newest
-    /// draw, with a warning (`renderer.particles_full`).
+    /// draw, with a warning (`renderer.particles_full`). One warning covers every emitter lacking
+    /// room, until a frame where all of them fit.
     pub most: u32,
     /// The time the frame draws, in world ticks. Ages are taken from it.
     pub now: f64,
@@ -310,8 +311,19 @@ struct Rings {
     grown_from: Option<u32>,
     /// This frame's work, in draw order.
     planned: Vec<Planned>,
-    /// Emitters warned of having no room. They aren't warned again while drawn without room.
-    warned: Vec<u64>,
+    /// The first emitter this frame without the room it needs, why, and how many lack room.
+    full: Option<Full>,
+    /// Whether frames lacking room were warned of. A frame where every emitter fits clears it.
+    warned: bool,
+}
+
+/// The first emitter of a frame without the room it needs, and how many of its emitters lack room.
+#[derive(Clone, Copy)]
+struct Full {
+    id: u64,
+    most: u32,
+    why: &'static str,
+    count: usize,
 }
 
 impl Rings {
@@ -319,6 +331,10 @@ impl Rings {
     ///
     /// An emitter drawn last frame keeps its ring if it fits. Otherwise its ring is made or grown,
     /// keeping its particles, and the pool grows as needed. Undrawn emitters' rings go.
+    ///
+    /// Emitters without the room they need warn `renderer.particles_full` once for all, naming the
+    /// first and counting them. Later frames lacking room don't warn again until a frame where
+    /// every emitter fits. So emitters that fit only every other frame warn every other frame.
     fn plan(&mut self, particles: &[Particles]) -> Option<Pool> {
         let _zone = gg_core::zone!("plan particles");
         for i in 0..self.freed.len() {
@@ -328,8 +344,10 @@ impl Rings {
         self.freed.clear();
         self.planned.clear();
         self.grown_from = None;
+        self.full = None;
         if particles.is_empty() {
             self.forget();
+            self.warned = false;
             return None;
         }
         for ring in &mut self.rings {
@@ -347,8 +365,28 @@ impl Rings {
             }
             ring.seen
         });
-        self.warned
-            .retain(|id| particles.iter().any(|drawn| drawn.id == *id));
+        match self.full {
+            Some(full) if !self.warned => {
+                warn!(
+                    code = "renderer.particles_full",
+                    emitter = full.id,
+                    most = full.most,
+                    pool = MAX_PARTICLES,
+                    emitters = full.count,
+                    "Emitter {:#018x}, of up to {} particles alive at once, needs {}: the pool \
+                     holds {} for every emitter. {} emitters lack room this frame. Later frames \
+                     lacking room aren't warned of until every emitter fits",
+                    full.id,
+                    full.most,
+                    full.why,
+                    MAX_PARTICLES,
+                    full.count,
+                );
+                self.warned = true;
+            }
+            Some(_) => {}
+            None => self.warned = false,
+        }
         Some(Pool {
             slots: self.slots,
             name: self.name,
@@ -360,11 +398,9 @@ impl Rings {
     /// frame.
     fn ring(&mut self, index: usize, drawn: &Particles) -> Option<Planned> {
         let order = ring_slots(drawn.most).trailing_zeros();
-        let fits = drawn.most <= MAX_PARTICLES;
-        if !fits {
-            let why = "more than the pool holds, so it draws the newest that fit";
-            self.full(drawn, why);
-        }
+        // Why it lacks room, if it does: counted once, as it's planned.
+        let mut why = (drawn.most > MAX_PARTICLES)
+            .then_some("more than the pool holds, so it draws the newest that fit");
         let found = self.rings.binary_search_by_key(&drawn.id, |ring| ring.id);
         let (block, kept, write_at) = match found {
             Ok(at) if self.rings[at].seen => return None,
@@ -381,16 +417,13 @@ impl Rings {
                     Some(Some(block)) => {
                         self.freed.push(ring.block);
                         self.rings[at].block = block;
-                        if fits {
-                            self.warned.retain(|&id| id != drawn.id);
-                        }
                         (block, Some(kept.unwrap_or(Kept::NONE)), 0)
                     }
                     grown => {
                         if grown.is_some() {
-                            let why = "more room than the pool has left, so it keeps the ring it \
-                                       had";
-                            self.full(drawn, why);
+                            why = Some(
+                                "more room than the pool has left, so it keeps the ring it had",
+                            );
                         }
                         match kept {
                             Some(_) => (ring.block, None, ring.next),
@@ -414,9 +447,6 @@ impl Rings {
                     seen: true,
                 };
                 self.rings.insert(at, ring);
-                if fits {
-                    self.warned.retain(|&id| id != drawn.id);
-                }
                 (block, Some(Kept::NONE), 0)
             }
         };
@@ -443,6 +473,9 @@ impl Rings {
         };
         let ring = self.rings.binary_search_by_key(&drawn.id, |ring| ring.id);
         self.rings[ring.expect("planned above")].next = drawn_from;
+        if let Some(why) = why {
+            self.full(drawn, why);
+        }
         Some(Planned {
             index,
             block,
@@ -456,23 +489,20 @@ impl Rings {
         })
     }
 
-    /// Warns once that `drawn` doesn't fit.
-    fn full(&mut self, drawn: &Particles, why: &str) {
-        if self.warned.contains(&drawn.id) {
-            return;
+    /// Counts `drawn` among the frame's emitters without room, keeping the first, for
+    /// [`Rings::plan`] to warn of.
+    fn full(&mut self, drawn: &Particles, why: &'static str) {
+        match &mut self.full {
+            Some(full) => full.count += 1,
+            None => {
+                self.full = Some(Full {
+                    id: drawn.id,
+                    most: drawn.most,
+                    why,
+                    count: 1,
+                });
+            }
         }
-        self.warned.push(drawn.id);
-        warn!(
-            code = "renderer.particles_full",
-            emitter = drawn.id,
-            most = drawn.most,
-            pool = MAX_PARTICLES,
-            "Emitter {:#018x}, of up to {} particles alive at once, needs {why}: the pool holds {} \
-             for every emitter",
-            drawn.id,
-            drawn.most,
-            MAX_PARTICLES,
-        );
     }
 
     /// Doubles the pool as needed, up to [`MAX_PARTICLES`]; `None` past that.
@@ -532,6 +562,18 @@ impl Rings {
             };
         }
         self.free[block.order as usize].push(block.offset);
+    }
+
+    /// Forgets every ring and the pool, for a frame skipped after it was planned. The pool takes
+    /// back the name it had before the frame grew it.
+    ///
+    /// A skipped frame lets go of no buffer, and may have failed to make the grown pool. So the
+    /// next frame declares the pool the frames before held, and needs no other.
+    fn skipped(&mut self) {
+        if self.grown_from.is_some_and(|slots| slots > 0) {
+            self.name ^= 1;
+        }
+        self.forget();
     }
 
     /// Forgets every ring and the pool, for a frame that doesn't declare the pool.
@@ -813,6 +855,12 @@ impl ParticlePass {
         self.shift += by;
     }
 
+    /// The bytes the emitters planned last take of the frame's arena.
+    pub(crate) fn upload_bytes(&self) -> u64 {
+        let bytes = self.rings.planned.len() * size_of::<GpuEmitter>();
+        (bytes as u64).next_multiple_of(16)
+    }
+
     /// Declares in `graph` what `draws`' particles take, if any.
     ///
     /// That is the pool, the copy into a grown pool, and the births' pass. They run on the
@@ -851,6 +899,12 @@ impl ParticlePass {
     /// The next particles start in new rings.
     pub(crate) fn forget(&mut self) {
         self.rings.forget();
+    }
+
+    /// Forgets every ring, for a frame skipped for want of GPU memory. The pool keeps the name
+    /// the frames before declared it by.
+    pub(crate) fn skipped(&mut self) {
+        self.rings.skipped();
     }
 
     /// Records `plan`'s passes: the grown pool's copy, then each ring's births.
@@ -1134,13 +1188,31 @@ mod tests {
         assert_eq!(pool, Some(kept));
     }
 
+    /// A frame skipped after it grew the pool leaves the pool the name it had, so the next frame
+    /// declares the pool the frames before held. A frame skipped after it made a new pool leaves
+    /// the name as it was.
+    #[test]
+    fn a_skipped_frame_leaves_the_pool_its_name() {
+        let mut rings = Rings::default();
+        let small = [particles(1, 96, 0, 0)];
+        let made = rings.plan(&small);
+        let grown = rings.plan(&[small[0], particles(2, 5000, 0, 0)]);
+        assert_eq!(grown.map(|pool| pool.name), Some(1), "renamed as it grew");
+        rings.skipped();
+        assert_eq!(rings.plan(&small), made, "the pool held before");
+        rings.skipped();
+        assert_eq!(rings.plan(&small), made, "made again");
+    }
+
     /// An emitter that doesn't fit beside the rest draws nothing.
     ///
-    /// It is warned of once while drawn without room. It gets a ring the frame after unused rings
-    /// are freed. An emitter larger than the pool warns too, and draws what fits.
+    /// Frames lacking room are warned of once, until a frame where every emitter fits. The emitter
+    /// gets a ring the frame after unused rings are freed. An emitter larger than the pool lacks
+    /// room too, and draws what fits.
     #[test]
     fn the_pool_holds_its_most_and_no_more() {
         let mut rings = Rings::default();
+        let lacking = |rings: &Rings| (rings.full.map(|full| (full.id, full.count)), rings.warned);
         let half = MAX_PARTICLES / 2;
         let both = [particles(1, half, 0, 0), particles(2, half, 0, 0)];
         let pool = rings.plan(&both).expect("a pool");
@@ -1148,9 +1220,9 @@ mod tests {
         let three = [both[0], both[1], particles(3, 64, 0, 0)];
         rings.plan(&three);
         assert_eq!(rings.planned.len(), 2, "the third has no ring");
-        assert_eq!(rings.warned, [3]);
+        assert_eq!(lacking(&rings), (Some((3, 1)), true));
         rings.plan(&three);
-        assert_eq!(rings.warned, [3], "once");
+        assert_eq!(lacking(&rings), (Some((3, 1)), true));
         // The second goes; its ring is free from the frame after.
         let first_and_third = [both[0], three[2]];
         rings.plan(&first_and_third);
@@ -1158,17 +1230,104 @@ mod tests {
         rings.plan(&first_and_third);
         let indices: Vec<_> = rings.planned.iter().map(|planned| planned.index).collect();
         assert_eq!(indices, [0, 1]);
-        assert!(rings.warned.is_empty(), "it fits");
+        assert_eq!(lacking(&rings), (None, false), "it fits");
         // Larger than the pool: warned of, drawing what fits once the rest are gone.
         let huge = [particles(4, MAX_PARTICLES + 1, 0, 0)];
         rings.plan(&huge);
-        assert_eq!(rings.warned, [4]);
+        assert_eq!(lacking(&rings), (Some((4, 1)), true));
         rings.plan(&huge);
+        assert_eq!(lacking(&rings), (Some((4, 1)), true));
         assert_eq!(rings.planned.len(), 1);
         assert_eq!(rings.planned[0].block.slots(), MAX_PARTICLES);
         // None drawn: the pool is let go of, every block free.
         assert_eq!(rings.plan(&[]), None);
         assert_eq!((rings.slots, rings.rings.len()), (0, 0));
+    }
+
+    /// Counts the events logged with `code` on the thread that holds it as the default.
+    struct Counting {
+        code: &'static str,
+        count: std::sync::atomic::AtomicUsize,
+    }
+
+    /// An event's `code` field, empty if it has none.
+    #[derive(Default)]
+    struct Code(String);
+
+    impl tracing::field::Visit for Code {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "code" {
+                value.clone_into(&mut self.0);
+            }
+        }
+
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+    }
+
+    impl tracing::Subscriber for Counting {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut code = Code::default();
+            event.record(&mut code);
+            if code.0 == self.code {
+                self.count
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// 100,000 emitters, of which two fit, plan in time linear in the emitters, and the rest are
+    /// warned of once for all.
+    ///
+    /// The warning names the first emitter without room and how many lacked it. It isn't repeated
+    /// while frames go on lacking room. A frame where every emitter fits ends that, so the next
+    /// that lacks room warns again.
+    #[test]
+    fn emitters_without_room_warn_once_for_all() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let counting = Arc::new(Counting {
+            code: "renderer.particles_full",
+            count: AtomicUsize::new(0),
+        });
+        // A second dispatcher, so tracing-core asks this thread's for each callsite's interest
+        // even where another thread registers the callsite first.
+        let _other = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::new());
+        let _counting = tracing::subscriber::set_default(Arc::clone(&counting));
+        let warned = || counting.count.load(Ordering::Relaxed);
+        let half = MAX_PARTICLES / 2;
+        let many: Vec<_> = (0..100_000).map(|id| particles(id, half, 0, 0)).collect();
+        let mut rings = Rings::default();
+        for frame in 0..3 {
+            let start = std::time::Instant::now();
+            rings.plan(&many);
+            // About 0.05 s in a debug build. A search of those warned of, for each emitter, took
+            // 42 s.
+            let took = start.elapsed();
+            assert!(took.as_secs() < 5, "frame {frame}: {took:?}");
+            assert_eq!(rings.planned.len(), 2, "frame {frame}: two fit");
+            assert_eq!(warned(), 1, "frame {frame}: once for all");
+        }
+        rings.plan(&many[..2]);
+        assert_eq!(warned(), 1, "all fit");
+        rings.plan(&many);
+        assert_eq!(warned(), 2, "lacking room again");
     }
 
     /// A pool cut fine by small rings has its whole room for a large ring once they're gone.
