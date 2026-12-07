@@ -1438,12 +1438,9 @@ A game can also host and join sessions from its own UI, so its players need no f
 
 ## Trust
 
-A run takes each party that reaches it as trusted, as a friend, or as a stranger.
-
-- **A friend** may cheat, desync (`net.desync`), stall the session or end it. It must not crash the
-  other run, nor do lasting damage: harm that outlasts the run, as to its files, saves or settings.
-- **A stranger** is defended against in full. It must not crash or hang the run, do lasting
-  damage, run code with the game's grants, or pass its grant.
+A run takes each party that reaches it as trusted, as a friend, or as a stranger. What a friend or a
+stranger can reach is held in full. What it can cost is held by budgets, and by backstops that end
+what the budgets miss.
 
 | Who | Is | So |
 |---|---|---|
@@ -1452,6 +1449,41 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 | A mod | A stranger | It's held to its grant, budget, deadline, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
+
+**What it reaches.** Checks hold these where a party's data and calls enter the run. A way past one
+is a defect to fix at once.
+
+- Neither a friend nor a stranger faults the run: no panic, and no read or write out of bounds.
+- Neither does lasting damage: harm that outlasts the run, as to its files, saves, settings or disk.
+- Neither aims the run's traffic at anyone else ([Trust and transport](#trust-and-transport)).
+- A stranger runs no code with the game's grants, and reaches nothing past its own.
+
+**What it costs.** Time and memory, up to a run that hangs or runs out of memory.
+
+- A friend may cheat, desync (`net.desync`), stall the session or end it.
+- A stranger may slow a run, and may end it once. It can't keep a run hung, and a game that starts
+  again after it starts without it, until the player lets it back.
+- Budgets come first. They count alike on every peer, so a script past one fails as an error and its
+  session goes on. The rest of this section lists them, with a mod's in [Game code](#game-code)'s
+  Mods and a link's in [Trust and transport](#trust-and-transport).
+- Backstops end what budgets miss, by the clock:
+
+| Past | Ends | Then |
+|---|---|---|
+| 1 s of a mod's calls in a tick | The mod, for the run (`mod.deadline`) | The run plays on without its scripts. A lockstep or rollback peer leaves its session first, because the other peer's clock differs (`net.mod_deadline`) |
+| 15 s in one tick or one drawing of the world, a load several times as long as a fair one takes, or minutes of any of them at over 2 s each | The run, once a stranger is in play (`engine.hung`) | A shipped windowed game starts again by itself, outside the session, and only once ([hang.rs](crates/gg-engine/src/hang.rs)) |
+| A run that ended badly with installed mods in play | Their next load (`mod.held`) | A shipped windowed game asks, as it starts, whether to play without them ([mods_in_play.rs](crates/gg-engine/src/mods_in_play.rs)) |
+
+- A build with debug assertions gives longer, because it runs slower.
+- A run out of memory ends itself. So it's ended once, like a hung one, though it starts nothing
+  again.
+
+- A cost the budgets miss goes in [DEFECTS.md](docs/DEFECTS.md), like any defect. It's due only
+  where it hangs a run that no backstop ends, or where fair games and players meet it.
+- A limit meant for strangers leaves fair games and players room. A game's own scripts get more than
+  a mod's, and a player on a slow link still joins.
+
+The budgets on memory:
 
 - An allocation past its VM's memory limit fails as a script error. The limit bounds the VM's own
   heap, which holds the engine's errors a script gets, as strings. What the VM keeps outside its
