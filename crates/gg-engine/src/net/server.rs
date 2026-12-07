@@ -1666,7 +1666,8 @@ mod tests {
         let (other, layers) = ("0000-0000-0000-0000".parse(), server.stack.names().to_vec());
         let other = other.expect("a code");
         let endpoint = crate::args::Endpoint::Address(address.clone());
-        let mut stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);
+        let stranger = Client::start(&endpoint, other, "Tested", BUILD, &layers);
+        let mut stranger = stranger.expect("started");
         let start = Instant::now();
         let mut refused = 0;
         while start.elapsed() < Duration::from_millis(600) {

@@ -7,10 +7,11 @@
 //! the others as going on like their last commands had them.
 //!
 //! Each state that comes is the world after a server tick. The client reads it into a world of its
-//! own (the client's types and assets). It compares that world's hash with the world after that
-//! tick as predicted. Where they differ, the client takes its world back to the server's and runs
-//! the ticks after again. Its inputs the server hasn't applied apply in those ticks. Inputs whose
-//! ticks have gone apply at the first tick, like the server would apply them.
+//! own (the client's types and assets), on a thread of its own, `gg-net-read`. So a state's load
+//! holds no frame. It compares that world's hash with the world after that tick as predicted.
+//! Where they differ, the client takes its world back to the server's and runs the ticks after
+//! again. Its inputs the server hasn't applied apply in those ticks. Inputs whose ticks have gone
+//! apply at the first tick, like the server would apply them.
 //!
 //! Its ticks run a little faster or slower than real time, so its inputs come [`LEAD`] ticks before
 //! the server runs theirs. Where they come more than [`LATE`] ticks late, it catches up at once.
@@ -22,9 +23,12 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use gg_core::{Error, Result};
 use tracing::{debug, error, info, warn};
 
 use super::handshake::{Hangup, Warnings};
@@ -60,7 +64,21 @@ const CATCH_UP: u64 = 4;
 
 /// The most ticks a client runs past the latest state it has: half a second's. Then it waits for
 /// the next state.
+///
+/// A state read more than this many ticks before the next tick corrects nothing, so a correction
+/// runs at most this many ticks again. The latest state read after it corrects instead.
 const WINDOW: u64 = 32;
+
+/// How long the frame that starts a state's read waits for it: 4 ms, a quarter of a tick.
+///
+/// So a small state's correction comes in that frame, as if read on the main thread. A larger
+/// state's comes in a later frame, which doesn't wait. Tests wait for each state, as if it were
+/// read at once.
+const READ_WAIT: Duration = if cfg!(test) {
+    Duration::from_secs(60)
+} else {
+    Duration::from_millis(4)
+};
 
 /// How many ticks behind the latest state the frames draw the other players' entities: 78.125 ms.
 ///
@@ -77,11 +95,11 @@ const GATHERED: usize = 4;
 /// The most bytes a client holds of its server's states at each stage: 64 MiB.
 ///
 /// It bounds each of these apart: the texts kept together, the parts gathered together, the state
-/// whole that waits for the turn's end, and a state's text decompressed, then rebuilt. So while a
-/// state decodes, a client holds about 5 × `MAX_STATE`, 320 MiB. A rebuild checks the bound after
-/// each line or kept part it copies, so its text can pass the bound by a kept part, up to another
-/// `MAX_STATE`. Its buffer doubles as it grows, and holds the old one meanwhile: about 7 × at most,
-/// 448 MiB.
+/// whole that waits for the turn's end, a state's text decompressed, then rebuilt, and the text
+/// the reading thread reads, which the texts kept may have let go. So while a state decodes, a
+/// client holds about 6 × `MAX_STATE`, 384 MiB. A rebuild checks the bound after each line or
+/// kept part it copies, so its text can pass the bound by a kept part, up to another `MAX_STATE`.
+/// Its buffer doubles as it grows, and holds the old one meanwhile: about 8 × at most, 512 MiB.
 ///
 /// A server is a stranger to its clients (ARCHITECTURE.md's Trust), and zstd packs a run of one
 /// byte into a few packets. So past the bound, a client drops a state (`net.bad_state`), and
@@ -132,8 +150,9 @@ pub(crate) struct Client {
     /// The whole text of each of the latest [`KEPT`] states, by tick. A new state is against one of
     /// them.
     ///
-    /// Their bytes together stay within `most_kept`: the oldest go first, but never the latest.
-    texts: BTreeMap<u64, String>,
+    /// Their bytes together stay within `most_kept`: the oldest go first, but never the latest. The
+    /// reading thread shares the text it reads.
+    texts: BTreeMap<u64, Arc<String>>,
     /// The most bytes of each stage [`MAX_STATE`] bounds, such as `parts` together and `texts`
     /// together: [`MAX_STATE`] but in tests.
     most_kept: usize,
@@ -151,8 +170,15 @@ pub(crate) struct Client {
     bad_states: Warnings,
     /// The latest state whole, until it's taken between ticks.
     state: Option<Header>,
-    /// The server's world, as the latest state taken has it.
-    world: World,
+    /// The server's world, as the latest state read has it. It's with the reading thread while a
+    /// read is in flight.
+    world: Option<World>,
+    /// The thread that reads states, the read in flight, how many reads have started, and how long
+    /// the frame that starts one waits for it ([`READ_WAIT`]).
+    reader: Reader,
+    reading: Option<Reading>,
+    reads: u64,
+    wait: Duration,
     /// The world's hash after each tick run past the latest state taken.
     hashes: BTreeMap<u64, WorldHash>,
     /// The sounds each tick's runs played, past the latest state taken.
@@ -216,19 +242,113 @@ struct Sample {
     transforms: Vec<(EntityId, Transform)>,
 }
 
+/// The thread that reads the server's states into the client's copy of its world, `gg-net-read`.
+///
+/// The copy goes to the thread with each state, and comes back with the read. The thread ends once
+/// the `Reader` is dropped and it has finished its read.
+struct Reader {
+    jobs: Sender<Job>,
+    done: Receiver<Done>,
+}
+
+/// A state to read: the copy to read it into, its text, its load's budget, and which read it is.
+struct Job {
+    copy: World,
+    text: Arc<String>,
+    budget: Budget,
+    read: u64,
+}
+
+/// A read done: the copy, which read it was, and the world's hash, or why it couldn't be read.
+struct Done {
+    copy: World,
+    read: u64,
+    hash: Result<WorldHash>,
+}
+
+/// The read in flight: which it is, its state, and its load's budget.
+///
+/// Dropped before its read is done, as when the client joins anew, it aborts the read. The load
+/// then stops within a row, and the thread drops its copy.
+struct Reading {
+    read: u64,
+    state: Header,
+    budget: Budget,
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        self.budget.abort();
+    }
+}
+
+impl Reader {
+    /// Starts the thread.
+    ///
+    /// Fails with `net.start` if the thread can't start.
+    fn start() -> Result<Self> {
+        let (jobs, taken) = mpsc::channel::<Job>();
+        let (gave, done) = mpsc::channel();
+        thread::Builder::new()
+            .name("gg-net-read".to_owned())
+            .spawn(move || {
+                for Job {
+                    mut copy,
+                    text,
+                    budget,
+                    read,
+                } in taken
+                {
+                    let hash = read_state(&mut copy, &text, &budget);
+                    // A read no longer wanted drops its copy here, not on the main thread.
+                    if budget.aborted() {
+                        continue;
+                    }
+                    if gave.send(Done { copy, read, hash }).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| {
+                let message = "can't start the thread that reads the server's states";
+                Error::new("net.start", message).with_source(error)
+            })?;
+        Ok(Self { jobs, done })
+    }
+}
+
+/// Reads the server's world after a tick from its state's `text` into `copy`, within `budget`, and
+/// returns the world's hash.
+///
+/// It runs on the reading thread. So what a state's world needs before it's compared and taken
+/// belongs here.
+///
+/// Fails like [`World::load_whole_within`], changing nothing.
+fn read_state(copy: &mut World, text: &str, budget: &Budget) -> Result<WorldHash> {
+    let _zone = gg_core::zone!();
+    copy.load_whole_within((1..).zip(text.lines()), true, budget)?;
+    // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds the
+    // resources the client's world does. A world taken back to the copy copies them all, and a
+    // dropped navmesh would be baked again at the next tick.
+    crate::navigation::refresh(copy);
+    Ok(copy.hash())
+}
+
 impl Client {
     /// A client of the server `endpoint` finds.
     ///
     /// It is for app `app`, [build](super::Build::name) `build` and `layers` (bottom up). It tries
     /// to connect in the background until it does.
+    ///
+    /// Fails with `net.start` if the thread that reads its states can't start.
     pub(crate) fn start(
         endpoint: &Endpoint,
         code: Code,
         app: &'static str,
         build: &str,
         layers: &[&str],
-    ) -> Self {
-        Self {
+    ) -> Result<Self> {
+        Ok(Self {
             endpoint: endpoint.clone(),
             code,
             connecting: None,
@@ -258,7 +378,11 @@ impl Client {
             dropped: None,
             bad_states: Warnings::default(),
             state: None,
-            world: World::default(),
+            world: Some(World::default()),
+            reader: Reader::start()?,
+            reading: None,
+            reads: 0,
+            wait: READ_WAIT,
             hashes: BTreeMap::new(),
             played: BTreeMap::new(),
             lead: LEAD as f64,
@@ -274,7 +398,7 @@ impl Client {
             unread: false,
             sent: None,
             buffer: vec![0; 1 << 16],
-        }
+        })
     }
 
     fn joined(&self) -> bool {
@@ -510,10 +634,15 @@ impl Client {
     ///
     /// Returns the tick to go on from. It's ahead by the round trip plus [`LEAD`], at most half
     /// [`WINDOW`], so the client's inputs come in time.
+    ///
+    /// A state's read in flight is dropped, unwaited.
     pub(crate) fn restored(&mut self, tick: u64, world: &World) -> u64 {
-        // The client's types and assets, for each state to be read into.
-        self.world.clone_from(world);
-        crate::rewind::release(&mut self.world);
+        self.reading = None;
+        // The client's types and assets, for each state to be read into. A dropped read keeps its
+        // copy.
+        let copy = self.world.get_or_insert_with(World::default);
+        copy.clone_from(world);
+        crate::rewind::release(copy);
         self.since = tick;
         self.ours.clear();
         self.texts.clear();
@@ -750,9 +879,9 @@ impl Client {
             .and_then(|text| rebuild(base.unwrap_or(""), &text, self.most_kept));
         match text {
             Ok(text) => {
-                self.texts.insert(tick, text);
+                self.texts.insert(tick, Arc::new(text));
                 // `tick` is the latest, so it's last and never let go.
-                let mut kept: usize = self.texts.values().map(String::len).sum();
+                let mut kept: usize = self.texts.values().map(|text| text.len()).sum();
                 while self.texts.len() > KEPT || (kept > self.most_kept && self.texts.len() > 1) {
                     let (_, oldest) = self.texts.pop_first().expect("more than one text");
                     kept -= oldest.len();
@@ -774,41 +903,48 @@ impl Client {
 
     /// Takes the latest whole state between ticks. `next` is the next tick to run.
     ///
-    /// Reads the server's world after the state's tick into the client's copy (of `world`'s
-    /// assets), within [`Budget::another_run`]. Logs `net.desync` if the copy doesn't hash as the
-    /// server's did. Such a mismatch means the state's text leaves out what the hash reads. Keeps
-    /// the other players' transforms in that state.
+    /// Without a read in flight, it has the reading thread read the server's world after the
+    /// state's tick into the client's copy (of `world`'s assets), within [`Budget::another_run`]
+    /// ([`read_state`]). It waits for the read up to its `wait`, and a later turn takes it once
+    /// done, unwaited. A state that comes meanwhile waits for the read, and replaces any that
+    /// waited before it.
+    ///
+    /// Once the read is done, it logs `net.desync` if the copy doesn't hash as the server's did.
+    /// Such a mismatch means the state's text leaves out what the hash reads. It keeps the other
+    /// players' transforms in that state.
     ///
     /// A state that can't be read is dropped. The first of a run of them warns, with the load's
     /// code.
     ///
     /// Returns the tick after the state's, unless the prediction after the state's tick hashes as
-    /// the server's. At the returned tick, the client's world is taken back to the server's
-    /// ([`start_of`](Self::start_of)), and the ticks to `next` run again.
+    /// the server's, or the state is more than [`WINDOW`] ticks before `next`. At the returned
+    /// tick, the client's world is taken back to the server's ([`start_of`](Self::start_of)), and
+    /// the ticks to `next` run again.
     pub(crate) fn settle(&mut self, next: u64, world: &World) -> Option<u64> {
-        let state = self.state.take()?;
-        let tick = state.tick;
-        // The client's layers have added assets since, and the text may name them.
-        self.world.share_assets(world.shared_assets());
-        let lines = (1..).zip(self.texts.get(&tick)?.lines());
-        let budget = Budget::another_run();
-        if let Err(error) = self.world.load_whole_within(lines, true, &budget) {
-            if !mem::replace(&mut self.unread, true) {
-                warn!(
-                    code = error.code(),
-                    tick,
-                    "Can't read the server's world after tick {tick}, which the client doesn't \
-                     correct to, nor to those after until one reads: {error:#}"
-                );
+        let wait = match self.reading {
+            Some(_) => Duration::ZERO,
+            None => {
+                self.start_read(world)?;
+                self.wait
             }
-            return None;
-        }
+        };
+        let (state, hash) = self.finished(wait)?;
+        let tick = state.tick;
+        let hash = match hash {
+            Ok(hash) => hash,
+            Err(error) => {
+                if !mem::replace(&mut self.unread, true) {
+                    warn!(
+                        code = error.code(),
+                        tick,
+                        "Can't read the server's world after tick {tick}, which the client \
+                         doesn't correct to, nor to those after until one reads: {error:#}"
+                    );
+                }
+                return None;
+            }
+        };
         self.unread = false;
-        // Keeps the navmesh up to date in the copy, because no state holds it. So the copy holds
-        // the resources the client's world does. A world taken back to the copy copies them all,
-        // and a dropped navmesh would be baked again at the next tick.
-        crate::navigation::refresh(&mut self.world);
-        let hash = self.world.hash();
         if hash == state.hash {
             self.desynced = false;
         } else if !mem::replace(&mut self.desynced, true) {
@@ -843,8 +979,77 @@ impl Client {
         if predicted && tick < next {
             return None;
         }
+        // A read that took long would run too many ticks again.
+        if tick + WINDOW < next {
+            debug!(
+                tick,
+                next, "Read the server's state after tick {tick} too late to correct to"
+            );
+            return None;
+        }
         self.local = state.next;
         Some(tick + 1)
+    }
+
+    /// Has the reading thread read the latest whole state into the copy, taking the state.
+    ///
+    /// `None` without a state whole, or a read in flight.
+    fn start_read(&mut self, world: &World) -> Option<()> {
+        if self.reading.is_some() {
+            return None;
+        }
+        let state = self.state.take()?;
+        let text = Arc::clone(self.texts.get(&state.tick)?);
+        let mut copy = self
+            .world
+            .take()
+            .expect("the copy is home without a read in flight");
+        // The client's layers have added assets since, and the text may name them.
+        copy.share_assets(world.shared_assets());
+        self.reads += 1;
+        let budget = Budget::another_run();
+        let job = Job {
+            copy,
+            text,
+            budget: budget.clone(),
+            read: self.reads,
+        };
+        let sent = self.reader.jobs.send(job);
+        sent.expect("the reading thread runs while the client does");
+        self.reading = Some(Reading {
+            read: self.reads,
+            state,
+            budget,
+        });
+        Some(())
+    }
+
+    /// The state read in flight was of, and its world's hash, once read, waiting up to `wait`.
+    ///
+    /// The copy is home again then. Reads dropped before come back first, if their thread didn't
+    /// drop them, and are dropped.
+    ///
+    /// # Panics
+    ///
+    /// If the reading thread has panicked, like reading a state would have on the main thread.
+    fn finished(&mut self, wait: Duration) -> Option<(Header, Result<WorldHash>)> {
+        let read = self.reading.as_ref()?.read;
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let done = match self.reader.done.recv_timeout(left) {
+                Ok(done) => done,
+                Err(RecvTimeoutError::Timeout) => return None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("the thread that reads the server's states panicked")
+                }
+            };
+            if done.read == read {
+                self.world = Some(done.copy);
+                let reading = self.reading.take().expect("a read in flight");
+                return Some((reading.state, done.hash));
+            }
+        }
     }
 
     /// Folds how early the client's latest inputs came into the average its [pace](Self::pace)
@@ -875,8 +1080,14 @@ impl Client {
         );
     }
 
+    /// The server's world as the latest state read has it, which [`settle`](Self::settle) gave a
+    /// tick to take back to.
+    ///
+    /// # Panics
+    ///
+    /// While a read is in flight, which `settle` gives no tick for.
     pub(crate) fn start_of(&self, _tick: u64) -> &World {
-        &self.world
+        (self.world.as_ref()).expect("the copy is home once its read is done")
     }
 
     pub(crate) fn rolled_back(&mut self, from: u64, next: u64) {
@@ -891,7 +1102,7 @@ impl Client {
     /// Keeps the transforms, in the server's world after tick `tick`, of the entities of players
     /// other than the client's ([`Owner`]) and their descendants.
     fn sample(&mut self, tick: u64) {
-        let world = &self.world;
+        let world = (self.world.as_ref()).expect("the copy is home once its read is done");
         let mut theirs: Vec<Entity> = (world.query::<(Entity, &Owner)>())
             .filter(|(_, owner)| Some(owner.player) != self.player)
             .map(|(entity, _)| entity)
@@ -1160,7 +1371,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         (client.since, client.came) = (100, now);
         client
     }
@@ -1202,7 +1414,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let now = Instant::now();
         (client.since, client.came) = (100, now);
         let state = |tick: u64| {
@@ -1260,7 +1473,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let now = Instant::now();
         (client.since, client.came) = (100, now);
         let state = |tick: u64, text: &str| {
@@ -1427,6 +1641,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listening");
         let at = listener.local_addr().expect("an address").to_string();
         let client = Client::start(&Endpoint::Address(at), TESTED, "Tested", BUILD, &[]);
+        let client = client.expect("started");
         (listener, client)
     }
 
@@ -1477,7 +1692,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let [(made, keys), _other] = super::super::secure::linked();
         let link = Link::new(made, Vec::new(), keys, false, None, Clock::default());
         client.link = Some(link.expect("a link"));
@@ -1502,7 +1718,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let now = Instant::now();
         (client.since, client.came) = (100, now);
         let state = |tick: u64, base: Option<(u64, &str)>, text: &str| {
@@ -1519,7 +1736,7 @@ mod tests {
         took(&mut client, &state(101, None, base), now);
         let kept = "stream 2\nkept tables 1\nkept resource Cells\n";
         took(&mut client, &state(102, Some((101, base)), kept), now);
-        assert_eq!(client.texts[&102], base.replace("stream 1", "stream 2"));
+        assert_eq!(*client.texts[&102], base.replace("stream 1", "stream 2"));
         for (tick, bad) in [(103, "kept tables 2\n"), (104, "kept resource Audio\n")] {
             took(&mut client, &state(tick, Some((101, base)), bad), now);
             assert!(!client.texts.contains_key(&tick), "{bad}");
@@ -1558,7 +1775,8 @@ mod tests {
                 "Tested",
                 BUILD,
                 &[],
-            );
+            )
+            .expect("started");
             client.samples = samples
                 .iter()
                 .map(|s| sample(s.tick, &s.transforms))
@@ -1624,10 +1842,11 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         client.restored(0, &ours);
         step_navigation(&mut ours);
-        client.texts.insert(1, text.clone());
+        client.texts.insert(1, Arc::new(text.clone()));
         client.state = Some(Header {
             tick: 1,
             base: None,
@@ -1642,9 +1861,84 @@ mod tests {
         ours.rewind(client.start_of(from));
         let kept = navmesh_of(&ours);
         assert!(kept.is_some(), "the copy held it");
-        assert_eq!(kept, navmesh_of(&client.world), "shared with the copy");
+        assert_eq!(
+            kept,
+            navmesh_of(client.start_of(from)),
+            "shared with the copy"
+        );
         step_navigation(&mut ours);
         assert_eq!(navmesh_of(&ours), kept, "not baked again");
+    }
+
+    /// The text of a world of `count` entities at x 0 to `count`, and its hash.
+    fn placed(count: u32) -> (String, WorldHash) {
+        let mut world = World::seeded(3);
+        for x in 0..count {
+            let at = DVec3::new(f64::from(x), 0.0, 0.0);
+            world.spawn(Transform::from_translation(at));
+        }
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        (text, world.hash())
+    }
+
+    /// Has `client` take a state after tick `tick` whose text is `text`, hashing `hash`.
+    fn given(client: &mut Client, tick: u64, text: &str, hash: WorldHash) {
+        client.texts.insert(tick, Arc::new(text.to_owned()));
+        client.state = Some(Header {
+            tick,
+            base: None,
+            next: tick + 1,
+            lead: 0,
+            hash,
+            part: 0,
+            parts: 1,
+            size: text.len(),
+        });
+    }
+
+    /// `client`'s settling before tick `next`, waited for until it gives a tick.
+    fn settled(client: &mut Client, next: u64, ours: &World) -> u64 {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(from) = client.settle(next, ours) {
+                return from;
+            }
+            assert!(Instant::now() < until, "never read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// A client reads its server's states off the main thread, so a slow read holds no frame.
+    ///
+    /// With no wait, `settle` returns at once while a state is read, and the correction to it once
+    /// read. A join meanwhile drops the read without waiting for it, and its world is never taken.
+    #[test]
+    fn a_client_reads_its_server_s_states_off_the_main_thread() {
+        let mut ours = World::seeded(4);
+        ours.register::<Transform>().expect("registered");
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        )
+        .expect("started");
+        client.restored(0, &ours);
+        client.wait = Duration::ZERO;
+        let (text, hash) = placed(10_000);
+        given(&mut client, 1, &text, hash);
+        assert_eq!(client.settle(2, &ours), None, "still reading");
+        assert_eq!(settled(&mut client, 2, &ours), 2);
+        assert_eq!(client.start_of(2).hash(), hash);
+        given(&mut client, 3, &text, hash);
+        assert_eq!(client.settle(4, &ours), None, "still reading");
+        client.restored(3, &ours);
+        let (text, hash) = placed(3);
+        given(&mut client, 4, &text, hash);
+        assert_eq!(settled(&mut client, 5, &ours), 5);
+        assert_eq!(client.start_of(5).hash(), hash, "the latest state's world");
     }
 
     /// A run of states the client can't read warns once. A state read ends the run.
@@ -1657,13 +1951,14 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let ours = World::seeded(4);
         client.restored(0, &ours);
         let mut read = String::new();
         ours.save_whole(&mut read).expect("saved");
         for (tick, text) in [(1, "x\n"), (2, "x\n"), (3, &read[..]), (4, "x\n")] {
-            client.texts.insert(tick, text.to_owned());
+            client.texts.insert(tick, Arc::new(text.to_owned()));
             client.state = Some(Header {
                 tick,
                 base: None,
@@ -1692,12 +1987,13 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         let mut ours = World::seeded(4);
         ours.register::<crate::testing::Huge>().expect("registered");
         client.restored(0, &ours);
         let text = crate::testing::huge_rows();
-        client.texts.insert(1, text.clone());
+        client.texts.insert(1, Arc::new(text.clone()));
         client.state = Some(Header {
             tick: 1,
             base: None,
@@ -1733,7 +2029,8 @@ mod tests {
             "Tested",
             BUILD,
             &[],
-        );
+        )
+        .expect("started");
         client.restored(0, &ours);
         assert_eq!(crate::rewind::shared(&ours), 0);
     }

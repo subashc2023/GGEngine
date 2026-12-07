@@ -756,26 +756,24 @@ mod open_scene {
         }?;
         let root_found = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
         let rest = found.strip_prefix(&root_found).ok();
-        let Some(rest) = rest.filter(|_| in_folders(cx, &found)) else {
-            return Err(outside_folders(cx, &given));
+        let Some(rest) = rest.filter(|_| in_folders(&cx.dev.folders, &found)) else {
+            return Err(outside_folders(cx.root.as_deref(), &cx.dev.folders, &given));
         };
         let parts = rest.iter().map(|part| part.to_string_lossy());
         let author = parts.collect::<Vec<_>>().join("/");
         Ok((root.join(rest), author))
     }
 
-    /// Whether `found`, a canonical path, is in one of the project's scenes folders.
-    fn in_folders(cx: &Context, found: &Path) -> bool {
-        let mut folders =
-            (cx.dev.folders.iter()).filter_map(|folder| fs::canonicalize(folder).ok());
+    /// Whether `found`, a canonical path, is in one of the project's scenes folders, `folders`.
+    fn in_folders(folders: &[PathBuf], found: &Path) -> bool {
+        let mut folders = (folders.iter()).filter_map(|folder| fs::canonicalize(folder).ok());
         folders.any(|folder| found.starts_with(folder))
     }
 
-    /// The refusal of `path`, which isn't in one of the project's scenes folders:
-    /// `scene.bad_path`.
-    fn outside_folders(cx: &Context, path: &Path) -> Error {
-        let folders = cx.dev.folders.iter();
-        let named = folders.map(|folder| crate::assets::name_of(cx.root.as_deref(), folder));
+    /// The refusal of `path`, which isn't in one of the project's scenes folders, `folders` under
+    /// asset root `root`: `scene.bad_path`.
+    fn outside_folders(root: Option<&Path>, folders: &[PathBuf], path: &Path) -> Error {
+        let named = (folders.iter()).map(|folder| crate::assets::name_of(root, folder));
         let message = format!(
             "{} isn't in one of the project's scenes folders, {}, where the game's scenes are",
             path.display(),
@@ -941,22 +939,27 @@ mod open_scene {
     /// game made gets a file once it changes, and the file stands for the game's making of it from
     /// then on.
     ///
-    /// It refuses a cell with `scene.changed`, naming the file, when the cell's file holds another
-    /// text than the last applied, like the open scene's file. It refuses a cell with
-    /// `scene.cell_out`, naming the file, when the file is there but hasn't come in. That is a cell
-    /// refused, or not yet in, that a root was moved into, and a save would lose its entities.
+    /// It refuses each cell with `scene.bad_path`, naming the file, while the cells' folder is
+    /// outside the project's scenes folders, `folders`, like the open scene's file. The folder is
+    /// world state, which a host's or a server's world names, or a lockstep peer's edit or a mod
+    /// sets. A folder that isn't there passes, because a save makes no folder. It refuses a cell
+    /// with `scene.changed`, naming the file, when the cell's file holds another text than the
+    /// last applied, like the open scene's file. It refuses a cell with `scene.cell_out`, naming
+    /// the file, when the file is there but hasn't come in. That is a cell refused, or not yet in,
+    /// that a root was moved into, and a save would lose its entities.
     ///
     /// Fails with:
     ///
     /// - `scene.bad_path` for a cells' folder that isn't a path inside the asset root, as
-    ///   [`list_cells`](crate::cells::list_cells) refuses. The folder is world state, which a
-    ///   lockstep peer's edit or a mod may set, and a save writes nothing outside the root;
+    ///   [`list_cells`](crate::cells::list_cells) refuses, because a save writes nothing outside
+    ///   the root;
     /// - `scene.no_root` in a run without an asset root;
     /// - when `cell_written` fails.
     fn cell_saves(
         world: &World,
         (cached, made): (&[SceneFile], Option<&MadeCells>),
         root: Option<&Path>,
+        folders: &[PathBuf],
     ) -> Result<Vec<(Cell, Result<SceneFile>)>> {
         let Some((folder, roots)) = streaming(world) else {
             return Ok(Vec::new());
@@ -973,6 +976,9 @@ mod open_scene {
             let message = "there's no asset root to save the world's cells' files under";
             return Err(Error::new("scene.no_root", message));
         };
+        // Only the cells a save would write are refused, so a world unchanged stays saved.
+        let found = fs::canonicalize(package::under(root, folder)).ok();
+        let outside = found.is_some_and(|found| !in_folders(folders, &found));
         let empty = CellState::default();
         let state = world.resource::<CellState>().unwrap_or(&empty);
         let rooted = roots.iter().map(|&(cell, ..)| cell);
@@ -995,6 +1001,7 @@ mod open_scene {
             // What the game made of a cell has no file to compare.
             let file = file.filter(|_| cached.iter().any(|file| file.author == author));
             let refused = match file.as_deref() {
+                _ if outside => Some(outside_folders(Some(root), folders, &path)),
                 Some(file) => crate::ecs::read_scene(&path)
                     .ok()
                     .filter(|now| now != file)
@@ -1101,8 +1108,9 @@ mod open_scene {
         };
         // `resolve` gave `to` in them already. The open scene's own file may have come with
         // another run's world, or be a file of the game's outside them.
-        if !in_folders(cx, &super::canonical(&path)) {
-            return Err(outside_folders(cx, &path));
+        let folders = &cx.dev.folders;
+        if !in_folders(folders, &super::canonical(&path)) {
+            return Err(outside_folders(cx.root.as_deref(), folders, &path));
         }
         if let Some(file) = file.filter(|_| own)
             && let Ok(text) = crate::ecs::read_scene(&path)
@@ -1118,7 +1126,7 @@ mod open_scene {
         let made = made_for(cx, world);
         let (mut owned, under) = held(world, files, (cached, made), open);
         owned.retain(|entity| !under.contains(entity));
-        let cells = cell_saves(world, (cached, made), cx.root.as_deref())?.into_iter();
+        let cells = cell_saves(world, (cached, made), cx.root.as_deref(), folders)?.into_iter();
         let cells = cells.map(|(cell, save)| save.map(|file| (cell, file)));
         let cells: Vec<(Cell, SceneFile)> = cells.collect::<Result<_>>()?;
         let (text, gone) = world.save_entities_noting(&owned)?;
@@ -1477,7 +1485,7 @@ mod open_scene {
         let cached = (cached, made_for(cx, world));
         let (mut owned, under) = held(world, files, cached, open);
         owned.retain(|entity| !under.contains(entity));
-        let cells = cell_saves(world, cached, cx.root.as_deref());
+        let cells = cell_saves(world, cached, cx.root.as_deref(), &cx.dev.folders);
         let cells_unsaved = cells.as_ref().map_or(true, |saves| !saves.is_empty());
         // The cells it would write, or is refused. None where it fails, such as for a root it
         // can't save.

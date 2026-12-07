@@ -861,8 +861,8 @@ lines.
   - The open scene owns its file's entities and the edits the authors above made in it. It never
     owns the game's code's changes. So a save writes only the scene.
   - A save refuses a file changed since it last applied (`scene.changed`).
-  - A save writes the open scene only into the project's scenes folders, wherever its file is
-    (`scene.bad_path`).
+  - A save writes the open scene and its cells' files only into the project's scenes folders,
+    wherever its file and its world's cells' folder are (`scene.bad_path`).
   - New and Open start every author's log afresh, because the world goes on as another world.
 - **Scene changes.** A tick changes the scene (`World::change_scene`).
   - Every entity goes, the scene's entities take their place, and resources stay.
@@ -1263,6 +1263,10 @@ A game can also host and join sessions from its own UI, so its players need no f
   - It predicts its own player exactly, and the other players as their last commands set them.
   - Where a state's hash differs from its prediction, the client takes its world back to the
     server's. It then runs the later ticks again, like rollback does.
+  - A thread of its own, `gg-net-read`, reads each state into the client's copy of the server's
+    world. So a state's load holds no frame: the frame that starts a read waits for it at most 4
+    ms, and a later frame takes it. A state read more than half a second behind the client's ticks
+    corrects nothing, so a correction runs at most that many ticks again.
   - Commands of a queue that edits go only to the server.
   - A client runs its own scripts, never its server's text ([Trust](#trust)). It loads them only as
     it starts, so a script saved during a session reaches a client at its next start.
@@ -1392,11 +1396,17 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 - A world from another run loads within 4 GiB past its bytes
   ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's
-    first world and of each state after.
+    first world and of each state after. A client loads each state off the main thread, so a
+    state holds no frame ([A server and its clients](#a-server-and-its-clients)).
   - What the load builds and drops on the way to its values is bounded too: 4 GiB plus 64 bytes
     for each byte read. It notes each change at most once for each part it reads, a column left
     out once for all its rows, and each note keeps at most 1 KiB of text. So its time grows with
-    what it reads, at the rates [DEFECTS.md](docs/DEFECTS.md)'s Networking gives.
+    what it reads: a 1 GiB world's takes about 20 s at worst ([DEFECTS.md](docs/DEFECTS.md)'s
+    Networking).
+  - It matches a saved struct's fields to its type's once a column, and counts a note made again
+    without formatting it. So values that note changes load about as fast as values that don't.
+    A restore warns of its load's first 16 changes one by one, and of the rest by their count
+    (`snapshot.changed`).
   - A count read from the bytes makes room for no more elements than the bytes left hold, a byte
     each, because a large reservation commits memory on Windows.
   - A loader's charge comes before it reads. A saved resource's text is charged at its type's
@@ -1411,8 +1421,9 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 - A run's log file stops at 1 GiB. A run's start keeps 1 GiB of its app's earlier files, removing
   the oldest ([Diagnostics](#diagnostics)).
 - A run finds the scene files that come with another run's world by their authors, under its own
-  asset root, whatever paths that world names. A save writes the open scene only into the
-  project's scenes folders ([Project state](#project-state)).
+  asset root, whatever paths that world names. A save writes the open scene and its cells' files
+  only into the project's scenes folders, whatever cells' folder that world names ([Project
+  state](#project-state)).
 - Known gaps are [DEFECTS.md](docs/DEFECTS.md) rows whose last column says they're due.
 
 ## Diagnostics

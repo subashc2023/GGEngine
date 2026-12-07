@@ -662,10 +662,10 @@ impl Session {
     /// it made one (`net.code`), because the code is the session's key.
     ///
     /// Fails with `net.build` if the run's build can't be read ([`Build::name`]). Fails with
-    /// `net.start` if a host or server can't listen at its address or make or print its code, or
-    /// if a joiner or client is given none. An unreachable relay isn't a failure. A host or server
-    /// registers once it can, and a joiner or client comes for its room once it can ([`listen`],
-    /// [`connect`]).
+    /// `net.start` if a host or server can't listen at its address or make or print its code, if a
+    /// joiner or client is given none, or if a server's or a client's thread can't start. An
+    /// unreachable relay isn't a failure. A host or server registers once it can, and a joiner or
+    /// client comes for its room once it can ([`listen`], [`connect`]).
     pub(crate) fn start(
         net: &Net,
         code: Option<Code>,
@@ -700,9 +700,9 @@ impl Session {
                 Self::Peer(Box::new(Lockstep::start(net, code, app, &build, layers)?))
             }
             Net::Serve(at) => Self::Server(Box::new(Server::start(at, code, app, &build, layers)?)),
-            Net::Connect(endpoint) => {
-                Self::Client(Box::new(Client::start(endpoint, code, app, &build, layers)))
-            }
+            Net::Connect(endpoint) => Self::Client(Box::new(Client::start(
+                endpoint, code, app, &build, layers,
+            )?)),
         })
     }
 

@@ -162,7 +162,8 @@
 //!   ending `.ron`. Fails with:
 //!   - `engine.no_project`: not a project's game;
 //!   - `scene.bad_path`: a path outside the scene folders, `save` of an open scene whose file is
-//!     outside them, or `save` of a world whose cells' folder isn't inside the asset root;
+//!     outside them, `save` of a world whose cells' folder isn't inside the asset root, or `save`
+//!     of a changed cell whose folder is outside the scene folders;
 //!   - `scene.unsaved`: `open` or `new` with unsaved edits, unless `discard`;
 //!   - `scene.untitled`: `save` of an untitled scene without a path;
 //!   - `scene.watched`: a path another scene file the game loaded has;

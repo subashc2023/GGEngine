@@ -11,7 +11,7 @@
 //! bytes for each byte read. So bytes that make each row rebuild large trees, row after row, can't
 //! hold the run for hours: a load's time grows with what it reads.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use gg_core::{Error, Result};
@@ -52,7 +52,12 @@ struct Spent {
     most_dropped: AtomicU64,
     /// Why the load fails: where the first charge past a bound was, and which bound.
     over: OnceLock<String>,
+    /// Whether the load was aborted, which also sets `over`.
+    aborted: AtomicBool,
 }
+
+/// Why an aborted load fails.
+const ABORTED: &str = "the load was dropped before it ended";
 
 impl Budget {
     /// A budget of `most` bytes.
@@ -63,6 +68,7 @@ impl Budget {
             dropped: AtomicU64::new(0),
             most_dropped: AtomicU64::new(most),
             over: OnceLock::new(),
+            aborted: AtomicBool::new(false),
         })))
     }
 
@@ -79,6 +85,21 @@ impl Budget {
     /// Whether a charge passed a bound.
     fn over(&self) -> bool {
         (self.0.as_ref()).is_some_and(|spent| spent.over.get().is_some())
+    }
+
+    /// Fails the load at its next charge or check, as one whose world is no longer wanted.
+    ///
+    /// A load checks once a row, so it stops within a row of the next.
+    pub(crate) fn abort(&self) {
+        if let Some(spent) = &self.0 {
+            spent.aborted.store(true, Ordering::Relaxed);
+            let _ = spent.over.set(ABORTED.to_owned());
+        }
+    }
+
+    /// Whether the load was [aborted](Self::abort).
+    pub(crate) fn aborted(&self) -> bool {
+        (self.0.as_ref()).is_some_and(|spent| spent.aborted.load(Ordering::Relaxed))
     }
 
     /// Lets the load build and drop [`WORK`] more bytes for each of the `bytes` it reads.

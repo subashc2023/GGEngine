@@ -885,13 +885,19 @@ pub fn pick<'v, const N: usize>(
 }
 
 /// [`pick`] into `found`. On success, every place of `found` is filled.
+///
+/// A field given at its own place among `names` is found there at once. So fields given in their
+/// type's order, as a load gives them, take time that grows with their count, not its square.
 pub(crate) fn pick_into<'v, N: AsRef<str>>(
     given: &'v [(Ident, Value)],
     names: &[N],
     found: &mut [Option<&'v Value>],
 ) -> Result<()> {
-    for (name, value) in given {
-        let Some(i) = names.iter().position(|known| known.as_ref() == name) else {
+    for (at, (name, value)) in given.iter().enumerate() {
+        let in_place = names.get(at).filter(|known| known.as_ref() == name);
+        let place = in_place.map(|_| at);
+        let Some(i) = place.or_else(|| names.iter().position(|known| known.as_ref() == name))
+        else {
             let names = names.iter().map(AsRef::as_ref);
             return Err(Error::new(
                 "reflect.no_field",

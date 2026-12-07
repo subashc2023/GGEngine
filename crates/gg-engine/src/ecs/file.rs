@@ -43,10 +43,13 @@ use crate::reflect::{Field, Ident, Meta as Hints, Shape, Type, Value};
 
 /// What a load changed to match the types as they are: each change once, with its count.
 ///
-/// It is for warnings about what a restart gave up.
+/// It is for warnings about what a restart gave up. It keeps how values matched their types
+/// ([`Memo`]), so values alike match once, and a note made again is counted, not formatted.
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
-    noted: BTreeMap<String, u64>,
+    /// Each change's text, with its place in `counts`.
+    noted: BTreeMap<String, usize>,
+    counts: Vec<u64>,
     /// Models' nodes whose draws named other assets, given their parts' draws again. They draw as
     /// before, so they aren't warned of. Where the world holds them can differ.
     redrawn: u64,
@@ -55,10 +58,159 @@ pub(crate) struct Changes {
     /// Where the load is, which a refusal names: the unit places are counted in, and the place.
     unit: &'static str,
     at: usize,
+    memo: Memo,
+    /// How many notes were formatted.
+    #[cfg(test)]
+    pub(super) formatted: u64,
 }
 
-/// The bytes a note takes beside its text: its place among the notes.
+/// The bytes a note takes beside its text: its place among the notes, and its count.
 const NOTE: usize = 2 * size_of::<(String, u64)>();
+
+/// How a load's values matched their types, kept so values alike match once.
+///
+/// It names each part of a value by a path, such as `Shape.at[..]`, made once. It keeps how the
+/// last value at a struct's path gave its fields, and each note's place among the changes. So a
+/// column of values alike formats nothing after its first value. It matches each later value's
+/// fields by comparing their names in order, and counts its notes by their places.
+///
+/// What it keeps comes from what the load read, so it's charged to the load's budget, and given
+/// back as it drops.
+#[derive(Debug, Default)]
+struct Memo {
+    /// Each path by its number.
+    paths: Vec<Part>,
+    /// The path of each column's type, by the type's name.
+    roots: HashMap<Box<str>, u32>,
+    /// Each note made, by its path and kind, with its place among the changes: `None` past the
+    /// budget.
+    notes: HashMap<(u32, Note), Option<usize>>,
+    budget: Budget,
+    charged: u64,
+}
+
+impl Memo {
+    /// Nothing kept yet, what it keeps charged to `budget`.
+    fn within(budget: &Budget) -> Self {
+        Self {
+            paths: Vec::new(),
+            roots: HashMap::new(),
+            notes: HashMap::new(),
+            budget: budget.clone(),
+            charged: 0,
+        }
+    }
+}
+
+impl Drop for Memo {
+    fn drop(&mut self) {
+        self.budget.give_back(self.charged);
+    }
+}
+
+/// A part of a value, by its path.
+#[derive(Debug)]
+struct Part {
+    /// Its path, as notes name it, and where its last part's name starts in it.
+    text: String,
+    name: usize,
+    /// The paths of its fields, its variants and the assets it names, by name.
+    children: HashMap<Box<str>, u32>,
+    /// The path of its elements, `[..]`.
+    elements: Option<u32>,
+    /// How the last struct value here gave its fields.
+    matched: Option<Matched>,
+    /// Its default, as its field or element takes it.
+    default: Option<Value>,
+}
+
+/// How a struct value's fields given matched its type's fields, by name.
+#[derive(Debug)]
+struct Matched {
+    /// The type's fields it's of, by address and count, and the names given in order.
+    of: (usize, usize),
+    given: Vec<Box<str>>,
+    /// For each of the type's fields: the place among those given of the first of its name, and
+    /// its path.
+    slots: Vec<Option<usize>>,
+    paths: Vec<u32>,
+    /// The places among the changes of the notes each value matched so makes.
+    notes: Vec<usize>,
+    /// What it's charged.
+    bytes: u64,
+}
+
+/// The bytes a [`Memo`]'s entry takes beside what it holds: its place in a map, with room.
+const ENTRY: usize = 64;
+
+/// What a note is of a value's part, which with the part's path names the note without its text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Note {
+    /// A field its value didn't give, at its default.
+    Added,
+    /// A field given that its type no longer has.
+    Dropped,
+    /// Fields given in another order than their type's.
+    Order,
+    /// A rotation off unit length.
+    Normalized,
+    /// A value of one kind, taken as another.
+    Converted(&'static str, &'static str),
+    /// An array of another length: the elements given, and the type's.
+    Elements(usize, u32),
+    /// A value that gave none, and what it then took.
+    Failed(Why, Then),
+}
+
+/// Why [`migrate`] gives no value.
+///
+/// What it names of what the load read, it names by a path. So a note of it made again needn't
+/// be formatted.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Why {
+    /// The load is past its budget, which fails it.
+    Over,
+    /// A number its type no longer holds.
+    Unheld,
+    /// A quaternion that isn't a rotation.
+    NoRotation,
+    /// Its type is no longer a struct.
+    NotStruct,
+    /// Its type is no longer an enum.
+    NotEnum,
+    /// A value of this kind, which is no longer its type's.
+    Kind(&'static str),
+    /// A variant its type no longer has, by the path its name ends.
+    NoVariant(u32),
+    /// No asset of the kind loaded has the name the path ends with.
+    NoAsset(&'static str, u32),
+    /// Said otherwise, such as by a default that can't be made.
+    Said(Box<str>),
+}
+
+/// What a part takes when its value gives none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Then {
+    /// An option's: none.
+    Nothing,
+    /// A list's element: dropped.
+    Dropped,
+    /// A field's or an array's element: its default.
+    Default,
+    /// A component: left out.
+    LeftOut,
+}
+
+impl Then {
+    fn said(self) -> &'static str {
+        match self {
+            Self::Nothing => "it's none",
+            Self::Dropped => "it's dropped",
+            Self::Default => "it takes its default",
+            Self::LeftOut => "it's left out",
+        }
+    }
+}
 
 /// The most bytes of a note's text kept. A note longer than this quotes what the load read, such
 /// as a name another run gave. It keeps its start and end around an ellipsis, so what's kept, and
@@ -72,6 +224,7 @@ impl Changes {
         Self {
             budget: budget.clone(),
             unit,
+            memo: Memo::within(budget),
             ..Self::default()
         }
     }
@@ -94,17 +247,28 @@ impl Changes {
         if times == 0 {
             return;
         }
+        if let Some(at) = self.place_of(change) {
+            self.counts[at] += times;
+        }
+    }
+
+    /// The place among the counts of `change`, made with no count if it's new, like
+    /// [`note_times`](Self::note_times). `None` for a new note past the budget.
+    fn place_of(&mut self, change: String) -> Option<usize> {
+        #[cfg(test)]
+        {
+            self.formatted += 1;
+        }
         let change = shortened(change);
-        if let Some(count) = self.noted.get_mut(&change) {
-            *count += times;
-            return;
+        if let Some(&at) = self.noted.get(&change) {
+            return Some(at);
         }
         let bytes = (change.len() + NOTE) as u64;
         let (unit, at) = (self.unit, self.at);
-        let charged = self.budget.charge(bytes, || format!("{unit} {at}"));
-        if charged.is_ok() {
-            self.noted.insert(change, times);
-        }
+        self.budget.charge(bytes, || format!("{unit} {at}")).ok()?;
+        self.noted.insert(change, self.counts.len());
+        self.counts.push(0);
+        Some(self.counts.len() - 1)
     }
 
     /// Whether the load changed nothing, so the world hashes as it was saved.
@@ -114,9 +278,7 @@ impl Changes {
 
     /// Each change to warn of with its count, in text order.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, u64)> {
-        self.noted
-            .iter()
-            .map(|(change, &count)| (change.as_str(), count))
+        (self.noted.iter()).map(|(change, &at)| (change.as_str(), self.counts[at]))
     }
 
     /// How many models' nodes took their parts' draws again.
@@ -126,10 +288,270 @@ impl Changes {
 
     /// Adds `other`'s changes and counts to these.
     pub(super) fn merge(&mut self, other: Self) {
-        for (change, count) in other.noted {
-            *self.noted.entry(change).or_default() += count;
+        let Self {
+            noted,
+            counts,
+            redrawn,
+            ..
+        } = other;
+        for (change, at) in noted {
+            match self.noted.get(&change) {
+                Some(&here) => self.counts[here] += counts[at],
+                None => {
+                    self.noted.insert(change, self.counts.len());
+                    self.counts.push(counts[at]);
+                }
+            }
         }
-        self.redrawn += other.redrawn;
+        self.redrawn += redrawn;
+        #[cfg(test)]
+        {
+            self.formatted += other.formatted;
+        }
+    }
+
+    /// Lets go of how values matched their types, as a table's end does, giving back its charge.
+    pub(super) fn forget(&mut self) {
+        self.memo = Memo::within(&self.budget);
+    }
+
+    /// Charges `bytes` that the memo keeps, at the load's place. A charge past the budget fails
+    /// the load at its next check, and the memo keeps what it was to hold meanwhile.
+    fn keep(&mut self, bytes: usize) -> u64 {
+        let (unit, at) = (self.unit, self.at);
+        let charged = self.budget.charge(bytes as u64, || format!("{unit} {at}"));
+        let bytes = charged.map_or(0, |()| bytes as u64);
+        self.memo.charged += bytes;
+        bytes
+    }
+
+    /// The path of a column of type `name`, which its values' parts' paths go on from.
+    pub(super) fn root(&mut self, name: &str) -> u32 {
+        if let Some(&path) = self.memo.roots.get(name) {
+            return path;
+        }
+        let path = self.part(name.to_owned(), 0);
+        self.keep(2 * name.len() + ENTRY);
+        self.memo.roots.insert(name.into(), path);
+        path
+    }
+
+    /// A new path of text `text`, whose last part's name starts at `name`.
+    fn part(&mut self, text: String, name: usize) -> u32 {
+        self.keep(text.len() + size_of::<Part>());
+        let path = self.memo.paths.len() as u32;
+        self.memo.paths.push(Part {
+            text,
+            name,
+            children: HashMap::new(),
+            elements: None,
+            matched: None,
+            default: None,
+        });
+        path
+    }
+
+    /// The path of `path`'s part `name`: a field, a variant, or an asset a value names.
+    fn child(&mut self, path: u32, name: &str) -> u32 {
+        let part = &self.memo.paths[path as usize];
+        if let Some(&child) = part.children.get(name) {
+            return child;
+        }
+        let (text, at) = (format!("{}.{name}", part.text), part.text.len() + 1);
+        let child = self.part(text, at);
+        self.keep(name.len() + ENTRY);
+        let part = &mut self.memo.paths[path as usize];
+        part.children.insert(name.into(), child);
+        child
+    }
+
+    /// The path of the elements of `path`, a list or array.
+    fn elements(&mut self, path: u32) -> u32 {
+        let part = &self.memo.paths[path as usize];
+        if let Some(elements) = part.elements {
+            return elements;
+        }
+        let text = format!("{}[..]", part.text);
+        let elements = self.part(text, 0);
+        self.memo.paths[path as usize].elements = Some(elements);
+        elements
+    }
+
+    /// Notes `note` of the part at `path` once more.
+    fn note_at(&mut self, world: &World, path: u32, note: Note) {
+        if let Some(at) = self.note_place(world, path, note) {
+            self.counts[at] += 1;
+        }
+    }
+
+    /// The place among the counts of `note` of the part at `path`, which is formatted only the
+    /// first time ([`place_of`](Self::place_of)).
+    fn note_place(&mut self, world: &World, path: u32, note: Note) -> Option<usize> {
+        let key = (path, note);
+        if let Some(&at) = self.memo.notes.get(&key) {
+            return at;
+        }
+        let text = self.note_text(world, key.0, &key.1);
+        let at = self.place_of(text);
+        let said = match &key.1 {
+            Note::Failed(Why::Said(why), _) => why.len(),
+            _ => 0,
+        };
+        self.keep(size_of::<((u32, Note), Option<usize>)>() + said + ENTRY);
+        self.memo.notes.insert(key, at);
+        at
+    }
+
+    /// The text of `note` of the part at `path`.
+    fn note_text(&self, world: &World, path: u32, note: &Note) -> String {
+        let at = &self.memo.paths[path as usize].text;
+        match note {
+            Note::Added => format!("`{at}`: added, at its default"),
+            Note::Dropped => {
+                format!("`{at}`: dropped, since its type no longer has a field of that name")
+            }
+            Note::Order => format!("`{at}`: its fields are in another order, matched by name"),
+            Note::Normalized => format!("`{at}`: it wasn't a unit quaternion, so it's normalized"),
+            Note::Converted(kind, to) => format!("`{at}`: its `{kind}` taken as {to}"),
+            Note::Elements(given, len) => format!(
+                "`{at}`: it had {given} elements where its type holds {len}, matched by their \
+                 places"
+            ),
+            Note::Failed(why, then) => {
+                format!("`{at}`: {}, so {}", self.said(world, why), then.said())
+            }
+        }
+    }
+
+    /// Why a value gave none, as a note says it.
+    pub(super) fn said(&self, world: &World, why: &Why) -> String {
+        let name = |path: u32| {
+            let part = &self.memo.paths[path as usize];
+            &part.text[part.name..]
+        };
+        match why {
+            Why::Over => OVER.to_owned(),
+            Why::Unheld => "it's no longer a number its type holds".to_owned(),
+            Why::NoRotation => "it isn't a rotation, which a unit quaternion is".to_owned(),
+            Why::NotStruct => "it's no longer a struct".to_owned(),
+            Why::NotEnum => "it's no longer an enum".to_owned(),
+            Why::Kind(kind) => format!("its `{kind}` is no longer of its type's kind"),
+            &Why::NoVariant(path) => {
+                format!("its type no longer has a variant `{}`", name(path))
+            }
+            &Why::NoAsset(kind, path) => world.assets().not_found(kind, name(path)),
+            Why::Said(why) => why.to_string(),
+        }
+    }
+
+    /// Matches the fields `given` of a struct value at `path` to its type's `fields` by name, and
+    /// notes again what that match notes: fields added, fields dropped, and fields given in
+    /// another order.
+    ///
+    /// A value that gives the same names as the last at `path` takes that value's match, found by
+    /// comparing the names in order. Another matches anew, in time that grows with its fields'
+    /// names, and becomes the last.
+    fn match_fields(
+        &mut self,
+        world: &World,
+        fields: &[Field],
+        given: &[(String, Text)],
+        path: u32,
+    ) {
+        let of = (fields.as_ptr().addr(), fields.len());
+        let part = &self.memo.paths[path as usize];
+        let same = part.matched.as_ref().is_some_and(|matched| {
+            matched.of == of
+                && matched.given.len() == given.len()
+                && (matched.given.iter().zip(given)).all(|(theirs, (name, _))| **theirs == **name)
+        });
+        if !same {
+            self.match_anew(world, fields, given, path);
+        }
+        let Self { memo, counts, .. } = self;
+        let matched = memo.paths[path as usize].matched.as_ref();
+        for &at in &matched.expect("matched").notes {
+            counts[at] += 1;
+        }
+    }
+
+    /// [`match_fields`](Self::match_fields)'s match, made anew.
+    fn match_anew(&mut self, world: &World, fields: &[Field], given: &[(String, Text)], path: u32) {
+        let types = world.components.types();
+        let by_name: HashMap<&str, usize> = (fields.iter().enumerate())
+            .map(|(at, field)| (&*field.name, at))
+            .collect();
+        let mut slots = vec![None; fields.len()];
+        // The fields of the names given that the type has, in their order given.
+        let (mut theirs, mut dropped) = (Vec::new(), Vec::new());
+        for (place, (name, _)) in given.iter().enumerate() {
+            match by_name.get(name.as_str()) {
+                Some(&at) => {
+                    slots[at].get_or_insert(place);
+                    theirs.push(at);
+                }
+                None => dropped.push(place),
+            }
+        }
+        let paths: Vec<u32> = (fields.iter())
+            .map(|field| self.child(path, &field.name))
+            .collect();
+        let mut notes = Vec::new();
+        for (at, field) in fields.iter().enumerate() {
+            if slots[at].is_none() && !field.ty.is_opaque(types) {
+                notes.extend(self.note_place(world, paths[at], Note::Added));
+            }
+        }
+        for place in dropped {
+            let child = self.child(path, &given[place].0);
+            notes.extend(self.note_place(world, child, Note::Dropped));
+        }
+        // Notes the fields both have in another order, because the hash digests them otherwise.
+        let in_order = given.len() == fields.len()
+            && (given.iter().zip(fields)).all(|((name, _), field)| *name == field.name);
+        let ours = (0..fields.len()).filter(|&at| slots[at].is_some());
+        if !in_order && !theirs.iter().copied().eq(ours) {
+            notes.extend(self.note_place(world, path, Note::Order));
+        }
+        let given: Vec<Box<str>> = given.iter().map(|(name, _)| name.as_str().into()).collect();
+        let names: usize = given
+            .iter()
+            .map(|name| name.len() + size_of::<Box<str>>())
+            .sum();
+        let room =
+            size_of::<(Option<usize>, u32)>() * fields.len() + size_of::<usize>() * notes.len();
+        let bytes = self.keep(names + room + size_of::<Matched>());
+        let matched = Matched {
+            of: (fields.as_ptr().addr(), fields.len()),
+            given,
+            slots,
+            paths,
+            notes,
+            bytes,
+        };
+        if let Some(last) = self.memo.paths[path as usize].matched.replace(matched) {
+            self.budget.give_back(last.bytes);
+            self.memo.charged -= last.bytes;
+        }
+    }
+
+    /// Which of the values given its `at`th field takes, and the field's path, as the last match at
+    /// `path` found ([`match_fields`](Self::match_fields)).
+    fn slot(&self, path: u32, at: usize) -> (Option<usize>, u32) {
+        let matched = self.memo.paths[path as usize].matched.as_ref();
+        let matched = matched.expect("matched before its fields are read");
+        (matched.slots[at], matched.paths[at])
+    }
+
+    /// The default `make` makes of the part at `path`, made the first time and kept.
+    fn default_at(&mut self, path: u32, make: impl FnOnce() -> Result<Value>) -> Result<Value> {
+        if let Some(value) = &self.memo.paths[path as usize].default {
+            return Ok(value.clone());
+        }
+        let value = make()?;
+        self.keep(heap(&value) + size_of::<Value>());
+        self.memo.paths[path as usize].default = Some(value.clone());
+        Ok(value)
     }
 }
 
@@ -761,6 +1183,7 @@ impl World {
             if let Some(packed) = &table.packed {
                 world.build_packed(table, ids, packed, &schema, &mut built)?;
             }
+            built.changes.forget();
         }
         for (line, parent, kids) in children {
             let found = |world: &World, id: EntityId| {
@@ -906,31 +1329,33 @@ impl World {
             };
             let mut column = self.components.new_column(id);
             let ty = self.components.ty(id);
+            let said = |error: Error| Why::Said(format!("{error:#}").into());
             let made = if ty.is_opaque(self.components.types()) {
                 let state = row.opaque.iter().find(|&&(column, _)| column == at);
                 match state {
                     Some((_, state)) if built.opaque => {
                         charge_opaque(state, tally)?;
-                        (column.push_opaque(state)).map_err(|error| format!("{error:#}"))
+                        column.push_opaque(state).map_err(said)
                     }
                     Some(_) => {
                         built.unnamed.push((entity, id, name));
                         continue;
                     }
-                    None => Err("it's opaque, and keeps nothing".to_owned()),
+                    None => Err(Why::Said("it's opaque, and keeps nothing".into())),
                 }
             } else {
-                let (value, changes) = (&values[at], &mut *built.changes);
-                let value = migrate(self, &ty, &NO_HINTS, value, name, changes, tally);
-                value.and_then(|value| {
-                    column
-                        .push_value(&value)
-                        .map_err(|error| format!("{error:#}"))
-                })
+                let changes = &mut *built.changes;
+                let root = changes.root(name);
+                let value = migrate(self, &ty, &NO_HINTS, &values[at], root, changes, tally);
+                value.and_then(|value| column.push_value(&value).map_err(said))
             };
             match made {
                 Ok(()) => columns.push((id, column)),
-                Err(why) => (built.changes).note(format!("`{name}`: {why}, so it's left out")),
+                Err(why) => {
+                    let root = built.changes.root(name);
+                    let left_out = Note::Failed(why, Then::LeftOut);
+                    built.changes.note_at(self, root, left_out);
+                }
             }
         }
         columns.sort_unstable_by_key(|&(id, _)| id);
@@ -964,8 +1389,9 @@ impl World {
         let unbounded = Budget::default();
         let mut tally = Tally::new(&unbounded, "column");
         let changes = &mut Changes::default();
-        let value = migrate(self, &ty, &NO_HINTS, &parsed, name, changes, &mut tally);
-        let value = value.map_err(changed)?;
+        let root = changes.root(name);
+        let value = migrate(self, &ty, &NO_HINTS, &parsed, root, changes, &mut tally);
+        let value = value.map_err(|why| changed(changes.said(self, &why)))?;
         let made = T::base().map_or_else(|| T::from_value(&value), |base| base.with_value(&value));
         made.map_err(|error| changed(format!("{error:#}")))
     }
@@ -974,9 +1400,10 @@ impl World {
 /// The value of type `ty` (under its field's `hints`) that `text` gives as the type is now.
 ///
 /// `text` was written for the type as it was. It is matched like [`World::load_whole_within`]
-/// does, in `world`, whose entities are all there. Each change is noted in `changes` at `path`. A
-/// note names the value's kind, never the value, and list or array elements share `[..]`. So one
-/// change to a type is noted once, however many values it changed.
+/// does, in `world`, whose entities are all there. Each change is noted in `changes` at `path`, a
+/// path its [`root`](Changes::root) begins. A note names the value's kind, never the value, and
+/// list or array elements share `[..]`. So one change to a type is noted once, however many values
+/// it changed. Values alike match once ([`Memo`]).
 ///
 /// It charges `tally` for the value's tree, given back once its row is built, and keeps a charge
 /// for the strings and list elements a component built from it holds.
@@ -988,20 +1415,20 @@ pub(super) fn migrate(
     ty: &Type,
     hints: &Hints,
     text: &Text,
-    path: &str,
+    path: u32,
     changes: &mut Changes,
     tally: &mut Tally<'_>,
-) -> Result<Value, String> {
+) -> Result<Value, Why> {
     if tally.over() {
-        return Err(OVER.to_owned());
+        return Err(Why::Over);
     }
     let types = world.components.types();
-    let unheld = || "it's no longer a number its type holds".to_owned();
-    let over = |_: Error| OVER.to_owned();
+    let unheld = || Why::Unheld;
+    let over = |_: Error| Why::Over;
     // A number taken as another kind hashes differently, so it's noted. Then a restore that is
     // otherwise equal isn't mistaken for a lossy one.
-    let mut converted = |to: &str| {
-        changes.note(format!("`{path}`: its `{}` taken as {to}", text.kind()));
+    let mut converted = |to: &'static str| {
+        changes.note_at(world, path, Note::Converted(text.kind(), to));
     };
     let value = match (ty, text) {
         (Type::Opaque, _) => Value::Opaque,
@@ -1084,12 +1511,10 @@ pub(super) fn migrate(
             } else if length.is_finite() && length > 0.0 {
                 // Rounding takes a rotation off unit length as it's multiplied tick after tick.
                 // A rotation can't be set to such a value.
-                changes.note(format!(
-                    "`{path}`: it wasn't a unit quaternion, so it's normalized"
-                ));
+                changes.note_at(world, path, Note::Normalized);
                 Value::Quat(rotation / length)
             } else {
-                return Err("it isn't a rotation, which a unit quaternion is".to_owned());
+                return Err(Why::NoRotation);
             }
         }
         (Type::Entity, Text::Entity(id)) => {
@@ -1098,19 +1523,19 @@ pub(super) fn migrate(
         (Type::Entity, Text::Dead) => Value::Entity(Entity::DEAD),
         (Type::Texture, Text::Texture(at)) => match world.assets().texture(at) {
             Some(texture) => Value::Texture(texture),
-            None => return Err(world.assets().not_found("texture", at)),
+            None => return Err(Why::NoAsset("texture", changes.child(path, at))),
         },
         (Type::Model, Text::Model(at)) => match world.assets().model(at) {
             Some(model) => Value::Model(model),
-            None => return Err(world.assets().not_found("model", at)),
+            None => return Err(Why::NoAsset("model", changes.child(path, at))),
         },
         (Type::Font, Text::Font(at)) => match world.assets().font(at) {
             Some(font) => Value::Font(font),
-            None => return Err(world.assets().not_found("font", at)),
+            None => return Err(Why::NoAsset("font", changes.child(path, at))),
         },
         (Type::Prefab, Text::Prefab(at)) => match world.assets().prefab(at) {
             Some(prefab) => Value::Prefab(prefab),
-            None => return Err(world.assets().not_found("prefab", at)),
+            None => return Err(Why::NoAsset("prefab", changes.child(path, at))),
         },
         (Type::Option(_), Text::None) => Value::Option(None),
         (Type::Option(inner), Text::Some(text)) => {
@@ -1118,7 +1543,7 @@ pub(super) fn migrate(
             match migrate(world, inner, hints, text, path, changes, tally) {
                 Ok(value) => Value::Option(Some(Box::new(value))),
                 Err(why) => {
-                    changes.note(format!("`{path}`: {why}, so it's none"));
+                    changes.note_at(world, path, Note::Failed(why, Then::Nothing));
                     Value::Option(None)
                 }
             }
@@ -1130,40 +1555,37 @@ pub(super) fn migrate(
                 .map_err(over)?;
             let room = count.saturating_mul(most_inline(inner, types));
             tally.keep(room).map_err(over)?;
-            let at = format!("{path}[..]");
+            let at = changes.elements(path);
             let mut values = Vec::with_capacity(count);
             for item in items {
-                match migrate(world, inner, hints, item, &at, changes, tally) {
+                match migrate(world, inner, hints, item, at, changes, tally) {
                     Ok(value) => values.push(value),
-                    Err(why) => changes.note(format!("`{at}`: {why}, so it's dropped")),
+                    Err(why) => changes.note_at(world, at, Note::Failed(why, Then::Dropped)),
                 }
             }
             Value::List(values)
         }
         (&Type::Array(ref inner, len), Text::List(items)) => {
             if items.len() != len as usize {
-                changes.note(format!(
-                    "`{path}`: it had {} elements where its type holds {len}, matched by their \
-                     places",
-                    items.len()
-                ));
+                changes.note_at(world, path, Note::Elements(items.len(), len));
             }
             let room = (len as usize).saturating_mul(size_of::<Value>());
             tally.charge(room).map_err(over)?;
-            let at = format!("{path}[..]");
+            let at = changes.elements(path);
             let mut values = Vec::with_capacity(len as usize);
             for i in 0..len as usize {
                 let value = items
                     .get(i)
-                    .map(|item| migrate(world, inner, hints, item, &at, changes, tally));
+                    .map(|item| migrate(world, inner, hints, item, at, changes, tally));
                 // Defaults are under the field's bounds, like a new component's elements.
+                let made = || types.default_value(inner, hints);
                 let value = match value {
                     Some(Ok(value)) => value,
                     Some(Err(why)) => {
-                        changes.note(format!("`{at}`: {why}, so it takes its default"));
-                        default(types.default_value(inner, hints), tally)?
+                        changes.note_at(world, at, Note::Failed(why, Then::Default));
+                        default(changes, at, made, tally)?
                     }
-                    None => default(types.default_value(inner, hints), tally)?,
+                    None => default(changes, at, made, tally)?,
                 };
                 values.push(value);
             }
@@ -1173,25 +1595,20 @@ pub(super) fn migrate(
             Shape::Struct { fields, .. } => {
                 Value::Struct(fields_of(world, fields, given, path, changes, tally)?)
             }
-            _ => return Err("it's no longer a struct".to_owned()),
+            _ => return Err(Why::NotStruct),
         },
         (&Type::Named(index), Text::Variant(name, given)) => match &types.info(index).shape {
             Shape::Enum(variants) => {
+                let path = changes.child(path, name);
                 let Some(variant) = variants.iter().find(|variant| variant.name == *name) else {
-                    return Err(format!("its type no longer has a variant `{name}`"));
+                    return Err(Why::NoVariant(path));
                 };
-                let path = format!("{path}.{name}");
-                let fields = fields_of(world, &variant.fields, given, &path, changes, tally)?;
+                let fields = fields_of(world, &variant.fields, given, path, changes, tally)?;
                 Value::Variant(variant.name.clone(), fields)
             }
-            _ => return Err("it's no longer an enum".to_owned()),
+            _ => return Err(Why::NotEnum),
         },
-        _ => {
-            return Err(format!(
-                "its `{}` is no longer of its type's kind",
-                text.kind()
-            ));
-        }
+        _ => return Err(Why::Kind(text.kind())),
     };
     Ok(value)
 }
@@ -1199,70 +1616,58 @@ pub(super) fn migrate(
 /// The values of `fields` that `given` gives, matched by name like [`migrate`] does, which charges
 /// `tally` alike.
 ///
-/// Each field `given` lacks, or whose value gives none, takes its default.
+/// Each field `given` lacks, or whose value gives none, takes its default. A value that gives the
+/// same names as the last at `path` matches as that one did ([`Changes::match_fields`]).
 ///
 /// Fails, saying why, if such a field has no default, or past the budget.
 fn fields_of(
     world: &World,
     fields: &[Field],
     given: &[(String, Text)],
-    path: &str,
+    path: u32,
     changes: &mut Changes,
     tally: &mut Tally<'_>,
-) -> Result<Vec<(Ident, Value)>, String> {
+) -> Result<Vec<(Ident, Value)>, Why> {
     let types = world.components.types();
     let room = fields.len().saturating_mul(size_of::<(Ident, Value)>());
-    tally.charge(room).map_err(|_| OVER.to_owned())?;
+    tally.charge(room).map_err(|_| Why::Over)?;
+    changes.match_fields(world, fields, given, path);
     let mut values = Vec::with_capacity(fields.len());
-    for field in fields {
-        let at = format!("{path}.{}", field.name);
-        let found = given.iter().find(|(name, _)| *name == field.name);
+    for (at, field) in fields.iter().enumerate() {
+        let (slot, path) = changes.slot(path, at);
         let (ty, meta) = (&field.ty, &field.meta);
-        let value = match found {
-            _ if field.ty.is_opaque(types) => Value::Opaque,
-            Some((_, text)) => match migrate(world, ty, meta, text, &at, changes, tally) {
+        let made = || types.field_default(field);
+        let value = match slot {
+            _ if ty.is_opaque(types) => Value::Opaque,
+            Some(slot) => match migrate(world, ty, meta, &given[slot].1, path, changes, tally) {
                 Ok(value) => value,
                 Err(why) => {
-                    changes.note(format!("`{at}`: {why}, so it takes its default"));
-                    default(types.field_default(field), tally)?
+                    changes.note_at(world, path, Note::Failed(why, Then::Default));
+                    default(changes, path, made, tally)?
                 }
             },
-            None => {
-                changes.note(format!("`{at}`: added, at its default"));
-                default(types.field_default(field), tally)?
-            }
+            // The match noted it added.
+            None => default(changes, path, made, tally)?,
         };
         values.push((field.name.clone(), value));
-    }
-    let given_names = given.iter().map(|(name, _)| name.as_str());
-    let names = fields.iter().map(|field| &*field.name);
-    for name in given_names.clone() {
-        if !names.clone().any(|field| field == name) {
-            changes.note(format!(
-                "`{path}.{name}`: dropped, since its type no longer has a field of that name"
-            ));
-        }
-    }
-    // Notes the fields both have in another order, because the hash digests them otherwise.
-    if !given_names.clone().eq(names.clone()) {
-        let theirs = given_names.filter(|&name| names.clone().any(|field| field == name));
-        let ours = (names.clone()).filter(|&field| given.iter().any(|(name, _)| name == field));
-        if !theirs.eq(ours) {
-            changes.note(format!(
-                "`{path}`: its fields are in another order, matched by name"
-            ));
-        }
     }
     Ok(values)
 }
 
-/// The default `made`, whose tree, and what a component built from it keeps, `tally` is charged
-/// for.
-fn default(made: Result<Value>, tally: &mut Tally<'_>) -> Result<Value, String> {
-    let value = made.map_err(|error| format!("{error:#}"))?;
+/// The default of the part at `path`, which `made` makes the first time
+/// ([`Changes::default_at`]). `tally` is charged for its tree, and for what a component built from
+/// it keeps.
+fn default(
+    changes: &mut Changes,
+    path: u32,
+    made: impl FnOnce() -> Result<Value>,
+    tally: &mut Tally<'_>,
+) -> Result<Value, Why> {
+    let value = changes.default_at(path, made);
+    let value = value.map_err(|error| Why::Said(format!("{error:#}").into()))?;
     let held = heap(&value);
     let charged = tally.charge(held).and_then(|()| tally.keep(held));
-    charged.map_err(|_| OVER.to_owned())?;
+    charged.map_err(|_| Why::Over)?;
     Ok(value)
 }
 
@@ -1725,6 +2130,177 @@ mod tests {
         );
         assert_eq!(without.get::<Transform>(kept), Some(&Transform::IDENTITY));
         check_ids(&without);
+    }
+
+    /// [`Wide`] as saved: with 8 fields it no longer has, and none of its own.
+    #[derive(Clone, Default, crate::Component)]
+    #[reflect(name = "Wide")]
+    struct Narrow {
+        s: u32,
+        t: u32,
+        u: u32,
+        v: u32,
+        w: u32,
+        x: u32,
+        y: u32,
+        z: u32,
+    }
+
+    /// A component of 8 fields.
+    #[derive(Clone, Debug, Default, PartialEq, crate::Component)]
+    struct Wide {
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u32,
+        e: u32,
+        f: u32,
+        g: u32,
+        h: u32,
+    }
+
+    /// `rows` entities, each with a [`Narrow`] if `narrow`, else a [`Wide`].
+    fn wide_or_narrow(rows: u32, narrow: bool) -> World {
+        let mut world = World::seeded(3);
+        for z in 0..rows {
+            match narrow {
+                true => world.spawn(Narrow {
+                    s: z,
+                    z,
+                    ..Narrow::default()
+                }),
+                false => world.spawn(Wide {
+                    a: z,
+                    h: z,
+                    ..Wide::default()
+                }),
+            };
+        }
+        world
+    }
+
+    /// A world [`Wide`] is registered in.
+    fn widened() -> World {
+        let mut world = World::seeded(4);
+        world.register::<Wide>().expect("registered");
+        world
+    }
+
+    fn noted(changes: &Changes) -> Vec<(String, u64)> {
+        let notes = changes.iter();
+        notes
+            .map(|(change, count)| (change.to_owned(), count))
+            .collect()
+    }
+
+    /// A saved struct's fields are matched to its type's once a column, from text and from bytes.
+    /// So a note made again is counted, not formatted again.
+    ///
+    /// Here 10,000 values of `Wide`, saved with 8 fields it no longer has, each note its own 8
+    /// fields added and those 8 dropped. Each note is formatted once from text, and once for each
+    /// of the 3 chunks of rows from bytes.
+    #[test]
+    fn a_column_s_structs_match_their_fields_once() {
+        const ROWS: u32 = 10_000;
+        let saved = wide_or_narrow(ROWS, true);
+        packed_alike(&saved, widened, true);
+        let added = ["a", "b", "c", "d", "e", "f", "g", "h"]
+            .map(|field| format!("`Wide.{field}`: added, at its default"));
+        let dropped = ["s", "t", "u", "v", "w", "x", "y", "z"].map(|field| {
+            format!("`Wide.{field}`: dropped, since its type no longer has a field of that name")
+        });
+        let mut want: Vec<(String, u64)> = (added.into_iter())
+            .chain(dropped)
+            .map(|note| (note, u64::from(ROWS)))
+            .collect();
+        want.sort();
+        let mut text = String::new();
+        saved.save_whole(&mut text).expect("saved");
+        let mut loaded = widened();
+        let changes = loaded.load_whole(lines(&text), true).expect("loaded");
+        assert_eq!(noted(&changes), want);
+        assert_eq!(changes.formatted, 16, "from text");
+        let mut bytes = Vec::new();
+        saved.save_packed(&mut bytes, None).expect("saved");
+        let changes = widened().load_packed(&bytes, true).expect("loaded");
+        assert_eq!(noted(&changes), want);
+        assert_eq!(changes.formatted, 16 * 3, "from bytes");
+        let wide = loaded.query::<&Wide>().collect::<Vec<_>>();
+        assert_eq!(wide.len(), ROWS as usize);
+        assert!(wide.iter().all(|&wide| *wide == Wide::default()));
+    }
+
+    /// [`Wide`] as saved: with none of its fields.
+    #[derive(Clone, crate::Component)]
+    #[reflect(name = "Wide")]
+    struct Bare {}
+
+    /// Prints how long a load takes a byte read of values that each note what they changed,
+    /// beside one of values that note nothing. From text, it's at most 1.4 times as long, where a
+    /// busy M5 Max measured 0.8 to 1.2 times, and 1.9 times when each note was formatted. In
+    /// release:
+    /// `cargo test -p gg-engine --features dev --release --lib noting_values -- --ignored
+    /// --nocapture`.
+    ///
+    /// The values are 200,000 [`Wide`]s, saved as [`Bare`]s, which give none of its 8 fields and
+    /// so note 8 changes each, or as they are. Each time is the least of three, because others'
+    /// work on the machine only slows a run. From bytes, values as they are aren't matched to their
+    /// type, and load far faster: that's printed, not compared.
+    #[test]
+    #[ignore = "a measure, for release builds"]
+    fn noting_values_load_near_the_speed_of_others() {
+        use std::time::Instant;
+
+        const ROWS: u32 = 200_000;
+        let least = |run: &dyn Fn() -> f64| (0..3).map(|_| run()).fold(f64::MAX, f64::min);
+        let timed = |load: &dyn Fn(&mut World, &Budget) -> Result<Changes>, noting: bool| {
+            least(&|| {
+                let mut world = widened();
+                let budget = Budget::another_run();
+                let start = Instant::now();
+                let changes = load(&mut world, &budget);
+                let took = start.elapsed().as_secs_f64();
+                assert_eq!(changes.expect("loaded").is_empty(), !noting);
+                took
+            })
+        };
+        let mut per_byte = [0.0; 2];
+        for (at, noting) in [true, false].into_iter().enumerate() {
+            let mut saved = World::seeded(3);
+            for a in 0..ROWS {
+                match noting {
+                    true => saved.spawn(Bare {}),
+                    false => saved.spawn(Wide {
+                        a,
+                        ..Wide::default()
+                    }),
+                };
+            }
+            let mut text = String::new();
+            saved.save_whole(&mut text).expect("saved");
+            let mut bytes = Vec::new();
+            saved.save_packed(&mut bytes, None).expect("saved");
+            let read = |world: &mut World, budget: &Budget| {
+                world.load_whole_within(lines(&text), true, budget)
+            };
+            let from_text = timed(&read, noting);
+            let read =
+                |world: &mut World, budget: &Budget| world.load_packed_within(&bytes, true, budget);
+            let from_bytes = timed(&read, noting);
+            per_byte[at] = from_text * 1e9 / text.len() as f64;
+            eprintln!(
+                "{}: from text {:5.1} ns a byte, {:5.0} a value; from bytes {:5.1} ns a byte, \
+                 {:5.0} a value",
+                if noting { "noting" } else { "plain " },
+                per_byte[at],
+                from_text * 1e9 / f64::from(ROWS),
+                from_bytes * 1e9 / bytes.len() as f64,
+                from_bytes * 1e9 / f64::from(ROWS),
+            );
+        }
+        let times = per_byte[0] / per_byte[1];
+        eprintln!("From text, noting takes {times:4.2} times as long a byte");
+        assert!(times <= 1.4, "{times:.2} times as long a byte");
     }
 
     /// Opaque as a whole, keeping its state in snapshots.

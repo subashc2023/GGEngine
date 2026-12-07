@@ -2111,6 +2111,53 @@ fn a_world_s_save_is_refused_while_its_cells_folder_reaches_outside_the_root() {
     assert_eq!(now, main, "nothing written");
 }
 
+/// A world's save writes no cell's file in a cells' folder outside the project's scenes folders.
+///
+/// Here the world names `src`, a folder of the project's, as a host's or a server's world may. The
+/// save refuses each cell it would write there (`scene.bad_path`), writing nothing. The scene is
+/// unsaved meanwhile, and lists those cells.
+#[test]
+fn a_world_s_save_writes_no_cell_outside_the_scenes_folders() {
+    use crate::cells::Cell;
+    use gg_core::math::IVec3;
+
+    let dir = Scratch::new("open-scene-world-src");
+    let scenes = world_project(&dir.0);
+    let src = dir.0.join("src");
+    fs::create_dir_all(&src).expect("a directory");
+    let mut cx = started(&dir.0);
+    let mut stack = Stack::default();
+    stack.attach(&mut cx).expect("loaded");
+    bring_cells_in(&mut cx);
+    let main = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
+    let folder = Operation::Set {
+        entity: EntityId::new(0xa0).expect("an ID"),
+        component: "Cells".into(),
+        path: "folder".to_owned(),
+        value: Value::String("src".to_owned()),
+    };
+    apply(
+        &mut cx,
+        &mut stack,
+        "agent",
+        vec![set_x(id_of(1), 16.0), folder],
+    );
+    let refused = open_scene::save(&mut cx, None, false).map_err(|error| error.code());
+    let written: Vec<_> = (fs::read_dir(&src).expect("listed").flatten())
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(
+        written.is_empty(),
+        "written outside the scenes folders: {written:?}"
+    );
+    assert_eq!(refused, Err("scene.bad_path"));
+    let now = crate::ecs::read_scene(&scenes.join("main.ron")).expect("read");
+    assert_eq!(now, main, "nothing written");
+    assert!(open_scene::unsaved(&mut cx, 0));
+    let cells = [0, 1, 2].map(|x| Cell(IVec3::new(x, 0, 0)));
+    assert_eq!(open_scene::unsaved_cells(&mut cx, 0), cells);
+}
+
 /// New and open from a world leave none of its cells' entities, and its cells' state empty.
 #[test]
 fn new_and_open_from_a_world_leave_none_of_its_cells() {

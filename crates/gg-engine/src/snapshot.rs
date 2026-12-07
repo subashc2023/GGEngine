@@ -112,6 +112,11 @@ const MOST_LINES: usize = 1 << 20;
 /// a run reads of its own ([`Context::read_scene_text`](crate::Context::read_scene_text)).
 const MOST_SCENE: usize = 16 << 20;
 
+/// How many of a load's changes a restore warns of one by one (`snapshot.changed`). One more
+/// warning counts the rest, because a world from another run may note millions, at 5 to 8 µs a
+/// warning.
+const WARNED: usize = 16;
+
 /// What a snapshot's run is doing. A restored run goes on doing it.
 pub(crate) enum Run {
     /// Playing from its start, holding no world as edited.
@@ -1336,12 +1341,20 @@ impl Snapshot {
             let message = format!("{path}: {error:#}");
             Error::new(error.code(), message)
         })?;
-        // Each note is short, however long the text it quotes: the load shortened it.
+        // Each note is short, however long the text it quotes: the load shortened it. The first
+        // [`WARNED`] are warned of one by one, and the rest by their count, because a load from
+        // another run may note millions.
         let mut warned = self.warned.lock().expect("no thread panics holding it");
+        let (mut shown, mut rest, mut values) = (0, 0_u64, 0_u64);
         for (change, count) in changes.iter() {
             if warned.contains(change) {
                 continue;
             }
+            if shown == WARNED {
+                (rest, values) = (rest + 1, values.saturating_add(count));
+                continue;
+            }
+            shown += 1;
             warn!(
                 code = "snapshot.changed",
                 path = %path,
@@ -1352,6 +1365,16 @@ impl Snapshot {
             if self.held.is_some() {
                 warned.insert(change.to_owned());
             }
+        }
+        if rest > 0 {
+            warn!(
+                code = "snapshot.changed",
+                path = %path,
+                changes = rest,
+                count = values,
+                "The {what} is restored otherwise than it was saved, to match its types as they \
+                 are, in {rest} more ways, for {values} values in all"
+            );
         }
         drop(warned);
         if changes.redrawn() > 0 {
@@ -2184,6 +2207,38 @@ mod tests {
             let warned = snapshot.warned.lock().expect("unpoisoned");
             assert_eq!(warned.len(), kept, "{warned:?}");
         }
+    }
+
+    /// A component of one field, which a snapshot's text may give many more.
+    #[derive(Clone, crate::Component)]
+    struct Fielded {
+        z: u32,
+    }
+
+    /// A restore warns of its load's first changes one by one, and of the rest by their count.
+    ///
+    /// Here a world's component gives 100 fields its type lacks, so the load notes 100 changes: 16
+    /// warnings, then one of the other 84.
+    #[test]
+    fn a_restore_warns_of_its_first_changes_and_counts_the_rest() {
+        let mut world = World::seeded(1);
+        world.spawn(Fielded { z: 7 });
+        let text = written(&world);
+        let given: String = (0..100)
+            .map(|at| format!("(\"f{at:03}\", UInt(0)), "))
+            .collect();
+        let text = text.replacen("(\"z\", ", &format!("{given}(\"z\", "), 1);
+        assert!(text.contains("f099"), "{text}");
+        let read = Snapshot::parse(text, "a file".to_owned(), "Tested");
+        let snapshot = read.expect("read");
+        let mut restored = Context::seeded(2);
+        let registered = restored.world_mut().register::<Fielded>();
+        registered.expect("registered");
+        let logged = crate::testing::logged();
+        (snapshot.restore(restored.world_mut(), &[])).expect("restored");
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let changed = codes.iter().filter(|&code| code == "snapshot.changed");
+        assert_eq!(changed.count(), 17, "{codes:?}");
     }
 
     /// A snapshot's header lines are read by their shapes.

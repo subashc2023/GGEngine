@@ -431,6 +431,8 @@ impl World {
             let (base, bytes) = packed.columns[at].chunks[chunk];
             let mut r = Reader::new(bytes, base);
             let first = chunk * CHUNK;
+            // Where a changed type's values' notes go on from: one path for the chunk's rows.
+            let root = matches!(modes[at], Mode::Migrate).then(|| changes.root(table.types[at]));
             let mut read = || -> Got<()> {
                 for row in first..rows.min(first + CHUNK) {
                     tally.at(base + r.at);
@@ -448,13 +450,13 @@ impl World {
                         Mode::Migrate => {
                             let saved = &packed.columns[at].ty;
                             let text = schema.text(&mut r, saved, 1, &mut tally)?;
-                            let name = table.types[at];
+                            let root = root.expect("a changed type's path");
                             let value = migrate(
                                 self,
                                 &ty,
                                 &NO_HINTS,
                                 &text,
-                                name,
+                                root,
                                 &mut changes,
                                 &mut tally,
                             );
