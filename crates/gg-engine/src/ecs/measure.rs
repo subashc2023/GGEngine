@@ -561,8 +561,9 @@ impl World {
     ///   they reach are at most the most `most` of its spawners, and all of them at most the most
     ///   of all their `most`s ([`Reach`]). It counts the smaller of those two sums. A prefab whose
     ///   spawners spawn it again counts so too.
-    /// - An instance counts with the instance its swarmers drop as they die, since drops are held
-    ///   to the most `most` of the spawners of what dies.
+    /// - An instance counts with the instance its swarmers drop as they die, so as many drops count
+    ///   as instances. The world may hold more of a drop than that, up to 65,536
+    ///   ([`Swarmer2D::drop`]): those count once they lie.
     /// - Spawners spawn apart from each other, so each counts its own most: a spawner in a spawned
     ///   instance counts again what its prefab reaches.
     /// - It loads each prefab's text once while the world's assets and types stay as they are

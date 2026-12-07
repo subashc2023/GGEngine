@@ -72,7 +72,8 @@
 //!   together ([`Server::most_flying`]). A world that would pass it waits until it fits, unless
 //!   none is in flight. Clients that see alike share one. A world past [`MAX_WORLD`] is refused,
 //!   because no client takes it. A client whose link hasn't written its world within [`JOIN`],
-//!   and a second more for each MiB of it packed, is lost, and its link lets go of the world.
+//!   and [`JOIN_PER_MIB`] more for each MiB of it packed, is lost, and its link lets go of the
+//!   world.
 //!
 //! A server's ticks allocate, for their states.
 
@@ -125,14 +126,20 @@ const CLIENT_READS: Reads = Reads {
 /// A client keeps its states for as many ticks. Past that, a client's state is sent whole.
 pub(super) const KEPT: usize = 32;
 
-/// How long a client has to take its world once it has gone, besides a second for each MiB of the
-/// world packed: 10 s.
+/// How long a client has to take its world once it has gone, besides [`JOIN_PER_MIB`]: 10 s.
 ///
-/// The time ends once the client's link has written the world. So a client must read its world at
-/// 1 MiB a second at least, and its restore takes as long as it needs. One that reads slower is
-/// lost, and its link lets go of the world, so a slow stranger holds a place among the worlds in
-/// flight for a while at most.
+/// The time ends once the client's link has written the world. So a client must read a large world
+/// at about 100 KiB a second at least, and its restore takes as long as it needs. One that reads
+/// slower is lost, and its link lets go of the world, so a slow stranger holds a place among the
+/// worlds in flight for a while at most.
 const JOIN: Duration = Duration::from_secs(10);
+
+/// How much longer than [`JOIN`] a client has to take its world, for each MiB of it packed: 10 s.
+///
+/// A relay passes a stream at 128 KiB a second by default, past its burst
+/// ([`gg_relay::Limits`]), so a relayed client takes 8 s for each MiB, however fast its own link
+/// is.
+const JOIN_PER_MIB: Duration = Duration::from_secs(10);
 
 /// The most bytes of a state a packet carries, past its line.
 pub(super) const PART: usize = MAX_PACKET_TEXT - 128;
@@ -182,8 +189,8 @@ pub(crate) struct Server {
     /// They hold at most `most_flying` bytes together, or one world alone: [`MAX_WORLD`], or less
     /// in a test. `held_back` is the bytes of the last world packed that didn't fit, 0 once one
     /// goes: no world is written again until it would fit. A client has `join` to take its world
-    /// once it has gone, and `join_per_mib` more for each MiB of it packed: [`JOIN`] and a second,
-    /// or less in a test.
+    /// once it has gone, and `join_per_mib` more for each MiB of it packed: [`JOIN`] and
+    /// [`JOIN_PER_MIB`], or less in a test.
     flying: Vec<Weak<String>>,
     pub(super) most_flying: usize,
     held_back: usize,
@@ -286,7 +293,7 @@ impl Server {
             most_flying: MAX_WORLD,
             held_back: 0,
             join: JOIN,
-            join_per_mib: Duration::from_secs(1),
+            join_per_mib: JOIN_PER_MIB,
             #[cfg(test)]
             seens: 0,
             buffer: vec![0; 1 << 16],
@@ -460,8 +467,8 @@ impl Server {
     /// `next` is the next tick to run. `write` gives a snapshot file's text of what the clients
     /// see ([`World::seen_by`]), which goes packed ([`pack_world`]), one packed text for them all.
     /// Each client also gets its player, where the server's packets come from, and the text's
-    /// bytes. The client's inputs are then needed from `next` on, and it has [`JOIN`] and a second
-    /// for each MiB packed to take its world.
+    /// bytes. The client's inputs are then needed from `next` on, and it has [`JOIN`], and
+    /// [`JOIN_PER_MIB`] for each MiB packed, to take its world.
     ///
     /// It sends at most one world a turn, and only within `most_flying` ([`may_send`]). A world
     /// packed that doesn't fit beside those in flight stays owed, and no world is written again
@@ -1295,6 +1302,15 @@ mod tests {
         assert_eq!(views.len(), 8, "a write for each view");
         assert_eq!(server.seens, 8, "a walk for each client");
         assert!(server.clients.iter().all(|client| client.owed));
+    }
+
+    /// A client has time to take its world through a relay of the default rate, which passes a
+    /// stream slower than the client's own link may.
+    #[test]
+    fn a_relayed_client_has_time_to_take_its_world() {
+        let rate = gg_relay::Limits::default().stream.per_second;
+        let relayed = Duration::from_secs_f64(f64::from(1 << 20) / rate as f64);
+        assert!(relayed < JOIN_PER_MIB, "{relayed:?} for each MiB");
     }
 
     /// A client whose link doesn't write its world in its time is lost (`net.lost`), and its link

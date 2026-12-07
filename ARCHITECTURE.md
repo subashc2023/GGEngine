@@ -1329,8 +1329,9 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Clients that see alike as they join share one packed world. The worlds their links haven't
     written hold at most 1 GiB together. A world that wouldn't fit waits, unless none is in
     flight. A world past 1 GiB is refused (`net.refused`).
-  - A client has 10 s, and a second for each MiB packed, to take its world: its link must have
-    written it by then. Otherwise it's lost (`net.lost`), and its link lets go of the world.
+  - A client has 10 s, and 10 s for each MiB packed, to take its world: its link must have written
+    it by then. Otherwise it's lost (`net.lost`), and its link lets go of the world. A relay's
+    default rate takes 8 s for each MiB.
 
 ### Trust and transport
 
@@ -1453,8 +1454,9 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
     floor taken up or laid over another, a tile world's tile set again, and calls that only take
     away to a table made already. A carve counts the most it could add.
   - The engine's steps hold what they make to a most: an emitter's bullets by its count for their
-    ticks, by marks scripts can't take away; a spawner's instances, and their drops, by its
-    `most`; a tick's hits and a swing's struck. A swarmer counts what it drops.
+    ticks, by marks scripts can't take away; a spawner's instances by its `most`; their
+    drops by 65,536 of each prefab, or that `most` where it's more; a tick's hits and a swing's
+    struck. A swarmer counts what it drops.
   - Once the tables' room passes 64 MiB together, every 8 ticks a table that held at most a
     quarter of its room keeps room for twice its rows, so the room a mod fills and frees doesn't
     outlast its rows. Below that, tables keep their room, so their rows come and go without

@@ -447,28 +447,42 @@ fn a_spawner_keeps_its_most_instances_whatever_they_hold() {
     }
 }
 
-/// A death drops its prefab only while the world holds fewer instances of it than its spawners'
-/// most `most`. So foes killed as they come leave at most that many gems that lie until collected.
+/// Kills past a small `most` still drop, up to the cap on drops, or the spawners' `most` where
+/// that's more. Here each tick kills the foes as they come, and nothing collects their gems.
+///
+/// Where drops stopped at the `most`, 64 ticks of kills at a `most` of 4 left 4 gems.
 #[test]
-fn drops_stop_at_the_spawners_most() {
-    let mut cx = context();
-    let world = cx.world_mut();
-    let foe = foes(world, 1, 0);
-    let spawner = SwarmSpawner2D {
-        prefab: Some(foe),
-        rate: 640.0,
-        most: 4,
-        ..SwarmSpawner2D::default()
-    };
-    world.spawn((at(0.0, 0.0), spawner));
-    for _ in 0..64 {
-        tick(world, 1);
-        for swarmer in world.query_mut::<&mut Swarmer2D>() {
-            swarmer.health = 0;
+fn drops_go_on_past_a_small_most_and_stop_at_their_cap() {
+    let gems = |most: u32, cap: Option<u32>| {
+        let mut cx = context();
+        let world = cx.world_mut();
+        world.insert_resource(Horde2D {
+            most_drops: cap,
+            ..Horde2D::default()
+        });
+        let foe = foes(world, 1, 0);
+        let spawner = SwarmSpawner2D {
+            prefab: Some(foe),
+            rate: 640.0,
+            most,
+            ..SwarmSpawner2D::default()
+        };
+        world.spawn((at(0.0, 0.0), spawner));
+        let mut killed = 0;
+        for _ in 0..64 {
+            tick(world, 1);
+            killed += world.resource::<Horde2D>().expect("stepped").killed();
+            for swarmer in world.query_mut::<&mut Swarmer2D>() {
+                swarmer.health = 0;
+            }
         }
-    }
-    let gems = world.query::<&Pickup2D>().count();
-    assert_eq!(gems, 4, "a gem for each death up to the most");
+        (killed, world.query::<&Pickup2D>().count())
+    };
+    let (killed, left) = gems(4, None);
+    assert!(killed > 100, "{killed} killed");
+    assert_eq!(left, killed as usize, "a gem for each death");
+    assert_eq!(gems(4, Some(32)), (killed, 32), "the cap");
+    assert_eq!(gems(4, Some(2)), (killed, 4), "the most, past the cap");
 }
 
 /// A hero circling, an aura, a gun and a collector, beset by a spawner's foes, which drop gems.

@@ -1085,7 +1085,8 @@ once its chunk has run.
     - A swarmer counts what its `drop` makes as it dies: an instance of the prefab, with what that
       instance's swarmers drop and its spawners make. So does a spawner's instance as its spawner
       counts it. A death of a spawner's instance drops its prefab only while the world holds fewer
-      instances of it than the most `most` of that instance's spawners.
+      than 65,536 instances of it, or than the most `most` of that instance's spawners where that's
+      more. Drops past the spawners' `most` count once they lie.
     - Each spawner counts apart, so a spawner in a spawned instance counts what it spawns again: a
       hive of K spawners alive, each keeping M swarmers, counts K times M instances.
   - Each call counts what it adds before copying it: entities, components and their defaults, texts

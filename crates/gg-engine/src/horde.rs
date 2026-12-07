@@ -30,6 +30,13 @@ const SEPARATE: f32 = 0.25;
 /// How much of a swarmer's knockback is left after each tick.
 const KEEP: f32 = 0.85;
 
+/// The most instances of a prefab the world holds for a spawner's instance to drop one more as it
+/// dies, or its spawners' most `most` where that's more ([`Horde2D::drops`]).
+///
+/// It's far past the pickups a fair game leaves lying, whatever its spawners' `most`. It ends the
+/// drops of a swarm that dies each tick, which would fill memory where nothing collects them.
+const MOST_DROPS: u32 = 1 << 16;
+
 /// The fastest a swarmer goes, as a multiple of its speed with its knockback left out.
 const FASTEST: f32 = 3.0;
 
@@ -101,7 +108,8 @@ pub struct Swarmer2D {
     /// Whether it stood heaped at the last step, not heading for its target.
     pub heaped: bool,
     /// What it leaves where it dies, such as a pickup: none for nothing. A spawner's instance
-    /// leaves it only while the world holds fewer of it than the most `most` of its spawners.
+    /// leaves it only while the world holds fewer than 65,536 of it, or than the most `most` of its
+    /// spawners where that's more.
     pub drop: Option<Prefab>,
     /// The groups it's in, as a collider's.
     #[reflect(default = u32::MAX)]
@@ -449,6 +457,9 @@ pub struct Horde2D {
     prefabs: Vec<Prefab>,
     dropped: Vec<(Prefab, u32)>,
     mosts: Vec<(Prefab, u32)>,
+    /// A test's cap in place of [`MOST_DROPS`].
+    #[cfg(test)]
+    most_drops: Option<u32>,
 }
 
 impl Clone for Horde2D {
@@ -986,13 +997,15 @@ impl Horde2D {
     }
 
     /// Whether the death of an instance of prefab `of` may drop an instance of `prefab`, counting
-    /// it if so: while the world holds fewer instances of `prefab` than the most `most` of the
-    /// spawners of `of`. A swarmer no spawner's prefab spawned drops always.
+    /// it if so: while the world holds fewer instances of `prefab` than [`MOST_DROPS`], or than the
+    /// most `most` of the spawners of `of` where that's more. A swarmer no spawner's prefab spawned
+    /// drops always.
     ///
-    /// Spawners' instances die and come back without end, so their drops, which may lie until
-    /// collected, are held to what the world's measure counts of them with their swarmers
-    /// ([`World::spawned_bytes`]). Other swarmers die once each, and each counted its drop while
-    /// it lived ([`Swarmer2D`]'s `made_bytes`), as a mod's spawn of it did.
+    /// Spawners' instances die and come back without end, and their drops may lie until collected,
+    /// so a cap holds the drops. The world's measure counts as many of them with their swarmers as
+    /// the spawners' `most` ([`World::spawned_bytes`]), and the rest once they lie. Other swarmers
+    /// die once each, and each counted its drop while it lived ([`Swarmer2D`]'s `made_bytes`), as a
+    /// mod's spawn of it did.
     fn drops(&mut self, world: &World, of: Option<Prefab>, prefab: Prefab) -> bool {
         let Some(of) = of else {
             return true;
@@ -1019,8 +1032,11 @@ impl Horde2D {
                 self.dropped.len() - 1
             }
         };
+        let cap = MOST_DROPS;
+        #[cfg(test)]
+        let cap = self.most_drops.unwrap_or(cap);
         let instances = &mut self.dropped[at].1;
-        let room = *instances < most;
+        let room = *instances < most.max(cap);
         *instances += u32::from(room);
         room
     }
