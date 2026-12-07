@@ -236,9 +236,10 @@ pub struct Renderer {
     /// Set once rendering fails. A failure can leave the GPU's copies of meshes and textures
     /// unfinished.
     failed: bool,
-    /// Whether the frames since the last that began were skipped for want of GPU memory, and
-    /// warned of.
-    skipping: bool,
+    /// From [`Settings::most_skipped`].
+    most_skipped: Option<u32>,
+    /// The frames skipped for want of GPU memory since the last that began.
+    skips: u32,
     /// What [`Renderer::waited`] gives.
     waited: Duration,
     /// What [`Renderer::drawn`] gives.
@@ -445,7 +446,8 @@ impl Renderer {
                 half_size_occlusion: settings.half_size_occlusion,
                 capture: settings.capture,
                 failed: false,
-                skipping: false,
+                most_skipped: settings.most_skipped,
+                skips: 0,
                 waited: Duration::ZERO,
                 drawn: DrawCounts::default(),
                 capped: draws::Capped::default(),
@@ -561,7 +563,8 @@ impl Renderer {
     /// graph's buffers and images, the scene's table, and room for its uploads. A frame that
     /// memory has no room for is skipped, and the window keeps its last image. Each run of skipped
     /// frames warns `renderer.frame_skipped` once. A skipped frame pauses 16 ms before it returns,
-    /// because no display paces a frame that presents nothing.
+    /// because no display paces a frame that presents nothing. [`Settings::most_skipped`] limits
+    /// the run.
     ///
     /// Streaming:
     ///
@@ -591,7 +594,9 @@ impl Renderer {
     ///
     /// - Any error ends the renderer, which can then only be dropped. A failed frame can leave the
     ///   GPU's copies of meshes and textures unfinished, so every later call fails with
-    ///   `renderer.failed`. A frame skipped for want of memory is no error.
+    ///   `renderer.failed`.
+    /// - `gpu.out_of_memory` for a frame that memory has no room for, after
+    ///   [`Settings::most_skipped`] skipped in a row. Until then, a skipped frame is no error.
     /// - A capture that fails to start, such as while another is under way (`gpu.capture_busy`),
     ///   or that RenderDoc doesn't make (`gpu.capture_failed`). It leaves the renderer as it was.
     ///

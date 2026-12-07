@@ -100,12 +100,14 @@ const SKIPPED_PAUSE: Duration = Duration::from_millis(16);
 /// `false`, as for a frame with nothing to render into, after [`SKIPPED_PAUSE`]. Any other
 /// `error` passes.
 ///
-/// It warns `renderer.frame_skipped` once for each run of skipped frames, kept in `skipping`. It
+/// It warns `renderer.frame_skipped` once for each run of skipped frames, counted in `skips`. Past
+/// `most` in a row, `error` passes too ([`most_skipped`](crate::Settings::most_skipped)). It
 /// [settles](Frames::settle) the frames, so what was let go of since the last frame, such as
 /// TAA's history at a resize, is freed before the next frame tries again.
 fn skipped(
     frames: &mut Frames,
-    skipping: &mut bool,
+    skips: &mut u32,
+    most: Option<u32>,
     particles: &mut ParticlePass,
     number: u64,
     error: Error,
@@ -114,15 +116,19 @@ fn skipped(
         return Err(error);
     }
     frames.settle()?;
-    if !*skipping {
+    if most.is_some_and(|most| *skips >= most) {
+        let message = format!("GPU memory had no room for a frame after {skips} skipped: {error}");
+        return Err(error.with_message(message));
+    }
+    if *skips == 0 {
         warn!(
             code = "renderer.frame_skipped",
             frame = number,
             "Frame {number} doesn't fit in GPU memory, so it's skipped: {error:#}. The window keeps \
              its last image. Later frames that don't fit aren't warned of until one fits"
         );
-        *skipping = true;
     }
+    *skips = skips.saturating_add(1);
     // The births the frame planned aren't written, and the pool keeps its name from before.
     particles.skipped();
     let _zone = gg_core::zone!("skipped frame's pause");
@@ -808,8 +814,9 @@ impl Renderer {
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
         if let Err(error) = self.meshes.grow_scene() {
-            let (skipping, particles) = (&mut self.skipping, &mut self.particles);
-            return skipped(&mut self.frames, skipping, particles, number, error);
+            let (skips, particles) = (&mut self.skips, &mut self.particles);
+            let most = self.most_skipped;
+            return skipped(&mut self.frames, skips, most, particles, number, error);
         }
         let (meshes, lighting, particles) = (&self.meshes, &self.lighting, &self.particles);
         let bytes = arena_bytes(&data, view.as_ref(), meshes, lighting, particles);
@@ -849,8 +856,9 @@ impl Renderer {
                 begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
             if let Some(error) = failed {
                 drop(begun);
-                let (skipping, particles) = (&mut self.skipping, &mut self.particles);
-                return skipped(&mut self.frames, skipping, particles, number, error);
+                let (skips, particles) = (&mut self.skips, &mut self.particles);
+                let most = self.most_skipped;
+                return skipped(&mut self.frames, skips, most, particles, number, error);
             }
             let Some(frame) = begun else {
                 // The births the frame planned aren't written.
@@ -859,7 +867,7 @@ impl Renderer {
             };
             frame
         };
-        self.skipping = false;
+        self.skips = 0;
         // The frame two before has finished, and what it read with it.
         self.picks.answer(frame.ids_read());
         let (finished, read) = frame.buffer_read(mesh::COUNTS);

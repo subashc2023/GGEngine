@@ -58,13 +58,18 @@ fn last_error(line: &str) -> Option<(String, String)> {
 
 /// The box's text: that `app` stopped, `error`'s code and message if known, and the log's path.
 ///
-/// `None` for `engine.validation`, which ends a run that otherwise ran.
+/// Running out of GPU memory says so first, and what a player can do about it. `None` for
+/// `engine.validation`, which ends a run that otherwise ran.
 fn message(app: &str, error: Option<&(String, String)>, log: Option<&Path>) -> Option<String> {
-    let mut text = format!("{app} stopped because of an error.");
+    let mut text = match error.map(|(code, _)| code.as_str()) {
+        Some("engine.validation") => return None,
+        Some("gpu.out_of_memory") => format!(
+            "{app} ran out of video memory and had to close.\n\nThere isn't enough free for what \
+             it draws. Closing other games and programs can help."
+        ),
+        _ => format!("{app} stopped because of an error."),
+    };
     if let Some((code, message)) = error {
-        if code == "engine.validation" {
-            return None;
-        }
         text.push_str(&format!("\n\n{message}\n\n({code})"));
     }
     if let Some(log) = log {
@@ -107,8 +112,8 @@ mod tests {
         }
     }
 
-    /// The box names the error by its code and message, and the log by its path. A run that
-    /// failed only on validation shows none.
+    /// The box names the error by its code and message, and the log by its path. One for GPU memory
+    /// says what helps. A run that failed only on validation shows none.
     #[test]
     fn the_box_names_the_error_and_the_log() {
         let line = r#"{"timestamp":"2026-12-01T10:00:00Z","level":"ERROR","message":"no device supports Vulkan 1.4","code":"gpu.no_device","target":"gg_engine"}"#;
@@ -124,6 +129,15 @@ mod tests {
         );
         let validation = ("engine.validation".to_owned(), "2 problems".to_owned());
         assert_eq!(message("Shards", Some(&validation), Some(log)), None);
+        let memory = ("gpu.out_of_memory".to_owned(), "no room".to_owned());
+        assert_eq!(
+            message("Shards", Some(&memory), None).as_deref(),
+            Some(
+                "Shards ran out of video memory and had to close.\n\nThere isn't enough free for \
+                 what it draws. Closing other games and programs can help.\n\nno room\n\n\
+                 (gpu.out_of_memory)"
+            )
+        );
         let uncoded = last_error(r#"{"level":"ERROR","message":"a panic"}"#);
         assert_eq!(
             uncoded,

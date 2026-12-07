@@ -232,6 +232,7 @@ fn main() -> ExitCode {
         a_taa_view_draws_again_after_a_skipped_frame_at_another_size,
         a_taa_view_draws_again_after_a_skipped_frame_without_antialiasing,
         skipped_frames_free_what_they_let_go_of,
+        frames_skipped_past_the_limit_end_the_renderer,
         a_scene_whose_tables_grow_halfway_holds_nothing_it_made,
         a_scene_that_empties_its_last_slot_draws_again,
         records_of_emptied_slots_hold_no_room,
@@ -333,6 +334,7 @@ fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: None,
+        most_skipped: None,
     }
 }
 
@@ -14661,6 +14663,52 @@ fn skipped_frames_free_what_they_let_go_of() {
         most < first + (1 << 20),
         "{first} bytes held after the first skipped frame, {most} at most after"
     );
+    shut_down(renderer);
+}
+
+/// Frames skipped past [`Settings::most_skipped`] in a row end the renderer with
+/// `gpu.out_of_memory`, and a frame that draws starts the count again.
+///
+/// The limit is 3. Memory runs out 16 MiB past what a frame of a gray square holds, and an instance
+/// in scene slot 2^17 would grow the scene's table to 52 MiB. 3 frames are skipped, the square
+/// draws once that instance is removed, and 3 more are skipped. The next frame fails, and so does
+/// the one after it, as a renderer that failed does.
+fn frames_skipped_past_the_limit_end_the_renderer() {
+    const MOST: u32 = 3;
+    let settings = Settings {
+        most_skipped: Some(MOST),
+        ..settings(None)
+    };
+    let instance = harness::instance();
+    let mut renderer =
+        Renderer::headless_on(&instance, &settings, MISFIT_SIDE, MISFIT_SIDE).expect("a renderer");
+    let mut stores = Stores::default();
+    let (draws, gray) = settled_square(&mut renderer, &mut stores, MISFIT_SIDE);
+    renderer.limit_memory(16 << 20);
+    let far = Mat4::from_translation(Vec3::new(1000.0, 0.0, 0.0));
+    for run in 0..2 {
+        stores.scene.set(1 << 17, far, &gray, 1);
+        for i in 0..MOST {
+            let drawn = render_or_skip(&mut renderer, &mut stores, &draws);
+            assert!(!drawn, "run {run}'s frame {i} skipped");
+        }
+        if run == 0 {
+            stores.scene.remove(1 << 17);
+            assert!(render_or_skip(&mut renderer, &mut stores, &draws), "drawn");
+        }
+    }
+    for code in ["gpu.out_of_memory", "renderer.failed"] {
+        let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
+        let mut textures = egui::TexturesDelta::default();
+        let ui = Ui {
+            primitives: &[],
+            textures: &mut textures,
+            pixels_per_point: 1.0,
+        };
+        let data = stores.data(viewport, viewpoint, &draws);
+        let error = renderer.render(data, ui, &mut []).expect_err(code);
+        assert_eq!(error.code(), code, "{error:#}");
+    }
     shut_down(renderer);
 }
 

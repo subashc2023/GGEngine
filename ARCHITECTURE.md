@@ -2310,6 +2310,13 @@ nothing.
   (gg-gpu's `Frames::reserve`).
   - A frame that memory has no room for is skipped, and the run goes on. The window keeps its last
     image. Each run of skipped frames warns `renderer.frame_skipped` once.
+  - A build without `dev` ends after 600 skipped in a row, with `gpu.out_of_memory`. Its message box
+    says the game ran out of video memory. So a short spike recovers, and a player isn't left with a
+    frozen window, whose menus don't draw.
+    - 600 take 10 to 12 s. They take about 20 s in a window without focus and 40 s in a covered one,
+      whose frames are capped.
+  - A development build skips for as long as the world doesn't fit. Its tool API goes on, so an
+    agent can undo the edit that filled the GPU.
   - A skipped frame keeps the arena's buffers, the graph's buffers and images, and the scene's
     tables that the frames before it had. Only an image it declares at another size, or makes
     again because its uses now overlap another's, goes at once.
@@ -2676,7 +2683,8 @@ it by numbers. It's not a mode games ship with.
   - A change that fails warns.
 - A rendering error ends the renderer, because a failed frame can leave copies half done.
   - A reloaded shader whose pipeline can't be made only warns.
-  - A frame skipped for want of GPU memory began nothing, so it's no error.
+  - A frame skipped for want of GPU memory began nothing, so it's no error until [the limit on
+    skipped frames](#the-graph-and-the-gpu).
 
 ### State outside the world
 

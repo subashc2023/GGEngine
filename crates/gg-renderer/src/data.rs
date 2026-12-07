@@ -468,4 +468,10 @@ pub struct Settings<'a> {
     /// path. RenderDoc's layer must be active, as under `renderdoccmd capture`, or the renderer
     /// doesn't start (`renderer.no_renderdoc`).
     pub capture: Option<NonZeroU64>,
+    /// The most frames skipped in a row for want of GPU memory, at least 16 ms each. The next one
+    /// without room fails with `gpu.out_of_memory`. `None` skips them for as long as it lasts.
+    ///
+    /// It counts frames, not time, because a minimized window or a long load renders none. One
+    /// skip before such a wait and one after it would look like a long run.
+    pub most_skipped: Option<u32>,
 }

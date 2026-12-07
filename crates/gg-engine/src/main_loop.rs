@@ -1026,6 +1026,9 @@ pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: args.capture,
+        // 10 to 12 s in a window with focus. A player can't leave a frozen window by its menus. A
+        // development build's tools still reach the run, to undo the edit that filled the GPU.
+        most_skipped: (!cfg!(feature = "dev")).then_some(600),
     }
 }
 
