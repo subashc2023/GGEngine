@@ -81,7 +81,7 @@ fdsm = "0.8.0"
 # The OS's secure random numbers, for a relay's tickets and tokens, the code `gg run --peers 2`
 # gives its peers and the nonces of the tool API's `hello`, as std has no secure generator. snow's
 # version, through which gg-engine draws a session's code and the tool API's token.
-getrandom = "0.3.4"
+getrandom = "0.4.3"
 # Gamepads. On Windows its default backend, Windows.Gaming.Input, delivers input only to a
 # focused window of the process; on Linux it builds against libudev through pkg-config, so a
 # build needs pkg-config and libudev's headers, and a run libudev1.
@@ -196,7 +196,7 @@ rfd = "0.17.2"
 # integer128, for the 128-bit fields of rapier's bodies and colliders that snapshots hold.
 ron = { version = "0.12.2", features = ["integer128"] }
 # The release winit's Linux dependencies have, so that the two build once.
-rustix = "1.1.5"
+rustix = "1.1.6"
 scoped-tls = "1.0.1"
 serde = { version = "1.0.229", features = ["derive"] }
 # Reads fonts' outlines and metrics for their fields. epaint's version, so that the two build once,
@@ -206,12 +206,12 @@ skrifa = "0.44.0"
 # crate's features on across a build, and without it here, a build where another crate asked for
 # it would parse a model's transforms, which reach the world hash, to other bits than one where none
 # did.
-serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 # The Noise Protocol Framework, whose handshake keys a session's links by its code, and whose
 # ciphers seal what they carry. Without its defaults, whose `std` turns on ring, C and assembly:
 # RustCrypto's X25519, ChaCha20-Poly1305 and BLAKE2s alone, and the OS's randomness through
 # getrandom.
-snow = { version = "0.10.0", default-features = false, features = [
+snow = { version = "0.10.3", default-features = false, features = [
     "use-blake2",
     "use-chacha20poly1305",
     "use-curve25519",
