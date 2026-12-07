@@ -33,11 +33,13 @@ use gg_core::{Error, Result};
 use tracing::{debug, error, info, warn};
 
 use super::handshake::{Hangup, Warnings};
+use super::link::Reads;
 use super::server::{KEPT, PART, PROTOCOL};
 use super::states::rebuild;
 use super::{
-    Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_WORLD, MOST_PACE, Merged,
-    PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, unpack_world, write_inputs,
+    Clock, Code, Handshaken, Inputs, Link, Looking, MAX_PACKET_TEXT, MAX_STATE, MAX_WORLD,
+    MOST_PACE, Merged, PACE, Queued, REFUSED, Stalls, Turn, connect, hello, tick_of, unpack_world,
+    write_inputs,
 };
 use crate::args::{Conditions, Endpoint};
 use crate::ecs::{Budget, WorldHash};
@@ -88,21 +90,6 @@ const SAMPLES: usize = 16;
 
 /// How many of the latest states still coming the client gathers the parts of at once.
 const GATHERED: usize = 4;
-
-/// The most bytes a client holds of its server's states at each stage: 64 MiB.
-///
-/// It bounds each of these apart: the texts kept together, the parts gathered together, the state
-/// whole that waits for the turn's end, a state's text decompressed, then rebuilt, and the text
-/// the reading thread reads, which the texts kept may have let go. So while a state decodes, a
-/// client holds about 6 × `MAX_STATE`, 384 MiB. A rebuild checks the bound after each line or
-/// kept part it copies, so its text can pass the bound by a kept part, up to another `MAX_STATE`.
-/// Its buffer doubles as it grows, and holds the old one meanwhile: about 8 × at most, 512 MiB.
-///
-/// A server is a stranger to its clients (ARCHITECTURE.md's Trust), and zstd packs a run of one
-/// byte into a few packets. So past the bound, a client drops a state (`net.bad_state`), and
-/// corrects toward none until one fits. No served demo nears it: a client reads each state whole
-/// into its world.
-const MAX_STATE: usize = 64 << 20;
 
 pub(crate) struct Client {
     /// Where the server is, and the session's code. The client connects by them again each time
@@ -537,6 +524,7 @@ impl Client {
                 false,
                 shaken.relayed,
                 Clock::default(),
+                Reads::PEER,
             )?;
             link.send(hello(&link))?;
             Ok((link, hangup))
@@ -1724,7 +1712,15 @@ mod tests {
         )
         .expect("started");
         let [(made, keys), _other] = super::super::secure::linked();
-        let link = Link::new(made, Vec::new(), keys, false, None, Clock::default());
+        let link = Link::new(
+            made,
+            Vec::new(),
+            keys,
+            false,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        );
         client.link = Some(link.expect("a link"));
         let now = Instant::now();
         client.read("heard 0123456789abcdef", now);

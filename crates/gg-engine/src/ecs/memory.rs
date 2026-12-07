@@ -6,7 +6,41 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 
+use super::declared::Column;
+use super::measure::{COLUMN_BYTES, TABLE_BYTES};
+use super::table::{AnyColumn, Changed, ComponentId, Table};
 use super::{EntityId, Meta, World};
+
+/// The bytes a copy of the world allocates for each table beside its columns and rows: the table
+/// in the list of tables, its types, and its entry in the map of tables by types.
+///
+/// Measured on a 64-bit platform with the tests' counting allocator: a clone of a world of 16,384
+/// empty tables of 14 declared types, 114,688 columns, asked for 19.6 MB in 180,291 allocations.
+/// That is 277 to 305 bytes in 4 allocations a table, as the map by types keeps 7/16 to 7/8 of its
+/// buckets full, and 128 bytes in one allocation a column ([`COLUMN_ROOM`]). Each allocation counts
+/// up to 32 bytes more, for the allocator's header and rounding.
+pub(crate) const TABLE_ROOM: u64 = 512;
+
+/// The bytes a copy of the world allocates for each column of a table beside its rows: its type's
+/// ID in the table's types and in the map's key, its column's place and box, and its change marks,
+/// as [`TABLE_ROOM`] measures them.
+pub(crate) const COLUMN_ROOM: u64 = 160;
+
+// A table and a column count at least what a copy allocates for them on the platform that builds,
+// a declared type's column being the largest, and at least what the world's measure counts.
+const _: () = assert!(TABLE_ROOM >= TABLE_BYTES && COLUMN_ROOM >= COLUMN_BYTES);
+const _: () = assert!(
+    (size_of::<Table>() + 2 * (size_of::<(Box<[ComponentId]>, u32)>() + 1) + 4 * 32) as u64
+        <= TABLE_ROOM
+);
+const _: () = assert!(
+    (2 * size_of::<ComponentId>()
+        + size_of::<Box<dyn AnyColumn>>()
+        + size_of::<Changed>()
+        + size_of::<Column>()
+        + 32) as u64
+        <= COLUMN_ROOM
+);
 
 /// A world's memory in bytes, from [`World::memory`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -136,17 +170,43 @@ impl World {
             }
         });
         let tables: Vec<TableMemory> = tables.collect();
-        let slots = self.meta.capacity() * size_of::<Meta>()
-            + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
-            + self.resets.capacity() * size_of::<u64>()
-            + self.free.capacity() * size_of::<u32>();
+        let [slots, ids] = self.index_bytes();
         Memory {
             entities: tables.iter().map(|table| table.rows).sum(),
             tables,
             slots,
-            ids: map_bytes(&self.by_id) + map_bytes(&self.kept),
+            ids,
             resources: self.resources.bytes().collect(),
         }
+    }
+
+    /// The bytes its slots and its index of IDs hold, as [`Memory`]'s `slots` and `ids` count
+    /// them.
+    ///
+    /// It reads only capacities, so it walks nothing. A copy holds them as the world does, though
+    /// the world's measure counts only the living entities.
+    pub(crate) fn index_bytes(&self) -> [usize; 2] {
+        let slots = self.meta.capacity() * size_of::<Meta>()
+            + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
+            + self.resets.capacity() * size_of::<u64>()
+            + self.free.capacity() * size_of::<u32>();
+        [slots, map_bytes(&self.by_id) + map_bytes(&self.kept)]
+    }
+
+    /// The bytes a copy of it allocates for its tables beside their rows, past what the world's
+    /// measure counts for them: [`TABLE_ROOM`] a table and [`COLUMN_ROOM`] a column, empty or not,
+    /// less the measure's [`TABLE_BYTES`] and [`COLUMN_BYTES`].
+    ///
+    /// So a copy's measure, the world's measure and this, counts each table once, at the larger
+    /// cost. A mod's k own types can make up to 2^k tables. It walks the tables, not their rows,
+    /// and reads no capacity.
+    pub(crate) fn tables_unmeasured(&self) -> u64 {
+        let columns: usize = (self.tables.iter())
+            .map(|table| table.components().len())
+            .sum();
+        (self.tables.len() as u64)
+            .saturating_mul(TABLE_ROOM - TABLE_BYTES)
+            .saturating_add((columns as u64).saturating_mul(COLUMN_ROOM - COLUMN_BYTES))
     }
 }
 

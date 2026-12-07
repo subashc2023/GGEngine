@@ -86,7 +86,11 @@
 //! - the other's inputs for a tick [`AHEAD`] or more past the first it hasn't had whole;
 //! - the other's inputs held for ticks not yet run past [`MAX_HELD`] bytes (`net.flooded`);
 //! - a link nothing has come by for [`LOST`];
-//! - a host-taken link whose hello hasn't come within [`HELLO`].
+//! - a host-taken link whose hello hasn't come within [`HELLO`];
+//! - a text that would take what the link holds unsent past a world and [`MAX_HELD`], as an end
+//!   that reads too slowly makes it ([`link`]);
+//! - lines that waited for this run to take them, past [`MAX_HELD`] bytes, for [`LOST`]. Past
+//!   [`MAX_HELD`], the link's reading thread reads no further, so TCP holds the other end back.
 //!
 //! A hello of another protocol, app, engine, build or layers is refused, and so is a command
 //! naming another player than the one whose inputs carry it ([`steers_its_own`]).
@@ -213,7 +217,9 @@ pub(crate) const ROLLBACK_DELAY: u64 = 2;
 ///
 /// Past the window the peer waits, like a lockstep peer. So the window is also the most it reruns
 /// at once. It is 125 ms until the round trip is measured. Then it is as many ticks as the link
-/// needs ([`Lockstep::follow_link`]), up to [`MOST_PREDICTED`], 250 ms.
+/// needs ([`Lockstep::follow_link`]), up to [`MOST_PREDICTED`], 250 ms. The peer also waits once
+/// the copies of the world its predicted ticks start from would pass their budget in bytes
+/// ([`Lockstep::most_predicted`]).
 pub(crate) const PREDICTED: u64 = 8;
 const MOST_PREDICTED: u64 = 16;
 
@@ -253,6 +259,25 @@ const MAX_LINE: usize = 16 << 20;
 /// The joiner drops the connection past it. A mod's scripts fill the world to it at most, as the
 /// world measures (`luau`'s room).
 pub(crate) const MAX_WORLD: usize = 1 << 30;
+
+/// The most bytes of a server's state whole: 64 MiB.
+///
+/// A server writes no state past it. It keeps its clients' states within [`MAX_WORLD`] together
+/// ([`server`]).
+///
+/// A client holds at most this of its server's states at each stage. It bounds each of these
+/// apart: the texts kept together, the parts gathered together, the state whole that waits for the
+/// turn's end, a state's text decompressed, then rebuilt, and the text the reading thread reads,
+/// which the texts kept may have let go. So while a state decodes, a client holds about
+/// 6 × `MAX_STATE`, 384 MiB. A rebuild checks the bound after each line or kept part it copies, so
+/// its text can pass the bound by a kept part, up to another `MAX_STATE`. Its buffer doubles as it
+/// grows, and holds the old one meanwhile: about 8 × at most, 512 MiB.
+///
+/// A server is a stranger to its clients (ARCHITECTURE.md's Trust), and zstd packs a run of one
+/// byte into a few packets. So past the bound, a client drops a state (`net.bad_state`), and
+/// corrects toward none until one fits. No served demo nears it: a client reads each state whole
+/// into its world.
+const MAX_STATE: usize = 64 << 20;
 
 /// The most a load of a world from another run may allocate past its text or bytes: four times
 /// [`MAX_WORLD`].
@@ -896,11 +921,12 @@ impl Session {
         }
     }
 
-    /// Ends tick `tick` once it has run. A peer ends it only if it ran on both peers' inputs.
+    /// Ends tick `tick` once it has run. A peer ends it only if it ran on both peers' inputs, and
+    /// otherwise measures the world for its next prediction.
     pub(crate) fn ran(&mut self, tick: u64, world: &mut World) {
         match self {
             Self::Peer(net) if net.settled(tick) => net.end_tick(tick, world),
-            Self::Peer(_) => {}
+            Self::Peer(net) => net.ran_predicted(world),
             Self::Server(server) => server.end_tick(tick, world),
             Self::Client(client) => client.end_tick(tick, world),
         }

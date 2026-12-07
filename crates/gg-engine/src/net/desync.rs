@@ -11,8 +11,10 @@ use crate::ecs::Budget;
 ///
 /// A peer runs at most [`MOST_DELAY`](super::MOST_DELAY) or
 /// [`MOST_PREDICTED`](super::MOST_PREDICTED) ticks past the other, so the other's hashes lag less
-/// than this. Past it, ticks keep no copy, and a desync among them can't name where the worlds
-/// parted. A peer that withholds its hashes would otherwise make this one keep a copy each tick.
+/// than this. Past it, or past their budget in bytes
+/// ([`most_copied`](Lockstep::most_copied)), ticks keep no copy, and a desync among them can't
+/// name where the worlds parted. A peer that withholds its hashes would otherwise make this one
+/// keep a copy each tick.
 pub(super) const MOST_WORLDS: usize = AHEAD as usize;
 
 /// The most of this peer's hashes awaiting the other's: a minute's ticks.
@@ -21,11 +23,14 @@ pub(super) const MOST_WORLDS: usize = AHEAD as usize;
 pub(super) const MOST_UNCOMPARED: usize = 60 * 64;
 
 impl Lockstep {
-    /// Ends tick `tick`, run on both peers' inputs, leaving `world`.
+    /// Ends tick `tick`, run on both peers' inputs, leaving `world`, which measures `bytes`
+    /// ([`Lockstep::measure`]).
     ///
     /// With another peer, it sends the hash and compares. It keeps the world until the world is
-    /// compared, unless the peers have parted or it keeps [`MOST_WORLDS`] already.
-    pub(super) fn finish(&mut self, tick: u64, world: &World) {
+    /// compared, unless the peers have parted, it keeps [`MOST_WORLDS`] already, or the copy
+    /// wouldn't fit [`most_copied`](Lockstep::most_copied). The last warns once a link
+    /// (`net.copies_full`).
+    pub(super) fn finish(&mut self, tick: u64, world: &World, bytes: u64) {
         if self.from.is_none() {
             return;
         }
@@ -41,10 +46,15 @@ impl Lockstep {
             return;
         }
         if !self.parted && self.worlds.len() < MOST_WORLDS {
-            let mut kept = self.spares.pop().unwrap_or_default();
-            kept.clone_from(world);
-            crate::rewind::release(&mut kept);
-            self.worlds.insert(tick, kept);
+            let left = self.most_copied.saturating_sub(self.compared());
+            if bytes <= left {
+                let mut kept = self.copy_for(bytes, left);
+                kept.world.clone_from(world);
+                crate::rewind::release(&mut kept.world);
+                self.worlds.insert(tick, kept);
+            } else {
+                self.full(0);
+            }
         }
         let hash = world.hash();
         self.send(format!("h {tick} {hash}\n"));
@@ -104,7 +114,7 @@ impl Lockstep {
             if parted == Some(tick) {
                 kept = Some(world);
             } else {
-                self.spares.push(world);
+                self.spare(world);
             }
         }
         match (parted, kept) {
@@ -112,18 +122,21 @@ impl Lockstep {
                 if hosts {
                     // `world` is dropped after sending, because sending may lose the joiner and its
                     // spares.
-                    self.send_parted(tick, &world);
+                    self.send_parted(tick, &world.world);
                 } else {
                     self.worlds.insert(tick, world);
                 }
             }
-            // Both peers drop their copies at the same tick, so neither has one.
+            // A restart in place drops both peers' copies at the same tick. A peer past its
+            // copies' most or budget keeps none of its own.
             (Some(tick), None) => warn!(
                 code = "net.desync_unnamed",
                 tick,
-                "No copy of the world after tick {tick} is kept, as a restart in place before the \
-                 next drops the copies with the code that laid them out, so the field where the \
-                 peers parted can't be named; the host sends its world again all the same"
+                "No copy of the world after tick {tick} is kept: a restart in place dropped the \
+                 copies with the code that laid them out, or the copies kept to compare were at \
+                 their most, {MOST_WORLDS}, or their budget in bytes (`net.copies_full`). So the \
+                 field where the peers parted can't be named; the host sends its world again all \
+                 the same"
             ),
             (None, _) => {}
         }
@@ -159,13 +172,13 @@ impl Lockstep {
         };
         // Loaded into a copy of ours, with the same types and assets. What's opaque comes back as
         // the host's world names it, as in a world never drawn and compared as the same.
-        let mut theirs = ours.clone();
+        let mut theirs = ours.world.clone();
         // Numbered like the message's lines, after its `parted`.
         let lines = (2..).zip(text.lines().take_while(|line| *line != "end"));
         match theirs.load_whole_within(lines, true, &Budget::another_run()) {
             Ok(_) => {
-                log_parting(tick, &ours, &theirs);
-                if let Some((file, joiner, host)) = ours.cell_file_parted(&theirs) {
+                log_parting(tick, &ours.world, &theirs);
+                if let Some((file, joiner, host)) = ours.world.cell_file_parted(&theirs) {
                     error!(
                         code = "net.cell_file",
                         tick,
@@ -187,7 +200,7 @@ impl Lockstep {
                 "Can't read the host's world after tick {tick}, where the peers parted: {error:#}"
             ),
         }
-        self.spares.push(ours);
+        self.spare(ours);
     }
 }
 

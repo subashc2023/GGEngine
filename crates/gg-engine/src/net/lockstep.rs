@@ -20,9 +20,9 @@ use super::handshake::Heard;
 use super::handshake::{
     Accepted, Answer, Handshaken, Hangup, Looking, connect, engine, hello, listen, port_of,
 };
-use super::link::Link;
 #[cfg(doc)]
 use super::link::Trip;
+use super::link::{Link, Reads};
 use super::{
     AHEAD, Clock, Code, DELAY, FALLS, Inputs, LEAST_DELAY, MAX_HELD, MAX_PACKET_TEXT, MAX_WORLD,
     MOST_DELAY, MOST_PACE, MOST_PREDICTED, Merged, Outside, PACE, PREDICTED, Queued, REFUSED,
@@ -33,12 +33,12 @@ use super::{
 use super::{Build, SessionStatus};
 use crate::args::{Conditions, Endpoint, Net};
 use crate::assets::Counts;
-use crate::ecs::WorldHash;
+use crate::ecs::{Measured, WorldHash};
 use crate::edits::{Done, Edit};
 use crate::layer::Commands;
 use crate::recording::text::{self, Text};
 use crate::reflect::Value;
-use crate::{Context, Sound, Tick, World};
+use crate::{Context, Rewind, Sound, Tick, World};
 
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
@@ -55,21 +55,43 @@ const ROLLBACK: &str = "gg-rollback 14";
 const HOSTS_ALONE: &str = "only the host sends scripts, scene files' texts and saves, and \
                            renewals, because only the host watches files";
 
+/// A copy of the world a peer keeps, and its room: the most that the worlds copied into its memory
+/// measured ([`Lockstep::measure`]).
+///
+/// A copy keeps the memory of the largest world copied into it, so its room counts against the
+/// copies' budgets ([`Lockstep::most_copied`]) whatever it holds now.
+pub(super) struct Copied {
+    pub(super) world: World,
+    pub(super) room: u64,
+}
+
 /// A tick run on predicted inputs: the world as it started, and the sounds its runs played.
 ///
 /// Rollback reruns the tick if the real inputs hold something. A rerun doesn't play the sounds
-/// again.
+/// again. `bytes` is what the start measured, and `ring` whether it kept a `Rewind`'s ring then.
 pub(super) struct Predicted {
-    start: World,
+    pub(super) start: Copied,
+    bytes: u64,
+    ring: bool,
     played: Vec<Sound>,
 }
 
 impl Predicted {
+    /// What it counts against [`Lockstep::most_predicted`]: its room, and what it measured once
+    /// more while it shares a `Rewind`'s ring.
+    ///
+    /// The ring's copies it shares stay alive while it does, though the world's ring replaces one
+    /// each tick ([`step_rewind`](crate::step_rewind)). So each start keeps about one more world.
+    fn counted(&self) -> u64 {
+        let pinned = if self.ring { self.bytes } else { 0 };
+        self.start.room.saturating_add(pinned)
+    }
+
     /// Its start, to reuse as a spare. It lets go of the rewind ring
     /// ([`release`](crate::rewind::release)), so a spare keeps alive none of the ring's copies that
     /// later ticks replace.
-    fn spare(mut self) -> World {
-        crate::rewind::release(&mut self.start);
+    fn spare(mut self) -> Copied {
+        crate::rewind::release(&mut self.start.world);
         self.start
     }
 }
@@ -223,8 +245,25 @@ pub(crate) struct Lockstep {
     /// With them, a desync names where the worlds parted. The joiner keeps its copy after the
     /// parting tick until its host's comes. `spares` are earlier copies, reused by these and by the
     /// predicted ticks'. They share no rewind ring.
-    pub(super) worlds: BTreeMap<u64, World>,
-    pub(super) spares: Vec<World>,
+    pub(super) worlds: BTreeMap<u64, Copied>,
+    pub(super) spares: Vec<Copied>,
+    /// The budgets of the copies, by their rooms ([`Copied`]): the most bytes `worlds` hold
+    /// together, and `predicted` ([`Predicted::counted`]). Each is [`MAX_WORLD`], or less in a
+    /// test. Past `most_copied`, a tick keeps no copy to compare. Past `most_predicted`, a rollback
+    /// peer predicts no further. The spares are freed past both together.
+    ///
+    /// `full` is whether each budget has been warned of on this link (`net.copies_full`).
+    pub(super) most_copied: u64,
+    pub(super) most_predicted: u64,
+    full: [bool; 2],
+    /// What measures of this peer's world keep between them ([`World::measure`]), and the latest
+    /// measure ([`measure`](Self::measure)), with whether the world kept a `Rewind`'s ring then.
+    measured: Measured,
+    latest: (u64, bool),
+    /// What a predicted start taken out of `predicted` for a while counts
+    /// ([`Predicted::counted`]), so that [`spare`](Self::spare) counts it too: the next tick's
+    /// start, while [`settle`](Self::settle) ends a tick from it.
+    aside: u64,
     /// The joiner's: its host's world after the parting tick as it comes, its tick and lines so
     /// far.
     parting: Option<(u64, String)>,
@@ -377,6 +416,12 @@ impl Lockstep {
             hashes: Default::default(),
             worlds: BTreeMap::new(),
             spares: Vec::new(),
+            most_copied: MAX_WORLD as u64,
+            most_predicted: MAX_WORLD as u64,
+            full: [false; 2],
+            measured: Measured::default(),
+            latest: (0, false),
+            aside: 0,
             parting: None,
             #[cfg(feature = "dev")]
             patches: Patches::default(),
@@ -565,6 +610,7 @@ impl Lockstep {
                             true,
                             shaken.relayed,
                             self.clock.clone(),
+                            Reads::PEER,
                         )?;
                         Ok((link, hangup))
                     });
@@ -628,6 +674,7 @@ impl Lockstep {
                 false,
                 shaken.relayed,
                 self.clock.clone(),
+                Reads::PEER,
             )?;
             link.send(hello(&link))?;
             Ok((link, hangup))
@@ -1106,7 +1153,8 @@ impl Lockstep {
     ///
     /// It can if it has the patches due before it, and the other peer's inputs or needs none. In a
     /// rollback session, it may instead be within its window of the first tick lacking those
-    /// inputs, if it applies no edit or patch of this peer's.
+    /// inputs, if it applies no edit or patch of this peer's, and its start fits the predicted
+    /// starts' budget ([`room_to_predict`](Self::room_to_predict)).
     pub(crate) fn ready(&self, tick: u64) -> bool {
         if self.waiting() {
             return false;
@@ -1122,8 +1170,118 @@ impl Lockstep {
         if self.settled(tick) {
             return true;
         }
+        self.may_predict(tick) && self.room_to_predict()
+    }
+
+    /// Whether tick `tick`, not settled, is within the window and applies no edit or patch of
+    /// this peer's.
+    fn may_predict(&self, tick: u64) -> bool {
         let authored = self.ours.get(&tick).is_some_and(|inputs| inputs.authored);
         tick < self.whole + self.window && !authored
+    }
+
+    /// Whether the start of another tick run on predicted inputs fits [`most_predicted`], as the
+    /// world last measured: once more while it keeps a `Rewind`'s ring ([`Predicted::counted`]).
+    ///
+    /// [`most_predicted`]: Self::most_predicted
+    fn room_to_predict(&self) -> bool {
+        let (bytes, ring) = self.latest;
+        let next = if ring { bytes.saturating_mul(2) } else { bytes };
+        self.predicting().saturating_add(next) <= self.most_predicted
+    }
+
+    /// What the copies kept to compare hold, by their rooms.
+    pub(super) fn compared(&self) -> u64 {
+        (self.worlds.values()).fold(0, |sum, copy| sum.saturating_add(copy.room))
+    }
+
+    /// What the predicted ticks' starts count ([`Predicted::counted`]).
+    fn predicting(&self) -> u64 {
+        (self.predicted.values()).fold(0, |sum, predicted| sum.saturating_add(predicted.counted()))
+    }
+
+    /// Measures `world`, this peer's own, for its copies: its measure ([`World::measure`]), the
+    /// room of its slots and IDs ([`World::index_bytes`]), and its tables' room past what the
+    /// measure counts for them ([`World::tables_unmeasured`]). Keeps that as the latest, and
+    /// returns it.
+    ///
+    /// A copy holds a slot for each entity the world held at its most, which the measure leaves
+    /// out, and each table, empty or not, which the measure counts only in part. The slots' room is
+    /// this run's own, which is fine: what a peer keeps or predicts changes no hash. The measure
+    /// walks only the rows changed since the last, as long as the world is the same, and moves only
+    /// the change tick on, which nothing hashes.
+    pub(super) fn measure(&mut self, world: &World) -> u64 {
+        let [slots, ids] = world.index_bytes();
+        let room = (slots as u64)
+            .saturating_add(ids as u64)
+            .saturating_add(world.tables_unmeasured());
+        let bytes = world.measure(&mut self.measured).saturating_add(room);
+        let ring =
+            world.component::<Rewind>().is_some() && world.query::<&Rewind>().next().is_some();
+        self.latest = (bytes, ring);
+        bytes
+    }
+
+    /// A copy to hold a world that measures `bytes`, within `left` bytes of its budget.
+    ///
+    /// It's the newest spare whose room is within `left`, else a new copy. The spares past `left`
+    /// it finds first are freed.
+    pub(super) fn copy_for(&mut self, bytes: u64, left: u64) -> Copied {
+        while let Some(spare) = self.spares.pop() {
+            if spare.room <= left {
+                return Copied {
+                    room: spare.room.max(bytes),
+                    world: spare.world,
+                };
+            }
+        }
+        Copied {
+            world: World::default(),
+            room: bytes,
+        }
+    }
+
+    /// Puts `copy` among the spares, for its memory.
+    ///
+    /// The largest spares are freed while the copies kept, predicted and spare together pass both
+    /// budgets together: 2 GiB.
+    pub(super) fn spare(&mut self, copy: Copied) {
+        self.spares.push(copy);
+        let most = self.most_copied.saturating_add(self.most_predicted);
+        let predicting = self.predicting().saturating_add(self.aside);
+        let mut held = self.compared().saturating_add(predicting);
+        held = (self.spares.iter()).fold(held, |sum, spare| sum.saturating_add(spare.room));
+        while held > most {
+            let largest = (self.spares.iter().enumerate()).max_by_key(|(_, spare)| spare.room);
+            let Some((at, _)) = largest else { break };
+            held = held.saturating_sub(self.spares.swap_remove(at).room);
+        }
+    }
+
+    /// Warns once a link that budget `which` of the copies binds: 0 for those kept to compare, 1
+    /// for the predicted starts (`net.copies_full`).
+    pub(super) fn full(&mut self, which: usize) {
+        if mem::replace(&mut self.full[which], true) {
+            return;
+        }
+        let (bytes, _) = self.latest;
+        let (most, what) = match which {
+            0 => (
+                self.most_copied,
+                "ticks keep no copy to compare, so a desync among them can't name its field",
+            ),
+            _ => (
+                self.most_predicted,
+                "rollback predicts no further, and waits for the other peer's inputs",
+            ),
+        };
+        warn!(
+            code = "net.copies_full",
+            bytes,
+            most,
+            "The world's copies this peer keeps reach their budget, {most} bytes, as the world \
+             measures {bytes}: {what}, until they fit again"
+        );
     }
 
     /// Whether tick `tick` runs on both peers' inputs: the other's came, or none are needed.
@@ -1214,12 +1372,16 @@ impl Lockstep {
     /// Counts tick `tick`, once, as waiting for the other's inputs because it isn't
     /// [`ready`](Self::ready), if the other has joined.
     ///
-    /// The first such count starts a stall. The next tick to run ends it.
+    /// The first such count starts a stall. The next tick to run ends it. A tick that waits only
+    /// for the predicted starts' budget warns of it once a link ([`full`](Self::full)).
     pub(crate) fn waited(&mut self, tick: u64) {
         if self.link.as_ref().is_some_and(|link| link.joined) && self.waited != Some(tick) {
             self.waits += 1;
             self.waited = Some(tick);
             self.stalls.waited(self.clock.now());
+            if !self.settled(tick) && self.may_predict(tick) && !self.room_to_predict() {
+                self.full(1);
+            }
         }
     }
 
@@ -1425,14 +1587,31 @@ impl Lockstep {
     /// Keeps a copy of `world` as tick `tick` starts on predicted inputs, for rollback to rerun
     /// from.
     ///
-    /// Reuses a spare's memory.
+    /// Reuses a spare's memory, if its room fits what's left of [`most_predicted`] beside what the
+    /// start counts again for a `Rewind`'s ring ([`copy_for`](Self::copy_for)).
+    /// [`ready`](Self::ready) let the tick run only if the world, as last measured, fits.
+    ///
+    /// [`most_predicted`]: Self::most_predicted
     pub(crate) fn keep(&mut self, tick: u64, world: &World) {
-        let spares = &mut self.spares;
-        let predicted = self.predicted.entry(tick).or_insert_with(|| Predicted {
-            start: spares.pop().unwrap_or_default(),
-            played: Vec::new(),
-        });
-        predicted.start.clone_from(world);
+        let bytes = self.measure(world);
+        let ring = self.latest.1;
+        if !self.predicted.contains_key(&tick) {
+            let pinned = if ring { bytes } else { 0 };
+            let counted = self.predicting().saturating_add(pinned);
+            let left = self.most_predicted.saturating_sub(counted);
+            let start = self.copy_for(bytes, left.max(bytes));
+            let predicted = Predicted {
+                start,
+                bytes,
+                ring,
+                played: Vec::new(),
+            };
+            self.predicted.insert(tick, predicted);
+        }
+        let predicted = self.predicted.get_mut(&tick).expect("inserted");
+        predicted.start.world.clone_from(world);
+        predicted.start.room = predicted.start.room.max(bytes);
+        (predicted.bytes, predicted.ring) = (bytes, ring);
     }
 
     /// The sounds tick `tick`'s runs on predicted inputs have played.
@@ -1467,10 +1646,21 @@ impl Lockstep {
                 return Some(tick);
             }
             let predicted = self.predicted.remove(&tick).expect("it's the first");
-            self.spares.push(predicted.spare());
+            self.spare(predicted.spare());
             // The world after the tick: as the next tick started, or as it is if that's yet to run.
+            // A copy's measure is kept, because measuring another world walks all its rows.
             let after = self.predicted.remove(&(tick + 1));
-            self.finish(tick, after.as_ref().map_or(world, |after| &after.start));
+            let bytes = match &after {
+                Some(after) => after.bytes,
+                None => self.measure(world),
+            };
+            self.aside = after.as_ref().map_or(0, Predicted::counted);
+            self.finish(
+                tick,
+                after.as_ref().map_or(world, |after| &after.start.world),
+                bytes,
+            );
+            self.aside = 0;
             match after {
                 Some(after) if self.link.is_some() => {
                     self.predicted.insert(tick + 1, after);
@@ -1505,7 +1695,7 @@ impl Lockstep {
     /// tick runs on predictions, because then the world as it stands is final.
     pub(crate) fn final_world(&self) -> Option<&World> {
         let (_, first) = self.predicted.first_key_value()?;
-        Some(&first.start)
+        Some(&first.start.world)
     }
 
     /// The world as tick `tick`, run on predicted inputs, started.
@@ -1514,7 +1704,7 @@ impl Lockstep {
     ///
     /// If it hasn't run on them, or has run on theirs since.
     pub(crate) fn start_of(&self, tick: u64) -> &World {
-        &self.predicted[&tick].start
+        &self.predicted[&tick].start.world
     }
 
     /// Counts a rollback from tick `from` to `next`. The ticks between rerun.
@@ -1569,12 +1759,22 @@ impl Lockstep {
 
     /// Ends tick `tick` once it has run on both peers' inputs, leaving `world`.
     ///
-    /// Lets go of its predicted runs and ends it ([`finish`](Self::finish)).
+    /// Lets go of its predicted runs and ends it ([`finish`](Self::finish)), with another peer
+    /// measuring the world first.
     pub(crate) fn end_tick(&mut self, tick: u64, world: &World) {
         if let Some(predicted) = self.predicted.remove(&tick) {
-            self.spares.push(predicted.spare());
+            self.spare(predicted.spare());
         }
-        self.finish(tick, world);
+        if self.from.is_some() {
+            let bytes = self.measure(world);
+            self.finish(tick, world, bytes);
+        }
+    }
+
+    /// Notes `world` as a tick run on predicted inputs left it: measures it, so
+    /// [`ready`](Self::ready) knows whether the next tick's start fits.
+    pub(crate) fn ran_predicted(&mut self, world: &World) {
+        self.measure(world);
     }
 
     /// Puts the kept and predicted worlds among the spares.
@@ -1582,9 +1782,10 @@ impl Lockstep {
     /// The world the peers go on from replaces them.
     fn release(&mut self) {
         let kept = mem::take(&mut self.worlds).into_values();
-        self.spares.extend(kept);
         let predicted = mem::take(&mut self.predicted).into_values();
-        self.spares.extend(predicted.map(Predicted::spare));
+        for copy in kept.chain(predicted.map(Predicted::spare)) {
+            self.spare(copy);
+        }
     }
 
     fn near(&self, tick: u64) -> bool {
@@ -1757,6 +1958,7 @@ impl Lockstep {
         self.worlds.clear();
         self.spares.clear();
         self.predicted.clear();
+        self.full = [false; 2];
         if self.hosts() {
             self.from = None;
         }

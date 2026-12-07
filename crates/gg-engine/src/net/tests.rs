@@ -17,7 +17,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use gg_core::math::DVec3;
 
 use super::handshake::{Answer, PER_ADDRESS, executable};
-use super::link::{DIRECT, KEEP, PROBE_BYTES, Trip, read_line};
+use super::link::{DIRECT, KEEP, PROBE_BYTES, Reads, Trip, read_line};
 use super::lockstep::LOCKSTEP;
 #[cfg(feature = "dev")]
 use super::lockstep::UNSENT;
@@ -1191,7 +1191,12 @@ fn a_lockstep_peer_s_spares_share_none_of_the_ring() {
         crate::rewind::shared(&world) > 0,
         "the copy shares the ring"
     );
-    let shared = |net: &Lockstep| net.spares.iter().map(crate::rewind::shared).sum::<usize>();
+    let shared = |net: &Lockstep| {
+        let spares = net.spares.iter();
+        spares
+            .map(|spare| crate::rewind::shared(&spare.world))
+            .sum::<usize>()
+    };
     let net = host.net();
     // Parted: a settled tick's start stays a spare.
     net.parted = true;
@@ -1202,7 +1207,7 @@ fn a_lockstep_peer_s_spares_share_none_of_the_ring() {
     // Keeping the most copies to compare: an ended tick's start stays a spare.
     net.parted = false;
     for tick in (at + 1000..).take(MOST_WORLDS) {
-        net.finish(tick, &world);
+        net.finish(tick, &world, 0);
     }
     assert_eq!(net.worlds.len(), MOST_WORLDS);
     net.keep(at, &world);
@@ -2786,10 +2791,26 @@ fn a_link_takes_the_other_end_s_packets_alone_each_once() {
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut ours =
-        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
-    let mut theirs =
-        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
+    let mut ours = Link::new(
+        taken,
+        Vec::new(),
+        taken_keys,
+        true,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
+    let mut theirs = Link::new(
+        made,
+        Vec::new(),
+        made_keys,
+        false,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
     ours.packets_from(theirs.port());
     theirs.packets_from(ours.port());
     proven(&mut theirs, &mut ours);
@@ -2853,10 +2874,26 @@ fn proven(link: &mut Link, other: &mut Link) {
 fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
     let _real_time = crate::testing::real_time();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut ours =
-        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
-    let mut theirs =
-        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
+    let mut ours = Link::new(
+        taken,
+        Vec::new(),
+        taken_keys,
+        true,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
+    let mut theirs = Link::new(
+        made,
+        Vec::new(),
+        made_keys,
+        false,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
     theirs.packets_from(ours.port());
     let (bystander, aimed) = bystander();
     ours.packets_from(aimed.port());
@@ -2899,8 +2936,16 @@ fn a_link_without_a_relay_sends_to_a_port_once_a_probe_there_is_answered() {
 fn a_heard_names_a_challenge_in_sixteen_hex_digits() {
     let _real_time = crate::testing::real_time();
     let [(made, made_keys), _] = secure::linked();
-    let mut link =
-        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link");
+    let mut link = Link::new(
+        made,
+        Vec::new(),
+        made_keys,
+        false,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
     assert_eq!(link.echoed("0123456789abcdef"), Ok(()));
     for rest in [
         "",
@@ -2927,8 +2972,26 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
     let _real_time = crate::testing::real_time();
     let [(made, made_keys), (taken, taken_keys)] = secure::linked();
     let mut ends = [
-        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link"),
-        Link::new(made, Vec::new(), made_keys, false, None, Clock::default()).expect("a link"),
+        Link::new(
+            taken,
+            Vec::new(),
+            taken_keys,
+            true,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        )
+        .expect("a link"),
+        Link::new(
+            made,
+            Vec::new(),
+            made_keys,
+            false,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        )
+        .expect("a link"),
     ];
     let ports = [ends[0].port(), ends[1].port()];
     ends[0].packets_from(ports[1]);
@@ -2989,8 +3052,16 @@ fn each_end_of_a_link_counts_what_the_other_sent() {
 fn a_link_s_stream_holds_none_of_its_lines() {
     let _real_time = crate::testing::real_time();
     let [(mut made, made_keys), (taken, taken_keys)] = secure::linked();
-    let mut link =
-        Link::new(taken, Vec::new(), taken_keys, true, None, Clock::default()).expect("a link");
+    let mut link = Link::new(
+        taken,
+        Vec::new(),
+        taken_keys,
+        true,
+        None,
+        Clock::default(),
+        Reads::PEER,
+    )
+    .expect("a link");
     let text = "world 1234 1238 2 50124\ngg-snapshot 2\nend\n";
     link.send(text.to_owned()).expect("sent");
     let mut bytes = vec![0; 2 + text.len() + 16];
@@ -3005,6 +3076,141 @@ fn a_link_s_stream_holds_none_of_its_lines() {
     let mut read = String::new();
     opened.read_to_string(&mut read).expect("opened");
     assert_eq!(read, text);
+}
+
+/// A link's reading thread reads no further once the lines waiting for the main thread pass its
+/// bound, until the main thread takes them.
+///
+/// So TCP holds the other end back, whatever the OS's buffers hold. Here the other end writes
+/// lines of 1 KiB until told to stop, or 128 MiB of them, far past the bound and any OS's
+/// buffers. While the main thread takes nothing, the writer gets no further once the buffers
+/// fill. Then it's told to stop, and every line it wrote comes, in order, as the main thread
+/// takes them.
+#[test]
+fn a_link_s_reader_stops_past_its_bound_until_its_lines_are_taken() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+
+    let _real_time = crate::testing::real_time();
+    let [(mut made, made_keys), (taken, taken_keys)] = secure::linked();
+    let reads = Reads {
+        line: 1 << 12,
+        waiting: 1 << 16,
+    };
+    let mut link = Link::new(
+        taken,
+        Vec::new(),
+        taken_keys,
+        true,
+        None,
+        Clock::default(),
+        reads,
+    )
+    .expect("a link");
+    link.hello_came();
+    const MOST: usize = 128 << 10;
+    let (stop, written) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let writer = thread::spawn({
+        let (stop, written) = (Arc::clone(&stop), Arc::clone(&written));
+        move || {
+            let mut sealer = Sealer::new(Arc::new(made_keys));
+            let pad = "x".repeat(1015);
+            let (mut at, mut batch) = (0, String::new());
+            while at < MOST && !stop.load(Ordering::Acquire) {
+                for _ in 0..32 {
+                    batch.push_str(&format!("{at:08} {pad}\n"));
+                    at += 1;
+                }
+                sealer.write(&mut made, batch.as_bytes()).expect("written");
+                batch.clear();
+                written.store(at, Ordering::Release);
+            }
+            sealer.write(&mut made, b"end\n").expect("written");
+            made
+        }
+    });
+    // Until the reader has stopped, its lines waiting past its bound.
+    let start = Instant::now();
+    while link.waiting() <= reads.waiting {
+        assert!(start.elapsed() < Duration::from_secs(10), "never read");
+        thread::sleep(Duration::from_millis(1));
+    }
+    // Until the writer gets no further for half a second: the OS's buffers are full.
+    let mut was = written.load(Ordering::Acquire);
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(60), "at line {was}");
+        thread::sleep(Duration::from_millis(500));
+        let now = written.load(Ordering::Acquire);
+        if mem::replace(&mut was, now) == now {
+            break;
+        }
+    }
+    let waiting = link.waiting();
+    assert!(waiting <= reads.waiting + 2 * reads.line, "{waiting}");
+    assert!(
+        !writer.is_finished(),
+        "TCP holds the writer back at line {was}"
+    );
+    stop.store(true, Ordering::Release);
+    let (mut buffer, mut random, mut next) = (vec![0; 1 << 16], 0, 0);
+    let mut ended = false;
+    while !ended {
+        assert!(start.elapsed() < Duration::from_secs(60), "at line {next}");
+        let (lines, _, lost) = link.take(&mut buffer, None, &mut random, Instant::now());
+        assert_eq!(lost, None);
+        for line in lines {
+            assert!(!ended, "nothing after the end");
+            if line == "end" {
+                ended = true;
+                continue;
+            }
+            assert_eq!(line[..8].parse::<usize>(), Ok(next), "in order");
+            next += 1;
+        }
+    }
+    let _made = writer.join().expect("the writer finished");
+    assert_eq!(next, written.load(Ordering::Acquire), "every line came");
+    assert_eq!(link.waiting(), 0);
+}
+
+/// A lockstep host loses a peer that doesn't read what it's sent, once its link would hold more
+/// unsent than a link holds (`net.lost`).
+///
+/// Here the most is 1 MiB, and the host sends lines of 64 KiB, as a desync's world and parted world
+/// would queue. So a peer that says it joined and desyncs again and again, reading nothing, holds
+/// at most about a world of its host's memory.
+#[test]
+fn a_peer_that_reads_nothing_is_lost_past_what_its_link_holds_unsent() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let (mut stream, mut sealer) = stranger(&mut host);
+    // Its first frame makes it the host's peer.
+    sealer.write(&mut stream, b"k\n").expect("said it's there");
+    let start = Instant::now();
+    while host.net().link.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never linked");
+        host.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let most = 1 << 20;
+    host.net().link.as_mut().expect("linked").most_unsent = most;
+    let line = format!("{}\n", "x".repeat((1 << 16) - 1));
+    let mut sent = 0;
+    while host.net().link.is_some() {
+        assert!(sent < 1 << 30, "never lost");
+        let unsent = host.net().link.as_ref().map_or(0, Link::unsent);
+        assert!(unsent <= most, "{unsent}");
+        host.net().send(line.clone());
+        sent += line.len();
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.iter().any(|code| code == "net.lost"), "{codes:?}");
+    let at = host.next;
+    host.turn();
+    assert!(host.next > at, "the host plays on alone");
 }
 
 /// A non-peer connection to `host`'s session, given its code.
@@ -3456,7 +3662,7 @@ fn a_refused_joiner_reads_why_and_keeps_none_of_its_host_s_threads() {
     joiner.set_read_timeout(Some(LOST)).expect("a timeout");
     let mut reading = Opened::new(BufReader::new(&joiner), keys);
     let mut last = String::new();
-    while let Ok(Some(line)) = read_line(&mut reading) {
+    while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
         last = line;
     }
     let shown = &last[..last.len().min(40)];
@@ -3633,7 +3839,7 @@ fn a_line_past_the_most_drops_its_connection() {
     let _real_time = crate::testing::real_time();
     let mut most = vec![b'x'; MAX_LINE];
     most.push(b'\n');
-    let read = read_line(&mut &most[..]).expect("a line");
+    let read = read_line(&mut &most[..], MAX_LINE).expect("a line");
     assert_eq!(read.map(|line| line.len()), Some(MAX_LINE));
 
     let (codes, logged) = mpsc::channel();
@@ -5340,7 +5546,13 @@ fn a_joiner_reads_a_parted_world_within_the_budget() {
     let mut peer = Lockstep::start(&net, TESTED, "Tested", BUILD, &[]).expect("started");
     let mut ours = World::seeded(4);
     ours.register::<crate::testing::Huge>().expect("registered");
-    peer.worlds.insert(7, ours);
+    peer.worlds.insert(
+        7,
+        super::lockstep::Copied {
+            world: ours,
+            room: 0,
+        },
+    );
     peer.name_parting(7, &crate::testing::huge_rows());
     let codes = logged.codes.try_iter();
     let refused: Vec<String> = codes.filter(|code| code.starts_with("snapshot.")).collect();
@@ -5593,14 +5805,213 @@ fn a_peer_that_withholds_its_hashes_is_dropped_keeping_few_worlds_meanwhile() {
     let uncompared = host.net().hashes[0].len();
     let last = first + (MOST_UNCOMPARED - uncompared) as u64;
     for tick in first..last {
-        host.net().finish(tick, &world);
+        host.net().finish(tick, &world, 0);
         assert!(host.net().worlds.len() <= MOST_WORLDS);
     }
     assert!(host.net().link.is_some(), "kept to the most");
-    host.net().finish(last, &world);
+    host.net().finish(last, &world, 0);
     assert!(host.net().link.is_none(), "dropped past the most");
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(codes.iter().any(|code| code == "net.flooded"), "{codes:?}");
+}
+
+/// What `world` measures for a peer's copies, as a fresh measure walks it: its measure, and the
+/// room of its slots, IDs and tables ([`Lockstep::measure`]).
+fn measured(world: &World) -> u64 {
+    let [slots, ids] = world.index_bytes();
+    let room = (slots + ids) as u64 + world.tables_unmeasured();
+    world.measure(&mut crate::ecs::Measured::default()) + room
+}
+
+/// A peer that withholds its hashes holds the other's copies to compare within their budget in
+/// bytes, warned of as `net.copies_full`.
+///
+/// Here the budget holds three of the world's copies, and the ticks past them keep none. Without
+/// it, the peer would keep a copy for each of [`MOST_WORLDS`](super::desync::MOST_WORLDS) ticks,
+/// whatever the world holds. The world held 2^18 entities, all despawned: its measure counts none
+/// of their slots, yet each copy holds them, and counts them.
+#[test]
+fn a_peer_that_withholds_its_hashes_holds_the_copies_within_their_budget() {
+    use super::desync::MOST_WORLDS;
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let mut world = host.cx.world().clone();
+    let gone: Vec<crate::Entity> = (0..1 << 18)
+        .map(|_| world.spawn(crate::Transform::IDENTITY))
+        .collect();
+    for entity in gone {
+        world.despawn(entity).expect("alive");
+    }
+    for _ in 0..4 {
+        world.spawn(crate::Name("x".repeat(1 << 18)));
+    }
+    let bytes = measured(&world);
+    let [slots, _] = world.index_bytes();
+    assert!(
+        bytes > 1 << 20 && slots > 1 << 20,
+        "{bytes}, of slots {slots}"
+    );
+    let net = host.net();
+    assert_eq!(net.most_copied, MAX_WORLD as u64);
+    // Beside the copies kept since the join, of ticks whose hashes the joiner may not have sent.
+    net.most_copied = net.compared() + 3 * bytes;
+    // Ticks past any the joiner has hashed.
+    let first = net.whole + 1000;
+    for tick in (first..).take(MOST_WORLDS) {
+        let measure = net.measure(&world);
+        net.finish(tick, &world, measure);
+        let held: u64 = net.worlds.values().map(|copy| measured(&copy.world)).sum();
+        assert!(held <= net.most_copied, "{held} at tick {tick}");
+    }
+    assert_eq!(net.worlds.range(first..).count(), 3);
+    assert!(net.link.is_some(), "kept");
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let full = codes.iter().filter(|code| *code == "net.copies_full");
+    assert_eq!(full.count(), 1, "{codes:?}");
+}
+
+/// A peer's copies to compare count each table's room, empty or not, so a world of many empty
+/// tables holds its copies within their budget as they allocate.
+///
+/// Here 14 types a script declared make 16,384 tables, all empty. Each copy allocates about 20 MB
+/// for its tables, more than the measure counts for them (measure.rs's `TABLE_BYTES` a table and
+/// `COLUMN_BYTES` a column). A copy counts at least what it allocates. The budget holds three
+/// copies as the allocator counts them, and the ticks past what fits keep none.
+#[test]
+fn a_world_of_empty_tables_holds_its_copies_within_their_budget() {
+    use super::desync::MOST_WORLDS;
+    let _real_time = crate::testing::real_time();
+    let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
+    let mut joiner = Peer::joiner(&mut host);
+    join(&mut host, &mut joiner);
+    let mut world = host.cx.world().clone();
+    let names: Vec<String> = (0..14).map(|at| format!("Bit{at}")).collect();
+    for name in &names {
+        world.declare(name, "", Vec::new()).expect("declared");
+    }
+    for set in 1u32..1 << names.len() {
+        let entity = world.spawn(());
+        for (bit, name) in names.iter().enumerate() {
+            if set & 1 << bit != 0 {
+                world.add_default(entity, name).expect("added");
+            }
+        }
+        world.despawn(entity).expect("alive");
+    }
+    assert!(world.tables().len() >= 1 << 14);
+    let (copy, _) = crate::allocations::bytes(|| world.clone());
+    let content = world.measure(&mut crate::ecs::Measured::default());
+    assert!(
+        copy > 1 << 24 && content < copy,
+        "{copy}, measuring {content}"
+    );
+    let net = host.net();
+    net.spares.clear();
+    let most = 3 * copy;
+    // Beside the copies kept since the join, of ticks whose hashes the joiner may not have sent.
+    net.most_copied = net.compared() + most;
+    let bytes = net.measure(&world);
+    assert!(bytes >= copy, "{bytes} counted for {copy}");
+    // Ticks past any the joiner has hashed.
+    let first = net.whole + 1000;
+    let mut allocated = 0;
+    for tick in (first..).take(MOST_WORLDS) {
+        let (bytes, ()) = crate::allocations::bytes(|| net.finish(tick, &world, bytes));
+        allocated += bytes;
+        assert!(allocated <= most, "{allocated} at tick {tick}, past {most}");
+    }
+    assert!(net.worlds.range(first..).count() > 0, "copies kept");
+}
+
+/// A rollback peer predicts no further than its predicted starts' budget in bytes allows, and
+/// stays in sync with the other.
+///
+/// Here only the host turns, so the joiner's inputs stop. Its budget holds three starts of a world
+/// that keeps a `Rewind`'s ring, each counted twice for the ring's copy it keeps alive. So the host
+/// predicts three ticks and waits, short of its window, warning `net.copies_full`. Once the joiner
+/// turns again, both settle on one world.
+#[test]
+fn rollback_past_its_budget_predicts_no_further_and_stays_in_sync() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (mut host, mut joiner) = rewinding(true, 64);
+    let at = host.next.max(joiner.next) + 4;
+    settle(&mut host, &mut joiner, at);
+    let bytes = measured(host.cx.world());
+    let net = host.net();
+    assert_eq!(net.most_predicted, MAX_WORLD as u64);
+    net.most_predicted = 3 * 2 * bytes;
+    let window = net.window;
+    assert!(window > 3, "{window}");
+    for _ in 0..4 * MOST_PREDICTED {
+        host.turn();
+    }
+    let next = host.next;
+    let net = host.net();
+    let predicted = net.predicted.len();
+    assert_eq!(
+        predicted, 3,
+        "within the budget, short of the window {window}"
+    );
+    let counted: u64 = (net.predicted.values())
+        .map(|start| 2 * measured(&start.start.world))
+        .sum();
+    assert!(counted <= net.most_predicted, "{counted}");
+    assert!(!net.ready(next), "it waits");
+    let later = next + 2 * MOST_PREDICTED;
+    settle(&mut host, &mut joiner, later);
+    assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
+    assert!(
+        codes.iter().any(|code| code == "net.copies_full"),
+        "{codes:?}"
+    );
+}
+
+/// A predicted start takes a spare only if the spare's room fits its budget beside the ring's copy
+/// the start keeps alive, and a tick that settles from the next's start counts that start among
+/// what the spares are freed past.
+///
+/// Here the world keeps a `Rewind`'s ring, so a start counts its measure twice. A spare of twice
+/// the measure fits what's left of the budget, but not beside the ring's copy, so the start is a
+/// new copy. Then the budgets shrink to hold the next start and less than one copy more, and a
+/// tick settles: its copy to compare goes among the spares once compared, and is freed.
+#[test]
+fn predicted_starts_and_spares_count_what_the_ring_keeps() {
+    use super::lockstep::Copied;
+    let _real_time = crate::testing::real_time();
+    let (mut host, mut joiner) = rewinding(false, 6);
+    let at = host.next.max(joiner.next) + 8;
+    meet(&mut host, &mut joiner, at);
+    let world = host.cx.world().clone();
+    assert!(crate::rewind::shared(&world) > 0, "it keeps a ring");
+    let net = host.net();
+    net.worlds.clear();
+    net.spares.clear();
+    net.hashes = Default::default();
+    let bytes = net.measure(&world);
+    let tick = net.whole - 1;
+    net.most_predicted = bytes * 5 / 2;
+    net.spares.push(Copied {
+        world: World::default(),
+        room: 2 * bytes,
+    });
+    net.keep(tick, &world);
+    assert_eq!(net.predicted[&tick].start.room, bytes, "a new copy");
+    assert!(net.spares.is_empty(), "the spare past the budget freed");
+    net.most_predicted = MAX_WORLD as u64;
+    net.keep(tick + 1, &world);
+    // The next start counts 2 × `bytes`, and its tick's copy to compare `bytes` more.
+    (net.most_copied, net.most_predicted) = (bytes, 2 * bytes - 1);
+    net.hashes[1].insert(tick, world.hash());
+    assert_eq!(net.settle(tick + 2, &world), None);
+    assert!(net.worlds.is_empty(), "compared");
+    assert_eq!(net.predicted.keys().collect::<Vec<_>>(), [&(tick + 1)]);
+    assert!(net.spares.is_empty(), "the copy compared freed");
 }
 
 /// A link through a relay stays direct while the joiner restores the world its host sent.

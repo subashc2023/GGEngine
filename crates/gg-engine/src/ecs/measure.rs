@@ -302,7 +302,10 @@ impl World {
     /// It walks only the rows `kept` hasn't seen since they changed. Where `kept` measures
     /// [content](Measured::content), it leaves out what the engine makes, and adds
     /// [`FREE_SLOT_BYTES`] for each slot no entity holds, which a copy holds too. It moves the
-    /// change tick on, so marks made after it are told from those before.
+    /// change tick on, so marks made after it are told from those before. That's safe at any
+    /// point, as a lockstep peer measures at each tick: each reader of marks asks which came after
+    /// a tick it took, a cache kept by the tick only finds its values again, and no hash reads the
+    /// tick itself.
     pub(crate) fn measure(&self, kept: &mut Measured) -> u64 {
         let _zone = gg_core::zone!();
         #[cfg(test)]

@@ -62,6 +62,18 @@
 //! A server holds at most [`MAX_CLIENT_HELD`] bytes of a client's inputs for ticks it hasn't
 //! applied. Past that, it warns `net.flooded` and drops the client.
 //!
+//! What a server holds for its clients is bounded in bytes:
+//!
+//! - The states it keeps for their next states to be against: [`MAX_WORLD`] together, each
+//!   state shared by clients counted once ([`Server::most_kept`]). Past it, the oldest go, and
+//!   their clients' next states come whole. A state whole past [`MAX_STATE`] isn't written: no
+//!   client takes one (`net.state_too_large`).
+//! - The worlds sent to joining clients that their links haven't written yet: [`MAX_WORLD`]
+//!   together ([`Server::most_flying`]). A world that would pass it waits until it fits, unless
+//!   none is in flight. Clients that see alike share one. A world past [`MAX_WORLD`] is refused,
+//!   because no client takes it. A client whose link hasn't written its world within [`JOIN`],
+//!   and a second more for each MiB of it packed, is lost, and its link lets go of the world.
+//!
 //! A server's ticks allocate, for their states.
 
 use std::collections::btree_map::Entry;
@@ -70,17 +82,18 @@ use std::fmt::Write as _;
 use std::mem;
 #[cfg(test)]
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
 
 use gg_core::Result;
 use tracing::{info, warn};
 
-use super::handshake::{Hangup, Slot};
-use super::states::{Base, States, Wanted, Written};
+use super::handshake::{Hangup, Slot, Warnings};
+use super::link::Reads;
+use super::states::{Base, Limits, States, Wanted, Written, Wrote};
 use super::{
-    AHEAD, Accepted, Clock, Code, Link, MAX_PACKET_TEXT, Merged, Queued, Turn, engine, input_bytes,
-    listen, pack_world, port_of, read_batches, tick_of,
+    AHEAD, Accepted, Clock, Code, Link, MAX_PACKET_TEXT, MAX_STATE, MAX_WORLD, Merged, Queued,
+    Turn, engine, input_bytes, listen, pack_world, port_of, read_batches, tick_of,
 };
 use crate::World;
 use crate::args::{Conditions, Listen};
@@ -100,10 +113,26 @@ pub(super) const PROTOCOL: &str = "gg-server 10";
 /// come.
 pub(super) const MAX_CLIENT_HELD: usize = 1 << 20;
 
+/// How a server's links to its clients read: lines of up to [`MAX_CLIENT_HELD`], and as many bytes
+/// waiting for the main thread. A longer line would flood the inputs the server holds anyway.
+const CLIENT_READS: Reads = Reads {
+    line: MAX_CLIENT_HELD,
+    waiting: MAX_CLIENT_HELD,
+};
+
 /// How many of the latest ticks the server keeps the world's text after: half a second.
 ///
 /// A client keeps its states for as many ticks. Past that, a client's state is sent whole.
 pub(super) const KEPT: usize = 32;
+
+/// How long a client has to take its world once it has gone, besides a second for each MiB of the
+/// world packed: 10 s.
+///
+/// The time ends once the client's link has written the world. So a client must read its world at
+/// 1 MiB a second at least, and its restore takes as long as it needs. One that reads slower is
+/// lost, and its link lets go of the world, so a slow stranger holds a place among the worlds in
+/// flight for a while at most.
+const JOIN: Duration = Duration::from_secs(10);
 
 /// The most bytes of a state a packet carries, past its line.
 pub(super) const PART: usize = MAX_PACKET_TEXT - 128;
@@ -136,6 +165,34 @@ pub(crate) struct Server {
     /// The server's own commands for the tick about to run, each with its layer's index.
     ours: Vec<(usize, String)>,
     states: States,
+    /// The most bytes the clients' kept states hold together ([`Base::bytes`]), a state shared by
+    /// clients counted once: [`MAX_WORLD`], or less in a test. The states a job writes stop there
+    /// too.
+    ///
+    /// `most_state` is the most bytes of a state whole: [`MAX_STATE`], or less in a test.
+    pub(super) most_kept: usize,
+    pub(super) most_state: usize,
+    /// Where among the joined clients the next job's clients start, so the clients a job skips
+    /// past `most_kept` are others each time.
+    first: usize,
+    /// The clients' states the thread skipped, warned of at a bounded rate (`net.state_too_large`).
+    skips: Warnings,
+    /// The worlds sent to joining clients, live while a link holds one unsent.
+    ///
+    /// They hold at most `most_flying` bytes together, or one world alone: [`MAX_WORLD`], or less
+    /// in a test. `held_back` is the bytes of the last world packed that didn't fit, 0 once one
+    /// goes: no world is written again until it would fit. A client has `join` to take its world
+    /// once it has gone, and `join_per_mib` more for each MiB of it packed: [`JOIN`] and a second,
+    /// or less in a test.
+    flying: Vec<Weak<String>>,
+    pub(super) most_flying: usize,
+    held_back: usize,
+    pub(super) join: Duration,
+    pub(super) join_per_mib: Duration,
+    /// How many views of the world [`send_world`](Self::send_world) has found, each a walk of the
+    /// world's slots, for tests of what a call costs.
+    #[cfg(test)]
+    seens: u64,
     buffer: Vec<u8>,
     /// What [`Server::ended`] logs, in its order.
     served: [u64; 8],
@@ -160,6 +217,9 @@ struct Remote {
     slot: Option<Slot>,
     player: Option<u8>,
     owed: bool,
+    /// Once its world has gone: when its link must have written the world by, and the time it was
+    /// given. `None` once it has.
+    due: Option<(Instant, Duration)>,
     /// The client's inputs that came whole, by tick, from `next`, the first tick not applied.
     ///
     /// `stream` holds the lines so far of a tick's inputs that come on the stream. `held` is the
@@ -177,9 +237,9 @@ struct Remote {
     have: Option<u64>,
     /// The cells the client saw as its last state was written ([`World::seen_by`]).
     ///
-    /// `texts` holds each of the client's latest [`KEPT`] states whole, by tick. The client's next
-    /// state is against one of them. Each is shared with the clients that saw the world alike
-    /// against the same state.
+    /// `texts` holds each of the client's latest [`KEPT`] states whole, by tick, from its `have`
+    /// on, within the server's `most_kept` bytes. The client's next state is against one of them.
+    /// Each is shared with the clients that saw the world alike against the same state.
     cells: BTreeSet<Cell>,
     texts: BTreeMap<u64, Arc<Base>>,
 }
@@ -218,6 +278,17 @@ impl Server {
             numbered: 0,
             ours: Vec::new(),
             states,
+            most_kept: MAX_WORLD,
+            most_state: MAX_STATE,
+            first: 0,
+            skips: Warnings::default(),
+            flying: Vec::new(),
+            most_flying: MAX_WORLD,
+            held_back: 0,
+            join: JOIN,
+            join_per_mib: Duration::from_secs(1),
+            #[cfg(test)]
+            seens: 0,
             buffer: vec![0; 1 << 16],
             served: [0; 8],
             unsaved: false,
@@ -233,9 +304,10 @@ impl Server {
     /// - Refuses a hello of another protocol, app, engine, build or layers. Gives a client whose
     ///   hello it took the least player no other client has.
     ///
-    /// Returns whether a client is owed its world. Logs a client lost when its connection closed,
-    /// nothing came from it for [`LOST`](super::LOST), or no hello came within
-    /// [`HELLO`](super::HELLO).
+    /// Returns whether a client is owed its world that may go now ([`may_send`](Self::may_send)).
+    /// Logs a client lost when its connection closed, nothing came from it for
+    /// [`LOST`](super::LOST), no hello came within [`HELLO`](super::HELLO), or it didn't take its
+    /// world in its time ([`JOIN`]).
     pub(crate) fn turn(&mut self, next: u64) -> Turn {
         self.send_written(None);
         let now = Instant::now();
@@ -259,6 +331,7 @@ impl Server {
                     true,
                     shaken.relayed,
                     Clock::default(),
+                    CLIENT_READS,
                 )?;
                 Ok((link, hangup))
             });
@@ -271,6 +344,7 @@ impl Server {
                     slot: shaken.slot,
                     player: None,
                     owed: false,
+                    due: None,
                     inputs: BTreeMap::new(),
                     next,
                     stream: String::new(),
@@ -317,6 +391,18 @@ impl Server {
             if let (Ok(()), Some(why)) = (&lost, gone) {
                 lost = Err(Some(why));
             }
+            // A client has taken its world once its link holds nothing unsent, whatever it says:
+            // then the link holds none of the world, and the client restores in its own time.
+            if let (Ok(()), Some((due, time))) = (&lost, client.due) {
+                if client.link.unsent() == 0 {
+                    client.due = None;
+                } else if now >= due {
+                    let time = time.as_secs_f64();
+                    lost = Err(Some(format!(
+                        "it didn't take its world within {time:.1} s of the world going"
+                    )));
+                }
+            }
             match lost {
                 Ok(()) => return true,
                 Err(Some(why)) => warn!(
@@ -346,37 +432,89 @@ impl Server {
             }
         }
         clients.retain(|client| !client.hello || client.player.is_some());
-        if clients.iter().any(|client| client.owed) {
+        let owed = clients.iter().any(|client| client.owed);
+        if owed && self.may_send() {
             Turn::Send
         } else {
             Turn::None
         }
     }
 
-    /// Sends each client owed its world what `write` gives of `world`; runs between ticks.
+    /// Whether another world may go to joining clients: none is in flight, or the last world held
+    /// back would fit beside those in flight within `most_flying`.
+    fn may_send(&mut self) -> bool {
+        let (flying, most) = (self.flying(), self.most_flying);
+        flying == 0 || (flying < most && flying.saturating_add(self.held_back) <= most)
+    }
+
+    /// The bytes of the worlds sent to joining clients that a link still holds unsent.
+    fn flying(&mut self) -> usize {
+        self.flying.retain(|world| world.strong_count() > 0);
+        let worlds = self.flying.iter().filter_map(Weak::upgrade);
+        worlds.map(|world| world.len()).sum()
+    }
+
+    /// Sends the first client owed its world, and those owed that see alike, what `write` gives
+    /// of `world`; runs between ticks.
     ///
-    /// `next` is the next tick to run. `write` gives a snapshot file's text of what the client sees
-    /// ([`World::seen_by`]), which goes packed ([`pack_world`]). The client also gets its player,
-    /// where the server's packets come from, and the text's bytes. The client's inputs are then
-    /// needed from `next` on. A client whose world `write` doesn't give, or that can't be packed,
-    /// stays owed it.
+    /// `next` is the next tick to run. `write` gives a snapshot file's text of what the clients
+    /// see ([`World::seen_by`]), which goes packed ([`pack_world`]), one packed text for them all.
+    /// Each client also gets its player, where the server's packets come from, and the text's
+    /// bytes. The client's inputs are then needed from `next` on, and it has [`JOIN`] and a second
+    /// for each MiB packed to take its world.
+    ///
+    /// It sends at most one world a turn, and only within `most_flying` ([`may_send`]). A world
+    /// packed that doesn't fit beside those in flight stays owed, and no world is written again
+    /// until it would fit. Clients whose world `write` doesn't give, or that can't be packed, stay
+    /// owed it, and the next clients owed are tried. A world whose text or packed text is
+    /// [`MAX_WORLD`] bytes or more is refused (`net.refused`), and so are its clients, because no
+    /// client takes it.
+    ///
+    /// It finds each owed client's view once a call, a walk of the world's slots, and groups the
+    /// clients by it, holding a view of each group meanwhile.
+    ///
+    /// [`may_send`]: Self::may_send
     pub(crate) fn send_world(
         &mut self,
         world: &World,
         write: &mut dyn FnMut(Option<&Seen>) -> Option<Vec<u8>>,
         next: u64,
     ) {
-        for client in &mut self.clients {
+        if !self.may_send() {
+            return;
+        }
+        // Each view the owed clients see, the first's player, and the clients that see it, in the
+        // clients' order.
+        let mut views: Vec<(Seen, u8, Vec<u64>)> = Vec::new();
+        for client in &self.clients {
             let Some(player) = client.player.filter(|_| client.owed) else {
                 continue;
             };
             let seen = world.seen_by(player, &BTreeSet::new());
+            #[cfg(test)]
+            {
+                self.seens += 1;
+            }
+            match views.iter_mut().find(|(found, ..)| *found == seen) {
+                Some((.., alike)) => alike.push(client.number),
+                None => views.push((seen, player, vec![client.number])),
+            }
+        }
+        for (seen, player, alike) in views {
             let Some(text) = write(Some(&seen)) else {
                 continue;
             };
-            let packed = match pack_world(&text) {
-                Ok(packed) => packed,
-                Err(error) => {
+            let packed = match (text.len() < MAX_WORLD).then(|| pack_world(&text)) {
+                Some(Ok(packed)) if packed.len() < MAX_WORLD => packed,
+                Some(Ok(packed)) => {
+                    self.refuse(&alike, packed.len(), "packed");
+                    continue;
+                }
+                None => {
+                    self.refuse(&alike, text.len(), "as text");
+                    continue;
+                }
+                Some(Err(error)) => {
                     warn!(
                         code = "net.link",
                         player, "Can't pack the world for a client: {error}"
@@ -384,24 +522,50 @@ impl Server {
                     continue;
                 }
             };
+            let size = text.len();
+            drop(text);
+            let flying = self.flying();
+            if flying > 0 && flying.saturating_add(packed.len()) > self.most_flying {
+                self.held_back = packed.len();
+                return;
+            }
+            self.held_back = 0;
+            self.send_packed(&alike, &seen, size, packed, next);
+            return;
+        }
+    }
+
+    /// Sends the clients numbered `alike`, which see `seen`, the world `packed`, whose text has
+    /// `size` bytes, and gives them their time to take it ([`send_world`](Self::send_world)).
+    fn send_packed(&mut self, alike: &[u64], seen: &Seen, size: usize, packed: String, next: u64) {
+        let packed = Arc::new(packed);
+        let mebibytes = packed.len() as f64 / f64::from(1 << 20);
+        let time = self.join + self.join_per_mib.mul_f64(mebibytes);
+        let now = Instant::now();
+        let sent = (self.clients.iter_mut()).filter(|client| alike.contains(&client.number));
+        for client in sent {
+            let player = client.player.expect("an owed client's");
             client.owed = false;
             client.link.joined = false;
             client.inputs.clear();
             client.stream.clear();
             client.held = 0;
             client.texts.clear();
-            client.cells = seen.cells.cells_in;
+            client.cells.clone_from(&seen.cells.cells_in);
             (client.next, client.newest, client.lead, client.have) = (next, None, 0, None);
-            let (port, size) = (client.link.port(), text.len());
-            match client.link.send(format!(
-                "world {next} {player} {port} {size}\n{packed}end\n"
-            )) {
+            let port = client.link.port();
+            let link = &mut client.link;
+            let sent = (link.send(format!("world {next} {player} {port} {size}\n")))
+                .and_then(|()| link.send_shared(Arc::clone(&packed)))
+                .and_then(|()| link.send("end\n".to_owned()));
+            match sent {
                 Ok(()) => {
                     info!(player, tick = next, "Sent a client the world");
+                    client.due = Some((now + time, time));
                     self.served[0] += 1;
                 }
-                // The client is lost at the next turn, because the link's stopped writing thread
-                // closed the connection.
+                // The client is lost at the next turn: the link's stopped writing thread closed
+                // the connection, or the link would hold too much unsent.
                 Err(error) => {
                     warn!(
                         code = "net.link",
@@ -410,6 +574,31 @@ impl Server {
                 }
             }
         }
+        self.flying.push(Arc::downgrade(&packed));
+    }
+
+    /// Refuses the clients numbered `refused`, owed a world of `size` bytes `how` (as text, or
+    /// packed), [`MAX_WORLD`] or more (`net.refused`).
+    ///
+    /// Each client is sent why, then dropped. Its connection shuts once that is written.
+    fn refuse(&mut self, refused: &[u64], size: usize, how: &str) {
+        let why = format!(
+            "the world it sees is {size} bytes {how}, past the most a client takes, {MAX_WORLD}"
+        );
+        self.clients.retain_mut(|client| {
+            if !refused.contains(&client.number) {
+                return true;
+            }
+            warn!(
+                code = "net.refused",
+                player = client.player,
+                "Refused a client: {why}"
+            );
+            let _ = client.link.send(format!("refused {why}\n"));
+            client.hangup.refused = true;
+            client.ended();
+            false
+        });
     }
 
     /// Empties each layer's queue into the server's own commands for the tick, as the tick starts.
@@ -472,12 +661,19 @@ impl Server {
     /// still keeps that state. Otherwise the state is whole. It carries the first tick of the
     /// client's inputs not applied, and how early its latest inputs came. If the thread isn't idle,
     /// the tick sends no states, and each client's next state is against its latest, as always.
+    ///
+    /// The thread writes no state past `most_state`, nor new states past `most_kept` together. It
+    /// takes the clients from another place each time, so those it skips are others each time.
     pub(crate) fn end_tick(&mut self, tick: u64, world: &mut World) {
         self.send_written(None);
         let joined = |client: &&Remote| client.link.joined && client.player.is_some();
         if tick.is_multiple_of(STATES) && self.clients.iter().any(|client| joined(&client)) {
             if self.states.idle() {
-                let wanted = (self.clients.iter().filter(joined))
+                let joined: Vec<&Remote> = self.clients.iter().filter(joined).collect();
+                let first = self.first % joined.len();
+                self.first = first + 1;
+                let (before, from) = joined.split_at(first);
+                let wanted = (from.iter().chain(before))
                     .map(|client| Wanted {
                         client: client.number,
                         player: client.player.expect("a joined client's"),
@@ -488,7 +684,11 @@ impl Server {
                         lead: client.lead,
                     })
                     .collect();
-                self.states.give(world, tick, wanted);
+                let limits = Limits {
+                    state: self.most_state,
+                    new: self.most_kept,
+                };
+                self.states.give(world, tick, wanted, limits);
             } else {
                 self.served[3] += 1;
             }
@@ -505,14 +705,21 @@ impl Server {
     /// Sends each client the state the thread has written for it.
     ///
     /// It waits for the states until `until`, or not at all for `None`. It keeps each state whole,
-    /// for the client's next state to be against. Warns once if the world can't be written as a
-    /// state (`net.link` and the codes `World::save_seen` fails with).
+    /// for the client's next state to be against, within `most_kept` ([`keep_within`]). Warns once
+    /// if the world can't be written as a state (`net.link` and the codes `World::save_seen` fails
+    /// with). Warns of the clients the thread skipped at a bounded rate (`net.state_too_large`).
+    ///
+    /// [`keep_within`]: Self::keep_within
     fn send_written(&mut self, until: Option<Instant>) {
-        let Some((tick, written)) = self.states.take(until) else {
+        let Some((tick, wrote)) = self.states.take(until) else {
             return;
         };
-        let written = match written {
-            Ok(written) => written,
+        let Wrote {
+            written,
+            skipped,
+            first,
+        } = match wrote {
+            Ok(wrote) => wrote,
             Err(error) => {
                 if !mem::replace(&mut self.unsaved, true) {
                     warn!(
@@ -561,8 +768,57 @@ impl Server {
             served[4] += state.tables[0];
             served[5] += state.tables[1];
             client.texts.insert(tick, Arc::clone(&state.whole));
+            // Those before the latest it has are never a base again.
+            if let Some(have) = client.have {
+                client.texts = client.texts.split_off(&have);
+            }
             while client.texts.len() > KEPT {
                 client.texts.pop_first();
+            }
+        }
+        self.keep_within();
+        let [large, over] = skipped;
+        // A job that skipped a client names the first's player.
+        if let Some(player) = first
+            && let Some(unlogged) = self.skips.log(Instant::now())
+        {
+            let (state, kept) = (self.most_state, self.most_kept);
+            warn!(
+                code = "net.state_too_large",
+                tick,
+                player,
+                large,
+                over,
+                unlogged,
+                "Sent no state after tick {tick} to {large} clients that see more of the world than \
+                 a state holds, {state} bytes, which no client takes, nor to {over} past what the \
+                 states written together hold, {kept} bytes, the first of them player {player}; \
+                 they get later states that fit"
+            );
+        }
+    }
+
+    /// Lets go of the clients' oldest kept states, whoever's they are, while they hold more than
+    /// `most_kept` bytes together ([`Base::bytes`]), a state shared by clients counted once.
+    ///
+    /// A client whose state it's against goes gets its next state whole. Only the clients' texts
+    /// hold the states as it runs: the thread lets go of its job's before it gives the states.
+    fn keep_within(&mut self) {
+        let mut kept: Vec<(*const Base, usize)> = (self.clients.iter())
+            .flat_map(|client| client.texts.values())
+            .map(|text| (Arc::as_ptr(text), text.bytes()))
+            .collect();
+        kept.sort_unstable();
+        kept.dedup();
+        let mut kept: usize = kept.iter().map(|&(_, bytes)| bytes).sum();
+        while kept > self.most_kept {
+            let oldest = (self.clients.iter_mut())
+                .filter_map(|client| Some((*client.texts.first_key_value()?.0, client)))
+                .min_by_key(|&(tick, _)| tick);
+            let Some((_, client)) = oldest else { break };
+            let (_, text) = client.texts.pop_first().expect("it has a first");
+            if Arc::strong_count(&text) == 1 {
+                kept = kept.saturating_sub(text.bytes());
             }
         }
     }
@@ -894,6 +1150,300 @@ mod tests {
                 _ => panic!("a client"),
             }
         }
+
+        fn server(&mut self) -> &mut Server {
+            match self.stack.session_mut() {
+                Some(Session::Server(server)) => server.as_mut(),
+                _ => panic!("a server"),
+            }
+        }
+    }
+
+    /// A client numbered `number`, of player `player`, that said hello and is owed its world.
+    ///
+    /// Its link's other end is returned, with what seals that end's lines, and reads nothing.
+    fn owed(number: u64, player: u8) -> (Remote, (std::net::TcpStream, secure::Sealer)) {
+        let [(other, other_keys), (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
+        let mut link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
+        link.hello_came();
+        let client = Remote {
+            number,
+            link,
+            hangup,
+            hello: true,
+            slot: None,
+            player: Some(player),
+            owed: true,
+            due: None,
+            inputs: BTreeMap::new(),
+            next: 0,
+            stream: String::new(),
+            held: 0,
+            newest: None,
+            lead: 0,
+            have: None,
+            cells: BTreeSet::new(),
+            texts: BTreeMap::new(),
+        };
+        (client, (other, secure::Sealer::new(Arc::new(other_keys))))
+    }
+
+    /// Clients owed their worlds that see alike get one world, written and packed once, and
+    /// shared by their links.
+    #[test]
+    fn clients_that_see_alike_share_one_packed_world() {
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let ([first, second], _others) = {
+            let ((first, a), (second, b)) = (owed(0, 0), owed(1, 1));
+            ([first, second], [a, b])
+        };
+        server.clients.extend([first, second]);
+        let world = World::default();
+        let mut writes = 0;
+        let mut write = |_: Option<&Seen>| {
+            writes += 1;
+            Some(b"gg-snapshot 2\nend\n".to_vec())
+        };
+        for next in 10..14 {
+            server.send_world(&world, &mut write, next);
+        }
+        assert_eq!(writes, 1, "one world for both");
+        let sent = |client: &Remote| !client.owed && client.due.is_some();
+        assert!(server.clients.iter().all(sent));
+        assert_eq!(server.served[0], 2);
+    }
+
+    /// Clients whose world `write` doesn't give stay owed it, and clients owed after them, who see
+    /// otherwise, get theirs in the same turn.
+    ///
+    /// Here player 1 doesn't see player 0's streamed streaming source, and only player 1's world
+    /// is written.
+    #[test]
+    fn a_world_not_written_holds_back_no_other_view_s() {
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let ((first, _first), (second, _second)) = (owed(0, 0), owed(1, 1));
+        server.clients.extend([first, second]);
+        let mut world = World::default();
+        world.spawn(crate::Cells {
+            folder: "cells".to_owned(),
+            size: 10.0,
+        });
+        let source = crate::StreamingSource { radius: 10.0 };
+        let owner = crate::Owner { player: 0 };
+        world.spawn((Transform::IDENTITY, source, owner, crate::cells::Streamed));
+        let hides = |seen: &Seen| seen.hidden.iter().any(|&hidden| hidden);
+        let mut writes = 0;
+        let mut write = |seen: Option<&Seen>| {
+            writes += 1;
+            (seen.is_some_and(hides)).then(|| b"gg-snapshot 2\nend\n".to_vec())
+        };
+        server.send_world(&world, &mut write, 10);
+        assert_eq!(writes, 2, "a write for each view");
+        let owed: Vec<bool> = server.clients.iter().map(|client| client.owed).collect();
+        assert_eq!(owed, [true, false], "only the view written goes");
+        assert!(server.clients[1].due.is_some());
+    }
+
+    /// A call finds each owed client's view once, however many of the views' worlds aren't
+    /// written.
+    ///
+    /// Here each of 8 clients sees the world otherwise: its player's own streamed source shown,
+    /// and the others' hidden. No view's world is written. Finding the clients' views again after
+    /// each view not written would walk the world's slots 36 times.
+    #[test]
+    fn a_call_finds_each_owed_client_s_view_once() {
+        let _real_time = crate::testing::real_time();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        let mut world = World::default();
+        world.spawn(crate::Cells {
+            folder: "cells".to_owned(),
+            size: 10.0,
+        });
+        let mut ends = Vec::new();
+        for player in 0..8u8 {
+            let (client, end) = owed(u64::from(player), player);
+            server.clients.push(client);
+            ends.push(end);
+            let at = Transform::from_xyz(f64::from(player) * 100.0, 0.0, 0.0);
+            let source = crate::StreamingSource { radius: 10.0 };
+            let owner = crate::Owner { player };
+            world.spawn((at, source, owner, crate::cells::Streamed));
+        }
+        let mut views = Vec::new();
+        let mut write = |seen: Option<&Seen>| {
+            views.push(seen.map(|seen| seen.hidden.clone()));
+            None
+        };
+        server.send_world(&world, &mut write, 10);
+        views.sort();
+        views.dedup();
+        assert_eq!(views.len(), 8, "a write for each view");
+        assert_eq!(server.seens, 8, "a walk for each client");
+        assert!(server.clients.iter().all(|client| client.owed));
+    }
+
+    /// A client whose link doesn't write its world in its time is lost (`net.lost`), and its link
+    /// lets go of its world. Meanwhile the next client's world, which wouldn't fit beside it
+    /// within the most in flight, is held back.
+    ///
+    /// Here the slow client's world is random bytes packed to 64 MiB, past what any OS's buffers
+    /// take. So its link holds it unsent, as its other end reads nothing. That end says it's there
+    /// each 100 ms, so only its time to take its world can lose it before a write's timeout,
+    /// [`LOST`](super::super::LOST), and the test fails at half that. Once it's lost, the next
+    /// gets its world.
+    #[test]
+    fn a_client_that_doesn_t_take_its_world_in_its_time_is_lost_and_the_next_gets_its_world() {
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        // Made first, so only the server's work is timed.
+        let mut random = 1u64;
+        let text: Vec<u8> = (0..6 << 20)
+            .flat_map(|_| crate::ecs::splitmix64(&mut random).to_le_bytes())
+            .collect();
+        let listen = crate::args::Listen::at("127.0.0.1:0");
+        let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
+        (server.join, server.join_per_mib) = (Duration::from_millis(200), Duration::ZERO);
+        let (slow, (mut slow_end, mut sealer)) = owed(0, 0);
+        server.clients.push(slow);
+        // The slow client's world, then the next's, which is small.
+        let mut writes = 0;
+        let mut write = |_: Option<&Seen>| {
+            writes += 1;
+            let small = b"gg-snapshot 2\nend\n";
+            Some(if writes == 1 {
+                text.clone()
+            } else {
+                small.to_vec()
+            })
+        };
+        let world = World::default();
+        server.send_world(&world, &mut write, 10);
+        let sent = Instant::now();
+        assert!(server.clients[0].due.is_some(), "sent");
+        let flying = server.flying();
+        assert!(flying > 64 << 20, "{flying}");
+        // It holds the slow client's world, and no other beside it.
+        server.most_flying = flying + 1;
+        let (next, _next) = owed(1, 1);
+        server.clients.push(next);
+        let has = |server: &Server, number: u64| {
+            let mut clients = server.clients.iter();
+            clients
+                .find(|client| client.number == number)
+                .map(|client| client.owed)
+        };
+        let (mut tick, mut said) = (11, sent);
+        while has(&server, 1) != Some(false) {
+            assert!(
+                sent.elapsed() < super::super::LOST / 2,
+                "the next never got its world"
+            );
+            if said.elapsed() >= Duration::from_millis(100) {
+                // It fails once the slow client is lost, and its connection shut.
+                let _ = sealer.write(&mut slow_end, b"k\n");
+                said = Instant::now();
+            }
+            if has(&server, 0).is_some() {
+                assert_eq!(has(&server, 1), Some(true), "held back meanwhile");
+                assert!(server.flying() <= server.most_flying);
+            }
+            if let Turn::Send = server.turn(tick) {
+                server.send_world(&world, &mut write, tick);
+            }
+            tick += 1;
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            has(&server, 0),
+            None,
+            "the next got its world only once the slow one was lost"
+        );
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(codes.iter().any(|code| code == "net.lost"), "{codes:?}");
+    }
+
+    /// A server keeps its clients' states within its budget in bytes, each state shared by
+    /// clients counted once, and its clients play on.
+    ///
+    /// Here the budget holds two states whole. The oldest go first, and a client whose latest
+    /// state went gets its next one whole. Each client goes on taking states, with no desync.
+    #[test]
+    fn a_server_keeps_its_clients_states_within_their_budget() {
+        let _real_time = crate::testing::real_time();
+        let logged = crate::testing::logged();
+        let mut cx = Context::seeded(1);
+        for _ in 0..4 {
+            cx.world_mut().spawn(crate::Name("x".repeat(1 << 12)));
+        }
+        let mut server = Node::new(&Net::Serve(crate::args::Listen::at("127.0.0.1:0")), cx);
+        let address = server.server().listening.expect("listening").to_string();
+        let connect = |seed| {
+            Node::new(
+                &Net::Connect(crate::args::Endpoint::Address(address.clone())),
+                Context::seeded(seed),
+            )
+        };
+        let mut clients: Vec<Node> = (2..5).map(connect).collect();
+        let kept = |server: &mut Node| {
+            let clients = server.server().clients.iter();
+            let mut texts: Vec<(*const Base, usize)> = (clients.flat_map(|c| c.texts.values()))
+                .map(|text| (Arc::as_ptr(text), text.bytes()))
+                .collect();
+            texts.sort_unstable();
+            texts.dedup();
+            texts.iter().map(|&(_, bytes)| bytes).sum::<usize>()
+        };
+        until(&mut server, &mut clients, |server, clients| {
+            clients.iter().all(Node::joined) && kept(server) > 0
+        });
+        let whole = (server.server().clients.iter())
+            .flat_map(|client| client.texts.values())
+            .map(|text| text.bytes())
+            .max()
+            .expect("a state kept");
+        let most = 2 * whole;
+        server.server().most_kept = most;
+        let taken = |clients: &mut [Node]| -> Vec<u64> {
+            (clients.iter_mut())
+                .map(|client| client.client().corrected[3])
+                .collect()
+        };
+        let before = taken(&mut clients);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) {
+            server.turn();
+            for client in &mut clients {
+                client.turn();
+            }
+            let kept = kept(&mut server);
+            assert!(kept <= most, "{kept} kept, past {most}");
+            thread::sleep(Duration::from_millis(2));
+        }
+        let after = taken(&mut clients);
+        for (before, after) in before.iter().zip(&after) {
+            assert!(after - before >= 10, "{before:?} {after:?}");
+        }
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let parted = ["net.desync", "net.bad_state", "net.lost"];
+        assert!(
+            !codes.iter().any(|code| parted.contains(&code.as_str())),
+            "{codes:?}"
+        );
     }
 
     /// Turns the server and its clients until `done` holds, failing after 10 seconds.
@@ -928,8 +1478,16 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
         let hangup = Hangup::of(&stream).expect("a hangup");
-        let mut link =
-            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
+        let mut link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
         link.joined = true;
         let mut client = Remote {
             number: 0,
@@ -939,6 +1497,7 @@ mod tests {
             slot: None,
             player: Some(0),
             owed: false,
+            due: None,
             inputs: BTreeMap::new(),
             next: 10,
             stream: String::new(),
@@ -1121,6 +1680,7 @@ mod tests {
         use std::io::BufReader;
         use std::net::TcpStream;
 
+        use super::super::MAX_LINE;
         use super::super::link::read_line;
         use super::super::secure::{Opened, Sealer};
         use super::super::tests::resets;
@@ -1162,7 +1722,7 @@ mod tests {
             .expect("a timeout");
         let mut reading = Opened::new(BufReader::new(&stream), keys);
         let mut last = String::new();
-        while let Ok(Some(line)) = read_line(&mut reading) {
+        while let Ok(Some(line)) = read_line(&mut reading, MAX_LINE) {
             last = line;
         }
         let shown = &last[..last.len().min(40)];
@@ -1181,8 +1741,16 @@ mod tests {
         let mut server = Server::start(&listen, TESTED, "Tested", BUILD, &[]).expect("started");
         let [_other, (stream, keys)] = secure::linked();
         let hangup = Hangup::of(&stream).expect("a hangup");
-        let mut link =
-            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
+        let mut link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
         link.joined = true;
         let inputs = (10..14).map(|tick| (tick, Vec::new()));
         server.clients.push(Remote {
@@ -1193,6 +1761,7 @@ mod tests {
             slot: None,
             player: Some(0),
             owed: false,
+            due: None,
             inputs: inputs.collect(),
             next: 10,
             stream: String::new(),
@@ -1567,8 +2136,16 @@ mod tests {
         let _real_time = crate::testing::real_time();
         let [_other, (stream, keys)] = secure::linked();
         let hangup = Hangup::of(&stream).expect("a hangup");
-        let link =
-            Link::new(stream, Vec::new(), keys, true, None, Clock::default()).expect("a link");
+        let link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
         let mut client = Remote {
             number: 0,
             link,
@@ -1577,6 +2154,7 @@ mod tests {
             slot: None,
             player: Some(0),
             owed: false,
+            due: None,
             inputs: BTreeMap::new(),
             next: 10,
             stream: String::new(),
@@ -2055,13 +2633,14 @@ mod tests {
             kept > 0 && written > 0,
             "wrote {written} tables, kept {kept}"
         );
-        // States come only after every second tick.
+        // States come only after every second tick. The server keeps those from the latest the
+        // client has on.
         let sent: Vec<u64> = match server.stack.session_mut() {
             Some(Session::Server(server)) => server.clients[0].texts.keys().copied().collect(),
             _ => panic!("a server"),
         };
         assert!(
-            sent.len() >= 16 && sent.iter().all(|tick| tick.is_multiple_of(STATES)),
+            !sent.is_empty() && sent.iter().all(|tick| tick.is_multiple_of(STATES)),
             "{sent:?}"
         );
         let codes: Vec<String> = logged.codes.try_iter().collect();

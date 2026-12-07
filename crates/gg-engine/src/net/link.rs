@@ -6,9 +6,9 @@ use std::io::{self, BufRead, BufReader, ErrorKind, Read as _};
 use std::mem;
 use std::net::{Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::thread;
+use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use tracing::{info, warn};
@@ -18,7 +18,7 @@ use super::path::{self, Change, Path};
 use super::secure::{self, Keys, Opened, Replays, Sealer};
 #[cfg(test)]
 use super::tests;
-use super::{Clock, HELLO, LOST, MAX_LINE, MAX_PACKET};
+use super::{Clock, HELLO, LOST, MAX_HELD, MAX_LINE, MAX_PACKET, MAX_WORLD};
 #[cfg(doc)]
 use super::{Lockstep, MAX_PACKET_TEXT};
 use crate::args::Conditions;
@@ -51,15 +51,102 @@ pub(super) const PROBE_BYTES: usize = secure::SEALED + 1 + 8;
 /// lost after [`LOST`], like one that stopped.
 pub(super) const KEEP: Duration = Duration::from_secs(1);
 
+/// How much a link's reading thread reads before the main thread takes it.
+///
+/// - `line`: the most bytes a line may have, not counting its line break. The reader drops the
+///   connection past it.
+/// - `waiting`: the most bytes of lines waiting for the main thread ([`line_bytes`]). Past it, the
+///   reader reads no more until the main thread takes them, so TCP holds the other end back. A
+///   reader that waits so for [`LOST`] stops, and the link is lost.
+#[derive(Clone, Copy)]
+pub(super) struct Reads {
+    pub(super) line: usize,
+    pub(super) waiting: usize,
+}
+
+impl Reads {
+    /// A lockstep peer's, and a client's of its server: lines of up to [`MAX_LINE`], and
+    /// [`MAX_HELD`] waiting, which holds a scene file's save and the inputs around it.
+    pub(super) const PEER: Self = Self {
+        line: MAX_LINE,
+        waiting: MAX_HELD,
+    };
+}
+
+/// The most bytes a link holds unsent: a world, and [`MAX_HELD`] of other lines.
+///
+/// A text that would take the link past it isn't sent, and the send fails ([`Link::send`]). A
+/// lockstep peer then loses the link at once. Otherwise, the link is lost at its next
+/// [`take`](Link::take), as a server's link to a client is. So an end that keeps its link alive
+/// but reads at a trickle holds at most this of the other's memory: a server's client, or a
+/// lockstep peer that says it joined and then desyncs again and again, each desync queuing its
+/// host's world.
+const MOST_UNSENT: usize = MAX_WORLD + MAX_HELD;
+
+/// The most packets a link takes from its socket at a [`take`](Link::take). The rest wait in the
+/// OS's buffer for the next.
+///
+/// So a flood of packets holds a take to a few megabytes, however fast it comes.
+const MOST_PACKETS: usize = 4096;
+
+/// How long a link's reading thread waits at a time while its lines wait past
+/// [`Reads::waiting`]. The main thread wakes it as it takes them.
+const PARKED: Duration = Duration::from_millis(10);
+
+/// What a link's writing thread writes: a text of its own, or one it shares with other links, such
+/// as a world a server sends clients that see alike.
+pub(super) enum Sent {
+    Text(String),
+    Shared(Arc<String>),
+}
+
+impl Sent {
+    fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Shared(text) => text,
+        }
+    }
+}
+
+/// What a link's reading thread and the main thread share of the lines read and not yet taken.
+///
+/// - `bytes`: what they hold ([`line_bytes`]).
+/// - `stalled`: set once the reading thread waited [`LOST`] for the main thread to take them, and
+///   stopped.
+#[derive(Default)]
+struct Waiting {
+    bytes: AtomicUsize,
+    stalled: AtomicBool,
+}
+
+/// The bytes a line of `line` holds while it waits: its text and its entry.
+///
+/// An entry counts too, so a flood of empty lines counts against [`Reads::waiting`].
+fn line_bytes(line: &str) -> usize {
+    line.len() + size_of::<(Instant, String)>()
+}
+
 /// A connection to the other peer.
 ///
 /// It has a thread each to write and read its stream, so a slow link never holds the main thread.
 /// It also has the socket its packets come and go by.
 pub(super) struct Link {
     /// What the writing thread writes, and why it stopped, if it did.
-    to: Sender<String>,
+    ///
+    /// `unsent` is the bytes sent that it hasn't written yet, at most `most_unsent`:
+    /// [`MOST_UNSENT`] but in tests. `overfull` is the bytes a text refused for passing it would
+    /// have taken there.
+    to: Sender<Sent>,
     unwritten: Receiver<io::Error>,
+    unsent: Arc<AtomicUsize>,
+    pub(super) most_unsent: usize,
+    overfull: Option<usize>,
+    /// The lines read, and the reading thread, which [`take`](Self::take) wakes as it takes them.
     from: Receiver<String>,
+    waiting: Arc<Waiting>,
+    reads: Reads,
+    reader: Thread,
     peer: Option<SocketAddr>,
     /// When a line or packet last came. Past [`Link::silence`], the link is lost.
     ///
@@ -125,7 +212,7 @@ pub(super) struct Link {
     /// When this peer last sent its packets.
     pub(super) sent: Option<Instant>,
     /// Whether a packet couldn't be sent, warned once a link.
-    unsent: bool,
+    unsendable: bool,
     /// When the link was made: the epoch of this end's packet clock.
     ///
     /// `echo` is the other end's clock from its latest packet, and when that came. This end's
@@ -153,9 +240,10 @@ pub(super) struct Link {
 impl Link {
     /// Starts a link on `stream`, with its threads and socket.
     ///
-    /// - One thread reads `stream`'s lines, in frames the handshake's `keys` open. It ends at an
-    ///   invalid line (such as one past [`MAX_LINE`]), a frame that doesn't open, the connection's
-    ///   end, and twice [`LOST`] with nothing come.
+    /// - One thread reads `stream`'s lines, in frames the handshake's `keys` open, as `reads` lets
+    ///   it. It ends at an invalid line (such as one past `reads.line`), a frame that doesn't open,
+    ///   the connection's end, twice [`LOST`] with nothing come, and [`LOST`] waiting for the main
+    ///   thread to take its lines.
     /// - Another thread runs [`write_from`]. It says the run is there while [`take`](Self::take)
     ///   runs, or while frames are held for what isn't a hang ([`api::frames_held`]).
     /// - It binds the socket. The main thread reads the socket each frame without waiting.
@@ -171,6 +259,7 @@ impl Link {
         accepted: bool,
         relayed: Option<Relayed>,
         clock: Clock,
+        reads: Reads,
     ) -> std::io::Result<Self> {
         let udp = UdpSocket::bind(SocketAddr::new(stream.local_addr()?.ip(), 0))?;
         udp.set_nonblocking(true)?;
@@ -193,21 +282,30 @@ impl Link {
             turns: Arc::clone(&turns),
             held,
         };
-        let (to, unwritten) =
-            write_from(stream.try_clone()?, Arc::clone(&keys), written, presence)?;
+        let unsent = Arc::new(AtomicUsize::new(0));
+        let (to, unwritten) = write_from(
+            stream.try_clone()?,
+            Arc::clone(&keys),
+            written,
+            Arc::clone(&unsent),
+            presence,
+        )?;
         let read = Counted {
             stream: io::Cursor::new(first).chain(stream),
             bytes: Arc::clone(&traffic.read),
         };
         let mut reader = Opened::new(BufReader::new(read), Arc::clone(&keys));
         let (lines, from) = mpsc::channel();
-        thread::Builder::new()
+        let waiting = Arc::new(Waiting::default());
+        let shared = Arc::clone(&waiting);
+        let reader = thread::Builder::new()
             .name("gg-net".to_owned())
             .spawn(move || {
                 loop {
-                    match read_line(&mut reader) {
+                    match read_line(&mut reader, reads.line) {
                         Ok(Some(line)) => {
-                            if lines.send(line).is_err() {
+                            shared.bytes.fetch_add(line_bytes(&line), Ordering::AcqRel);
+                            if lines.send(line).is_err() || !room(&shared, reads.waiting) {
                                 break;
                             }
                         }
@@ -216,7 +314,7 @@ impl Link {
                             if error.kind() == ErrorKind::InvalidData {
                                 warn!(
                                     code = "net.bad_line",
-                                    "Dropping the lockstep peer's connection: {error}"
+                                    "Dropping the connection of a peer, client or server: {error}"
                                 );
                             }
                             break;
@@ -224,11 +322,18 @@ impl Link {
                     }
                 }
             })?;
+        let reader = reader.thread().clone();
         let now = clock.now();
         Ok(Self {
             to,
             unwritten,
+            unsent,
+            most_unsent: MOST_UNSENT,
+            overfull: None,
             from,
+            waiting,
+            reads,
+            reader,
             peer,
             heard: now,
             unhello: accepted.then_some(now),
@@ -255,7 +360,7 @@ impl Link {
             lines: VecDeque::new(),
             packets: Vec::new(),
             sent: None,
-            unsent: false,
+            unsendable: false,
             made: now,
             clock,
             echo: None,
@@ -268,11 +373,45 @@ impl Link {
 
     /// Sends `text`, whole lines, for the writing thread.
     ///
-    /// Fails once that thread has stopped.
+    /// Fails once that thread has stopped, or if the text would take what the link holds unsent
+    /// past [`MOST_UNSENT`]. Then the text isn't sent, and the link's next [`take`](Self::take)
+    /// says it's lost, unless the caller has let go of it first.
     pub(super) fn send(&mut self, text: String) -> std::io::Result<()> {
+        self.queue(Sent::Text(text))
+    }
+
+    /// Sends `text`, whole lines it shares with other links, like [`send`](Self::send).
+    pub(super) fn send_shared(&mut self, text: Arc<String>) -> std::io::Result<()> {
+        self.queue(Sent::Shared(text))
+    }
+
+    fn queue(&mut self, sent: Sent) -> std::io::Result<()> {
+        let (bytes, most) = (sent.text().len(), self.most_unsent);
+        let unsent = self.unsent.load(Ordering::Acquire);
+        let holds = unsent.saturating_add(bytes);
+        if holds > most {
+            self.overfull.get_or_insert(holds);
+            let why = format!(
+                "the link holds {unsent} bytes unsent, which {bytes} more would take past the most \
+                 it holds, {most}"
+            );
+            return Err(io::Error::other(why));
+        }
+        self.unsent.fetch_add(bytes, Ordering::AcqRel);
         self.to
-            .send(text)
+            .send(sent)
             .map_err(|_| io::Error::new(ErrorKind::BrokenPipe, "the link no longer writes to it"))
+    }
+
+    /// The bytes sent that the writing thread hasn't written yet.
+    pub(super) fn unsent(&self) -> usize {
+        self.unsent.load(Ordering::Acquire)
+    }
+
+    /// The bytes of the lines read that the main thread hasn't taken yet ([`line_bytes`]).
+    #[cfg(test)]
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.bytes.load(Ordering::Acquire)
     }
 
     /// Takes the other peer's packets from `port` at the connection's address.
@@ -307,7 +446,7 @@ impl Link {
         gg_relay::bind(&relayed.token, &mut self.bind);
         match self.udp.send_to(&self.bind, relayed.relay) {
             Ok(_) => self.traffic.sent[RELAYED].add(self.bind.len()),
-            Err(error) if !mem::replace(&mut self.unsent, true) => warn!(
+            Err(error) if !mem::replace(&mut self.unsendable, true) => warn!(
                 code = "net.link",
                 "Can't bind the link's socket at the relay, as its packets go: {error}"
             ),
@@ -480,10 +619,13 @@ impl Link {
 
     /// Takes the lines (`k`s among them) and packets come since the last take.
     ///
-    /// Each is taken once due under `conditions` ([`receive`](Self::receive)). Also returns why
-    /// the link is lost, if it is, once what came before is taken:
+    /// Each is taken once due under `conditions` ([`receive`](Self::receive)). The reading thread
+    /// reads on once the lines waiting are back within [`Reads::waiting`]. Also returns why the
+    /// link is lost, if it is, once what came before is taken:
     ///
-    /// - its connection closed, or a write failed;
+    /// - its connection closed, a write failed, or a text sent would have passed what the link
+    ///   holds unsent ([`send`](Self::send));
+    /// - the reading thread waited [`LOST`] for the main thread to take its lines;
     /// - nothing came for [`Link::silence`];
     /// - an accepted link's hello hasn't come within [`HELLO`].
     pub(super) fn take(
@@ -510,8 +652,14 @@ impl Link {
                 }
             }
         }
-        while self.lines.front().is_some_and(|(due, _)| *due <= now) {
-            lines.extend(self.lines.pop_front().map(|(_, line)| line));
+        while let Some((_, line)) = self.lines.pop_front_if(|(due, _)| *due <= now) {
+            self.waiting
+                .bytes
+                .fetch_sub(line_bytes(&line), Ordering::AcqRel);
+            lines.push(line);
+        }
+        if !lines.is_empty() {
+            self.reader.unpark();
         }
         self.bind(now);
         self.receive(buffer, conditions, random, now);
@@ -525,6 +673,18 @@ impl Link {
             None
         } else if let Ok(error) = self.unwritten.try_recv() {
             Some(format!("can't write to it: {error}"))
+        } else if let Some(holds) = self.overfull {
+            Some(format!(
+                "it reads too slowly: what was sent it would hold {holds} bytes unsent, past the \
+                 most a link holds, {}",
+                self.most_unsent
+            ))
+        } else if closed && self.waiting.stalled.load(Ordering::Acquire) {
+            Some(format!(
+                "its lines waited for this run to take them, past {} bytes, for {} s",
+                self.reads.waiting,
+                LOST.as_secs()
+            ))
         } else if closed {
             Some("the connection closed".to_owned())
         } else if now.saturating_duration_since(self.heard) >= self.silence {
@@ -551,6 +711,8 @@ impl Link {
     ///
     /// A probe that came direct goes to no reader. The link answers its challenge on the stream
     /// (`heard`), as [`Path::answer`] allows. A probe that came another way is dropped unsaid.
+    ///
+    /// It takes at most [`MOST_PACKETS`], leaving the rest in the OS's buffer.
     fn receive(
         &mut self,
         buffer: &mut [u8],
@@ -561,7 +723,7 @@ impl Link {
         if self.joined || !self.accepted {
             self.path.look(now);
         }
-        loop {
+        for _ in 0..MOST_PACKETS {
             match self.udp.recv_from(buffer) {
                 Ok((size, from)) => {
                     let relayed = self.relayed.is_some();
@@ -683,7 +845,7 @@ impl Link {
         self.nonce += 1;
         match self.udp.send_to(&self.sealed, to) {
             Ok(_) => self.traffic.sent[way].add(self.sealed.len()),
-            Err(error) if warned && !mem::replace(&mut self.unsent, true) => warn!(
+            Err(error) if warned && !mem::replace(&mut self.unsendable, true) => warn!(
                 code = "net.link",
                 "Can't send the peer a packet, which is lost, as those after may be: {error}"
             ),
@@ -769,7 +931,8 @@ struct Presence {
 /// Starts the thread that writes to `stream` what's sent through the returned channel.
 ///
 /// Each text is written whole and in order, sealed under `keys` ([`Sealer`]), and its bytes are
-/// added to `written`. The thread writes `k` after [`KEEP`] with nothing else, if the main thread
+/// added to `written`. Once written, or failed, its bytes leave `unsent`, and a shared text is let
+/// go of. The thread writes `k` after [`KEEP`] with nothing else, if the main thread
 /// took what came since the last `k` or frames are held ([`Presence`]). So the other end hears
 /// from this one while the main thread is busy for less than [`LOST`] (restoring a world), or held
 /// (stopped at a breakpoint, minimized, loading). It loses this one once the main thread hangs, as
@@ -788,9 +951,10 @@ fn write_from(
     stream: TcpStream,
     keys: Arc<Keys>,
     written: Arc<AtomicU64>,
+    unsent: Arc<AtomicUsize>,
     presence: Presence,
-) -> io::Result<(Sender<String>, Receiver<io::Error>)> {
-    let (to, texts) = mpsc::channel::<String>();
+) -> io::Result<(Sender<Sent>, Receiver<io::Error>)> {
+    let (to, texts) = mpsc::channel::<Sent>();
     let (failed, unwritten) = mpsc::channel();
     thread::Builder::new()
         .name("gg-net-write".to_owned())
@@ -803,7 +967,12 @@ fn write_from(
             let mut turns = presence.turns.load(Ordering::Relaxed);
             loop {
                 let wrote = match texts.recv_timeout(KEEP) {
-                    Ok(text) => sealer.write(&mut out, text.as_bytes()),
+                    Ok(sent) => {
+                        let text = sent.text().as_bytes();
+                        let wrote = sealer.write(&mut out, text);
+                        unsent.fetch_sub(text.len(), Ordering::AcqRel);
+                        wrote
+                    }
                     Err(RecvTimeoutError::Timeout) => {
                         let now = presence.turns.load(Ordering::Relaxed);
                         if mem::replace(&mut turns, now) == now && !(presence.held)() {
@@ -965,19 +1134,38 @@ impl Trip {
 /// the round trip.
 const MARGIN: f64 = 2.0;
 
+/// Waits while more than `most` bytes of lines wait for the main thread to take them.
+///
+/// Returns false, for the reading thread to stop, once the link has let go of `waiting`, or after
+/// [`LOST`] waiting, which it notes in `waiting`.
+fn room(waiting: &Arc<Waiting>, most: usize) -> bool {
+    let since = Instant::now();
+    while waiting.bytes.load(Ordering::Acquire) > most {
+        if Arc::strong_count(waiting) == 1 {
+            return false;
+        }
+        if since.elapsed() >= LOST {
+            waiting.stalled.store(true, Ordering::Release);
+            return false;
+        }
+        thread::park_timeout(PARKED);
+    }
+    true
+}
+
 /// Reads a line without its `\n` or `\r\n`. `None` once the stream ends, even partway through a
 /// line.
 ///
 /// It's like `gg_api::read_line`, which builds without `dev` lack.
 ///
-/// Fails with `InvalidData` for a line of more than [`MAX_LINE`] bytes, or one that isn't UTF-8.
-pub(super) fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
+/// Fails with `InvalidData` for a line of more than `most` bytes, or one that isn't UTF-8.
+pub(super) fn read_line(reader: &mut impl BufRead, most: usize) -> io::Result<Option<String>> {
     let mut line = Vec::new();
-    let limit = MAX_LINE as u64 + 1;
+    let limit = most as u64 + 1;
     reader.by_ref().take(limit).read_until(b'\n', &mut line)?;
     if line.pop() != Some(b'\n') {
-        if line.len() >= MAX_LINE {
-            let message = format!("a line of more than {MAX_LINE} bytes");
+        if line.len() >= most {
+            let message = format!("a line of more than {most} bytes");
             return Err(io::Error::new(ErrorKind::InvalidData, message));
         }
         return Ok(None);

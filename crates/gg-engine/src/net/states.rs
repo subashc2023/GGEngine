@@ -8,6 +8,9 @@
 //! text whole, then reads and checks it as a whole state. Like the server, the client keeps it for
 //! the next state to be against.
 //!
+//! The thread writes one view's texts at a time, and drops them before the next. It writes no
+//! state whose text passes [`Limits::state`], nor new states past [`Limits::new`] together.
+//!
 //! A state's text is the world's, as `World::save_seen` writes it, except for these lines:
 //!
 //! ```text
@@ -41,6 +44,7 @@ use std::time::Instant;
 
 use gg_core::{Error, Result};
 
+#[cfg(doc)]
 use super::MAX_WORLD;
 use crate::cells::{Cell, Seen};
 use crate::ecs::WorldHash;
@@ -61,6 +65,17 @@ pub(super) struct Base {
     rows: Vec<usize>,
     /// The slots of the entities the client's view hid ([`Seen`]).
     hidden: Vec<bool>,
+}
+
+impl Base {
+    /// The bytes it holds, by its buffers' room: its text, a byte for each slot, and a word for
+    /// each table.
+    pub(super) fn bytes(&self) -> usize {
+        let rows = self.rows.capacity().saturating_mul(size_of::<usize>());
+        (self.text.capacity())
+            .saturating_add(self.hidden.capacity())
+            .saturating_add(rows)
+    }
 }
 
 /// The server's world a copy is of, as the copy was taken.
@@ -117,6 +132,25 @@ pub(super) struct Written {
     pub(super) state: Arc<State>,
 }
 
+/// The most bytes a job's states hold: each state's text whole, at most [`MAX_STATE`]
+/// (`state`), and the new states together, at most [`MAX_WORLD`] (`new`). Less in tests.
+///
+/// [`MAX_STATE`]: super::MAX_STATE
+#[derive(Clone, Copy)]
+pub(super) struct Limits {
+    pub(super) state: usize,
+    pub(super) new: usize,
+}
+
+/// The states a job wrote, and how many of its clients it skipped: those whose state would pass
+/// [`Limits::state`], and those past [`Limits::new`]. `first` is the player of the first client
+/// it skipped.
+pub(super) struct Wrote {
+    pub(super) written: Vec<Written>,
+    pub(super) skipped: [usize; 2],
+    pub(super) first: Option<u8>,
+}
+
 /// A state, compressed and whole.
 ///
 /// - `bytes`: its text zstd-compressed with its base as the dictionary.
@@ -128,6 +162,13 @@ pub(super) struct State {
     pub(super) size: usize,
     pub(super) whole: Arc<Base>,
     pub(super) tables: [u64; 2],
+}
+
+impl State {
+    /// The bytes it holds, by its buffers' room: compressed and whole ([`Base::bytes`]).
+    fn held(&self) -> usize {
+        self.bytes.capacity().saturating_add(self.whole.bytes())
+    }
 }
 
 /// The thread that writes the clients' states, `gg-net-states`.
@@ -145,12 +186,13 @@ struct Job {
     source: Source,
     tick: u64,
     wanted: Vec<Wanted>,
+    limits: Limits,
 }
 
 struct Done {
     copy: World,
     tick: u64,
-    written: Result<Vec<Written>>,
+    wrote: Result<Wrote>,
 }
 
 impl States {
@@ -168,14 +210,13 @@ impl States {
                     source,
                     tick,
                     wanted,
+                    limits,
                 } in taken
                 {
-                    let written = write(&copy, source, &wanted);
-                    let done = Done {
-                        copy,
-                        tick,
-                        written,
-                    };
+                    let wrote = write(&copy, source, &wanted, limits);
+                    // The bases go first, so only the server's clients hold those it keeps.
+                    drop(wanted);
+                    let done = Done { copy, tick, wrote };
                     if gave.send(done).is_err() {
                         break;
                     }
@@ -198,13 +239,13 @@ impl States {
         self.copy.is_some()
     }
 
-    /// Has the thread write the states of `wanted` after tick `tick` from a copy of `world`
-    /// ([`write()`]).
+    /// Has the thread write the states of `wanted` after tick `tick` from a copy of `world`, within
+    /// `limits` ([`write()`]).
     ///
     /// # Panics
     ///
     /// If the thread isn't [`idle`](Self::idle), or has panicked.
-    pub(super) fn give(&mut self, world: &World, tick: u64, wanted: Vec<Wanted>) {
+    pub(super) fn give(&mut self, world: &World, tick: u64, wanted: Vec<Wanted>, limits: Limits) {
         let mut copy = self.copy.take().expect("the states thread is idle");
         copy.clone_from(world);
         crate::rewind::release(&mut copy);
@@ -213,6 +254,7 @@ impl States {
             source: Source::of(world),
             tick,
             wanted,
+            limits,
         };
         (self.jobs.send(job)).expect("the states thread runs while it's given states to write");
     }
@@ -225,7 +267,7 @@ impl States {
     /// # Panics
     ///
     /// If the thread has panicked, like writing a state would have panicked on the main thread.
-    pub(super) fn take(&mut self, until: Option<Instant>) -> Option<(u64, Result<Vec<Written>>)> {
+    pub(super) fn take(&mut self, until: Option<Instant>) -> Option<(u64, Result<Wrote>)> {
         if self.idle() {
             return None;
         }
@@ -243,63 +285,94 @@ impl States {
             },
         };
         self.copy = Some(done.copy);
-        Some((done.tick, done.written))
+        Some((done.tick, done.wrote))
     }
 }
 
-/// Writes the state of each of `wanted` from `world`, a copy of the server's world `source` says.
+/// Writes the state of each of `wanted` from `world`, a copy of the server's world `source` says,
+/// within `limits`.
 ///
 /// - Each view of the world ([`World::seen_by`]) is hashed once.
 /// - A view's head, its resources, and the tables and children its clients' states need are
-///   written once.
+///   written once. The views are written one at a time, each dropped before the next, in the order
+///   `wanted` first sees them.
 /// - Each state is written once for the clients that see alike against the same base.
+/// - A client whose state's text would pass [`Limits::state`] gets none, nor does one whose state
+///   would be written once the new states hold [`Limits::new`] together. Each is counted in
+///   [`Wrote::skipped`].
 ///
-/// Fails like [`World::save_seen`], and with `net.link` for a state that zstd can't compress or
-/// whose text whole is past [`MAX_WORLD`] bytes.
-fn write(world: &World, source: Source, wanted: &[Wanted]) -> Result<Vec<Written>> {
+/// Fails like [`World::save_seen`], and with `net.link` for a state that zstd can't compress.
+fn write(world: &World, source: Source, wanted: &[Wanted], limits: Limits) -> Result<Wrote> {
     let _zone = gg_core::zone!();
-    let mut views: Vec<View> = Vec::new();
-    let mut written = Vec::with_capacity(wanted.len());
+    // Each want's view, by its place among the views found. Only the views' `Seen`s are kept
+    // meanwhile, not their texts.
+    let mut seens: Vec<Seen> = Vec::new();
+    let mut viewed = Vec::with_capacity(wanted.len());
     for want in wanted {
         let seen = world.seen_by(want.player, &want.had);
-        let at = match views.iter().position(|view| view.seen == seen) {
+        let at = match seens.iter().position(|found| *found == seen) {
             Some(at) => at,
             None => {
-                views.push(View::of(world, seen)?);
-                views.len() - 1
+                seens.push(seen);
+                seens.len() - 1
             }
         };
-        let view = &mut views[at];
-        let base = want.base.as_ref().map(|(_, base)| base);
-        let same = |against: &Option<Arc<Base>>| match (against, base) {
-            (Some(against), Some(base)) => Arc::ptr_eq(against, base),
-            (against, base) => against.is_none() && base.is_none(),
-        };
-        let state = match view.states.iter().find(|(against, _)| same(against)) {
-            Some((_, state)) => Arc::clone(state),
-            None => {
-                let state = Arc::new(view.state(world, source, base.map(|base| &**base))?);
-                view.states.push((base.cloned(), Arc::clone(&state)));
-                state
-            }
-        };
-        written.push(Written {
-            client: want.client,
-            base: want.base.as_ref().map(|&(tick, _)| tick),
-            next: want.next,
-            lead: want.lead,
-            hash: view.hash,
-            cells: view.seen.cells.cells_in.clone(),
-            state,
-        });
+        viewed.push(at);
     }
-    Ok(written)
+    let mut wrote = Wrote {
+        written: Vec::with_capacity(wanted.len()),
+        skipped: [0; 2],
+        first: None,
+    };
+    let mut new = 0usize;
+    for (at, seen) in seens.into_iter().enumerate() {
+        let mut view = View::of(world, seen)?;
+        let wants = (wanted.iter().zip(&viewed)).filter(|&(_, &of)| of == at);
+        for (want, _) in wants {
+            let base = want.base.as_ref().map(|(_, base)| base);
+            let same = |against: &Option<Arc<Base>>| match (against, base) {
+                (Some(against), Some(base)) => Arc::ptr_eq(against, base),
+                (against, base) => against.is_none() && base.is_none(),
+            };
+            let state = match view.states.iter().find(|(against, _)| same(against)) {
+                Some((_, state)) => state.clone(),
+                None if new >= limits.new => {
+                    wrote.skipped[1] += 1;
+                    wrote.first.get_or_insert(want.player);
+                    continue;
+                }
+                None => {
+                    let state =
+                        view.state(world, source, base.map(|base| &**base), limits.state)?;
+                    let state = state.map(Arc::new);
+                    new = new.saturating_add(state.as_ref().map_or(0, |state| state.held()));
+                    view.states.push((base.cloned(), state.clone()));
+                    state
+                }
+            };
+            let Some(state) = state else {
+                wrote.skipped[0] += 1;
+                wrote.first.get_or_insert(want.player);
+                continue;
+            };
+            wrote.written.push(Written {
+                client: want.client,
+                base: want.base.as_ref().map(|&(tick, _)| tick),
+                next: want.next,
+                lead: want.lead,
+                hash: view.hash,
+                cells: view.seen.cells.cells_in.clone(),
+                state,
+            });
+        }
+    }
+    Ok(wrote)
 }
 
 /// A view of the world, shared by clients that see alike.
 ///
 /// Its hash, head and resources' texts are written as the view is found. Each table's text and the
-/// view's `children` lines are written once a state needs them.
+/// view's `children` lines are written once a state needs them. Each state is kept by its base.
 struct View {
     seen: Seen,
     hash: WorldHash,
@@ -307,8 +380,12 @@ struct View {
     tables: Vec<Option<String>>,
     children: Option<String>,
     resources: Vec<(&'static str, String)>,
-    states: Vec<(Option<Arc<Base>>, Arc<State>)>,
+    states: Vec<Against>,
 }
+
+/// A view's state against a base, `None` for none, and the state: `None` for one past
+/// [`Limits::state`].
+type Against = (Option<Arc<Base>>, Option<Arc<State>>);
 
 impl View {
     /// What `seen` sees of `world`.
@@ -344,11 +421,21 @@ impl View {
     /// The view's state of `world`, a copy of the world `source` says.
     ///
     /// The state is against `base`, the latest state its client has, if the server keeps it.
-    /// Otherwise the state is whole.
+    /// Otherwise the state is whole. `None` for a state whose text, or text whole, would pass
+    /// `most` bytes. It stops writing that text once it does, a table at a time. So the tables'
+    /// texts one state has the view write hold at most `most` and a table. The view keeps each
+    /// table's text for its later states, so states against several bases keep the texts of every
+    /// table any of them wrote, up to the view's whole text.
     ///
     /// Fails like [`table`](Self::table), and with `net.link` for a state that zstd can't
-    /// compress, or whose text whole is past [`MAX_WORLD`] bytes.
-    fn state(&mut self, world: &World, source: Source, base: Option<&Base>) -> Result<State> {
+    /// compress.
+    fn state(
+        &mut self,
+        world: &World,
+        source: Source,
+        base: Option<&Base>,
+        most: usize,
+    ) -> Result<Option<State>> {
         let line = "a string takes any text";
         let mut text = self.head.clone();
         let tables = world.tables();
@@ -373,6 +460,9 @@ impl View {
             }
             text.push_str(self.table(world, at)?);
             counts[0] += 1;
+            if text.len() > most {
+                return Ok(None);
+            }
         }
         if kept > 0 {
             writeln!(text, "kept tables {kept}").expect(line);
@@ -405,21 +495,24 @@ impl View {
                 writeln!(text, "resource {name} {now}").expect(line);
             }
         }
+        // The state's own base holds what each `kept` line names. So only a text past `most`
+        // fails, and no client would take such a text.
+        let Ok(mut whole) = rebuild(base.map_or("", |base| &base.text), &text, most) else {
+            return Ok(None);
+        };
         let compressed = match base {
             Some(base) => zstd::bulk::Compressor::with_dictionary(LEVEL, base.text.as_bytes())
                 .and_then(|mut compressor| compressor.compress(text.as_bytes())),
             None => zstd::bulk::compress(text.as_bytes(), LEVEL),
         };
-        let bytes = compressed.map_err(|error| {
+        let mut bytes = compressed.map_err(|error| {
             Error::new("net.link", "can't compress a client's state").with_source(error)
         })?;
-        // The state's own base holds what each `kept` line names. So only a text past `MAX_WORLD`
-        // fails, and no client would take such a text.
-        let whole =
-            rebuild(base.map_or("", |base| &base.text), &text, MAX_WORLD).map_err(|why| {
-                Error::new("net.link", format!("can't write a client's state: {why}"))
-            })?;
-        Ok(State {
+        // zstd gives a buffer of room for a text that doesn't compress, and a rebuild's text grows
+        // by doubling. So both are cut to their lengths before they're kept.
+        bytes.shrink_to_fit();
+        whole.shrink_to_fit();
+        Ok(Some(State {
             bytes,
             size: text.len(),
             whole: Arc::new(Base {
@@ -429,7 +522,7 @@ impl View {
                 hidden: self.seen.hidden.clone(),
             }),
             tables: counts,
-        })
+        }))
     }
 }
 
@@ -452,7 +545,7 @@ fn resource<'t>(text: &'t str, name: &str) -> Option<&'t str> {
 ///
 /// - a `kept tables` that names more tables than `base` holds after those before;
 /// - a `kept resource` that names a resource `base` hasn't;
-/// - a text past `most` bytes: [`MAX_WORLD`] on the server, less on a client.
+/// - a text past `most` bytes: [`MAX_STATE`](super::MAX_STATE), or less in tests.
 pub(super) fn rebuild(base: &str, state: &str, most: usize) -> std::result::Result<String, String> {
     let sections = Sections::of(base);
     let mut out = String::with_capacity(base.len().max(state.len()));
@@ -547,6 +640,7 @@ impl<'t> Sections<'t> {
 mod tests {
     use gg_core::math::DVec3;
 
+    use super::super::MAX_WORLD;
     use super::*;
     use crate::cells::CellState;
     use crate::ecs::{Log, Operation, Saved};
@@ -570,6 +664,12 @@ mod tests {
                 .map_err(|_| Error::new("count", "not a count"))
         }
     }
+
+    /// No limit a test's states reach.
+    const LIMITS: Limits = Limits {
+        state: MAX_WORLD,
+        new: MAX_WORLD,
+    };
 
     fn at(x: f64) -> Transform {
         Transform {
@@ -600,7 +700,9 @@ mod tests {
             next: 0,
             lead: 0,
         }];
-        let mut written = write(world, Source::of(world), &wanted).expect("written");
+        let mut written = write(world, Source::of(world), &wanted, LIMITS)
+            .expect("written")
+            .written;
         let written = written.pop().expect("a client's");
         let state = &written.state;
         let text = read(state, base.as_ref().map(|(_, base)| &**base));
@@ -733,10 +835,10 @@ mod tests {
                 next: 0,
                 lead: 0,
             }];
-            states.give(world, 0, wanted);
+            states.give(world, 0, wanted, LIMITS);
             let until = Instant::now() + std::time::Duration::from_secs(5);
             let (_, written) = states.take(Some(until)).expect("written in 5 s");
-            let mut written = written.expect("written");
+            let mut written = written.expect("written").written;
             world.advance();
             Arc::clone(&written.pop().expect("a client's").state.whole)
         };
@@ -771,12 +873,14 @@ mod tests {
         world.advance();
         let mut all = View::of(&world, Seen::default()).expect("a view");
         let base = all
-            .state(&world, Source::of(&world), None)
-            .expect("a state");
+            .state(&world, Source::of(&world), None, MAX_WORLD)
+            .expect("a state")
+            .expect("it fits");
         let base = base.whole;
         world.advance();
         let source = Source::of(&world);
-        let kept = all.state(&world, source, Some(&base)).expect("a state");
+        let kept = all.state(&world, source, Some(&base), MAX_WORLD);
+        let kept = kept.expect("a state").expect("it fits");
         assert_eq!(kept.tables, [0, world.tables().len() as u64]);
         let hiding = Seen {
             hidden: vec![true],
@@ -788,14 +892,102 @@ mod tests {
             ..source
         };
         for (state, what) in [
-            (hiding.state(&world, source, Some(&base)), "another view"),
-            (all.state(&world, another, Some(&base)), "another world"),
+            (
+                hiding.state(&world, source, Some(&base), MAX_WORLD),
+                "another view",
+            ),
+            (
+                all.state(&world, another, Some(&base), MAX_WORLD),
+                "another world",
+            ),
         ] {
-            let state = state.expect("a state");
+            let state = state.expect("a state").expect("it fits");
             assert_eq!(state.tables, [world.tables().len() as u64, 0], "{what}");
             let text = read(&state, Some(&base));
             assert!(!text.contains("kept tables"), "{what}: {text}");
             assert!(!text.contains("kept children"), "{what}: {text}");
+        }
+    }
+
+    /// A job writes no state whose text passes [`Limits::state`], nor new states past
+    /// [`Limits::new`] together, and counts each client it skips, naming the first's player.
+    ///
+    /// Clients that see alike against the same base share their state, whatever the limits. Here
+    /// each client's player is its number, and every player sees alike.
+    #[test]
+    fn states_past_their_limits_are_skipped() {
+        let mut world = World::seeded(1);
+        world.spawn(crate::Name("x".repeat(1 << 12)));
+        world.advance();
+        let want = |client: u64, base| Wanted {
+            client,
+            player: client as u8,
+            had: BTreeSet::new(),
+            base,
+            next: 0,
+            lead: 0,
+        };
+        let source = Source::of(&world);
+        let small = Limits {
+            state: 1 << 10,
+            new: MAX_WORLD,
+        };
+        let wrote = write(&world, source, &[want(0, None)], small).expect("written");
+        assert!(wrote.written.is_empty());
+        assert_eq!((wrote.skipped, wrote.first), ([1, 0], Some(0)));
+
+        let mut first = write(&world, source, &[want(0, None)], LIMITS).expect("written");
+        let first = Arc::clone(&first.written.pop().expect("a client's").state.whole);
+        world.advance();
+        let source = Source::of(&world);
+        let tight = Limits {
+            state: MAX_WORLD,
+            new: 1,
+        };
+        let two = [want(0, None), want(1, Some((0, first)))];
+        let wrote = write(&world, source, &two, tight).expect("written");
+        assert_eq!(wrote.written.len(), 1);
+        assert_eq!((wrote.skipped, wrote.first), ([0, 1], Some(1)));
+        let alike = [want(0, None), want(1, None)];
+        let wrote = write(&world, source, &alike, tight).expect("written");
+        assert_eq!(wrote.written.len(), 2);
+        assert_eq!((wrote.skipped, wrote.first), ([0, 0], None));
+    }
+
+    /// A state counts the room its buffers hold, and holds about what its texts take: its bytes
+    /// and its text whole are cut to their lengths before they're kept.
+    ///
+    /// zstd gives its bytes in a buffer of room for a text that doesn't compress, and a rebuild's
+    /// text grows by doubling. Here a long name compresses to a few hundred bytes, and a state
+    /// against the first rebuilds a text longer than its base.
+    #[test]
+    fn a_state_counts_its_room_and_holds_about_its_texts() {
+        let mut world = World::seeded(1);
+        world.spawn(crate::Name("x".repeat(1 << 16)));
+        let grows = world.spawn((at(0.0), crate::Name("y".to_owned())));
+        world.advance();
+        let mut view = View::of(&world, Seen::default()).expect("a view");
+        let first = view.state(&world, Source::of(&world), None, MAX_WORLD);
+        let first = first.expect("a state").expect("it fits");
+        world.get_mut::<crate::Name>(grows).expect("named").0 = "y".repeat(1 << 12);
+        world.advance();
+        let mut view = View::of(&world, Seen::default()).expect("a view");
+        let next = view.state(&world, Source::of(&world), Some(&first.whole), MAX_WORLD);
+        let next = next.expect("a state").expect("it fits");
+        assert!(next.tables[1] > 0, "against its base");
+        for (state, what) in [(&first, "whole"), (&next, "against a base")] {
+            let whole = &state.whole;
+            let words = size_of::<usize>();
+            let room = state.bytes.capacity()
+                + whole.text.capacity()
+                + whole.hidden.capacity()
+                + whole.rows.capacity() * words;
+            let texts = state.bytes.len()
+                + whole.text.len()
+                + whole.hidden.len()
+                + whole.rows.len() * words;
+            assert!(state.held() >= room, "{what}: {} of {room}", state.held());
+            assert!(room <= texts + texts / 16, "{what}: {room} for {texts}");
         }
     }
 

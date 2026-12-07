@@ -1255,6 +1255,16 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Where the hashes part, the joiner names the first entity, component and field that differ, with
     both values (`net.desync_field`). It does so before the difference spreads.
   - The host then sends its world again, and the peers carry on in sync.
+- **A peer's copies of the world stay within budgets in bytes**, by the world's measure
+  ([measure.rs](crates/gg-engine/src/ecs/measure.rs)) and the room of its slots, IDs and tables.
+  - A peer keeps a copy after each tick until the hashes compare: up to 1 GiB together. Past it,
+    ticks keep no copy, so a desync among them can't name its field (`net.desync_unnamed`). So a
+    friend that withholds its hashes holds no more.
+  - A rollback peer keeps one as each predicted tick starts: up to 1 GiB together. A copy that
+    shares a `Rewind`'s ring counts twice, for the ring's copy it keeps alive. Past it, the peer
+    predicts no further and waits, like a lockstep peer.
+  - Each budget warns once a link as it binds (`net.copies_full`).
+  - Copies let go of stay as spares for their memory, while all of them hold at most 2 GiB.
 
 ### A server and its clients
 
@@ -1289,6 +1299,18 @@ A game can also host and join sessions from its own UI, so its players need no f
 - **The other players draw between the server's states**, about five ticks behind the latest.
   - So a collision with another player happens where the client predicted it, ahead of where it's
     drawn.
+- **A server holds what it keeps for its clients within bytes.**
+  - The states it keeps for clients' next states to be against hold at most 1 GiB together, a
+    state shared by clients counted once. Past it the oldest go, and their clients' next states
+    come whole.
+  - It writes no state past 64 MiB, which no client takes, nor new states past 1 GiB at once.
+    Those clients get no state that time (`net.state_too_large`), others each time. Its states
+    thread writes one view at a time.
+  - Clients that see alike as they join share one packed world. The worlds their links haven't
+    written hold at most 1 GiB together. A world that wouldn't fit waits, unless none is in
+    flight. A world past 1 GiB is refused (`net.refused`).
+  - A client has 10 s, and a second for each MiB packed, to take its world: its link must have
+    written it by then. Otherwise it's lost (`net.lost`), and its link lets go of the world.
 
 ### Trust and transport
 
@@ -1329,6 +1351,15 @@ A game can also host and join sessions from its own UI, so its players need no f
     end whatever the other end sends.
   - A hello comes once a link, and a second loses the link. A run refuses a link only before its
     world is sent, so a refused link has only a few short lines to write, its refusal last.
+- **A link holds what it reads ahead and what it has to write within bounds.**
+  - Its reading thread reads no further while the lines the main thread hasn't taken pass 32 MiB,
+    or 1 MiB on a server's link to a client. TCP then holds the other end back, so a run that
+    draws no frames, such as minimized, holds no more.
+  - Lines that wait so for 10 s lose the link, as the other end's writes stop for as long.
+  - A frame takes at most 4,096 of a link's packets, and leaves the rest to the OS.
+  - A text that would take what a link holds unsent past a world and 32 MiB isn't sent, and the
+    link is lost. So an end that reads at a trickle holds at most about a world of the other's
+    memory, such as a peer that says it joined and desyncs again and again.
 - **Runs behind routers meet through a relay** (`gg-relay`). Each run connects out to it.
   - The host's room on the relay is an HMAC of the code.
   - The relay sees the room. It can't find the code, nor read or forge what it carries.
@@ -1448,6 +1479,13 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
     a client refused its first world. A client refused a later state drops it.
   - A host's or server's snapshot holds only what a run sends, in at most 2^20 lines, its scene
     files' texts at most 16 MiB ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
+- What a session holds of the world beside the world itself is bounded in bytes: a peer's copies
+  ([Peers](#peers)), a server's kept states and joining worlds ([A server and its
+  clients](#a-server-and-its-clients)), and what a link reads ahead and holds unsent ([Trust and
+  transport](#trust-and-transport)). Beside the world's measure, a peer's copies count the room
+  of its slots, IDs and tables. They leave out rapier's contact pairs and islands, and resources
+  other than events and `Gone`, which the measure leaves out too, and the room a copy's lists grew
+  to in a spare's memory ([DEFECTS.md](docs/DEFECTS.md)).
 - A run's log file stops at 1 GiB. A run's start keeps 1 GiB of its app's earlier files, removing
   the oldest ([Diagnostics](#diagnostics)).
 - A run finds the scene files that come with another run's world by their authors, under its own
