@@ -115,7 +115,8 @@ before that task.
 Two subagents in [.claude/agents](.claude/agents) look so that images never fill the main
 context, and answer in words: [gg-looker](.claude/agents/gg-looker.md) captures a running game and
 reads its pixels without editing it, and [gg-artist](.claude/agents/gg-artist.md) makes and checks
-art with `gg art`. `gg new` copies the skills and subagents into each game it makes.
+art with `gg art`. `gg new` copies the skills, the subagents and Pi's config, [.pi](.pi), into each
+game it makes outside the workspace.
 
 ## Gates
 

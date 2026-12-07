@@ -42,7 +42,7 @@ The game plays a copy of the world as edited.
   MCP tools' `help` tool answers the same.
 - `gg mcp` serves the tool API's commands over MCP, except those that start things: `run`,
   `check`, `ship`, `new` and `fetch` need a shell. `.mcp.json` registers it with agents that read
-  that file, as Claude Code does.
+  that file, as Claude Code does, and `.pi/mcp.json` with Pi.
 - Captures are images, which fill an agent's context: to look at many, hand them to a subagent
   that reports what it saw.
 

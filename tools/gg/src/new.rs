@@ -415,7 +415,8 @@ by `Model::spawn`.
 
 Run the game under `gg run`, in the background. It serves the tool API and applies each edit as
 it's saved. Four skills in `.claude/skills`, copies of the engine's, say how to work on it. Claude
-Code loads one as its task needs it; another agent reads its `SKILL.md` before that task.
+Code loads one as its task needs it, and so does Pi once it trusts the project. Another agent reads
+its `SKILL.md` before that task.
 
 | Skill | Read it before |
 |---|---|
@@ -486,6 +487,9 @@ const ENGINE_ATTRIBUTES: &str = include_str!("../../../.gitattributes");
 const ENGINE_IGNORE: &str = include_str!("../../../.gitignore");
 const ENGINE_CLAUDE: &str = include_str!("../../../CLAUDE.md");
 const ENGINE_LOCK: &str = include_str!("../../../Cargo.lock");
+const ENGINE_PI_SETTINGS: &str = include_str!("../../../.pi/settings.json");
+/// Pi's `gg mcp`, which runs the workspace's own `gg`; a game's runs the installed one.
+const ENGINE_PI_MCP: &str = include_str!("../../../.pi/mcp.json");
 /// The engine's skills and subagents, which a game outside its workspace gets copies of.
 const ENGINE_SKILLS: [(&str, &str); 6] = [
     (
@@ -843,7 +847,8 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 /// - the skills in `.claude/skills` and the subagents in `.claude/agents`.
 ///
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
-/// It also has `.mcp.json`, which registers the installed `gg mcp`.
+/// It also has `.mcp.json`, which registers the installed `gg mcp`, and `.pi`, which gives Pi the same
+/// tools and the skills.
 fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
     let workspace =
         (WORKSPACE.replace("{engine}", &source.dependencies)).replace("{patch}", &source.patch);
@@ -868,6 +873,11 @@ fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
         ("AGENTS.md", agents),
         ("CLAUDE.md", ENGINE_CLAUDE.to_owned()),
         (".mcp.json", MCP.to_owned()),
+        (
+            ".pi/mcp.json",
+            ENGINE_PI_MCP.replace("target/debug/gg", "gg"),
+        ),
+        (".pi/settings.json", ENGINE_PI_SETTINGS.to_owned()),
     ]);
     files.extend(ENGINE_SKILLS.map(|(file, text)| (file, text.to_owned())));
     files
@@ -1078,6 +1088,8 @@ mod tests {
             "AGENTS.md",
             "CLAUDE.md",
             ".mcp.json",
+            ".pi/mcp.json",
+            ".pi/settings.json",
         ];
         let [
             manifest,
@@ -1091,12 +1103,14 @@ mod tests {
             agents,
             claude,
             mcp,
+            pi_mcp,
+            pi_settings,
         ] = files.map(read);
         let skills = ENGINE_SKILLS.map(|(file, _)| read(file));
         let project = Project::read(&dir);
         let _ = fs::remove_dir_all(&here);
         let engine = |file: &str| fs::read_to_string(root().join(file)).expect("the engine's");
-        assert_eq!(written.expect("an engine").expect("written").len(), 25);
+        assert_eq!(written.expect("an engine").expect("written").len(), 27);
         assert_eq!(project, Ok(super::project("probe")));
         assert!(manifest.starts_with(WORKSPACE.split("{engine}").next().expect("a head")));
         // The game's license is its own to name.
@@ -1158,6 +1172,13 @@ mod tests {
             mcp["mcpServers"]["gg"],
             json!({"command": "gg", "args": ["mcp"]})
         );
+        // Pi runs the installed `gg` too, and finds the skills beside its settings' folder.
+        let pi_mcp: Value = serde_json::from_str(&pi_mcp).expect("JSON");
+        let pi_gg = &pi_mcp["mcpServers"]["gg"];
+        assert_eq!(pi_gg["command"], "gg");
+        assert_eq!(pi_gg["args"], json!(["mcp"]));
+        let pi_settings: Value = serde_json::from_str(&pi_settings).expect("JSON");
+        assert_eq!(pi_settings["skills"], json!(["../.claude/skills"]));
         assert!(agents.starts_with("# probe\n"), "{agents}");
         // The engine's skills and subagents, which the game's AGENTS.md names.
         for ((file, text), copy) in ENGINE_SKILLS.into_iter().zip(skills) {
