@@ -338,6 +338,10 @@ impl Context {
     /// - The em is `style.size` of the transform's units; the origin is the point of the text's
     ///   box `style.align` says.
     /// - Glyphs are crisp at any size ([`Glyph`](gg_renderer::Glyph)), by straight alpha.
+    /// - Only a text's first 64 KiB draw, cut at a character's start (`engine.text_too_long`).
+    /// - A frame lays out at most 1 MiB of text in the order drawn, the canvas's and the world's
+    ///   [`Text`](crate::Text)s included. A text that would pass it draws nothing that frame
+    ///   (`engine.too_much_text`). Each code warns once a run.
     ///
     /// A style with no font draws in Inter, like the UI. A run bakes Inter on the job system's
     /// threads as it starts. Text drawn in Inter before that's done bakes it here: about 50 ms in

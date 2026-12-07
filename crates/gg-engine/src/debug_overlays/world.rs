@@ -20,7 +20,7 @@ use crate::audio::{Audio, HEARD};
 use crate::camera::Camera;
 use crate::draw::DrawnTransforms;
 use crate::ecs::node_id;
-use crate::font::{Align, Fonts, TextStyle};
+use crate::font::{self, Align, Fonts, TextStyle};
 use crate::light::{Light, LightKind};
 use crate::{
     CharacterController2D, CharacterController3D, Entity, EntityId, ModelRoot, Parent, RigidBody2D,
@@ -578,12 +578,7 @@ fn name(
         return;
     };
     let at = at + Vec3::Y * (NAME_GAP * per_point);
-    match named {
-        Some(name) => text.push_str(name),
-        None => {
-            let _ = write!(text, "{}", drawn.id);
-        }
-    }
+    label(named, drawn.id, text);
     let style = TextStyle {
         font: None,
         size: NAME_POINTS * per_point,
@@ -594,6 +589,19 @@ fn name(
     let glyphs = fonts.lay_out(placed, text, &style, drawn.pick());
     out.draws.extend_glyphs(out.shaders, glyphs);
     out.drew[Overlay::Names as usize] += 1;
+}
+
+/// Writes an entity's label into `text`: its name `named`, else its ID.
+///
+/// A name is copied only as far as a text draws ([`font::cut`]), because a stranger's world can
+/// hold names of any length.
+fn label(named: Option<&str>, id: EntityId, text: &mut String) {
+    match named {
+        Some(name) => text.push_str(font::cut(name)),
+        None => {
+            let _ = write!(text, "{id}");
+        }
+    }
 }
 
 /// Skeletons: each joint of a skinned model joined to the joint above it, where they draw.
@@ -1025,6 +1033,19 @@ mod tests {
         let node = world.children(shape).expect("alive").next();
         assert_eq!(world.name(node.expect("a node")), Some("Cube"));
         assert_eq!(adds_lines(&mut cx, Overlay::Names), both, "parts have none");
+    }
+
+    /// A name's label copies only the bytes a text draws, cut at a character's start.
+    #[test]
+    fn a_names_label_copies_only_what_a_text_draws() {
+        let id = EntityId::new(7).expect("not 0");
+        let mut text = String::new();
+        let name = format!("{}é past it", "n".repeat(font::MOST_TEXT - 1));
+        label(Some(&name), id, &mut text);
+        assert_eq!(text, name[..font::MOST_TEXT - 1]);
+        text.clear();
+        label(None, id, &mut text);
+        assert_eq!(text, "0000000000000007");
     }
 
     #[test]

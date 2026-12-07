@@ -640,3 +640,155 @@ fn a_texts_start_draws_where_the_whole_text_puts_it() {
     assert_eq!(at(&mut fonts, 9), whole[..7], "into the second line");
     assert!(at(&mut fonts, 0).is_empty());
 }
+
+/// The codes logged, of events that have one.
+fn codes(logged: &crate::testing::Logged) -> Vec<String> {
+    let codes = logged.codes.try_iter().filter(|code| !code.is_empty());
+    codes.collect()
+}
+
+/// A text past [`MOST_TEXT`] bytes draws, measures and wraps as its start does, cut at a
+/// character's start, and warns once.
+///
+/// Its start is one line of words, and the cut falls inside an `é`, so it's cut before it.
+#[test]
+fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 1.0,
+        color: Vec4::ONE,
+        align: [Align::Center; 2],
+    };
+    let mut start = "abcdefg ".repeat(MOST_TEXT / 8);
+    start.truncate(MOST_TEXT - 1);
+    let long = format!("{start}é{}", "past it ".repeat(512));
+    assert_eq!(long.floor_char_boundary(MOST_TEXT), start.len());
+    let logged = crate::testing::logged();
+    let drawn = |fonts: &mut Fonts, text: &str| -> Vec<(Mat4, Glyph, u64)> {
+        fonts.lay_out(Mat4::IDENTITY, text, &style, 7).collect()
+    };
+    let cut = drawn(&mut fonts, &long);
+    assert_eq!(cut.len(), start.len() - start.matches(' ').count());
+    assert!(
+        fonts.shapes.live <= MOST_TEXT,
+        "{} glyphs",
+        fonts.shapes.live
+    );
+    assert!(fonts.shapes.texts.len() <= MOST_TEXT);
+    assert_eq!(fonts.measure(&long, &style), fonts.measure(&start, &style));
+    let width = fonts.measure("abcdefg abcdefg abcdefg", &style).x;
+    let (mut wrapped, mut wrapped_start) = (String::new(), String::new());
+    fonts.wrap(&long, &style, width, &mut wrapped);
+    fonts.wrap(&start, &style, width, &mut wrapped_start);
+    assert!(wrapped == wrapped_start, "wrapped as its start");
+    assert_eq!(cut, drawn(&mut fonts, &start), "drawn as its start");
+    let warned = codes(&logged);
+    assert_eq!(warned, ["engine.text_too_long"], "once, for all its cuts");
+}
+
+/// A frame lays out at most [`MOST_FRAME_TEXT`] bytes of text: a text past it draws nothing, and
+/// the next frame draws it.
+///
+/// It warns once. The texts are [`MOST_TEXT`] bytes each, so 16 fill a frame.
+#[test]
+fn a_frames_text_past_its_cap_draws_nothing_until_the_next_frame() {
+    let (baked, _) = inter();
+    let mut textures = Textures::default();
+    let mut fonts = Fonts::new(&mut textures);
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 1.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let fill = MOST_FRAME_TEXT / MOST_TEXT;
+    let texts: Vec<String> = (0..=fill)
+        .map(|text| format!("{text:02}{}", "a".repeat(MOST_TEXT - 2)))
+        .collect();
+    let logged = crate::testing::logged();
+    let drawn =
+        |fonts: &mut Fonts, text: &str| fonts.lay_out(Mat4::IDENTITY, text, &style, 0).count();
+    for text in &texts[..fill] {
+        assert_eq!(
+            drawn(&mut fonts, text),
+            MOST_TEXT,
+            "within the frame's text"
+        );
+    }
+    assert_eq!(drawn(&mut fonts, &texts[fill]), 0, "past the frame's text");
+    assert_eq!(drawn(&mut fonts, "Hi"), 0, "past it too");
+    fonts.place(&mut textures);
+    assert_eq!(drawn(&mut fonts, &texts[fill]), MOST_TEXT, "the next frame");
+    assert_eq!(drawn(&mut fonts, "Hi"), 2);
+    assert_eq!(codes(&logged), ["engine.too_much_text"], "once");
+}
+
+/// Texts kept past [`MOST_FRAME_TEXT`] glyphs or bytes keep only those the ending frame drew.
+///
+/// The glyphs are made up, so nothing is shaped.
+#[test]
+fn texts_kept_past_their_cap_keep_only_the_last_frames() {
+    let glyph = Shaped {
+        advance: 0.5,
+        offset: Vec2::ZERO,
+        line: 0,
+        at: 0,
+        placed: None,
+    };
+    let keep = |shapes: &mut Shapes, text: &str, glyphs: usize| -> u64 {
+        let key = shapes.keyed.hash_one((None::<u32>, text));
+        let from = (shapes.glyphs.len(), shapes.widths.len());
+        shapes.glyphs.extend(std::iter::repeat_n(glyph, glyphs));
+        shapes.widths.push(0.5);
+        shapes.keep(key, None, text, from);
+        key
+    };
+    let big = "b".repeat(MOST_FRAME_TEXT);
+    for (first, glyphs) in [("glyphs", MOST_FRAME_TEXT), (big.as_str(), 0)] {
+        let mut shapes = Shapes::default();
+        let old = keep(&mut shapes, first, glyphs);
+        shapes.end_frame();
+        assert!(shapes.find(old, None, first).is_some(), "at its cap");
+        shapes.end_frame();
+        let new = keep(&mut shapes, "new", 1);
+        shapes.end_frame();
+        assert!(shapes.find(old, None, first).is_none(), "past its cap");
+        assert!(
+            shapes.find(new, None, "new").is_some(),
+            "drawn in the ending frame"
+        );
+        assert_eq!(shapes.live, 1);
+        assert!(
+            shapes.glyphs.len() <= 512 && shapes.texts.len() <= 1 << 13,
+            "compacted"
+        );
+    }
+}
+
+/// Texts without glyphs, such as line breaks alone, keep their arenas compacted too.
+///
+/// Each frame keeps a text of its own: 1,000 bytes, 100 lines and no glyphs.
+#[test]
+fn texts_without_glyphs_keep_their_arenas_compacted() {
+    let mut shapes = Shapes::default();
+    let mut text = String::new();
+    for frame in 0..400 {
+        text.clear();
+        write!(text, "{frame:04}").expect("a string takes text");
+        text.push_str(&"\n".repeat(996));
+        let key = shapes.keyed.hash_one((None::<u32>, text.as_str()));
+        let from = (shapes.glyphs.len(), shapes.widths.len());
+        shapes.widths.extend([0.0; 100]);
+        shapes.keep(key, None, &text, from);
+        shapes.end_frame();
+    }
+    let kept = KEPT_FRAMES as usize + 1;
+    let texts = shapes.texts.len();
+    assert!(texts <= 2 * kept * 1000, "{texts} bytes of texts");
+    let widths = shapes.widths.len();
+    assert!(widths <= 2 * kept * 100, "{widths} widths");
+}

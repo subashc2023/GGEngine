@@ -2192,6 +2192,14 @@ nothing.
     a draw) and 2^20 skins' joints. Skinning moves at most 512 MiB of vertices.
   - Past a cap, later draws and emitters don't draw, and skins that don't fit draw as bound. Each
     cap warns `renderer.too_many_draws` once a run.
+  - Text is capped before it's shaped ([font.rs](crates/gg-engine/src/font.rs)).
+    - A text draws, measures and wraps only its first 64 KiB (`engine.text_too_long`).
+    - A frame lays out at most 1 MiB of text, in the order drawn: the layers' own, the canvas's
+      included, before the world's `Text`s. A text that would pass it draws nothing that frame
+      (`engine.too_much_text`).
+    - Each warns once a run.
+    - Texts stay shaped for 60 frames unused. Past 1 MiB or 2^20 glyphs kept, only the last
+      frame's stay. So what text keeps shaped stays within a few hundred MiB, whoever wrote it.
   - These caps, with the scene's and the culling's, keep each buffer a frame makes within the
     device's limits, each at least 1 GiB. The lights' clusters are the exception
     ([DEFECTS.md](docs/DEFECTS.md)).

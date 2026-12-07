@@ -5,10 +5,14 @@
 //! any size. [`Context::draw_text`] and, for a [`Text`], the world shape text with kerning, lay it
 //! out in lines, and draw it as those glyphs.
 //!
+//! What text costs is bounded whoever wrote it, a stranger's world included. A text draws at most
+//! its first [`MOST_TEXT`] bytes, and a frame at most [`MOST_FRAME_TEXT`] bytes of text.
+//!
 //! [`Context::draw_text`]: crate::Context::draw_text
 
 use std::collections::HashMap;
 use std::hash::BuildHasher;
+use std::mem;
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -30,11 +34,11 @@ use image::{ImageBuffer, Rgba};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::ecs::hasher::{Keyed, Mixed};
 use crate::package::{self, Files};
-use crate::{Component, Reflect, dirs, jobs};
+use crate::{Component, EntityId, Reflect, dirs, jobs};
 
 /// The engine's font, for text that names none: Inter regular, with tabular digits, like the UI.
 pub(crate) static INTER: &[u8] = include_bytes!("../assets/fonts/Inter/Inter-Regular.ttf");
@@ -92,7 +96,7 @@ pub enum Align {
 /// Default: "Text" in the engine's font, an em a unit tall, white, centered.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct Text {
-    /// What it says. `\n` ends a line.
+    /// What it says. `\n` ends a line. Only its first 64 KiB draw.
     #[reflect(default = String::from("Text"))]
     pub text: String,
     /// The font, by ID or path. None is the engine's own, Inter.
@@ -273,16 +277,39 @@ pub(crate) struct Fonts {
     shapes: Shapes,
     /// The first baseline of the text laid out last: see [`Fonts::baseline`].
     baseline: f32,
+    /// The bytes of text laid out this frame, up to [`MOST_FRAME_TEXT`].
+    laid_out: usize,
+    /// Whether a text was cut at [`MOST_TEXT`], and whether a frame's text passed
+    /// [`MOST_FRAME_TEXT`]: each warns once a run.
+    warned_long: bool,
+    warned_full: bool,
 }
 
 /// Frames a shaped text is kept unused before its room is taken back.
 const KEPT_FRAMES: u64 = 60;
 
+/// The most bytes of a text that draw, measure and wrap: 64 KiB.
+///
+/// A longer text does so only for its start, cut at a character's start, and warns
+/// `engine.text_too_long` once a run. Shaping keeps 56 bytes a glyph (with glam's `scalar-math`),
+/// so a text from a stranger, such as a server's state, keeps about 3.5 MiB. The cut also keeps a
+/// glyph's byte offset, [`Shaped::at`], within its `u32`. The engine's and its games' texts are at
+/// most 0.5 KiB.
+pub(crate) const MOST_TEXT: usize = 1 << 16;
+
+/// The most bytes of text a context lays out in a frame, found kept or shaped: 1 MiB.
+///
+/// A text that would take the frame past it draws nothing that frame, and warns
+/// `engine.too_much_text` once a run. Texts kept past it, in bytes or glyphs, keep only those the
+/// ending frame drew.
+const MOST_FRAME_TEXT: usize = 1 << 20;
+
 /// Texts shaped in recent frames, so text drawn again isn't shaped again.
 ///
 /// Each is kept by its font and text, in ems, apart from size, color, alignment and transform. A
-/// text unused for [`KEPT_FRAMES`] frames leaves. Texts, glyphs and lines live in shared arenas,
-/// compacted into spares once more than half is left over. So it allocates nothing once its
+/// text unused for [`KEPT_FRAMES`] frames leaves. Past [`MOST_FRAME_TEXT`] glyphs or bytes kept, a
+/// frame's end keeps only the texts that frame drew. Texts, glyphs and lines live in shared arenas,
+/// compacted into spares once more than half of any is left over. So it allocates nothing once its
 /// arenas and spares have grown to what recent frames drew.
 #[derive(Default)]
 struct Shapes {
@@ -300,6 +327,9 @@ struct Shapes {
     widths: Vec<f32>,
     /// The glyphs entries in use hold. The rest of `glyphs` is left over.
     live: usize,
+    /// The bytes of `texts`, and the lines of `widths`, entries in use hold, like `live`.
+    live_text: usize,
+    live_widths: usize,
     spare_texts: String,
     spare_glyphs: Vec<Shaped>,
     spare_widths: Vec<f32>,
@@ -353,10 +383,14 @@ impl Shapes {
             used: Some(self.frame),
         };
         self.live += shape.glyphs.len();
+        self.live_text += shape.text.len();
+        self.live_widths += shape.widths.len();
         // A key another text hashes to too gives its entry to the text drawn now.
         if let Some(&at) = self.by_key.get(&key) {
             let old = &mut self.entries[at as usize];
             self.live -= old.glyphs.len();
+            self.live_text -= old.text.len();
+            self.live_widths -= old.widths.len();
             *old = shape;
             return;
         }
@@ -388,19 +422,32 @@ impl Shapes {
     }
 
     /// Ends a frame: texts unused for [`KEPT_FRAMES`] leave, and the arenas are compacted once
-    /// more than half of them is left over.
+    /// more than half of any of them is left over.
+    ///
+    /// Past [`MOST_FRAME_TEXT`] glyphs or bytes kept, the texts the ending frame didn't draw leave
+    /// too. A frame lays out at most that many bytes, so what's kept stays under twice it, in
+    /// bytes, and in glyphs for fonts of at most a glyph a byte.
     fn end_frame(&mut self) {
+        let ending = self.frame;
         self.frame += 1;
         let frame = self.frame;
+        let full = self.live.max(self.live_text) > MOST_FRAME_TEXT;
+        let leaves = |used: u64| used + KEPT_FRAMES < frame || (full && used < ending);
         for (at, shape) in (0..).zip(&mut self.entries) {
-            if shape.used.is_some_and(|used| used + KEPT_FRAMES < frame) {
+            if shape.used.is_some_and(leaves) {
                 shape.used = None;
                 self.by_key.remove(&shape.key);
                 self.live -= shape.glyphs.len();
+                self.live_text -= shape.text.len();
+                self.live_widths -= shape.widths.len();
                 self.free.push(at);
             }
         }
-        if self.glyphs.len() > 2 * self.live.max(256) {
+        let over = |arena: usize, live: usize| arena > 2 * live.max(256);
+        if over(self.glyphs.len(), self.live)
+            || over(self.texts.len(), self.live_text)
+            || over(self.widths.len(), self.live_widths)
+        {
             self.compact();
         }
     }
@@ -444,6 +491,8 @@ impl Shapes {
         self.glyphs.clear();
         self.widths.clear();
         self.live = 0;
+        self.live_text = 0;
+        self.live_widths = 0;
     }
 }
 
@@ -460,15 +509,19 @@ impl Fonts {
             glyphs: Vec::new(),
             shapes: Shapes::default(),
             baseline: 0.0,
+            laid_out: 0,
+            warned_long: false,
+            warned_full: false,
         }
     }
 
     /// Puts Inter's field in its texture if it baked since the last call, and ends the frame for
-    /// the texts kept shaped.
+    /// the texts kept shaped and laid out.
     ///
     /// Called as a frame is handed off.
     pub(crate) fn place(&mut self, textures: &mut Textures) {
         self.shapes.end_frame();
+        self.laid_out = 0;
         if let Some((size, pixels)) = self.unplaced.take() {
             let field = self.inter.field;
             let replaced = textures.replace("Inter field", field, size, pixels, Texels::Data);
@@ -507,6 +560,9 @@ impl Fonts {
     /// unless [`bake_inter_ahead`] has baked it. The bake takes about 50 ms in release and 140 ms
     /// in debug, and its field waits for [`place`](Self::place).
     ///
+    /// Only `text`'s first [`MOST_TEXT`] bytes draw. A text that would take the frame past
+    /// [`MOST_FRAME_TEXT`] bytes draws nothing, and is neither hashed nor shaped.
+    ///
     /// # Panics
     ///
     /// If `style`'s font is another context's.
@@ -534,6 +590,23 @@ impl Fonts {
         id: u64,
         shown: usize,
     ) -> Drain<'_, (Mat4, Glyph, u64)> {
+        let text = self.cut(text, id);
+        if self.laid_out + text.len() > MOST_FRAME_TEXT {
+            if !mem::replace(&mut self.warned_full, true) {
+                warn!(
+                    code = "engine.too_much_text",
+                    entity = EntityId::new(id).map(|id| id.to_string()),
+                    bytes = text.len(),
+                    most = MOST_FRAME_TEXT,
+                    "A text of {} bytes would take the frame past the {MOST_FRAME_TEXT} bytes of \
+                     text a frame draws, so it draws nothing this frame. Later frames past it \
+                     aren't warned of",
+                    text.len()
+                );
+            }
+            return self.glyphs.drain(..);
+        }
+        self.laid_out += text.len();
         let Self {
             inter,
             unplaced,
@@ -542,6 +615,7 @@ impl Fonts {
             glyphs,
             shapes,
             baseline: first,
+            ..
         } = self;
         // The font baked: `None` for Inter, drawn for no font or a stand-in.
         let shaped_in = (style.font)
@@ -619,15 +693,37 @@ impl Fonts {
         self.baseline
     }
 
+    /// `text`'s first [`MOST_TEXT`] bytes, cut at a character's start: what of it draws.
+    ///
+    /// The first text cut warns `engine.text_too_long`, naming entity `id` (0 for none).
+    fn cut<'t>(&mut self, text: &'t str, id: u64) -> &'t str {
+        let cut = cut(text);
+        if cut.len() < text.len() && !mem::replace(&mut self.warned_long, true) {
+            warn!(
+                code = "engine.text_too_long",
+                entity = EntityId::new(id).map(|id| id.to_string()),
+                bytes = text.len(),
+                most = MOST_TEXT,
+                "A text of {} bytes is past the {MOST_TEXT} bytes a text draws, so only its first \
+                 {} draw, measure and wrap. Later texts past it aren't warned of",
+                text.len(),
+                cut.len()
+            );
+        }
+        cut
+    }
+
     /// The size of `text` in `style`, across then down, in `style.size` units.
     ///
     /// It is the widest line's advance and the box's height, which [`lay_out`](Self::lay_out)
     /// aligns by. A game's UI fits nodes to text with it. It shares `lay_out`'s memory and baking.
+    /// It measures only what draws: `text`'s first [`MOST_TEXT`] bytes.
     ///
     /// # Panics
     ///
     /// If `style`'s font is another context's.
     pub(crate) fn measure(&mut self, text: &str, style: &TextStyle) -> Vec2 {
+        let text = self.cut(text, 0);
         let Self {
             inter,
             unplaced,
@@ -663,7 +759,9 @@ impl Fonts {
     ///
     /// Only spaces break, each into a `\n`, so `into` has the same characters at the same bytes.
     /// A word wider than `width` overflows its own line. Allocates nothing once `into` has grown.
+    /// It writes only what draws: `text`'s first [`MOST_TEXT`] bytes.
     pub(crate) fn wrap(&mut self, text: &str, style: &TextStyle, width: f32, into: &mut String) {
+        let text = self.cut(text, 0);
         into.clear();
         into.push_str(text);
         let (mut line, mut space) = (0, None::<usize>);
@@ -683,6 +781,11 @@ impl Fonts {
             }
         }
     }
+}
+
+/// `text`'s first [`MOST_TEXT`] bytes, cut at a character's start: what of it draws.
+pub(crate) fn cut(text: &str) -> &str {
+    &text[..text.floor_char_boundary(MOST_TEXT)]
 }
 
 /// Shapes `text` in `baked`, appending its glyphs and each line's width, in ems, to `into`.
