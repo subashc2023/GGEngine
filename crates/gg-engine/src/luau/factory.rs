@@ -133,7 +133,9 @@ fn sleep(_: &Lua, (entity, ticks): (Lua_, Lua_)) -> mlua::Result<()> {
         let mut world = shared.world.borrow_mut();
         room::adds(shared, &world, |world, kept| {
             let asleep = world.component::<Asleep>();
-            asleep.map_or(0, |id| world.component_bytes(kept, id))
+            let table = world.table_bytes_gaining(entity, asleep);
+            let component = asleep.map_or(0, |id| world.component_bytes(kept, id));
+            component.saturating_add(table)
         })?;
         let until = ticks.map(|ticks| world.now() + ticks.max(1));
         world.sleep(entity, until).map_err(mlua::Error::external)

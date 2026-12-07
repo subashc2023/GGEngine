@@ -200,7 +200,7 @@ is checked against the field's description first, so a refused write changes not
 - `reflect.out_of_range`: a number outside the field's bounds, or not finite. For an integer field,
   also a non-integer, or a negative number where the field has no sign.
 - `reflect.not_normalized`: a quaternion that isn't a unit.
-- `reflect.read_only`: the world's own fields (`Parent`, `ModelNode`, `PrefabRoot`).
+- `reflect.read_only`: the world's own fields (`Parent`, `ModelNode`, `PrefabRoot`, `Fired`).
 
 Reads and writes fail with `ecs.no_entity` for a despawned entity. They fail with
 `reflect.missing_component` for an entity without the component. A key that isn't a handle, such
@@ -223,7 +223,8 @@ Errors are the engine's, with its codes, naming the entity and the component:
 - `script.loading`: called in a chunk.
 - `reflect.unknown_type`: no such type.
 - `reflect.no_field`: no such field.
-- `reflect.read_only`: a type the world keeps (`Parent`, `ModelNode`, `PrefabRoot`, `ModelRoot`).
+- `reflect.read_only`: a type the world keeps (`Parent`, `ModelNode`, `PrefabRoot`, `ModelRoot`,
+  `Fired`).
 - `reflect.wrong_kind`: a value of another kind, or a field of a kind scripts don't reach. A string
   field takes a string, and an enum field a variant's name.
 - `reflect.no_variant`: a variant's name the field's enum hasn't.
@@ -973,22 +974,42 @@ once its chunk has run.
   - A mod's run measures the world from its content as it first adds to it: entities, components,
     events, saves, tile edits, the types scripts declared, and the sounds, music and scene change
     the tick asked for.
+    - Each table of the world counts 256 bytes and 128 a column, empty or not. A table keeps room
+      for the most rows it held lately. Once the tables' room passes 64 MiB together, every 8
+      ticks a table that held at most a quarter of its room gives the rest back.
+    - Each 2D body, collider, character controller and joint counts 1 KiB beside its component for
+      what the physics engine keeps of it, and each 3D one 2 KiB.
+    - A script's components that left their entities count their fields until the script's
+      `removed` takes them.
   - The measure counts the most the engine makes of these types beside their fields: a sand grid's
     cells, a belt's room for items, the chunks a tile world or path grid keeps, and a generated
     map's tiles at 4 bytes each.
-    - An emitter counts a volley at each tick, each bullet for its `ticks`. Its bullets count again
-      as they fly, so the world counts them alive and to come, up to twice what can be alive.
-    - A spawner keeps the world's swarmers to its `most`, and so does each spawner its instances
-      hold. So it counts each prefab they spawn at the most `most` of its spawners, or, where
-      that's less, as many of the largest instance as the most of all their `most`s. A prefab
-      whose spawners spawn it again counts so too. A spawner keeping none counts nothing.
+    - An emitter counts a volley of `count` for each of its bullets' `ticks`, or 640 volleys of
+      bullets that fly until they hit (`ticks` 0). It fires no volley past that many of its bullets
+      alive. Its bullets count by their `Fired`, which scripts read but can't give, write or take
+      away, so a bullet a mod stops, parents or strips of its `Bullet2D` still counts. Its bullets
+      count again as they fly, so the world counts them alive and to come, up to twice what can be
+      alive.
+    - A spawner keeps the world's swarmers, or the instances of the spawners' prefabs where those
+      are more, to its `most`, and so does each spawner its instances hold. Each instance keeps its
+      `PrefabRoot`, which scripts can't take away, so a spawner whose instances hold no `Swarmer2D`
+      or lose theirs still stops at its `most`. So it counts each prefab they spawn at the most
+      `most` of its spawners, or, where that's less, as many of the largest instance as the most of
+      all their `most`s. A prefab whose spawners spawn it again counts so too. A spawner keeping
+      none counts nothing.
+    - A swarmer counts what its `drop` makes as it dies: an instance of the prefab, with what that
+      instance's swarmers drop and its spawners make. So does a spawner's instance as its spawner
+      counts it. A death of a spawner's instance drops its prefab only while the world holds fewer
+      instances of it than the most `most` of that instance's spawners.
     - Each spawner counts apart, so a spawner in a spawned instance counts what it spawns again: a
       hive of K spawners alive, each keeping M swarmers, counts K times M instances.
   - Each call counts what it adds before copying it: entities, components and their defaults, texts
     set, events, saves, tweens, clips played, sounds and music by name, a scene change's path, a
     strike's events, tiles set or carved, floors laid, jobs and belts' items. A text counts what it
     makes, so sand's cells count the grid their text calls for. A tile set past a map's row's end
-    counts the spaces it fills the row out with.
+    counts the spaces it fills the row out with. A call that moves an entity to another table,
+    `gg.add`, `gg.remove`, a rider, `gg.sleep`, `gg.tween` or `gg.play`, counts that table where
+    none holds those types yet, and a spawn counts the tables it made.
   - What a call made past that count, such as a prefab's instance or the room a number calls for,
     counts once made. Where that takes the world past the bound, the call is undone and fails.
   - A call the bound refuses leaves its count out. A call counted that then fails for another
@@ -1000,32 +1021,29 @@ once its chunk has run.
       larger than the one it replaces;
     - `gg.set_floor` taking a floor up, by nil or a space, or laying one over another, and a tile
       set where a tile world's tile is changed already, which replaces the change or takes it back;
-    - calls that only take away, such as `gg.remove`, `gg.despawn` and `gg.belt_take`.
+    - calls that only take away, such as `gg.despawn`, `gg.belt_take`, and `gg.remove` to a table
+      made already.
   - A carve counts the most it could add. So with a tile world, it fails where the world has no
-    room, though it would only take edits away.
-  - A `Rewind` keeps a copy of the whole world for each tick its `seconds` keep, so the world counts
-    once more for each copy. A 10 s `Rewind` counts it 641 times, so a game with one leaves mods no
-    room once its world measures over about 1.6 MiB.
-    - A mod's call that keeps more copies, by raising the seconds or by giving or spawning a
-      `Rewind`, is undone past the bound. Once it passes, the `Rewind` forgets what it kept: its
-      copies hold worlds the room counted fewer times.
-    - A write of a `Rewind`'s number that keeps no more copies passes, even where the world has no
-      room. The copies a call drops, as it lowers the seconds or takes the `Rewind` away, stay until
-      the next tick drops them, and every run counts them until then.
-    - A mod's tween of a `Rewind`'s field is `script.bad_argument`: a tween writes as the world
-      steps, past the count. The counts above read only integers, text and prefabs, which tweens
-      don't ease.
+    room, though it would only take edits away. So does a `gg.remove` whose entity would move to a
+    table none holds yet.
+  - These moves to a table count nothing first, so the next run's measure counts the table:
+    `gg.wake`, a rider's removal, and the engine taking away a finished tween or `Asleep`. Each
+    takes away what a counted call gave, so a run makes at most about as many tables again as it
+    counted.
+  - The counts above read only integers, text and prefabs, which tweens don't ease.
+  - The world counts once, whatever a `Rewind` keeps. A `Rewind`'s copies count at most 1 GiB
+    together, and the oldest go past it, alike on every peer. A copy counts its content without
+    what the engine may make later, the slots entities left, and a constant for the rest of the
+    world it holds. So a `Rewind`'s fields count as any component's: a mod's `Rewind`, a raise of
+    its seconds and a tween of them pass as other writes do.
   - A script's declared fields and defaults count as it loads. Past the bound, it's refused with
     `script.world_full`.
   - What the world frees counts at the mod's next run.
   - Other things the engine makes count only once made, or not at all ([DEFECTS.md](DEFECTS.md)).
     - A fog's explored tiles grow to its map's size, counted once made. The world's navmesh isn't
       counted.
-    - Without a most: bullets that fly until they hit count a volley, though more fly. Bullets
-      whose `ticks` a mod sets to 0 or raises, or that it parents, outlive their emitter's count.
-      A spawner refills its `most` as swarmers lose their `Swarmer2D`, and one whose prefab isn't
-      a swarmer spawns that many a tick. Swarmers' drops, and fighters' hits on each other, count
-      only once made.
+    - A tick resolves at most 1,024 hits of fighters' boxes, the rest waiting for the next tick,
+      and a swing strikes at most 256 entities. The hits' events count once sent.
 - **Garbage.** It is collected at set points between calls, not by Luau's clock, so weak tables
   hold alike everywhere.
 - **Names.** A VM keeps up to 1024 names that scripts give calls taking one: components, UIs,

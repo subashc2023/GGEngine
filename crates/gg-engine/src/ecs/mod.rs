@@ -196,8 +196,7 @@ pub trait Component: Reflect + Clone {
     /// - A script's write of a number counts what it adds to them. A script's text counts only
     ///   itself, so they mustn't grow as a text grows: sand's shrink as its cells grow.
     /// - It reads only fields a tween can't ease: integers, text and handles, never a float or a
-    ///   vector. A tween writes as the world steps, past the count. A mod's tween of a `Rewind`'s
-    ///   seconds is refused for that.
+    ///   vector. A tween writes as the world steps, past the count.
     /// - A mod's write of a number calls it twice, so it must be cheap.
     fn made_bytes(&self, _world: &World) -> u64 {
         0
@@ -487,6 +486,13 @@ struct Location {
 
 /// The most components a bundle has.
 const MOST: usize = 8;
+
+/// Ticks from one trim of the tables' room to the next ([`World::begin_tick`]).
+const TRIMMED: u64 = 8;
+
+/// The bytes of room the tables' rows keep together past which a trim gives room back: 64 MiB, a
+/// sixteenth of what a mod's scripts fill the world to.
+const TRIM_ROOM: usize = 64 << 20;
 
 impl World {
     /// An empty world like [`World::default`], with IDs drawn from `seed`.
@@ -969,8 +975,20 @@ impl World {
     }
 
     /// Counts a tick begun, as each tick takes its input ([`World::take_player_input`]).
+    ///
+    /// Each [`TRIMMED`] ticks, where the tables' rows' room passes [`TRIM_ROOM`] together, each
+    /// table gives back room its rows left ([`Table::trim`](table::Table::trim)). So room a mod's
+    /// rows left lasts at most twice that, and a world of less room trims nothing, so its tables
+    /// allocate nothing as their rows come and go.
     pub(crate) fn begin_tick(&mut self) {
         self.ticks_begun += 1;
+        if self.ticks_begun.is_multiple_of(TRIMMED) {
+            let tables = self.tables.iter();
+            let room: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
+            for table in &mut self.tables {
+                table.trim(room > TRIM_ROOM);
+            }
+        }
     }
 
     /// How many ticks have begun on it, counting a copy's from its source's.

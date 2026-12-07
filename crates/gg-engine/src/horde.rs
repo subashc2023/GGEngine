@@ -19,7 +19,7 @@ use tracing::warn;
 use crate::ecs::{PrefabCopies, Writable, splitmix64};
 use crate::navigation::near::Grid;
 use crate::navigation::{HordeFlows, Navigation};
-use crate::{Component, Entity, EntityId, Prefab, Reflect, Tick, Transform, World};
+use crate::{Component, Entity, EntityId, Prefab, PrefabRoot, Reflect, Tick, Transform, World};
 
 #[cfg(test)]
 mod tests;
@@ -66,7 +66,7 @@ const NONE: u32 = u32::MAX;
 /// its death sends the last hit's attacker `SwarmKill`, each a [`SwarmHit`].
 ///
 /// A swarmer under a parent doesn't move and isn't hit.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Swarmer2D {
     /// What it seeks: none to stand.
     pub target: Option<Entity>,
@@ -100,7 +100,8 @@ pub struct Swarmer2D {
     pub flow: bool,
     /// Whether it stood heaped at the last step, not heading for its target.
     pub heaped: bool,
-    /// What it leaves where it dies, such as a pickup: none for nothing.
+    /// What it leaves where it dies, such as a pickup: none for nothing. A spawner's instance
+    /// leaves it only while the world holds fewer of it than the most `most` of its spawners.
     pub drop: Option<Prefab>,
     /// The groups it's in, as a collider's.
     #[reflect(default = u32::MAX)]
@@ -136,6 +137,21 @@ impl Default for Swarmer2D {
         }
     }
 }
+
+impl Component for Swarmer2D {
+    /// What its `drop` makes as it dies: an instance of the prefab, with what the instance's own
+    /// swarmers drop and its spawners make, as a spawner counts its instances. So a swarmer a mod
+    /// spawns counts its drop, which a death makes later without a count.
+    fn made_bytes(&self, world: &World) -> u64 {
+        self.drop.map_or(0, |drop| world.spawned_bytes(drop, 1))
+    }
+
+    fn makes() -> bool {
+        true
+    }
+}
+
+impl Writable for Swarmer2D {}
 
 /// A hit on a [`Swarmer2D`], as the events `SwarmHit` and `SwarmKill` carry it and
 /// [`Horde2D::hits`] lists it.
@@ -215,7 +231,9 @@ impl Default for Strike2D {
 /// such as just past a view's edge round its hero.
 ///
 /// [`step_physics`](crate::step_physics) spawns first in each tick. `due` grows by `rate` a second,
-/// and each spawn takes 1 from it, while the world holds fewer than `most` swarmers. At the cap,
+/// and each spawn takes 1 from it, while the world holds fewer than `most` swarmers, or instances
+/// of the spawners' prefabs where those are more. An instance keeps its [`PrefabRoot`], which
+/// scripts can't take away, so it counts though it holds no `Swarmer2D` or loses it. At the cap,
 /// `due` empties. Each spawn is at a point along the rectangle's edge that `seed` picks, at the
 /// spawner's own z, and seeks `around`.
 ///
@@ -258,8 +276,9 @@ impl Default for SwarmSpawner2D {
 
 impl Component for SwarmSpawner2D {
     /// The swarmers it keeps the world to, where its prefab's are swarmers: its `most` instances
-    /// of its prefab, with those of the spawners its instances reach, each prefab at the most
-    /// `most` of its spawners, or fewer where all their `most`s bound them. None at a `most` of 0.
+    /// of its prefab and what they drop, with those of the spawners its instances reach, each
+    /// prefab at the most `most` of its spawners, or fewer where all their `most`s bound them.
+    /// None at a `most` of 0.
     fn made_bytes(&self, world: &World) -> u64 {
         let instances = |prefab| world.spawned_bytes(prefab, self.most);
         self.prefab.map_or(0, instances)
@@ -424,6 +443,12 @@ pub struct Horde2D {
     flows: HordeFlows,
     /// The prefabs that failed to spawn, warned of once each.
     refused: Vec<Prefab>,
+    /// The spawners' prefabs this step, sorted; each prefab a death of this step drops, with its
+    /// instances in the world; and each prefab of the swarmers dying with a drop, with the most
+    /// `most` of its spawners.
+    prefabs: Vec<Prefab>,
+    dropped: Vec<(Prefab, u32)>,
+    mosts: Vec<(Prefab, u32)>,
 }
 
 impl Clone for Horde2D {
@@ -522,6 +547,10 @@ pub(crate) fn settle(world: &mut World) {
 
 impl Horde2D {
     /// Spawns what each [`SwarmSpawner2D`] owes, the spawners in ID order.
+    ///
+    /// They count the world's swarmers, or the instances of their prefabs where those are more:
+    /// each instance keeps its [`PrefabRoot`], which scripts can't take away, though it holds no
+    /// `Swarmer2D` or loses it.
     fn spawn(&mut self, world: &mut World) {
         let mut count: u32 = 0;
         if let Some(swarmer) = world.component::<Swarmer2D>() {
@@ -529,6 +558,19 @@ impl Horde2D {
             count = tables.map(|table| table.entities().len() as u32).sum();
         }
         list::<SwarmSpawner2D>(world, &mut self.listed);
+        self.prefabs.clear();
+        for &(_, entity) in &self.listed {
+            let spawner = world.get::<SwarmSpawner2D>(entity).expect("listed");
+            self.prefabs.extend(spawner.prefab);
+        }
+        // Sorted, so each instance costs a search, however many prefabs the spawners spawn.
+        self.prefabs.sort_unstable();
+        self.prefabs.dedup();
+        if !self.prefabs.is_empty() {
+            let roots = world.query::<&PrefabRoot>();
+            let spawned = roots.filter(|root| self.prefabs.binary_search(&root.0).is_ok());
+            count = count.max(spawned.count() as u32);
+        }
         for at in 0..self.listed.len() {
             let entity = self.listed[at].1;
             let spawner = *world.get::<SwarmSpawner2D>(entity).expect("listed");
@@ -928,14 +970,59 @@ impl Horde2D {
                     let _ = world.send(by, "SwarmKill", &last);
                 }
             }
+            let of = world.get::<PrefabRoot>(body.entity).map(|root| root.0);
             let _ = world.despawn(body.entity);
-            if let Some(prefab) = swarmer.drop {
+            if let Some(prefab) = swarmer.drop
+                && self.drops(world, of, prefab)
+            {
                 let at = body.at.as_dvec2().extend(body.z);
                 if let Err(error) = world.spawn_copy(&mut self.copies, prefab, at) {
                     refuse(&mut self.refused, world, body.entity, prefab, &error);
                 }
             }
         }
+        self.dropped.clear();
+        self.mosts.clear();
+    }
+
+    /// Whether the death of an instance of prefab `of` may drop an instance of `prefab`, counting
+    /// it if so: while the world holds fewer instances of `prefab` than the most `most` of the
+    /// spawners of `of`. A swarmer no spawner's prefab spawned drops always.
+    ///
+    /// Spawners' instances die and come back without end, so their drops, which may lie until
+    /// collected, are held to what the world's measure counts of them with their swarmers
+    /// ([`World::spawned_bytes`]). Other swarmers die once each, and each counted its drop while
+    /// it lived ([`Swarmer2D`]'s `made_bytes`), as a mod's spawn of it did.
+    fn drops(&mut self, world: &World, of: Option<Prefab>, prefab: Prefab) -> bool {
+        let Some(of) = of else {
+            return true;
+        };
+        let most = match self.mosts.iter().find(|&&(spawns, _)| spawns == of) {
+            Some(&(_, most)) => most,
+            None => {
+                let spawners = world.query::<&SwarmSpawner2D>();
+                let spawning = spawners.filter(|spawner| spawner.prefab == Some(of));
+                let most = spawning.map(|spawner| spawner.most).max().unwrap_or(0);
+                self.mosts.push((of, most));
+                most
+            }
+        };
+        if most == 0 {
+            return true;
+        }
+        let at = match self.dropped.iter().position(|&(of, _)| of == prefab) {
+            Some(at) => at,
+            None => {
+                let roots = world.query::<&PrefabRoot>();
+                let instances = roots.filter(|root| root.0 == prefab).count();
+                self.dropped.push((prefab, instances as u32));
+                self.dropped.len() - 1
+            }
+        };
+        let instances = &mut self.dropped[at].1;
+        let room = *instances < most;
+        *instances += u32::from(room);
+        room
     }
 
     /// Flies the pickups within a collector's pull to it, collects those that arrive, and

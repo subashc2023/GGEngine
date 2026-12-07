@@ -1,10 +1,10 @@
 //! The room a mod's scripts have to add to the world (docs/LUAU.md's sandbox).
 //!
-//! A run of a mod's VM measures the world as it first adds to it ([`World::measure`], with the
-//! saves, and the sounds, music and scene the tick asked for). Each call then counts what it
-//! copies into the world, before copying it. A call that would take the measure and the run's
-//! counts past [`MAX_WORLD`] fails with `script.world_full`, as a call past the budget fails. So
-//! the mod's calls add nothing more until a later run measures room in the world.
+//! A run of a mod's VM measures the world as it first adds to it ([`World::measure`], with what
+//! [`beside`] counts). Each call then counts what it copies into the world, before copying it. A
+//! call that would take the measure and the run's counts past [`MAX_WORLD`] fails with
+//! `script.world_full`, as a call past the budget fails. So the mod's calls add nothing more until a
+//! later run measures room in the world.
 //!
 //! - The counts come from the world and the scripts' values, never from a VM's memory or a
 //!   capacity. So every peer refuses at the same call. A server's client measures its own view,
@@ -13,27 +13,23 @@
 //!   grid their text makes. What a call makes past that count, such as a prefab's instance or the
 //!   room a number calls for ([`Component::made_bytes`](crate::Component::made_bytes)), counts once
 //!   made: a call it takes past the most is undone and fails.
+//! - A call that moves an entity to another table counts that table where none holds its types yet:
+//!   `gg.add`, `gg.remove`, a rider, `gg.sleep`, `gg.tween` and `gg.play` before the move, a spawn
+//!   once made. `gg.wake`, a rider's removal and the engine's removal of a tween or `Asleep` count
+//!   nothing: the next run's measure counts the tables they make.
 //! - A call the room refuses leaves its count out. A call counted that then fails for another
 //!   reason, such as `gg.add` of a component the entity has, keeps its count for the run. So does
 //!   a count of what a call made, though the call is then undone. So the run's later calls fail
 //!   before they copy, and failing calls can't copy without end.
-//! - These calls count nothing, so they pass in a full world: one that only takes away, a text or
-//!   number that makes no more, a save no larger, a floor taken up or laid over another, and a tile
-//!   world's tile set where it's changed already. A carve counts the most it could add.
-//! - A `Rewind` keeps a copy of the whole world for each tick its `seconds` keep, so the world
-//!   counts once more for each copy ([`Room::times`]).
-//!   - The run finds the copies as it first measures the world, and counts more as a call writes,
-//!     gives or spawns a `Rewind`.
-//!   - A call that keeps more copies is undone past the most, as a number's room is. Once it
-//!     passes, it lets go of the ring ([`release_ring`]). A call that keeps fewer passes.
-//!   - The copies a call drops stay in the ring until [`step_rewind`](crate::step_rewind) next
-//!     keeps a copy or lets go of the ring, so every run counts them until then
-//!     ([`most_kept`](crate::rewind::most_kept)).
-//! - A mod's tween of a `Rewind`'s field is refused (`gg.tween`): its seconds would change as the
-//!   world steps, past the count. The engine's other counts read only integers, text and handles,
-//!   which tweens don't ease.
-//! - A write of a number reads the room only for a type that makes more than its fields hold, or
-//!   a `Rewind`. So a mod's writes cost alike however many tables the world has.
+//! - These calls count nothing, so they pass in a full world: one that only takes away without
+//!   making a table, a text or number that makes no more, a save no larger, a floor taken up or
+//!   laid over another, and a tile world's tile set where it's changed already. A carve counts the
+//!   most it could add.
+//! - The room counts the world once. A `Rewind`'s copies of it are held to their own bytes apart
+//!   ([`Rewind`](crate::Rewind)), so a `Rewind` given, spawned, raised or tweened counts as any
+//!   component does.
+//! - A write of a number reads the room only for a type that makes more than its fields hold. So a
+//!   mod's writes cost alike however many tables the world has.
 //! - A game's own scripts add without count, like Rust code.
 //! - What the world frees during a run counts at the next run's measure.
 
@@ -44,10 +40,10 @@ use gg_core::Error;
 
 use super::Shared;
 use super::saves::Saves;
+use crate::World;
 use crate::audio::Queue;
 use crate::ecs::Measured;
 use crate::net::MAX_WORLD;
-use crate::{Entity, Rewind, World};
 
 /// What the world's measures keep between runs, which a context's mods share
 /// ([`Hosts`](super::Hosts)): they measure one world.
@@ -55,16 +51,13 @@ pub(super) type Kept = Rc<RefCell<Measured>>;
 
 /// The world's room for a mod's additions in a run of its VM.
 pub(super) struct Room {
-    /// The world's measure at the run's first addition, with what the run counted since, and how
-    /// many times the room counts it ([`times`](Self::times)); `None` before that addition.
-    used: Cell<Option<(u64, u64)>>,
+    /// The world's measure at the run's first addition, with what the run counted since; `None`
+    /// before that addition.
+    used: Cell<Option<u64>>,
     /// The most bytes the world measures with a run's additions: [`MAX_WORLD`] but in tests.
     most: Cell<u64>,
     /// What the world's measures keep between runs.
     pub(super) kept: RefCell<Kept>,
-    /// The tables searches for a `Rewind` have walked, for tests of what a mod's calls cost.
-    #[cfg(test)]
-    searched: Cell<u64>,
 }
 
 impl Room {
@@ -73,38 +66,12 @@ impl Room {
             used: Cell::new(None),
             most: Cell::new(MAX_WORLD as u64),
             kept: RefCell::default(),
-            #[cfg(test)]
-            searched: Cell::new(0),
         }
     }
 
     /// Starts a run of the VM: its first addition measures the world again.
     pub(super) fn start(&self) {
         self.used.set(None);
-    }
-
-    /// Measures `world` as a run first adds to it ([`measured`]), and finds how many times the
-    /// room counts it.
-    fn first(&self, world: &World, kept: &mut Measured) -> (u64, u64) {
-        (measured(world, kept), self.times(world))
-    }
-
-    /// How many times `world`'s measure counts toward the most: once, and once more for each copy
-    /// of the world that a `Rewind` keeps or its ring holds
-    /// ([`most_kept`](crate::rewind::most_kept)), each holding all of it.
-    ///
-    /// It searches every table for a `Rewind`, so a run does it once, as it first measures.
-    fn times(&self, world: &World) -> u64 {
-        #[cfg(test)]
-        self.searched
-            .set(self.searched.get() + world.tables().len() as u64);
-        crate::rewind::most_kept(world).saturating_add(1)
-    }
-
-    /// The tables searches for a `Rewind` have walked.
-    #[cfg(test)]
-    pub(super) fn searched(&self) -> u64 {
-        self.searched.get()
     }
 
     /// The most bytes the world measures with a run's additions.
@@ -156,19 +123,18 @@ pub(super) fn adds(
     if bytes == 0 {
         return Ok(0);
     }
-    let (used, times) = (room.used.get()).unwrap_or_else(|| room.first(world, &mut kept));
+    let used = (room.used.get()).unwrap_or_else(|| measured(world, &mut kept));
     let after = used.saturating_add(bytes);
-    if after.saturating_mul(times) > room.most.get() {
-        room.used.set(Some((used, times)));
-        return Err(full(bytes, used, times, room.most.get()));
+    if after > room.most.get() {
+        room.used.set(Some(used));
+        return Err(full(bytes, used, room.most.get()));
     }
-    room.used.set(Some((after, times)));
+    room.used.set(Some(after));
     Ok(bytes)
 }
 
 /// Counts what a mod's call made in `world` past what [`adds`] counted before the copy, such as a
-/// prefab's instance, the room a number calls for, or a `Rewind`'s copies of the world ([`keeps`]
-/// first). `bytes` says how many, as for `adds`.
+/// prefab's instance or the room a number calls for. `bytes` says how many, as for `adds`.
 ///
 /// Fails with `script.world_full` where that takes the world's measure past the most. The caller
 /// then undoes what the call made. The count stays, so the run's later calls fail before they make
@@ -184,62 +150,16 @@ pub(super) fn added(
     let room = &shared.room;
     let kept = room.kept.borrow();
     let mut kept = kept.borrow_mut();
-    let ((used, times), more) = match room.used.get() {
+    let (used, more) = match room.used.get() {
         Some(used) => (used, bytes(world, &mut kept)),
         // A first measure counts what was made already.
-        None => (room.first(world, &mut kept), 0),
+        None => (measured(world, &mut kept), 0),
     };
     let after = used.saturating_add(more);
-    room.used.set(Some((after, times)));
-    match after.saturating_mul(times) > room.most.get() {
-        true => Err(full(more, used, times, room.most.get())),
+    room.used.set(Some(after));
+    match after > room.most.get() {
+        true => Err(full(more, used, room.most.get())),
         false => Ok(()),
-    }
-}
-
-/// Counts the copies of the world that `entity`'s `Rewind` keeps, as a mod's call just wrote or
-/// gave it: the run counts the world once more for each, from here ([`added`] checks them).
-///
-/// Before the run's first addition, it counts nothing: that addition's measure finds them. Copies
-/// a call drops stay in the ring until [`step_rewind`](crate::step_rewind) next keeps a copy or
-/// lets go of the ring, so this never lowers the count.
-pub(super) fn keeps(shared: &Shared, world: &World, entity: Entity) {
-    let room = &shared.room;
-    if let Some((used, times)) = room.used.get() {
-        let copies = crate::rewind::kept_by(world, entity);
-        room.used
-            .set(Some((used, times.max(copies.saturating_add(1)))));
-    }
-}
-
-/// [`keeps`] for each entity at or under `root`, which a mod's spawn just made. Returns whether one
-/// holds a `Rewind`, so the spawn lets go of the ring once it passes ([`release_ring`]).
-pub(super) fn keeps_under(shared: &Shared, world: &World, root: Entity) -> bool {
-    let id = world.component::<Rewind>();
-    let Some(id) = id.filter(|_| shared.held.is_some()) else {
-        return false;
-    };
-    let (mut left, mut found) = (vec![root], false);
-    while let Some(entity) = left.pop() {
-        left.extend(world.children(entity).into_iter().flatten());
-        if world.has(entity, id) {
-            keeps(shared, world, entity);
-            found = true;
-        }
-    }
-    found
-}
-
-/// Lets go of `world`'s `Rewind` ring once a mod's call that raised the copies a `Rewind` keeps
-/// passed [`added`]'s check: it wrote seconds that keep more, or gave or spawned a `Rewind`.
-///
-/// Each of the ring's copies holds the world of its tick, within the room that fewer copies left.
-/// Were they kept, a mod that each tick empties what it added, keeps a tick more and fills the
-/// world again would leave the ring past the room, about 10 times it at 38,400 copies. Every peer
-/// runs the same call at the same point, so their rings stay alike.
-pub(super) fn release_ring(shared: &Shared, world: &mut World) {
-    if shared.held.is_some() {
-        crate::rewind::release(world);
     }
 }
 
@@ -254,41 +174,39 @@ pub(super) fn declares(shared: &Shared, world: &World, bytes: u64) -> Result<(),
     }
     let room = &shared.room;
     let used = measured(world, &mut room.kept.borrow().borrow_mut());
-    let times = room.times(world);
-    match used.saturating_add(bytes).saturating_mul(times) > room.most.get() {
-        true => Err(full_text(bytes, used, times, room.most.get())),
+    match used.saturating_add(bytes) > room.most.get() {
+        true => Err(full_text(bytes, used, room.most.get())),
         false => Ok(()),
     }
 }
 
-/// What `world` measures, its saves included, and the sounds, music and scene its tick asked for.
+/// What `world` measures, with what [`beside`] counts.
 fn measured(world: &World, kept: &mut Measured) -> u64 {
+    world.measure(kept).saturating_add(beside(world))
+}
+
+/// What `world` holds that its measure leaves out, which a mod's calls add to and a copy of the
+/// world holds: its saves, and the sounds, music and scene its tick asked for. Each is alike on
+/// every peer: saves are saved, and the asks empty as each tick ends.
+pub(crate) fn beside(world: &World) -> u64 {
     let saves = world.resource::<Saves>().map_or(0, Saves::bytes);
     let queued = world.resource::<Queue>().map_or(0, Queue::bytes);
     let scene = world.scene_asked().map_or(0, |scene| scene.len() as u64);
-    let measured = world.measure(kept).saturating_add(saves);
-    measured.saturating_add(queued).saturating_add(scene)
+    saves.saturating_add(queued).saturating_add(scene)
 }
 
 /// The `script.world_full` error of a call adding `bytes` to a world that measures `used` with
-/// what the run added, counted `times` over, past `most`.
-fn full(bytes: u64, used: u64, times: u64, most: u64) -> mlua::Error {
-    let message = full_text(bytes, used, times, most);
+/// what the run added, past `most`.
+fn full(bytes: u64, used: u64, most: u64) -> mlua::Error {
+    let message = full_text(bytes, used, most);
     mlua::Error::external(Error::new("script.world_full", message))
 }
 
-fn full_text(bytes: u64, used: u64, times: u64, most: u64) -> String {
-    let copies = match times {
-        1 => String::new(),
-        times => format!(
-            ", and as much again for each of the {} copies of it a `Rewind` keeps",
-            times - 1
-        ),
-    };
+fn full_text(bytes: u64, used: u64, most: u64) -> String {
     format!(
         "the mod's calls would add {bytes} bytes to a world that measures {used} bytes with what \
-         they added this tick{copies}, past the most a mod's scripts fill it to, {most}: what they \
-         add fails until the world has room"
+         they added this tick, past the most a mod's scripts fill it to, {most}: what they add \
+         fails until the world has room"
     )
 }
 
@@ -316,9 +234,9 @@ mod tests {
     use crate::grant::Grant;
     use crate::reflect::{Ident, Value};
     use crate::{
-        Asleep, Belt, Bullet2D, BulletEmitter2D, Component, Context, Entity, Job, Name, Rewind,
-        Sand, SwarmSpawner2D, Swarmer2D, TerrainGen, TileGen, TileMap, TileWorld, Transform,
-        Tweens, World,
+        Asleep, Belt, Bullet2D, BulletEmitter2D, Component, Context, Entity, Job, Name, PrefabRoot,
+        Rewind, Sand, SwarmSpawner2D, Swarmer2D, TerrainGen, TileGen, TileMap, TileWorld,
+        Transform, Tweens, World,
     };
 
     /// What the scripts ride on.
@@ -662,6 +580,8 @@ mod tests {
             "gg.belt_insert(line, 0, 1)",
             "gg.sleep(grown, 4)",
             "line[gg.component(\"Belt\").length] = 1000000",
+            // A table of `Grow` alone, which no entity has had.
+            "gg.remove(grown, \"Counter\")",
         ] {
             let text = format!("{start}{adds}");
             let ran = called::<()>(&mut host, cx.world_mut(), &text, args());
@@ -676,8 +596,9 @@ mod tests {
             "grown[Grow.s] = \"\"",
             "gg.belt_take(line, 0, 8)",
             "line[gg.component(\"Belt\").length] = 1024",
-            "gg.remove(grown, \"Counter\")",
             "gg.despawn(gone)",
+            // To the table of no types, which `bare` is in.
+            "gg.remove(line, \"Belt\")",
         ] {
             let text = format!("{start}{goes}");
             let ran = called::<()>(&mut host, cx.world_mut(), &text, args());
@@ -798,8 +719,8 @@ mod tests {
 
     /// A spawner counts its most swarmers before it spawns them, each an instance of its prefab: a
     /// mod's `most` past the world's room is set back, and those spawned measure no more than it
-    /// counted. A mod's tween of its rate goes on: the count reads only integers, which tweens
-    /// don't ease.
+    /// counted, beside the table they make, which counts once made. A mod's tween of its rate goes
+    /// on: the count reads only integers, which tweens don't ease.
     #[test]
     fn a_spawner_counts_its_most_swarmers_before_it_spawns_them() {
         let mut world = World::default();
@@ -836,11 +757,14 @@ mod tests {
         let id = world.component::<SwarmSpawner2D>().expect("registered");
         let counted = world.made_bytes(spawner, id);
         let before = world.measure(&mut Measured::default());
+        let tables = world.tables().len();
         for _ in 0..16 {
             crate::step_physics(&mut world);
         }
         assert_eq!(world.query::<&Swarmer2D>().count(), 64);
-        let spawned = world.measure(&mut Measured::default()) - before;
+        // The swarmers' table counts once made.
+        let made = world.tables_bytes_from(tables);
+        let spawned = world.measure(&mut Measured::default()) - before - made;
         assert!(spawned <= counted, "{spawned} spawned of {counted} counted");
         let ramp = "local spawner = ...\n\
                     gg.tween(spawner, gg.component(\"SwarmSpawner2D\").rate, 1280, 1)";
@@ -849,62 +773,128 @@ mod tests {
         assert_eq!(world.query::<&Tweens>().count(), 1);
     }
 
-    /// A `Rewind` keeps a copy of the whole world for each tick its seconds keep, so the world
-    /// counts once more for each. A mod's spawn that fits the world fails beside a `Rewind` of a
-    /// quarter of a second, and a mod's `Rewind` or seconds that keep past the room are refused
-    /// or set back. A mod's tween of them is refused, because it would write them as the world
-    /// steps.
+    /// A swarmer counts what its `drop` makes as it dies, so a mod's swarmers that die at once
+    /// leave the world within its room. A mod spawns foes of 4 KiB until the room is full, each
+    /// dropping a chest of 64 KiB as it dies at the next step. Counted with their chests, they stop
+    /// where the room holds the chests their deaths leave.
     #[test]
-    fn a_rewind_counts_the_world_again_for_each_copy_it_keeps() {
+    fn a_mod_s_swarmers_count_what_they_drop() {
+        let mut world = World::default();
+        let registered = world.register_all::<(Transform, Swarmer2D, Name)>();
+        registered.expect("described");
+        world.register::<PrefabRoot>().expect("described");
+        let add = |world: &mut World, path: &str, entity: (Transform, Option<Swarmer2D>)| {
+            let mut scratch = world.scratch();
+            let size = if entity.1.is_some() { 4096 } else { 65536 };
+            let spawned = scratch.spawn((entity.0, Name("x".repeat(size))));
+            if let Some(foe) = entity.1 {
+                scratch.insert(spawned, foe).expect("alive");
+            }
+            let text = scratch.save_scene(&[spawned]).expect("saved");
+            let assets = world.assets_mut();
+            assets.add_prefab(path.into(), path.into(), Some(text.into()))
+        };
+        let chest = add(&mut world, "chest.prefab", (Transform::IDENTITY, None));
+        let foe = Swarmer2D {
+            health: 0,
+            drop: Some(chest),
+            ..Swarmer2D::default()
+        };
+        add(&mut world, "foe.prefab", (Transform::IDENTITY, Some(foe)));
+        let room = 4 << 20;
+        let mut host = modded(&["write"], room);
+        let fill = "local made = 0\n\
+                    while pcall(gg.spawn, {}, { prefab = \"foe.prefab\" }) do\n\
+                        made += 1\n\
+                    end\n\
+                    return made";
+        let made: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
+        assert!(made > 16, "{made} foes");
+        crate::step_physics(&mut world);
+        assert_eq!(world.query::<&Swarmer2D>().count(), 0, "each died");
+        let chests = world.query::<&Name>().count();
+        assert_eq!(chests, made as usize, "a chest each");
+        let measured = world.measure(&mut Measured::default());
+        assert!(measured <= room, "{measured} of {chests} chests in {room}");
+    }
+
+    /// A mod's `Rewind` of ten minutes keeps copies whose memory fits the ring's bytes. A copy of
+    /// a context's world shares the world's component types, and counts a constant for the rest of
+    /// the world beside its content, and the slots entities left, which each copy holds.
+    #[test]
+    fn a_mod_s_ten_minutes_of_copies_fit_the_ring_s_bytes() {
+        let mut cx = Context::seeded(1);
+        let world = cx.world_mut();
+        let mut host = modded(&["write"], 1 << 30);
+        let rewind = "local made = {}\n\
+                      for i = 1, 500 do made[i] = gg.spawn({ Name = \"\" }) end\n\
+                      for _, entity in made do gg.despawn(entity) end\n\
+                      return gg.spawn({ Rewind = { seconds = 600 } })";
+        let _: Lua_ = called(&mut host, world, rewind, ()).expect("ten minutes");
+        let most = 4 << 20;
+        crate::rewind::limit(world, most);
+        // The ring's memory is what its ticks allocated as it grew. Past that, each tick copies
+        // into the memory of the slot it reuses.
+        let (mut allocated, mut ticks) = (0, 0);
+        while ticks < 2048 {
+            let (bytes, ()) = crate::allocations::bytes(|| {
+                crate::step_rewind(world);
+            });
+            let kept = crate::rewind::held(world).0;
+            if kept <= ticks {
+                break;
+            }
+            (allocated, ticks) = (allocated + bytes, kept);
+        }
+        let held = crate::rewind::held(world).1;
+        assert!(held <= most && ticks < 2048, "{ticks} ticks of {held}");
+        assert!(
+            allocated <= most,
+            "{allocated} bytes allocated for {ticks} copies counted as {held}"
+        );
+    }
+
+    /// A `Rewind`'s copies are held to their own bytes, so the room counts the world once. Beside
+    /// a 10 s `Rewind` whose ring is full, a mod's name of 256 KiB fits a room of 4 MiB, and a
+    /// mod fills the room to near its most. A mod's `Rewind` of ten minutes passes, and so do its
+    /// raise of the seconds and its tween of them.
+    #[test]
+    fn a_rewind_leaves_a_mod_the_world_s_room() {
         let mut world = World::default();
         world.register_all::<(Name, Rewind)>().expect("described");
         for _ in 0..16 {
             world.spawn(Name("x".repeat(4096)));
         }
+        let rewind = world.spawn(Rewind::default());
+        for _ in 0..640 {
+            crate::step_rewind(&mut world);
+        }
+        assert_eq!(crate::rewind::copies(&world).count(), 640, "10 s of copies");
         let grant = ["read:Rewind", "write:Rewind", "write:Name", "write:Tweens"];
-        let mut host = modded(&grant, 4 << 20);
-        let kept = "gg.spawn({ Rewind = { seconds = 600 } })";
-        let ran = called::<()>(&mut host, &mut world, kept, ());
-        assert_eq!(
-            code_of(&ran),
-            Some("script.world_full"),
-            "ten minutes of copies"
-        );
-        assert!(world.query::<&Rewind>().next().is_none());
-        // A quarter of a second: 16 copies.
-        let rewind = Rewind {
-            seconds: 0.25,
-            ..Rewind::default()
-        };
-        let rewind = world.spawn(rewind);
+        let room = 4 << 20;
+        let mut host = modded(&grant, room);
         let named = "gg.spawn({ Name = string.rep(\"y\", 262144) })";
-        let ran = called::<()>(&mut host, &mut world, named, ());
-        assert_eq!(
-            code_of(&ran),
-            Some("script.world_full"),
-            "256 KiB, 17 times"
-        );
-        let longer = "local rewind = ...\n\
-                      local Rewind = gg.component(\"Rewind\")\n\
-                      local set = pcall(function() rewind[Rewind.seconds] = 60 end)\n\
-                      return set, rewind[Rewind.seconds]";
-        let held = handle(rewind.to_bits());
-        let set: (bool, f32) = called(&mut host, &mut world, longer, held).expect("ran");
-        assert_eq!(
-            set,
-            (false, 0.25),
-            "seconds that keep past the room are set back"
-        );
-        let tween = "local rewind = ...\n\
-                     gg.tween(rewind, gg.component(\"Rewind\").seconds, 60, 1)";
-        let ran = called::<()>(&mut host, &mut world, tween, held);
-        assert_eq!(
-            code_of(&ran),
-            Some("script.bad_argument"),
-            "a tween of them"
+        called::<()>(&mut host, &mut world, named, ()).expect("256 KiB fits once");
+        let fill = "local made = 0\n\
+                    while pcall(gg.spawn, { Name = string.rep(\"y\", 16384) }) do\n\
+                        made += 1\n\
+                    end\n\
+                    return made";
+        let _: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
+        let measured = world.measure(&mut Measured::default());
+        assert!(
+            measured > room * 3 / 4 && measured <= room,
+            "{measured} in {room}"
         );
         world.despawn(rewind).expect("alive");
-        called::<()>(&mut host, &mut world, named, ()).expect("256 KiB fits once");
+        crate::step_rewind(&mut world);
+        let spawned = "return gg.spawn({ Rewind = { seconds = 600 } })";
+        let rewind: Lua_ = called(&mut host, &mut world, spawned, ()).expect("ten minutes");
+        let raise = "local rewind = ...\n\
+                     local Rewind = gg.component(\"Rewind\")\n\
+                     rewind[Rewind.seconds] = 6000\n\
+                     gg.tween(rewind, Rewind.seconds, 60, 1)";
+        called::<()>(&mut host, &mut world, raise, rewind).expect("raised and tweened");
     }
 
     /// A send refused pays the budget for its walk of the event, an interrupt a pair. So a mod's
@@ -1074,14 +1064,13 @@ mod tests {
 
     /// A mod's writes cost what they cost in a world of one table, however many tables its types
     /// make. A write of a number reads the room only for a type that makes more than its fields
-    /// hold, or a `Rewind`. A run measures the world, and searches its tables for a `Rewind`, once,
-    /// as it first adds. So 12 types making 4,096 tables can't make each write measure or search
-    /// them all.
+    /// hold. A run measures the world once, as it first adds. So 12 types making 4,096 tables
+    /// can't make each write measure them all, though a `Rewind` keeps copies.
     #[test]
     fn a_mod_s_writes_cost_alike_however_many_tables_the_world_has() {
-        // The tables in a world of a table for each set of `types` types, and the tables a mod's
-        // run of `writes` writes of each kind searched.
-        let searched = |types: u32, writes: u32| {
+        // The tables in a world of a table for each set of `types` types, and the measures a mod's
+        // run of `writes` writes of each kind took.
+        let measured = |types: u32, writes: u32| {
             let mut world = World::default();
             let registered = world.register_all::<(Counter, Belt, Rewind)>();
             registered.expect("described");
@@ -1106,6 +1095,8 @@ mod tests {
             let counter = world.spawn(Counter { count: 0 });
             world.add_default(counter, "Note").expect("added");
             let line = world.spawn(Belt::default());
+            world.spawn(Rewind::default());
+            crate::step_rewind(&mut world);
             let mut host = modded(&["write:Counter", "write:Belt", "write:Note"], 1 << 30);
             let text = "local counter, line, writes = ...\n\
                         local Counter = gg.component(\"Counter\")\n\
@@ -1117,106 +1108,135 @@ mod tests {
                             counter[Note.s] = string.rep(\"x\", i % 7)\n\
                         end";
             let args = (handle(counter.to_bits()), handle(line.to_bits()), writes);
-            let room = &host.shared.room;
-            let before = (room.searched(), room.measures());
+            let before = host.shared.room.measures();
             called::<()>(&mut host, &mut world, text, args).expect("written");
-            let room = &host.shared.room;
-            (
-                world.tables().len() as u64,
-                room.searched() - before.0,
-                room.measures() - before.1,
-            )
+            let measures = host.shared.room.measures() - before;
+            (world.tables().len() as u64, measures)
         };
         for types in [0, 12] {
-            let (tables, searched_once, measured_once) = searched(types, 1);
+            let (tables, measured_once) = measured(types, 1);
             assert_eq!(
-                (searched_once, measured_once),
-                (tables, 1),
-                "{types} types: a search and a measure as it first adds"
+                measured_once, 1,
+                "{types} types: a measure as it first adds"
             );
             assert_eq!(
-                searched(types, 1000),
-                (tables, searched_once, measured_once),
-                "{types} types: a thousand writes of each kind search and measure as one does"
+                measured(types, 1000),
+                (tables, measured_once),
+                "{types} types: a thousand writes of each kind measure as one does"
             );
         }
-        assert!(searched(12, 1).0 > 4096);
+        assert!(measured(12, 1).0 > 4096);
     }
 
-    /// The slots of `world`'s `Rewind`'s ring, and what the world and the ring's copies measure
-    /// together, spare slots included.
-    fn with_ring(world: &World) -> (usize, u64) {
-        let measured = |world: &World| world.measure(&mut Measured::default());
-        let copies = crate::rewind::copies(world);
-        let ring = copies.fold((0, 0), |(slots, ring), copy| {
-            (slots + 1, ring + measured(copy))
-        });
-        (ring.0, measured(world) + ring.1)
-    }
-
-    /// A `Rewind`'s copies count until its ring drops them. A mod's call that lowers the seconds,
-    /// or takes the `Rewind` away, leaves the copies in the ring until the next tick. Every run
-    /// until then counts them, though it measures the world after the call. So right after each
-    /// fill, the world and a ring of 32 copies of a world of about a 40th of the room fit the room
-    /// together.
+    /// A mod's `gg.add` and `gg.remove` count the table their move would make, and the world's
+    /// measure counts every table. So a mod of 12 types that walks the 4,096 sets of them on one
+    /// entity, a type given or taken away at each step, fails with `script.world_full` in a room
+    /// of 1 MiB, its tables within the room.
     #[test]
-    fn a_rewind_s_copies_count_until_its_ring_drops_them() {
+    fn a_mod_s_tables_count_against_the_room() {
+        let mut world = World::default();
+        world.register::<Counter>().expect("described");
+        for n in 0..12 {
+            let number = vec![(Ident::Borrowed("n"), Kind::Number, Value::F64(0.0))];
+            world
+                .declare(&format!("T{n}"), "", number)
+                .expect("declared");
+        }
+        let walker = world.spawn(Counter { count: 0 });
+        let room = 1 << 20;
+        let held = Held::new("walker".to_owned(), Grant::all());
+        let mut host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+        host.shared.room.limit(room);
+        // A Gray code's walk: each step flips one type.
+        let walk = "local walker = ...\n\
+                    local held = {}\n\
+                    for step = 1, 4095 do\n\
+                        local flipped = bit32.bxor(bit32.bxor(step, bit32.rshift(step, 1)),\n\
+                            bit32.bxor(step - 1, bit32.rshift(step - 1, 1)))\n\
+                        local n = bit32.countrz(flipped)\n\
+                        local name = \"T\" .. n\n\
+                        local moved, why\n\
+                        if held[n] then\n\
+                            moved, why = pcall(gg.remove, walker, name)\n\
+                        else\n\
+                            moved, why = pcall(gg.add, walker, name, {})\n\
+                        end\n\
+                        if not moved then error(why) end\n\
+                        held[n] = not held[n]\n\
+                    end";
+        let ran = called::<()>(&mut host, &mut world, walk, handle(walker.to_bits()));
+        assert_eq!(code_of(&ran), Some("script.world_full"));
+        let tables = world.tables().len() as u64;
+        assert!(tables < room / 256, "{tables} tables");
+        let measured = world.measure(&mut Measured::default());
+        assert!(measured <= room, "{measured} in {room}");
+    }
+
+    /// What the world measures, and the ticks its `Rewind`'s ring keeps with what their copies hold
+    /// together, as the ring counts them.
+    fn with_ring(world: &World) -> (u64, (usize, u64)) {
+        let measured = world.measure(&mut Measured::default());
+        (measured, crate::rewind::held(world))
+    }
+
+    /// A `Rewind`'s copies keep within their own bytes as a mod fills the world to its room each
+    /// tick, and lowers the seconds or takes the `Rewind` away: the world within the room, the
+    /// ring within its bytes, each copy counted as a fresh measure counts it.
+    #[test]
+    fn a_rewind_s_copies_keep_within_their_bytes_as_a_mod_fills_the_world() {
         let mut world = World::default();
         world.register_all::<(Name, Rewind)>().expect("described");
-        for _ in 0..40 {
-            world.spawn(Name("x".repeat(2_500)));
-        }
-        // Names of 16 KiB in a room of 4 MiB, so a fill's spawns pay their names within a budget.
         let room = 4 << 20;
+        let rewind = world.spawn(Rewind {
+            seconds: 0.5,
+            ..Rewind::default()
+        });
+        crate::rewind::limit(&mut world, 3 * room);
         let mut host = modded(&["read:Rewind", "write:Rewind", "write:Name"], room);
-        let spawn = "return gg.spawn({ Rewind = { seconds = 0.5 } })";
-        let rewind: Lua_ = called(&mut host, &mut world, spawn, ()).expect("spawned");
-        for _ in 0..40 {
-            crate::step_rewind(&mut world);
-        }
-        let (slots, held) = with_ring(&world);
-        assert_eq!(slots, 32, "half a second of copies");
-        assert!(held > room * 3 / 4, "{held} in {room}");
+        // Names of 16 KiB in a room of 4 MiB, so a fill's spawns pay their names within a budget.
         let fill = "local made = 0\n\
                     while pcall(gg.spawn, { Name = string.rep(\"y\", 16384) }) do\n\
                         made += 1\n\
                     end\n\
                     return made";
-        let lower =
-            format!("local rewind = ...\nrewind[gg.component(\"Rewind\").seconds] = 0\n{fill}");
-        // The run that lowers the seconds first, and a later run in the same tick.
-        let _: u32 = called(&mut host, &mut world, &lower, rewind.clone()).expect("filled");
-        let _: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
-        let (slots, held) = with_ring(&world);
-        assert_eq!(slots, 32, "the copies stay until the next tick");
-        assert!(held <= room, "{held} in {room}, the seconds lowered");
+        for tick in 0..40 {
+            crate::step_rewind(&mut world);
+            let made: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
+            assert!(tick > 0 || made > 200, "{made} names of 16 KiB");
+            let (measured, (ticks, held)) = with_ring(&world);
+            assert!(measured <= room, "tick {tick}: {measured} in {room}");
+            assert!(held <= 3 * room, "tick {tick}: {ticks} ticks of {held}");
+        }
+        let (_, (ticks, _)) = with_ring(&world);
+        assert!(
+            (2..=3).contains(&ticks),
+            "{ticks} ticks of a world near its room"
+        );
+        let counted: u64 = (crate::rewind::kept(&world).into_iter())
+            .map(crate::rewind::bytes_of)
+            .sum();
+        assert_eq!(
+            crate::rewind::held(&world).1,
+            counted,
+            "as fresh measures count"
+        );
+        let lower = "local rewind = ...\nrewind[gg.component(\"Rewind\").seconds] = 0";
+        called::<()>(&mut host, &mut world, lower, handle(rewind.to_bits())).expect("lowered");
         crate::step_rewind(&mut world);
-        let made: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
-        let (slots, held) = with_ring(&world);
-        assert_eq!(slots, 1, "a copy");
-        assert!(made > 16, "{made} names of 16 KiB");
-        assert!(held <= room, "{held} in {room}, a copy kept");
+        assert_eq!(with_ring(&world).1.0, 1, "a copy");
+        let remove = "local rewind = ...\ngg.remove(rewind, \"Rewind\")";
+        called::<()>(&mut host, &mut world, remove, handle(rewind.to_bits())).expect("removed");
         crate::step_rewind(&mut world);
-        let remove = format!("local rewind = ...\ngg.remove(rewind, \"Rewind\")\n{fill}");
-        let _: u32 = called(&mut host, &mut world, &remove, rewind).expect("filled");
-        let (slots, held) = with_ring(&world);
-        assert_eq!(slots, 1, "the copy stays until the next tick");
-        assert!(held <= room, "{held} in {room}, the `Rewind` taken away");
-        crate::step_rewind(&mut world);
-        let more: u32 = called(&mut host, &mut world, fill, ()).expect("filled");
-        let (slots, held) = with_ring(&world);
-        assert_eq!(slots, 0, "no copy without a `Rewind`");
-        assert!(more > 16, "{more} names of 16 KiB more");
-        assert!(held <= room, "{held} in {room}, none kept");
+        assert_eq!(with_ring(&world).1, (0, 0), "none kept without a `Rewind`");
+        assert_eq!(crate::rewind::copies(&world).count(), 0);
     }
 
-    /// A mod's call that keeps more copies of the world lets go of the `Rewind`'s ring, whose
-    /// copies hold worlds within the room that fewer copies left. So a mod that, each tick, empties
-    /// its names, keeps a tick more and fills the world again to its new room leaves the world and
-    /// the ring within the room at every tick. Kept, the ring would hold each older, larger world,
-    /// past the room by the fifth tick. A `Rewind` given or spawned lets go of it too.
+    /// A raise of a `Rewind`'s seconds keeps its copies within their bytes, a game's as well as a
+    /// mod's: a mod that, each tick, empties its names, keeps a tick more and fills the world again
+    /// to its room leaves the ring within its bytes at every tick, and so does a game's raise to
+    /// ten minutes.
     #[test]
-    fn a_mod_s_raise_of_a_rewind_s_copies_lets_go_of_its_ring() {
+    fn a_raise_of_a_rewind_s_seconds_keeps_its_copies_within_their_bytes() {
         let mut world = World::default();
         world.register_all::<(Name, Rewind)>().expect("described");
         let rewind = Rewind {
@@ -1226,6 +1246,7 @@ mod tests {
         let rewind = world.spawn(rewind);
         let named: Vec<Entity> = (0..160).map(|_| world.spawn(Name(String::new()))).collect();
         let room = 4 << 20;
+        crate::rewind::limit(&mut world, 2 * room);
         let grant = ["read:Rewind", "write:Rewind", "read:Name", "write:Name"];
         let mut host = modded(&grant, room);
         let names = named.iter().map(|name| handle(name.to_bits()));
@@ -1247,41 +1268,34 @@ mod tests {
             let args = (handle(rewind.to_bits()), names.clone());
             let filled: u32 = called(&mut host, &mut world, raise, args).expect("ran");
             assert!(filled > 0, "tick {tick}: room for a name");
-            let (_, held) = with_ring(&world);
-            assert!(held <= room, "tick {tick}: {held} in {room}");
+            let (measured, (ticks, held)) = with_ring(&world);
+            assert!(measured <= room, "tick {tick}: {measured} in {room}");
+            assert!(held <= 2 * room, "tick {tick}: {ticks} ticks of {held}");
         }
         let seconds = world.get::<Rewind>(rewind).expect("a `Rewind`").seconds;
         assert_eq!(seconds, 33.0 * crate::Tick::SECONDS, "each raise passed");
-        let empty = "local named, names = ...\n\
-                     local Name = gg.component(\"Name\")[\"0\"]\n\
-                     for _, name in names do name[Name] = \"\" end\n";
-        for adds in [
-            "gg.add(named, \"Rewind\", { seconds = 0.25 })",
-            "gg.spawn({ Rewind = { seconds = 0.25 } })",
-        ] {
+        world.get_mut::<Rewind>(rewind).expect("a `Rewind`").seconds = 600.0;
+        for _ in 0..16 {
             crate::step_rewind(&mut world);
-            assert_eq!(with_ring(&world).0, 1, "a copy kept");
-            let text = format!("{empty}{adds}");
-            let args = (handle(named[0].to_bits()), names.clone());
-            called::<()>(&mut host, &mut world, &text, args).expect(adds);
-            assert_eq!(with_ring(&world).0, 0, "{adds}: let go of");
+            let (_, (ticks, held)) = with_ring(&world);
+            assert!(held <= 2 * room, "{ticks} ticks of {held}");
         }
     }
 
-    /// A mod's write of a `Rewind`'s number that keeps fewer copies of the world, or no more,
-    /// passes where the world has no room, as a write that makes less does. Its `action` counts
-    /// like any text. A game's 10 s `Rewind` counts a world of 34 KB past a room of 16 MiB, so a
-    /// mod's sound and a longer `action` are refused. Yet its run lowers the seconds, sets
+    /// A mod's write of a `Rewind`'s numbers counts nothing, so it passes where the world has no
+    /// room, as a write that makes less does. Its `action` counts like any text: a longer `action`
+    /// and a mod's sound are refused in a full world, yet its run raises the seconds, sets
     /// `rewinding` and shortens the `action`.
     #[test]
-    fn a_mod_s_writes_that_keep_fewer_copies_pass_in_a_full_world() {
+    fn a_mod_s_writes_of_a_rewind_s_numbers_pass_in_a_full_world() {
         let mut world = World::default();
         world.register_all::<(Name, Rewind)>().expect("described");
         for _ in 0..8 {
             world.spawn(Name("x".repeat(4096)));
         }
         let rewind = world.spawn(Rewind::default());
-        let mut host = modded(&["read:Rewind", "write:Rewind"], 16 << 20);
+        let full = world.measure(&mut Measured::default());
+        let mut host = modded(&["read:Rewind", "write:Rewind"], full);
         let held = handle(rewind.to_bits());
         let longer = "local rewind = ...\n\
                       rewind[gg.component(\"Rewind\").action] = \"Rewind back\"";
@@ -1294,7 +1308,7 @@ mod tests {
         let writes = "local rewind = ...\n\
                       local Rewind = gg.component(\"Rewind\")\n\
                       local played = pcall(gg.play_sound, \"chime\")\n\
-                      rewind[Rewind.seconds] = 0.5\n\
+                      rewind[Rewind.seconds] = 600\n\
                       rewind[Rewind.rewinding] = true\n\
                       rewind[Rewind.action] = \"Back\"\n\
                       return played, rewind[Rewind.seconds], rewind[Rewind.rewinding], \
@@ -1303,7 +1317,7 @@ mod tests {
             called(&mut host, &mut world, writes, held).expect("written");
         assert_eq!(
             ran,
-            (false, 0.5, true, "Back".to_owned()),
+            (false, 600.0, true, "Back".to_owned()),
             "the sound refused, the writes kept"
         );
     }
@@ -1344,10 +1358,11 @@ mod tests {
     /// A scene change the engine refuses leaves the world a record of it, which each of a
     /// `Rewind`'s copies holds: the path's first 64 bytes, there and in the message, and the
     /// message's first 4,096. So a mod's path of 0.9 MiB each tick, missing or not a path, which
-    /// the room holds as it's asked, leaves the world and its copies within the room once refused.
-    /// Each line logged of it quotes 64 bytes of the path.
+    /// the room holds as it's asked, leaves the world within the room once refused. Each copy
+    /// counts the record at its most in the ring's bytes, as a joiner's copies count it, though
+    /// they lack it. Each line logged of it quotes 64 bytes of the path.
     #[test]
-    fn refused_scene_paths_leave_the_world_and_its_copies_within_the_room() {
+    fn refused_scene_paths_leave_the_world_and_its_copies_counted() {
         let dir = Scratch::new("luau-room-scenes");
         let mut cx = Context::seeded(1).root(&dir.0);
         let rewind = Rewind {
@@ -1379,11 +1394,26 @@ mod tests {
         assert!(largest < 1 << 10, "a line of {largest} bytes");
         let held = |world: &World| world.measure(&mut Measured::default()) + world.refused_bytes();
         let world = cx.world();
-        let copies = crate::rewind::copies(world);
-        let ring = copies.fold((0, 0), |(slots, ring), copy| (slots + 1, ring + held(copy)));
-        assert_eq!(ring.0, 16, "a quarter of a second of copies");
-        let all = held(world) + ring.1;
-        assert!(all <= room, "{all} in {room}");
+        assert!(held(world) <= room, "{} in {room}", held(world));
+        let kept = crate::rewind::kept(world);
+        assert_eq!(kept.len(), 16, "a quarter of a second of copies");
+        let most = crate::scene_change::REFUSED_MOST;
+        for copy in &kept {
+            let record = copy.refused_bytes();
+            assert!(record > 0 && record <= most, "a record of {record} bytes");
+            let counted = crate::rewind::bytes_of(copy);
+            let measured = copy.measure(&mut Measured::content());
+            assert!(
+                counted >= measured + most,
+                "{counted} counted of {measured}"
+            );
+        }
+        let counted: u64 = kept.into_iter().map(crate::rewind::bytes_of).sum();
+        assert_eq!(
+            crate::rewind::held(world).1,
+            counted,
+            "the ring counts each record"
+        );
     }
 
     /// A mod's sounds and music count their names against the world's room before the world's
@@ -1460,8 +1490,9 @@ mod tests {
     }
 
     /// A hive whose prefab spawns itself counts the swarmers its spawners keep the world to, each
-    /// an instance of it, since the world's swarmers hold them all to the most of their `most`s. So
-    /// a game holding one leaves mods room, as one holding a spawner keeping none does.
+    /// an instance of it, since the world's swarmers and spawners' instances hold them all to the
+    /// most of their `most`s. So a game holding one leaves mods room, as one holding a spawner
+    /// keeping none does.
     #[test]
     fn a_hive_that_spawns_itself_leaves_mods_room() {
         let mut world = World::default();
@@ -1491,7 +1522,8 @@ mod tests {
         for _ in 0..64 {
             crate::step_physics(&mut world);
         }
-        assert_eq!(world.query::<&Swarmer2D>().count(), 4, "the hive keeps 4");
+        let instances = world.query::<&crate::PrefabRoot>().count();
+        assert_eq!(instances, 4, "the spawners keep 4, hives and outers");
         assert!(world.measure(&mut Measured::default()) < room / 2);
         called::<()>(&mut host, &mut world, named, ()).expect("room for a mod still");
     }

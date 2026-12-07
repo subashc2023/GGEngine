@@ -39,6 +39,7 @@ use crate::{
 /// - It passes through its `owner`'s colliders.
 /// - Bullets never meet each other, so thousands cost what each one's sweep costs.
 /// - A bullet under a parent doesn't fly.
+/// - One an emitter fired carries its [`Fired`] mark, which holds the emitter's bullets.
 ///
 /// Its state is the world's, so replays and peers fly it alike. Its arithmetic is libm's and
 /// parry's.
@@ -88,6 +89,14 @@ impl Default for Bullet2D {
     }
 }
 
+/// The [`BulletEmitter2D`] that fired a bullet, which counts it while the bullet lives.
+///
+/// A volley gives each of its bullets one. Scripts read it, but can't give it, write it or take it
+/// away (`reflect.read_only`). So a bullet a script stops counting down, reparents or strips of
+/// its [`Bullet2D`] still counts toward its emitter's most, until it's despawned.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+pub struct Fired(pub Option<Entity>);
+
 /// What a [`Bullet2D`] sends the entity whose collider it hit, as the event `BulletHit`.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct BulletHit {
@@ -116,6 +125,10 @@ pub struct BulletHit {
 /// as a disc of `color` ([`Circle`]), or with a `texture`, as a sprite of it tinted `color`. It
 /// flies in the same step. Its owner is the entity's root, so a ship's guns don't hit the ship. The rest of
 /// it is this emitter's fields of its name.
+///
+/// It keeps at most `count` bullets for each of their `ticks` alive, or for 640 volleys
+/// where `ticks` is 0, as the world's measure counts them. Its bullets count by their [`Fired`]
+/// marks, whatever scripts write of them: a volley past that most isn't fired.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct BulletEmitter2D {
     /// Whether it fires: a game sets it, such as while a button is held.
@@ -200,18 +213,27 @@ impl Default for BulletEmitter2D {
     }
 }
 
+impl BulletEmitter2D {
+    /// The most of its bullets alive: a volley of `count` for each of their `ticks`, or for
+    /// [`FLIGHT`] volleys of bullets that fly until they hit.
+    fn most(&self) -> u64 {
+        let volleys = match self.ticks {
+            0 => FLIGHT,
+            ticks => ticks,
+        };
+        u64::from(self.count.max(1)).saturating_mul(u64::from(volleys))
+    }
+}
+
 impl Component for BulletEmitter2D {
-    /// The bullets it keeps flying at most, 512 bytes each: a volley of `count` at each step, each
-    /// bullet for its `ticks`. A step fires a volley at most, but `every` and `wait` don't bound
-    /// how often, since scripts write them. Bullets that fly until they hit (`ticks` 0) count a
-    /// volley, though more of them may fly.
+    /// The bullets it keeps alive at most, 576 bytes each: a volley of `count` for each of their
+    /// `ticks`, or for 640 volleys of bullets that fly until they hit. Its bullets' marks
+    /// hold it to that ([`Fired`]), however often scripts have it fire.
     ///
     /// It counts while they fly, as entities the world's measure counts too. So the world counts
     /// its bullets alive and to come, up to twice as many as can be alive.
     fn made_bytes(&self, _world: &World) -> u64 {
-        let volleys = self.ticks.max(1);
-        let bullets = u64::from(self.count.max(1)).saturating_mul(u64::from(volleys));
-        bullets.saturating_mul(BULLET_BYTES)
+        self.most().saturating_mul(BULLET_BYTES)
     }
 
     fn makes() -> bool {
@@ -222,12 +244,17 @@ impl Component for BulletEmitter2D {
 impl Writable for BulletEmitter2D {}
 
 /// What a bullet an emitter fires adds to the world's measure at most: its entity, and its
-/// `Transform`, `Bullet2D` and `Sprite` or `Circle`.
-pub(crate) const BULLET_BYTES: u64 = 512;
+/// `Transform`, `Bullet2D`, `Fired` and `Sprite` or `Circle`.
+pub(crate) const BULLET_BYTES: u64 = 576;
+
+/// The volleys an emitter whose bullets fly until they hit (`ticks` 0) keeps alive at most.
+pub(crate) const FLIGHT: u32 = 640;
 
 /// A bullet to spawn: where it starts and what it is.
 #[derive(Clone, Copy)]
 pub(super) struct Shot {
+    /// The emitter that fired it.
+    emitter: Entity,
     at: DVec3,
     bullet: Bullet2D,
     size: f32,
@@ -239,6 +266,8 @@ pub(super) struct Shot {
 #[derive(Default)]
 pub(super) struct Bullets {
     due: Vec<(Entity, BulletEmitter2D)>,
+    /// The emitters of the world's bullets, by their marks, sorted.
+    fired: Vec<Entity>,
     shots: Vec<Shot>,
     /// The bullets under a parent, which don't fly, by handle.
     children: Vec<Entity>,
@@ -259,9 +288,12 @@ impl Physics2D {
         self.fly(world);
     }
 
-    /// Spawns the volleys of the emitters that are due, in the emitters' order.
+    /// Spawns the volleys of the emitters that are due, in the emitters' order, each while its
+    /// bullets alive and the volley fit its most.
     fn fire(&mut self, world: &mut World) {
-        let Bullets { shots, due, .. } = &mut self.bullets;
+        let Bullets {
+            shots, due, fired, ..
+        } = &mut self.bullets;
         due.clear();
         for (entity, emitter) in world.query_mut::<(Entity, &mut BulletEmitter2D)>() {
             emitter.wait = emitter.wait.saturating_sub(1);
@@ -273,8 +305,17 @@ impl Physics2D {
             emitter.angle = turned(emitter.angle, emitter.spin);
         }
         shots.clear();
+        fired.clear();
+        if !due.is_empty() {
+            fired.extend(world.query::<&Fired>().filter_map(|fired| fired.0));
+            fired.sort_unstable();
+        }
         for (entity, emitter) in due.iter() {
-            volley(world, *entity, emitter, shots);
+            let first = fired.partition_point(|fired| fired < entity);
+            let alive = fired[first..].partition_point(|fired| fired == entity) as u64;
+            if alive + u64::from(emitter.count.max(1)) <= emitter.most() {
+                volley(world, *entity, emitter, shots);
+            }
         }
         for shot in shots.iter() {
             let at = Transform::from_translation(shot.at)
@@ -286,13 +327,13 @@ impl Physics2D {
                     texture: shot.texture,
                     ..Sprite::default()
                 };
-                world.spawn((at, sprite, shot.bullet));
+                world.spawn((at, sprite, shot.bullet, Fired(Some(shot.emitter))));
             } else {
                 let disc = Circle {
                     color: shot.color,
                     ..Circle::default()
                 };
-                world.spawn((at, disc, shot.bullet));
+                world.spawn((at, disc, shot.bullet, Fired(Some(shot.emitter))));
             }
         }
     }
@@ -489,6 +530,7 @@ fn volley(world: &World, entity: Entity, emitter: &BulletEmitter2D, shots: &mut 
             owner: Some(owner),
         };
         shots.push(Shot {
+            emitter: entity,
             at: from,
             bullet,
             size: emitter.size,

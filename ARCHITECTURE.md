@@ -1145,7 +1145,8 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
 - `step_rewind` plays time backwards: a `Rewind` keeps a copy of the world as each tick starts, and
   a tick while its action is held puts the newest back instead of running
   ([rewind.rs](crates/gg-engine/src/rewind.rs)).
-  - The copies are rollback's `World::rewind` into a ring, so a full ring reuses its memory.
+  - The copies are rollback's `World::rewind` into a ring, so a full ring reuses its memory. The
+    ring counts at most 1 GiB of copies, dropping the oldest past it ([Trust](#trust)).
   - Players' actions and the tick's input stay the present's, so letting go runs forward. So do
     authors' edits: an edit drops the copies kept before it, so a log's entries never hold a world
     that a rewind took back.
@@ -1379,20 +1380,33 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 - What a mod's scripts add to the world fails past 1 GiB of world (`script.world_full`), declared
   defaults included. A game's own scripts add without bound, like Rust code.
   - The world is measured from its content, never from capacities or a VM's memory, so every peer
-    refuses at the same call. It counts the most that the engine's types in
-    [docs/LUAU.md](docs/LUAU.md)'s sandbox make, such as a generated map's tiles, and once more for
-    each copy of the world a `Rewind` keeps, until its ring drops the copy. What else the engine
-    makes counts once made, or not at all ([DEFECTS.md](docs/DEFECTS.md)).
-  - Each call counts what it adds before it copies. What it makes past that count, such as a
-    prefab's instance or the room a number calls for, counts once made, and the call is undone past
-    the bound. Those counts read only integers, text and handles, which tweens don't ease. A mod's
-    tween of a `Rewind`'s field is refused, since a tween writes as the world steps.
+    refuses at the same call. It counts each table, empty or not, what rapier keeps for each body,
+    collider, character and joint, scripts' components that left their entities, and the most that
+    the engine's types in [docs/LUAU.md](docs/LUAU.md)'s sandbox make, such as a generated map's
+    tiles. What else the engine makes counts once made, or not at all
+    ([DEFECTS.md](docs/DEFECTS.md)).
+  - Each call counts what it adds before it copies, with the table it moves an entity to where none
+    holds those types yet. What it makes past that count, such as a prefab's instance or the room
+    a number calls for, counts once made, and the call is undone past the bound. Those counts read
+    only integers, text and handles, which tweens don't ease.
   - Calls that count nothing pass in a full world: a text, number or save that makes no more, a
-    write of a `Rewind`'s number that keeps no more copies, a floor taken up or laid over another,
-    a tile world's tile set again, and calls that only take away. A carve counts the most it could
-    add.
-  - A mod's call that keeps more copies makes the `Rewind` forget those it kept, which hold worlds
-    the room counted fewer times.
+    floor taken up or laid over another, a tile world's tile set again, and calls that only take
+    away to a table made already. A carve counts the most it could add.
+  - The engine's steps hold what they make to a most: an emitter's bullets by its count for their
+    ticks, by marks scripts can't take away; a spawner's instances, and their drops, by its
+    `most`; a tick's hits and a swing's struck. A swarmer counts what it drops.
+  - Once the tables' room passes 64 MiB together, every 8 ticks a table that held at most a
+    quarter of its room gives the rest back, so the room a mod fills and frees doesn't outlast its
+    rows. Below that, tables keep their room, so their rows come and go without allocating.
+- A `Rewind`'s copies of the world count at most 1 GiB together, past which the oldest go. A copy
+  past that alone is kept alone. The room counts the world once, so a `Rewind` a mod gives, raises
+  or tweens counts as any component.
+  - A copy counts its content as the world's measure does, the slots its entities left, and a
+    constant for the rest, the record of a refused scene change at its most among it. The count
+    reads only what every peer holds alike, so every peer drops the same copies.
+  - Copies share the world's component types. A copy goes into the memory of a slot whose room
+    is at most 4 times its count, else into memory of its own, so the ring's memory stays within
+    about 5 times its count.
 - A world from another run loads within 4 GiB past its bytes
   ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's

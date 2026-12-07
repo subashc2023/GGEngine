@@ -12,11 +12,11 @@
 //! and another writes, so a slow link never holds the main thread:
 //!
 //! ```text
-//! hello\tgg-lockstep 13\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-lockstep 14\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the joiner, as it connects: its app, engine,
 //!                                                      build, layers, mods' data (its digest,
 //!                                                      `-` for none) and the port its packets
-//!                                                      come from; `gg-rollback 13` if rollback
+//!                                                      come from; `gg-rollback 14` if rollback
 //! refused <why>                                      the host, refusing it, before it closes
 //! k                                                  either, after a second with nothing else to
 //!                                                      write, while its frames count on or are

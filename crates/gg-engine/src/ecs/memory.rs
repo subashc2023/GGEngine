@@ -100,6 +100,21 @@ pub(crate) fn map_bytes<K, V, S>(map: &HashMap<K, V, S>) -> usize {
 }
 
 impl World {
+    /// The bytes the room of its tables' rows and of its slots takes, about, from their
+    /// capacities: room its rows and entities may have left, which a copy into its memory keeps.
+    ///
+    /// It reads capacities, which differ between peers, so it may steer memory, never what peers
+    /// compare.
+    pub(crate) fn room_bytes(&self) -> u64 {
+        let tables = self.tables.iter();
+        let tables: usize = tables.map(|table| table.room_bytes(&self.components)).sum();
+        let slots = self.meta.capacity() * size_of::<Meta>()
+            + self.entity_ids.capacity() * size_of::<Option<EntityId>>()
+            + self.resets.capacity() * size_of::<u64>()
+            + self.free.capacity() * size_of::<u32>();
+        (tables + slots) as u64
+    }
+
     /// What its memory holds, in bytes, by table and component, and what it keeps beside them.
     ///
     /// It visits every value of a type that counts its heap bytes, so call it for a report, not

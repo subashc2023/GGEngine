@@ -8,10 +8,13 @@
 //!   platform's sizes, which may differ between peers' platforms.
 //! - It walks values with a digest that counts in place of mixing ([`hash::measure`]), so a string
 //!   costs its length, not its bytes.
-//! - What the engine makes of a row beside its fields counts too ([`Component::made_bytes`]).
+//! - What the engine makes of a row beside its fields counts too ([`Component::made_bytes`]),
+//!   unless a [`Measured`] measures content alone, as a `Rewind`'s copies do.
+//! - Each table counts, empty or not, and so does what rapier keeps for each body, collider,
+//!   character and joint, and what scripts' components that left their entities keep ([`Gone`]).
 //! - What a [`Measured`] keeps makes a measure walk only the rows changed since the last.
 
-use std::any::Any;
+use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ptr;
@@ -21,21 +24,42 @@ use std::sync::{Arc, Weak};
 use super::declared::{Declared, Kind, Slot};
 use super::scene::Expanding;
 use super::table::{ComponentId, Table};
-use super::{Entity, Events, Parent, World, hash};
+use super::{Entity, Events, Gone, Parent, World, hash};
 #[cfg(doc)]
 use crate::Component;
 use crate::assets::Assets;
 use crate::reflect::{Ident, Reflect, Shape, Type, Types, Value};
-use crate::{Prefab, PrefabRoot, SandCells, SwarmSpawner2D, Transform};
+use crate::{Prefab, PrefabRoot, SandCells, SwarmSpawner2D, Swarmer2D, Transform};
 
 /// Bytes an entity measures beside its components: its slot, ID, place in its table and hash state.
 pub(crate) const ENTITY_BYTES: u64 = 128;
+
+/// Bytes a slot no entity holds measures in a copy of the world: its generation, place and links,
+/// its ID's place, its place among the free, its hash state, and its share of the room the index
+/// of entities by ID keeps, which a copy takes whole.
+const FREE_SLOT_BYTES: u64 = 160;
 
 /// Bytes a component's row measures beside its value: its change marks.
 const ROW_BYTES: u64 = 16;
 
 /// Bytes a field of a type a script declared measures in a row, beside its text: a [`Slot`].
-const SLOT_BYTES: u64 = 32;
+pub(super) const SLOT_BYTES: u64 = 32;
+
+/// Bytes a table measures beside its columns and rows: its place among the world's tables, its
+/// entry by its types, and its hash's and change marks' state.
+pub(crate) const TABLE_BYTES: u64 = 256;
+
+/// Bytes each column of a table measures beside its rows: its type, its column's header and its
+/// change marks' and hash's state.
+pub(crate) const COLUMN_BYTES: u64 = 128;
+
+/// Bytes rapier keeps for each 2D body, collider, character controller or joint beside its row:
+/// its sets' entries, and its islands', broad phase's and graphs' parts of it.
+const RAPIER_2D_BYTES: u64 = 1024;
+
+/// Bytes rapier keeps for each 3D body, collider, character controller or joint beside its row,
+/// as [`RAPIER_2D_BYTES`] counts them in 2D.
+const RAPIER_3D_BYTES: u64 = 2048;
 
 /// Bytes a reflection value measures beside its text and the values it holds: a [`Value`].
 pub(crate) const VALUE_BYTES: u64 = 48;
@@ -47,14 +71,23 @@ pub(crate) const FIELD_BYTES: u64 = 24;
 /// value, as one that may hold strings or lists.
 const DEEPEST: u32 = 16;
 
-// A slot and a value count at least what they take on the platform that builds.
+// A slot and a value count at least what they take on the platform that builds, and so does a
+// free slot: its generation, place and links, ID, place among the free, interpolation reset, and
+// hash term, flags and places in the hash's lists.
 const _: () = assert!(size_of::<Slot>() as u64 <= SLOT_BYTES);
 const _: () = assert!(size_of::<Value>() as u64 <= VALUE_BYTES);
+const _: () = assert!(
+    (size_of::<super::Meta>() + size_of::<Option<super::EntityId>>() + 4 + 8 + 8 + 2 + 8) as u64
+        <= FREE_SLOT_BYTES
+);
 
 /// What [`World::measure`] keeps between measures of one world, so a measure walks only the rows
 /// changed since.
 #[derive(Default)]
 pub(crate) struct Measured {
+    /// Whether it measures content alone, leaving out what the engine may make of a row
+    /// ([`Component::made_bytes`]): what a copy of the world holds ([`content`](Self::content)).
+    content: bool,
     /// The world's serial and its types' revision, which the rest is of.
     of: Option<(u64, u64)>,
     /// What each component type's value measures, as types are met.
@@ -76,11 +109,15 @@ struct Cost {
     name: Box<str>,
     /// The declared type it was found for; `None` for a Rust type, which never changes.
     declared: Option<Arc<Declared>>,
-    /// Its size in its row, at least: its described fields, 8 bytes a word.
+    /// Its size in its row, at least: its described fields, 8 bytes a word, and what rapier keeps
+    /// for it.
     size: u64,
     /// Whether each value's walk adds to its size: its values may hold strings or lists, or the
     /// engine makes more of them ([`Component::makes`]).
     walks: bool,
+    /// Whether its values may hold strings or lists, so a walk of their content alone adds to
+    /// their size.
+    holds: bool,
     /// What a component at the type's default adds to a measure, once found.
     default: Option<u64>,
     /// Its text fields that read their text as more than it holds, as sand's cells read a run's
@@ -122,9 +159,16 @@ impl Seen {
 
 impl Walked {
     /// Walks again the rows of `table`'s column of type `id` that changed since the last walk, or
-    /// whose entity did, and returns what the column's rows measure by their walks. `now` is the
-    /// change tick this measure took.
-    fn walk(&mut self, table: &Table, id: ComponentId, world: &World, now: u64) -> u64 {
+    /// whose entity did, and returns what the column's rows measure by their walks: by their
+    /// content alone if `content`. `now` is the change tick this measure took.
+    fn walk(
+        &mut self,
+        table: &Table,
+        id: ComponentId,
+        world: &World,
+        now: u64,
+        content: bool,
+    ) -> u64 {
         let entities = table.entities();
         let marks = table.changed(id).expect("a column of the table's");
         let column = table.column_at(table.position(id).expect("a column of the table's"));
@@ -145,7 +189,10 @@ impl Walked {
             {
                 continue;
             }
-            let bytes = column.measure_row(row, world);
+            let bytes = match content {
+                true => column.content_row(row, world),
+                false => column.measure_row(row, world),
+            };
             #[cfg(test)]
             {
                 self.walked += 1;
@@ -180,6 +227,15 @@ impl Cost {
 }
 
 impl Measured {
+    /// One that measures content alone: what a copy of the world holds, without what the engine
+    /// may make later ([`Component::made_bytes`]), and with the slots no entity holds.
+    pub(crate) fn content() -> Self {
+        Self {
+            content: true,
+            ..Self::default()
+        }
+    }
+
     /// Forgets what it kept of another world, and of each type that changed since: one a script
     /// declared again, or one a rewind took away.
     ///
@@ -238,11 +294,15 @@ impl World {
     /// - A component whose type may hold strings or lists, or [makes](Component::makes) more,
     ///   adds its walk: 8 bytes for each word its digest writes, its strings' bytes
     ///   ([`hash::measure`]), and what the engine makes of it ([`Component::made_bytes`]).
-    /// - The events add what [`Events`] keeps of them, and each declared type its fields'
-    ///   defaults ([`declared_bytes`]).
+    /// - Each table, empty or not, adds [`TABLE_BYTES`], and [`COLUMN_BYTES`] a column.
+    /// - The events add what [`Events`] keeps of them, scripts' components that left their
+    ///   entities what [`Gone`] keeps, and each declared type its fields' defaults
+    ///   ([`declared_bytes`]).
     ///
-    /// It walks only the rows `kept` hasn't seen since they changed. It moves the change tick on,
-    /// so marks made after it are told from those before.
+    /// It walks only the rows `kept` hasn't seen since they changed. Where `kept` measures
+    /// [content](Measured::content), it leaves out what the engine makes, and adds
+    /// [`FREE_SLOT_BYTES`] for each slot no entity holds, which a copy holds too. It moves the
+    /// change tick on, so marks made after it are told from those before.
     pub(crate) fn measure(&self, kept: &mut Measured) -> u64 {
         let _zone = gg_core::zone!();
         #[cfg(test)]
@@ -260,16 +320,21 @@ impl World {
                 None => kept.tables.push(Seen::of(table)),
             }
             let rows = table.entities().len() as u64;
+            total = total.saturating_add(table_bytes(table.components().len()));
             total = total.saturating_add(rows.saturating_mul(ENTITY_BYTES));
+            let content = kept.content;
             for (position, &id) in table.components().iter().enumerate() {
-                let Cost { size, walks, .. } = *kept.cost(self, id);
+                let Cost {
+                    size, walks, holds, ..
+                } = *kept.cost(self, id);
                 let row = ROW_BYTES.saturating_add(size);
                 total = total.saturating_add(row.saturating_mul(rows));
+                let walks = if content { holds } else { walks };
                 if !walks {
                     continue;
                 }
                 let column = kept.tables[at].columns[position].get_or_insert_with(Walked::default);
-                total = total.saturating_add(column.walk(table, id, self, now));
+                total = total.saturating_add(column.walk(table, id, self, now, content));
                 #[cfg(test)]
                 {
                     kept.walked += std::mem::take(&mut column.walked);
@@ -277,9 +342,73 @@ impl World {
             }
         }
         let events = self.resource::<Events>().map_or(0, Events::bytes);
+        let gone = self.resource::<Gone>().map_or(0, Gone::bytes);
+        // A copy holds every slot, those its entities left too, which a world reuses as it spawns.
+        // The slots are saved, so their count is alike on every peer.
+        let free = match kept.content {
+            true => {
+                let living = self.tables.iter().map(|table| table.entities().len());
+                let free = self.meta.len().saturating_sub(living.sum());
+                (free as u64).saturating_mul(FREE_SLOT_BYTES)
+            }
+            false => 0,
+        };
         total
             .saturating_add(events)
+            .saturating_add(gone)
+            .saturating_add(free)
             .saturating_add(declared_bytes(self))
+    }
+
+    /// What the table `entity` would move to as it gains a component of type `id` adds to the
+    /// measure: a table's bytes where no table holds those types yet, else 0. `None` is a type not
+    /// yet registered, which no table holds. 0 for an entity that's dead or has the type.
+    pub(crate) fn table_bytes_gaining(&self, entity: Entity, id: Option<ComponentId>) -> u64 {
+        let Some(at) = self.location(entity) else {
+            return 0;
+        };
+        let from = self.tables[at.table as usize].components();
+        let Some(id) = id else {
+            return table_bytes(from.len() + 1);
+        };
+        let Err(place) = from.binary_search(&id) else {
+            return 0;
+        };
+        let mut signature = Vec::with_capacity(from.len() + 1);
+        signature.extend_from_slice(&from[..place]);
+        signature.push(id);
+        signature.extend_from_slice(&from[place..]);
+        self.new_table_bytes(&signature)
+    }
+
+    /// What the table `entity` would move to as it loses its component of type `id` adds to the
+    /// measure, as [`table_bytes_gaining`](Self::table_bytes_gaining) counts it. 0 for an entity
+    /// that's dead or hasn't the type.
+    pub(crate) fn table_bytes_losing(&self, entity: Entity, id: ComponentId) -> u64 {
+        let Some(at) = self.location(entity) else {
+            return 0;
+        };
+        let from = self.tables[at.table as usize].components();
+        if from.binary_search(&id).is_err() {
+            return 0;
+        }
+        let signature: Vec<ComponentId> = from.iter().copied().filter(|&of| of != id).collect();
+        self.new_table_bytes(&signature)
+    }
+
+    /// What a table of sorted `signature` adds to the measure: its bytes if it isn't made yet.
+    fn new_table_bytes(&self, signature: &[ComponentId]) -> u64 {
+        match self.by_signature.contains_key(signature) {
+            true => 0,
+            false => table_bytes(signature.len()),
+        }
+    }
+
+    /// What the tables made from the `from`th on measure, empty: those a spawn just made.
+    pub(crate) fn tables_bytes_from(&self, from: usize) -> u64 {
+        let made = self.tables.get(from..).unwrap_or_default().iter();
+        let made = made.map(|table| table_bytes(table.components().len()));
+        made.fold(0, u64::saturating_add)
     }
 
     /// What a component of type `id` at its default adds to the world's measure: a row's bytes,
@@ -429,6 +558,8 @@ impl World {
     ///   they reach are at most the most `most` of its spawners, and all of them at most the most
     ///   of all their `most`s ([`Reach`]). It counts the smaller of those two sums. A prefab whose
     ///   spawners spawn it again counts so too.
+    /// - An instance counts with the instance its swarmers drop as they die, since drops are held
+    ///   to the most `most` of the spawners of what dies.
     /// - Spawners spawn apart from each other, so each counts its own most: a spawner in a spawned
     ///   instance counts again what its prefab reaches.
     /// - It loads each prefab's text once while the world's assets and types stay as they are
@@ -456,7 +587,9 @@ impl World {
         let mut reached = Vec::new();
         while let Some(next) = left.pop() {
             let instance = self.prefab_instance(next);
-            reached.push((next, instance.bytes));
+            let drops = instance.drops.iter();
+            let drops = drops.map(|&drop| self.prefab_instance(drop).bytes);
+            reached.push((next, drops.fold(instance.bytes, u64::saturating_add)));
             // A spawner keeping no swarmers spawns nothing.
             for &(spawns, most) in instance.spawns.iter().filter(|&&(_, most)| most > 0) {
                 match mosts.get_mut(&spawns) {
@@ -516,6 +649,7 @@ impl World {
         let mut instance = Instance {
             bytes: 0,
             spawns: Vec::new(),
+            drops: Vec::new(),
         };
         let Ok(template) = Expanding::default().template(self, prefab) else {
             return instance;
@@ -532,18 +666,26 @@ impl World {
             for (id, column) in &part.row {
                 let Cost { size, walks, .. } = *kept.cost(self, *id);
                 let any: &dyn Any = &**column;
-                let walk = match any.downcast_ref::<Vec<SwarmSpawner2D>>() {
+                let walk = if let Some(swarmers) = any.downcast_ref::<Vec<Swarmer2D>>() {
+                    // What a swarmer drops counts by what its prefab reaches, as the drops are
+                    // read, so a prefab that drops itself counts once.
+                    instance
+                        .drops
+                        .extend(swarmers.iter().filter_map(|swarmer| swarmer.drop));
+                    let measured = swarmers.iter().map(|swarmer| hash::measure(self, swarmer));
+                    measured.fold(0, u64::saturating_add)
+                } else if let Some(spawners) = any.downcast_ref::<Vec<SwarmSpawner2D>>() {
                     // What a spawner makes counts by what its prefab reaches.
-                    Some(spawners) => {
-                        let spawns = spawners.iter().filter_map(|spawner| {
-                            (spawner.prefab).map(|prefab| (prefab, spawner.most))
-                        });
-                        instance.spawns.extend(spawns);
-                        let measured = spawners.iter().map(|spawner| hash::measure(self, spawner));
-                        measured.fold(0, u64::saturating_add)
-                    }
-                    _ if walks => column.measure_row(0, self),
-                    _ => 0,
+                    let spawns = spawners.iter().filter_map(|spawner| {
+                        (spawner.prefab).map(|prefab| (prefab, spawner.most))
+                    });
+                    instance.spawns.extend(spawns);
+                    let measured = spawners.iter().map(|spawner| hash::measure(self, spawner));
+                    measured.fold(0, u64::saturating_add)
+                } else if walks {
+                    column.measure_row(0, self)
+                } else {
+                    0
                 };
                 let row = ROW_BYTES.saturating_add(size).saturating_add(walk);
                 total = total.saturating_add(row);
@@ -600,6 +742,8 @@ struct Instance {
     bytes: u64,
     /// Each of its spawners' prefab and `most`.
     spawns: Vec<(Prefab, u32)>,
+    /// What its swarmers drop as they die.
+    drops: Vec<Prefab>,
 }
 
 /// What a prefab's instances reach through the spawners they hold, and through those their spawns
@@ -660,6 +804,45 @@ pub(crate) fn text_bytes(field: &dyn Reflect, text: &[u8]) -> u64 {
     text_measure(any.is::<SandCells>(), text)
 }
 
+/// What a table of `columns` columns measures, empty: [`TABLE_BYTES`], and [`COLUMN_BYTES`] a
+/// column.
+fn table_bytes(columns: usize) -> u64 {
+    TABLE_BYTES.saturating_add(COLUMN_BYTES.saturating_mul(columns as u64))
+}
+
+/// What rapier keeps for each row of type `id` beside the row: [`RAPIER_2D_BYTES`] for a 2D body,
+/// collider, character controller or joint, [`RAPIER_3D_BYTES`] for a 3D one, and 0 for other
+/// types. A `TileMap`'s chunk colliders count as its tiles do.
+fn rapier_bytes(world: &World, id: ComponentId) -> u64 {
+    use crate::{
+        BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CharacterController2D,
+        CharacterController3D, CircleCollider2D, Joint2D, Joint3D, MeshCollider3D, RigidBody2D,
+        RigidBody3D, SphereCollider3D,
+    };
+    let dim2 = [
+        TypeId::of::<RigidBody2D>(),
+        TypeId::of::<BoxCollider2D>(),
+        TypeId::of::<CircleCollider2D>(),
+        TypeId::of::<CharacterController2D>(),
+        TypeId::of::<Joint2D>(),
+    ];
+    let dim3 = [
+        TypeId::of::<RigidBody3D>(),
+        TypeId::of::<BoxCollider3D>(),
+        TypeId::of::<SphereCollider3D>(),
+        TypeId::of::<CapsuleCollider3D>(),
+        TypeId::of::<MeshCollider3D>(),
+        TypeId::of::<CharacterController3D>(),
+        TypeId::of::<Joint3D>(),
+    ];
+    let is = |type_id: &TypeId| world.components.get(*type_id) == Some(id);
+    match (dim2.iter().any(is), dim3.iter().any(is)) {
+        (true, _) => RAPIER_2D_BYTES,
+        (_, true) => RAPIER_3D_BYTES,
+        _ => 0,
+    }
+}
+
 /// What text measures as a field holds it: as sand's cells if `cells`, else as a string.
 fn text_measure(cells: bool, text: &[u8]) -> u64 {
     match cells {
@@ -709,21 +892,24 @@ fn declared_field(name: &str, text: usize) -> u64 {
 fn cost_of(world: &World, id: ComponentId) -> Cost {
     let name = world.components.name(id).into();
     if let Some(declared) = world.components.declared(id) {
+        let texts = declared.fields.iter().any(|&(_, kind)| kind == Kind::Text);
         return Cost {
             name,
             declared: Some(Arc::clone(declared)),
             size: declared.fields.len() as u64 * SLOT_BYTES,
-            walks: declared.fields.iter().any(|&(_, kind)| kind == Kind::Text),
+            walks: texts,
+            holds: texts,
             default: None,
             cells: None,
         };
     }
-    let (size, walks) = described(&world.components.ty(id), world.components.types(), 0);
+    let (size, holds) = described(&world.components.ty(id), world.components.types(), 0);
     Cost {
         name,
         declared: None,
-        size,
-        walks: walks || world.components.makes(id),
+        size: size.saturating_add(rapier_bytes(world, id)),
+        walks: holds || world.components.makes(id),
+        holds,
         default: None,
         cells: None,
     }
@@ -883,6 +1069,7 @@ mod tests {
             crate::TerrainGen,
             crate::BulletEmitter2D,
             crate::SwarmSpawner2D,
+            crate::Swarmer2D,
         )>();
         registered.expect("described");
         for name in [
@@ -894,6 +1081,7 @@ mod tests {
             "TerrainGen",
             "BulletEmitter2D",
             "SwarmSpawner2D",
+            "Swarmer2D",
         ] {
             let id = world.component_named(name).expect("registered");
             assert!(world.components.makes(id), "{name}");
@@ -1163,6 +1351,101 @@ mod tests {
             kept.walked(),
             258,
             "the last row took the place of the one gone"
+        );
+    }
+
+    /// A script's component that left its entity measures what it held while the world's `Gone`
+    /// keeps it for the script's `removed`: a field of 1 MiB still counts once its entity goes.
+    #[test]
+    fn what_scripts_components_leave_counts_until_taken() {
+        let mut world = World::seeded(1);
+        let text = vec![(
+            Ident::Borrowed("s"),
+            Kind::Text,
+            Value::String(String::new()),
+        )];
+        let said = world.declare("Said", "", text).expect("declared");
+        let entity = world.spawn(());
+        world.add_default(entity, "Said").expect("added");
+        let field = world.field_to_set(entity, said, 0, None).expect("a field");
+        field
+            .set_value(&Value::String("s".repeat(1 << 20)))
+            .expect("set");
+        world.start(entity, said);
+        world.despawn(entity).expect("alive");
+        let measured = world.measure(&mut Measured::default());
+        assert!(measured >= 1 << 20, "{measured}");
+    }
+
+    /// Physics' bodies, colliders, characters and joints count what rapier keeps for each beside
+    /// their rows: a 2D body and its box at least 2 KiB, a 3D one's 4 KiB.
+    #[test]
+    fn physics_counts_what_rapier_keeps() {
+        let measure = |dim3: bool| {
+            let mut world = World::seeded(1);
+            for _ in 0..100 {
+                match dim3 {
+                    false => world.spawn((
+                        crate::RigidBody2D::default(),
+                        crate::BoxCollider2D::default(),
+                    )),
+                    true => world.spawn((
+                        crate::RigidBody3D::default(),
+                        crate::BoxCollider3D::default(),
+                    )),
+                };
+            }
+            world.measure(&mut Measured::default())
+        };
+        assert!(measure(false) >= 100 * 2048, "{}", measure(false));
+        assert!(measure(true) >= 100 * 4096, "{}", measure(true));
+    }
+
+    /// A row of 2 KiB.
+    #[derive(Clone, Component)]
+    struct Wide {
+        cells: [u64; 256],
+    }
+
+    /// The world counts each table, empty or not, and a table gives back the room of rows it
+    /// lost where the tables' room is large: 40,000 rows of 2 KiB despawned leave a table of no
+    /// room within 16 ticks. A world of less room keeps it, so its tables allocate nothing.
+    #[test]
+    fn tables_count_and_give_back_their_room() {
+        let room = |world: &World| -> usize {
+            let memory = world.memory();
+            let columns = memory.tables[0].columns.iter();
+            columns.map(|(_, room, _)| room).sum()
+        };
+        let mut world = World::seeded(1);
+        let wide = || Wide { cells: [0; 256] };
+        let rows: Vec<Entity> = (0..40_000).map(|_| world.spawn(wide())).collect();
+        world.spawn(Note {
+            text: String::new(),
+            marks: Vec::new(),
+        });
+        let full = world.measure(&mut Measured::default());
+        for row in rows {
+            world.despawn(row).expect("alive");
+        }
+        let emptied = world.measure(&mut Measured::default());
+        assert!(emptied >= 2 * 256, "{emptied}: two tables");
+        assert!(emptied < full / 1000, "{emptied} of {full}");
+        for _ in 0..16 {
+            world.begin_tick();
+        }
+        assert_eq!(room(&world), 0, "the room of 40,000 rows");
+        let mut small = World::seeded(1);
+        let rows: Vec<Entity> = (0..1_000).map(|_| small.spawn(wide())).collect();
+        for row in rows {
+            small.despawn(row).expect("alive");
+        }
+        for _ in 0..16 {
+            small.begin_tick();
+        }
+        assert!(
+            room(&small) >= 1_000 * 2048,
+            "a world of 2 MiB keeps its room"
         );
     }
 

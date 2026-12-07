@@ -197,6 +197,13 @@ impl Hashed {
             + self.blocks.capacity() * size_of::<Block>()
     }
 
+    /// Gives back the room of its rows' terms and blocks past `rows` rows.
+    pub(super) fn shrink_to(&mut self, rows: usize) {
+        self.terms.shrink_to(rows * self.columns);
+        self.held.shrink_to(rows);
+        self.blocks.shrink_to(rows.div_ceil(BLOCK));
+    }
+
     /// A row pushed, joining at `tick`. Its term is 0 until the next hash.
     pub(super) fn push(&mut self, tick: u64) {
         let row = self.held.len();

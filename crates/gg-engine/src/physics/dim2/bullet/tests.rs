@@ -344,6 +344,68 @@ fn an_emitter_spreads_a_fan_and_aims_at_its_target() {
     }
 }
 
+/// An emitter keeps no more of its bullets alive than its count for its ticks, whatever happens to
+/// them, and 640 volleys of bullets that fly until they hit. So bullets whose ticks are taken to 0
+/// each tick, or that lose their `Bullet2D`, stop its volleys, and an emitter of bullets that never
+/// hit stops at 640 volleys.
+#[test]
+fn an_emitter_keeps_at_most_its_bullets_alive() {
+    let gun = |ticks: u32| {
+        let mut world = World::default();
+        let emitter = BulletEmitter2D {
+            every: 1,
+            count: 4,
+            spread: TAU,
+            ticks,
+            ..BulletEmitter2D::default()
+        };
+        world.spawn((Transform::IDENTITY, emitter));
+        world
+    };
+    let alive = |world: &World| world.query::<&Transform>().count() - 1;
+    let mut world = gun(0);
+    step(&mut world, 700);
+    assert_eq!(
+        alive(&world),
+        4 * 640,
+        "640 volleys that fly until they hit"
+    );
+    for strip in [false, true] {
+        let mut world = gun(8);
+        for _ in 0..64 {
+            let bullets: Vec<Entity> = (world.query::<(Entity, &Bullet2D)>())
+                .map(|(bullet, _)| bullet)
+                .collect();
+            for bullet in bullets {
+                match strip {
+                    false => world.get_mut::<Bullet2D>(bullet).expect("a bullet").ticks = 0,
+                    true => drop(world.remove::<Bullet2D>(bullet)),
+                }
+            }
+            step(&mut world, 1);
+        }
+        assert_eq!(alive(&world), 4 * 8, "stripped: {strip}");
+    }
+}
+
+/// A bullet an emitter fires, a sprite or a disc with its mark, measures no more than an emitter
+/// counts for it.
+#[test]
+fn a_fired_bullet_measures_within_what_its_emitter_counts() {
+    for texture in [None, Some(Texture::WHITE)] {
+        let mut world = World::default();
+        let emitter = BulletEmitter2D {
+            texture,
+            ..BulletEmitter2D::default()
+        };
+        world.spawn((Transform::IDENTITY, emitter));
+        step(&mut world, 1);
+        let fired = world.query::<(Entity, &Fired)>().next().expect("fired").0;
+        let measured = world.measure_tree(&mut crate::ecs::Measured::default(), fired);
+        assert!(measured <= BULLET_BYTES, "{measured}: {texture:?}");
+    }
+}
+
 #[test]
 fn a_snapshot_flies_bullets_as_its_world_does() {
     let mut world = World::default();
@@ -417,7 +479,7 @@ fn a_barrage_hashes_as_its_reference_says() {
     step(&mut world, 256);
     assert!(world.query::<&Bullet2D>().count() > 100);
     let content = world.hash().content;
-    assert_eq!(content, 0x2cd4_abe3_7485_191f, "{content:#018x}");
+    assert_eq!(content, 0x6131_1518_96c6_702b, "{content:#018x}");
 }
 
 /// What 4,000 bullets cost, 100 spawned and 100 ending each tick, beside 20 targets.

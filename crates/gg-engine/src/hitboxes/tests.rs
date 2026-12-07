@@ -64,6 +64,30 @@ fn hurt() -> Hitbox {
     }
 }
 
+/// A tick resolves at most [`MOST_HITS`] hits, in the order hits resolve, and a swing strikes at
+/// most [`MOST_STRUCK`] entities. So 64 fighters on one spot, each striking every other, send at
+/// most 1,024 of each event a tick, and a swing among 300 strikes 256 of them.
+#[test]
+fn hits_stop_at_their_most_a_tick_and_a_swing() {
+    let mut world = World::default();
+    for _ in 0..64 {
+        fighter(&mut world, 0.0, vec![attack(0, 64), hurt()], None);
+    }
+    tick(&mut world);
+    let landed = sent(&mut world, "HitLanded");
+    assert_eq!(landed.len(), 1024, "a tick's hits");
+    let mut world = World::default();
+    let attacker = fighter(&mut world, 0.0, vec![attack(0, 64)], None);
+    for _ in 0..300 {
+        fighter(&mut world, 0.5, vec![hurt()], None);
+    }
+    for _ in 0..4 {
+        tick(&mut world);
+    }
+    let struck = &world.get::<Hitboxes>(attacker).expect("a fighter").struck;
+    assert_eq!(struck.len(), 256, "a swing's");
+}
+
 /// A box is out on the cells from its first for its frames, and a flipbook's cell decides which
 /// are out. At 16 cells a second, a cell lasts 4 of 64 ticks, so an attack on cell 2 hits at the
 /// eighth tick, the first that shows it.

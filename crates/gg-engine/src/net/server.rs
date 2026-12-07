@@ -15,7 +15,7 @@
 //! A client's stream is lines like [a lockstep session's](super), except for these:
 //!
 //! ```text
-//! hello\tgg-server 9\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
+//! hello\tgg-server 10\tShards\t0.1.0 debug dev\t3f8a6c2e9b1d4057\tShards Inspector\t-\t50123
 //!                                                    the client: its app, engine, build, layers,
 //!                                                      mods' data (its digest, `-` for none)
 //!                                                      and the port its packets come from
@@ -91,7 +91,7 @@ use crate::recording::text;
 /// The hello's first part: the protocol and its version.
 ///
 /// A client's must match it. A change to the lines or the packets takes it to the next version.
-pub(super) const PROTOCOL: &str = "gg-server 9";
+pub(super) const PROTOCOL: &str = "gg-server 10";
 
 /// The most bytes of a client's inputs a server holds for ticks it hasn't applied: 1 MiB.
 ///

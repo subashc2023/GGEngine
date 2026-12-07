@@ -21,8 +21,8 @@ use crate::audio::{Bus, QUEUED_BYTES, SoundOptions};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
-    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rewind,
-    Tween, TweenValue, World,
+    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Tween,
+    TweenValue, World,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -600,16 +600,6 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             |message: String| mlua::Error::external(Error::new("script.bad_argument", message));
         let bad_option =
             |message: String| mlua::Error::external(Error::new("script.bad_option", message));
-        // A `Rewind`'s seconds say how many copies of the world it keeps, which the world's room
-        // counts as a mod writes them. A tween would write them as the world steps, past the count.
-        // The engine's other counts read only integers, text and handles, which tweens don't ease
-        // (`Component::made_bytes`).
-        if shared.held.is_some() && world.component::<Rewind>() == Some(id) {
-            return Err(bad_argument(format!(
-                "a mod doesn't tween `{component}.{name}`: a `Rewind`'s seconds keep copies of the \
-                 world, which its room counts as they're written"
-            )));
-        }
         let from = TweenValue::of(&from.to_value()).ok_or_else(|| {
             bad_argument(format!(
                 "`{}` isn't a number, a vector or a rotation, which tweens ease",
@@ -688,8 +678,11 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
                 }
             }
         }
-        room::adds(shared, &world, |_, _| {
-            TWEEN_BYTES + (component.len() + name.len()) as u64
+        // The entity's `Tweens` moves it to another table if it has none.
+        room::adds(shared, &world, |world, _| {
+            let table = world.table_bytes_gaining(entity, world.component::<crate::Tweens>());
+            let tween = TWEEN_BYTES + (component.len() + name.len()) as u64;
+            tween.saturating_add(table)
         })?;
         let started = world.tween(entity, tween);
         started.map_err(|error| reaching(&world, entity, field, &error))?;
@@ -720,8 +713,10 @@ pub(super) fn play(
         room::adds(shared, &world, |world, _| {
             let player = world.component::<AnimationPlayer>();
             let held = player.is_some_and(|player| world.has(entity, player));
+            let table = world.table_bytes_gaining(entity, player);
             let player = if held { 0 } else { PLAYER_BYTES };
-            (player + PLAY_BYTES).saturating_add(clip.len() as u64)
+            let played = (player + PLAY_BYTES).saturating_add(clip.len() as u64);
+            played.saturating_add(table)
         })?;
         let played = world.play(entity, &clip, fade.unwrap_or(0.0) as f32);
         played.map_err(|error| {

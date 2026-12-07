@@ -26,7 +26,7 @@ const MOST: u64 = 16 << 20;
 ///
 /// Scenes, recordings, snapshots and the tool API name it like they name a texture: by asset ID,
 /// else path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Prefab(u32);
 
 impl Prefab {

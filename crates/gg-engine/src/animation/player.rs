@@ -717,16 +717,18 @@ pub(crate) mod tests {
     }
 
     /// A play adds to the world's measure no more than a mod's `gg.play` counts before it: the
-    /// play and its clip's name, and an `AnimationPlayer` if its root had none.
+    /// play and its clip's name, and an `AnimationPlayer` if its root had none, with the table it
+    /// moves the root to.
     #[test]
     fn a_play_measures_what_scripts_count_for_it() {
         let (mut cx, root) = spawned();
         let world = cx.world_mut();
         let measured = |world: &World| world.measure(&mut crate::ecs::Measured::default());
         let before = measured(world);
+        let table = world.table_bytes_gaining(root, world.component::<AnimationPlayer>());
         world.play(root, "Slide", 0.0).expect("plays");
         let played = measured(world) - before;
-        assert!(played <= PLAYER_BYTES + PLAY_BYTES + 5, "{played}");
+        assert!(played <= PLAYER_BYTES + PLAY_BYTES + 5 + table, "{played}");
         let before = measured(world);
         world.play(root, "Swing", 0.5).expect("plays");
         let played = measured(world) - before;

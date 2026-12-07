@@ -417,6 +417,60 @@ fn a_spawner_spawns_round_its_edge_up_to_its_most() {
     );
 }
 
+/// A spawner keeps the world to its `most` instances of its prefab, by their `PrefabRoot`s, though
+/// its prefab holds no `Swarmer2D` or its instances lose theirs.
+#[test]
+fn a_spawner_keeps_its_most_instances_whatever_they_hold() {
+    for stripped in [false, true] {
+        let mut cx = context();
+        let world = cx.world_mut();
+        let rock = match stripped {
+            false => prefab(world, "rock.prefab", Transform::IDENTITY),
+            true => foes(world, 1, 0),
+        };
+        let spawner = SwarmSpawner2D {
+            prefab: Some(rock),
+            rate: 640.0,
+            most: 8,
+            ..SwarmSpawner2D::default()
+        };
+        world.spawn((at(0.0, 0.0), spawner));
+        for _ in 0..16 {
+            let swarmers: Vec<Entity> = swarm(world).into_iter().map(|(e, ..)| e).collect();
+            for swarmer in swarmers {
+                drop(world.remove::<Swarmer2D>(swarmer));
+            }
+            tick(world, 1);
+        }
+        let instances = world.query::<&PrefabRoot>().count();
+        assert_eq!(instances, 8, "stripped: {stripped}");
+    }
+}
+
+/// A death drops its prefab only while the world holds fewer instances of it than its spawners'
+/// most `most`. So foes killed as they come leave at most that many gems that lie until collected.
+#[test]
+fn drops_stop_at_the_spawners_most() {
+    let mut cx = context();
+    let world = cx.world_mut();
+    let foe = foes(world, 1, 0);
+    let spawner = SwarmSpawner2D {
+        prefab: Some(foe),
+        rate: 640.0,
+        most: 4,
+        ..SwarmSpawner2D::default()
+    };
+    world.spawn((at(0.0, 0.0), spawner));
+    for _ in 0..64 {
+        tick(world, 1);
+        for swarmer in world.query_mut::<&mut Swarmer2D>() {
+            swarmer.health = 0;
+        }
+    }
+    let gems = world.query::<&Pickup2D>().count();
+    assert_eq!(gems, 4, "a gem for each death up to the most");
+}
+
 /// A hero circling, an aura, a gun and a collector, beset by a spawner's foes, which drop gems.
 fn beset(world: &mut World, foe: Prefab, most: u32) -> Entity {
     let aura = Strike2D {

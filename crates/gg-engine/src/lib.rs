@@ -423,8 +423,9 @@ pub use perf::PerfPanel;
 pub use physics::{
     BodyType, BoxCollider2D, BoxCollider3D, Bullet2D, BulletEmitter2D, BulletHit,
     CapsuleCollider3D, CastShape, CharacterController2D, CharacterController3D, CircleCollider2D,
-    Contact, ContactEvent, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D, MeshCollider3D,
-    Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D, step_physics,
+    Contact, ContactEvent, Fired, Hit3D, Joint2D, Joint3D, JointKind2D, JointKind3D,
+    MeshCollider3D, Physics2D, Physics3D, Ray, RigidBody2D, RigidBody3D, SphereCollider3D,
+    step_physics,
 };
 pub use physics::{MotorEvent, PlatformerMotor};
 pub use player_input::{ActionState, UiChange};

@@ -249,6 +249,7 @@ impl Context {
             world.register::<crate::Stands>()?;
             world.register::<crate::Peeks>()?;
             world.register::<crate::Footprint>()?;
+            world.register::<crate::Fired>()?;
             world.register_saved::<Physics2D>()?;
             world.register_saved::<Physics3D>()?;
             world.register_saved::<crate::scene_change::SceneIn>()?;

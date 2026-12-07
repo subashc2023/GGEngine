@@ -323,6 +323,14 @@ impl AnyColumn for Column {
         0
     }
 
+    fn content_row(&self, row: usize, world: &World) -> u64 {
+        self.measure_row(row, world)
+    }
+
+    fn shrink_to(&mut self, rows: usize) {
+        self.slots.shrink_to(rows * self.declared.fields.len());
+    }
+
     fn append(&mut self, from: &mut dyn AnyColumn) {
         let from = Self::of(from);
         if same(&self.declared, &from.declared) {

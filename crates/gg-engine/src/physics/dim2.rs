@@ -51,7 +51,7 @@ mod sand;
 mod tiles;
 mod world_tiles;
 
-pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit};
+pub use bullet::{Bullet2D, BulletEmitter2D, BulletHit, Fired};
 use character::Character;
 pub use character::CharacterController2D;
 use checks::Claim;

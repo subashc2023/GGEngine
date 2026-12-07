@@ -167,35 +167,101 @@ fn the_ring_keeps_at_most_its_seconds() {
     assert!(plain.resource::<Kept>().is_none());
 }
 
-/// The copies a ring kept count until the next tick keeps a copy, though the seconds fell or the
-/// `Rewind` went since: they stay in the ring until then. A ring forgotten, as a joiner joins,
-/// counts what the seconds keep, alike on every peer.
+/// The ring's bytes are those of the copies it keeps, as it counted each: a tick played back or a
+/// ring forgotten, as a joiner joins, leaves no bytes for copies it no longer keeps, and a ring
+/// let go of holds none.
 #[test]
-fn the_copies_kept_count_until_the_next_keep() {
+fn the_ring_counts_the_bytes_of_the_copies_it_keeps() {
     let (mut world, mover) = rewinding(5);
     for _ in 0..12 {
         tick(&mut world, mover, None);
     }
-    for rewind in world.query_mut::<&mut Rewind>() {
-        rewind.seconds = 3.0 * Tick::SECONDS;
-    }
-    assert_eq!(most_kept(&world), 5, "the ring holds 5 until its next keep");
+    let copy = bytes_of(&world);
+    assert_eq!(held(&world), (5, 5 * copy));
+    let counted: u64 = kept(&world).into_iter().map(bytes_of).sum();
+    assert_eq!(counted, 5 * copy, "as a fresh measure counts each");
+    tick(&mut world, mover, Some(true));
+    assert_eq!(held(&world), (4, 4 * copy), "played back");
     let mut joined = world.clone();
     forget(&mut joined);
-    assert_eq!(
-        most_kept(&joined),
-        3,
-        "a forgotten ring counts what its seconds keep"
-    );
-    tick(&mut world, mover, None);
-    assert_eq!(most_kept(&world), 3);
+    assert_eq!(held(&joined), (0, 0), "forgotten");
     let rewinds: Vec<Entity> = world.query::<(Entity, &Rewind)>().map(|(e, _)| e).collect();
     for rewind in rewinds {
         world.despawn(rewind).expect("alive");
     }
-    assert_eq!(most_kept(&world), 3, "the copies stay until the next tick");
+    tick(&mut world, mover, Some(false));
+    assert_eq!(held(&world), (0, 0), "let go of");
+    assert_eq!(copies(&world).count(), 0);
+}
+
+/// A 10 s `Rewind` keeps copies of the world while their bytes fit its budget, the oldest going
+/// past it: a world of 64 names of 4 KiB, held to 10 copies' bytes, keeps 10 ticks of its 640.
+/// Half the names grown tenfold make the next keep drop the oldest copies to within the budget,
+/// and their slots with them.
+#[test]
+fn the_ring_keeps_its_copies_within_its_bytes() {
+    let (mut world, mover) = rewinding(640);
+    let names: Vec<Entity> = (0..64)
+        .map(|_| world.spawn(crate::Name("x".repeat(4096))))
+        .collect();
+    let copy = bytes_of(&world);
+    let most = 10 * copy;
+    limit(&mut world, most);
+    for _ in 0..640 {
+        tick(&mut world, mover, None);
+    }
+    assert_eq!(
+        rewind(&world).kept,
+        10.0 * Tick::SECONDS,
+        "10 copies' bytes"
+    );
+    assert_eq!(held(&world), (10, most));
+    for &name in &names[..32] {
+        world.get_mut::<crate::Name>(name).expect("named").0 = "x".repeat(40960);
+    }
     tick(&mut world, mover, None);
-    assert_eq!(most_kept(&world), 0, "let go of");
+    let (ticks, bytes) = held(&world);
+    assert!(
+        (2..10).contains(&ticks) && bytes <= most,
+        "{ticks} ticks of {bytes} bytes in {most}"
+    );
+    assert_eq!(
+        copies(&world).count(),
+        ticks,
+        "the slots it dropped went with them"
+    );
+}
+
+/// Worlds stepped alike keep and drop the same copies, though one forgot its ring, as a lockstep
+/// host does as its joiner joins, and keeps its old slots as spares.
+#[test]
+fn worlds_stepped_alike_drop_the_same_copies() {
+    let named = || {
+        let (mut world, mover) = rewinding(64);
+        let name = world.spawn(crate::Name("y".repeat(8192)));
+        (world, mover, name)
+    };
+    let (mut world, mover, name) = named();
+    let (mut other, ..) = named();
+    let most = 8 * bytes_of(&world);
+    for _ in 0..32 {
+        tick(&mut world, mover, None);
+    }
+    forget(&mut world);
+    for world in [&mut world, &mut other] {
+        limit(world, most);
+    }
+    for step in 0..96 {
+        for world in [&mut world, &mut other] {
+            // Names that grow and shrink, so the copies' bytes change as they go.
+            let length = (step * 37 % 64) * 256;
+            world.get_mut::<crate::Name>(name).expect("named").0 = "y".repeat(length);
+            tick(world, mover, None);
+        }
+        assert_eq!(rewind(&world).kept, rewind(&other).kept, "step {step}");
+        assert_eq!(held(&world), held(&other), "step {step}");
+        assert!(held(&world).1 <= most, "step {step}");
+    }
 }
 
 /// An author's edit drops the ticks kept before it: playing back stops where the edit left the
@@ -244,4 +310,109 @@ fn a_rewind_past_a_refused_scene_change_logs_nothing_again() {
     cx.confirm_scene();
     let codes: Vec<String> = logged.codes.try_iter().collect();
     assert_eq!(codes, ["scene.missing"], "refused again, logged again");
+}
+
+/// A joiner's copies count as its host's, so the two keep and drop the same ticks. The joiner
+/// loads the host's world packed, with the table the host's rows left. It lacks the host's record
+/// of a refused scene change, whose message may hold one machine's paths: each copy counts the
+/// record at its most.
+#[test]
+fn a_joiner_s_copies_count_as_its_host_s() {
+    let (mut host, mover) = rewinding(64);
+    let name = host.spawn(crate::Name("y".repeat(4096)));
+    // A table the name's row left, empty.
+    host.insert(name, Transform::IDENTITY).expect("alive");
+    host.remove::<Transform>(name).expect("alive");
+    let refused = gg_core::Error::new("scene.not_found", "no scene at /home/host/game/gone.ron");
+    host.refuse_scene("scenes/gone.ron", &refused);
+    let mut packed = Vec::new();
+    host.save_packed(&mut packed, None).expect("saved");
+    let mut joiner = World::seeded(2);
+    let registered = joiner.register_all::<(Rewind, Transform, crate::Name)>();
+    registered.expect("described");
+    joiner.load_packed(&packed, true).expect("loaded");
+    assert!(host.refused_bytes() > 0, "the host's record");
+    assert_eq!(joiner.refused_bytes(), 0, "a record isn't saved");
+    assert_eq!(
+        joiner.tables().len(),
+        host.tables().len(),
+        "empty tables too"
+    );
+    assert_eq!(bytes_of(&joiner), bytes_of(&host));
+    let most = 8 * bytes_of(&host);
+    for world in [&mut host, &mut joiner] {
+        limit(world, most);
+    }
+    for step in 0..96 {
+        for world in [&mut host, &mut joiner] {
+            // A name that grows and shrinks, so the copies' bytes change as they go.
+            let length = (step * 37 % 64) * 256;
+            world.get_mut::<crate::Name>(name).expect("named").0 = "y".repeat(length);
+            tick(world, mover, None);
+        }
+        assert_eq!(held(&host), held(&joiner), "step {step}");
+        assert_eq!(rewind(&host).kept, rewind(&joiner).kept, "step {step}");
+    }
+}
+
+/// Marks whose sets give an entity 256 tables.
+#[derive(Clone, crate::Component)]
+struct Bit0(u8);
+#[derive(Clone, crate::Component)]
+struct Bit1(u8);
+#[derive(Clone, crate::Component)]
+struct Bit2(u8);
+#[derive(Clone, crate::Component)]
+struct Bit3(u8);
+#[derive(Clone, crate::Component)]
+struct Bit4(u8);
+#[derive(Clone, crate::Component)]
+struct Bit5(u8);
+#[derive(Clone, crate::Component)]
+struct Bit6(u8);
+#[derive(Clone, crate::Component)]
+struct Bit7(u8);
+
+/// Gives `entity` mark `bit`, or takes it away.
+fn mark(world: &mut World, entity: Entity, bit: u32, on: bool) {
+    macro_rules! marked {
+        ($($bit:literal => $mark:ident),*) => {
+            match (bit, on) {
+                $(
+                    ($bit, true) => world.insert(entity, $mark(0)).expect("alive"),
+                    ($bit, false) => drop(world.remove::<$mark>(entity).expect("alive")),
+                )*
+                _ => unreachable!("8 marks"),
+            }
+        };
+    }
+    marked!(0 => Bit0, 1 => Bit1, 2 => Bit2, 3 => Bit3, 4 => Bit4, 5 => Bit5, 6 => Bit6, 7 => Bit7);
+}
+
+/// A slot whose room is far more than the copy it's to take is copied afresh. So rows that move to
+/// a table of their own each tick, leaving the last empty, leave each copy's room within 5 times
+/// its bytes: 4 times for the room the slot kept, and once for the copy. Copied into its memory,
+/// each slot of 4 would keep the room of every table it held, 64 in 256 ticks.
+#[test]
+fn the_ring_lets_go_of_the_room_rows_left() {
+    let (mut world, mover) = rewinding(4);
+    let rows: Vec<Entity> = (0..1024)
+        .map(|_| world.spawn((Transform::IDENTITY,)))
+        .collect();
+    for step in 1..256u32 {
+        // One mark changes each step, by its Gray code, so each step's set of marks is new.
+        let bit = step.trailing_zeros();
+        let on = (step ^ (step >> 1)) & (1 << bit) != 0;
+        for &row in &rows {
+            mark(&mut world, row, bit, on);
+        }
+        tick(&mut world, mover, None);
+        for copy in kept(&world) {
+            let (room, bytes) = (copy.room_bytes(), bytes_of(copy));
+            assert!(
+                room <= (LARGER + 1) * bytes,
+                "step {step}: {room} bytes of room for a copy of {bytes}"
+            );
+        }
+    }
 }

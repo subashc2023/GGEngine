@@ -19,6 +19,13 @@ const ATTACK: Vec4 = Vec4::new(1.0, 0.12, 0.12, 1.0);
 /// How wide outlines draw, in points, like colliders' outlines.
 const WIDTH: f32 = 2.0;
 
+/// The most hits a tick resolves, so fighters a mod piles on one spot send a tick's events and a
+/// swing's `struck` within a most.
+const MOST_HITS: usize = 1024;
+
+/// The most entities a swing strikes, so its `struck` stays within a most.
+const MOST_STRUCK: usize = 256;
+
 /// The boxes an entity strikes with and is struck in, each out on some cells of its
 /// [`Flipbook`], as a fighting game's moves have them.
 ///
@@ -44,6 +51,9 @@ const WIDTH: f32 = 2.0;
 /// A swing hits each entity once. A swing lasts while the first attack box out keeps one
 /// [`swing`](Hitbox::swing), and a tick without one ends it. So a move's frames hit once, and a
 /// move whose boxes give later frames another `swing` hits again.
+///
+/// A tick resolves at most 1,024 hits, the first in the order above, and a swing strikes at most
+/// 256 entities. Hits past a tick's most wait for the next tick, while the swing goes on.
 ///
 /// A hit sends the struck entity the event `Hit` and the attacker the event `HitLanded`, each
 /// with the [`Hit`]. Scripts receive them the tick after. It also holds both entities in hit-stop
@@ -270,20 +280,27 @@ fn resolve(world: &mut World, resolving: &mut Resolving) {
         }
     }
     hits.clear();
-    for (fighter, &(_, attacker, _)) in fighters.iter().enumerate() {
+    'fighters: for (fighter, &(_, attacker, _)) in fighters.iter().enumerate() {
         let struck = &world.get::<Hitboxes>(attacker).expect("queried").struck;
+        let first = hits.len();
         let attacks = out
             .iter()
             .filter(|attack| attack.fighter == fighter && attack.hitbox.kind == HitboxKind::Attack);
-        for attack in attacks {
+        'attacks: for attack in attacks {
             for hurt in out.iter() {
+                // The rest wait for the next tick, as the swing goes on.
+                if hits.len() == MOST_HITS {
+                    break 'fighters;
+                }
+                if struck.len() + (hits.len() - first) >= MOST_STRUCK {
+                    break 'attacks;
+                }
                 let defender = fighters[hurt.fighter].1;
+                // The attacker's hits this tick are those from `first`, fewer than MOST_STRUCK.
                 if hurt.hitbox.kind != HitboxKind::Hurt
                     || hurt.fighter == fighter
                     || struck.contains(&defender)
-                    || hits
-                        .iter()
-                        .any(|hit| hit.attacker == attacker && hit.defender == defender)
+                    || hits[first..].iter().any(|hit| hit.defender == defender)
                 {
                     continue;
                 }

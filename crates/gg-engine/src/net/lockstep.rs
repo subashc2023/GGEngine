@@ -43,8 +43,8 @@ use crate::{Context, Sound, Tick, World};
 /// The hello's first part: protocol and version, for a lockstep or rollback session.
 ///
 /// Both peers' must match. A change to the lines or packets bumps it.
-pub(super) const LOCKSTEP: &str = "gg-lockstep 13";
-const ROLLBACK: &str = "gg-rollback 13";
+pub(super) const LOCKSTEP: &str = "gg-lockstep 14";
+const ROLLBACK: &str = "gg-rollback 14";
 
 /// Why both peers refuse a joiner's edit of a script or a scene file's text, its renewal, and its
 /// scene file's save (`net.bad_command`).

@@ -21,7 +21,11 @@
 //!
 //! A mod's spawns and adds count what they copy into the world before copying it, against the
 //! world's [`room`]: an entity, each component's default and the texts given. What they made past
-//! that count, such as a prefab's instance, is counted once made, and undone past the room.
+//! that count, such as a prefab's instance or the tables its entities make, is counted once made,
+//! and undone past the room. A mod's add or removal counts the table its entity would move to
+//! where none holds those types yet, so a removal that makes a table fails in a full world.
+
+use std::cell::Cell;
 
 use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
@@ -31,7 +35,7 @@ use super::{Field, Shared, room, shared, shown, ungranted};
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
-use crate::{Entity, PrefabRoot, Rewind, Transform, World};
+use crate::{Entity, PrefabRoot, Transform, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn register(lua: &Lua, gg: &Table) -> mlua::Result<()> {
@@ -158,6 +162,7 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             }
             row.push(("PrefabRoot".into(), PrefabRoot(found).to_value()));
         }
+        let tables = world.tables().len();
         let spawned = world.spawn_named(parent, &row).map_err(|error| {
             let under = parent.map_or(String::new(), |parent| {
                 format!(" under entity {}", named(&world, parent))
@@ -166,19 +171,16 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             mlua::Error::external(Error::new(error.code(), message))
         })?;
         // What the spawn made past its count: a prefab's instance, whose entities are found only as
-        // it spawns, the room its numbers call for, as a sand grid's size does, or the copies of
-        // the world a `Rewind` keeps. Past the world's room, the spawn is undone.
-        let rewinds = room::keeps_under(shared, &world, spawned);
+        // it spawns, the room its numbers call for, as a sand grid's size does, and the tables its
+        // entities made. Past the world's room, the spawn is undone, and the tables stay counted.
         let made = room::added(shared, &world, |world, kept| {
-            world.measure_tree(kept, spawned).saturating_sub(counted)
+            let tree = world.measure_tree(kept, spawned).saturating_sub(counted);
+            tree.saturating_add(world.tables_bytes_from(tables))
         });
         if let Err(error) = made {
             let undone = world.despawn(spawned);
             undone.expect("an entity just spawned despawns");
             return Err(error);
-        }
-        if rewinds {
-            room::release_ring(shared, &mut world);
         }
         shared.fresh.borrow_mut().insert((spawned, None));
         Ok(Lua_::LightUserData(handle(spawned.to_bits())))
@@ -220,9 +222,14 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
             other => return Err(argument("`gg.add`'s fields", "a table or nil", &other)),
         };
         writes(shared, &component, "giving an entity")?;
+        // The table the entity moves to counts too, where none holds its types yet.
+        let table = Cell::new(0);
         let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
-            given_bytes(world, kept, &component, &fields)
+            let id = world.component_named(&component);
+            table.set(id.map_or(0, |id| world.table_bytes_gaining(entity, Some(id))));
+            given_bytes(world, kept, &component, &fields).saturating_add(table.get())
         })?;
+        let counted = counted.saturating_sub(table.get());
         let mut world = shared.world.borrow_mut();
         let about = |world: &World, error: Error| {
             let entity = named(world, entity);
@@ -235,10 +242,6 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
         added.map_err(|error| about(&world, error))?;
         let id = world.component_named(&component).expect("added");
         // What the component holds past its count, as for a spawn, undone past the world's room.
-        let rewind = world.component::<Rewind>() == Some(id);
-        if rewind {
-            room::keeps(shared, &world, entity);
-        }
         let made = room::added(shared, &world, |world, kept| {
             world.row_bytes(kept, entity, id).saturating_sub(counted)
         });
@@ -246,9 +249,6 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
             let undone = world.remove_named(entity, &component);
             undone.expect("a component just given is taken away");
             return Err(error);
-        }
-        if rewind {
-            room::release_ring(shared, &mut world);
         }
         shared.fresh.borrow_mut().insert((entity, Some(id)));
         Ok(())
@@ -287,6 +287,12 @@ fn remove(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
         let entity = entity_arg("`gg.remove`'s entity", entity)?;
         let component = name_arg("`gg.remove`'s component", &component)?;
         writes(shared, &component, "taking away")?;
+        // The table the entity moves to counts, where none holds its types yet. A type scripts
+        // don't take away counts nothing: the removal fails for it.
+        room::adds(shared, &shared.world.borrow(), |world, _| {
+            let id = world.unlinked_type(&component).ok();
+            id.map_or(0, |id| world.table_bytes_losing(entity, id))
+        })?;
         let mut world = shared.world.borrow_mut();
         world.remove_named(entity, &component).map_err(|error| {
             let entity = named(&world, entity);

@@ -16,7 +16,7 @@ use super::{
 };
 use crate::ecs::{ComponentId, Kind, declaring_bytes, text_bytes};
 use crate::reflect::{Ident, Reflect, Type, Types, Value};
-use crate::{Entity, Rewind, SandCells, World};
+use crate::{Entity, SandCells, World};
 
 /// Light userdata of `bits`: an entity's, a field's handle's, or `gg.entity`'s, which is 0.
 pub(super) fn handle(bits: u64) -> LightUserData {
@@ -527,39 +527,29 @@ pub(super) fn write(
                 text_bytes(held, &text.as_bytes()).saturating_sub(now)
             })?;
         }
-        // A mod's number may call for room the engine makes, such as a sand grid's size, or for
-        // more copies of the world a `Rewind` keeps: counted once set, and set back where the
-        // world hasn't the room. Only such types read the room, so other writes cost alike in any
-        // world. A write that makes less, or keeps fewer copies, reads none, so it passes in a full
-        // world. One that keeps more lets go of the ring once it passes (`room::release_ring`).
+        // A mod's number may call for room the engine makes, such as a sand grid's size: counted
+        // once set, and set back where the world hasn't the room. Only such types read the room,
+        // so other writes cost alike in any world. A write that makes less reads none, so it
+        // passes in a full world.
         let numeric = matches!(
             field.ty,
             Field::Bool | Field::F32 | Field::F64 | Field::Int { .. }
         );
         let made = (shared.held.is_some() && numeric).then(|| {
             let world = shared.world.borrow();
-            let rewind = world.component::<Rewind>() == Some(id);
-            (world.makes(id) || rewind).then(|| {
+            world.makes(id).then(|| {
                 let was = world
                     .field_at(entity, id, field.index)
                     .map(Reflect::to_value);
-                let copies = rewind.then(|| crate::rewind::kept_by(&world, entity));
-                (world.made_bytes(entity, id), copies, was)
+                (world.made_bytes(entity, id), was)
             })
         });
         let mut world = shared.world.borrow_mut();
         let set = set(&mut world, (entity, id, field.index), field.ty, &value);
         set.map_err(|error| reaching(&world, entity, field, &error))?;
-        if let Some((before, copies, Ok(was))) = made.flatten() {
-            let after = world.made_bytes(entity, id);
-            let more = after.saturating_sub(before);
-            // The copies a call drops stay counted until the world's ring drops them.
-            let more_copies =
-                copies.is_some_and(|copies| crate::rewind::kept_by(&world, entity) > copies);
-            if more_copies {
-                room::keeps(shared, &world, entity);
-            }
-            let counted = match more > 0 || more_copies {
+        if let Some((before, Ok(was))) = made.flatten() {
+            let more = world.made_bytes(entity, id).saturating_sub(before);
+            let counted = match more > 0 {
                 true => room::added(shared, &world, |_, _| more),
                 false => Ok(()),
             };
@@ -568,9 +558,6 @@ pub(super) fn write(
                 let undone = reached.and_then(|reached| reached.set_value(&was));
                 undone.expect("a field takes back the value it held");
                 return Err(error);
-            }
-            if more_copies {
-                room::release_ring(shared, &mut world);
             }
         }
         Ok(())

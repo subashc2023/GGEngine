@@ -35,21 +35,28 @@ pub(crate) struct SceneIn {
 /// A run logs the last one once the tick is final. It's a resource, so rollback takes it back with
 /// the world. No hash, recording, scene or snapshot reads it.
 ///
-/// It keeps the first [`PATH_KEPT`] bytes of the scene's path, there and wherever the message
-/// quotes it, and [`MESSAGE_KEPT`] bytes of the message ([`crate::cut`]). A script may ask for a
-/// path of any length, and each copy of the world that a `Rewind` keeps holds the record, which a
-/// mod's room doesn't count.
+/// It keeps the first [`CODE_KEPT`] bytes of the code, [`PATH_KEPT`] of the scene's path, there and
+/// wherever the message quotes it, and [`MESSAGE_KEPT`] of the message ([`crate::cut`]). A script
+/// may ask for a path of any length. Each copy of the world that a `Rewind` keeps holds the record,
+/// so each counts [`REFUSED_MOST`], whether it holds one or not: a joiner lacks its host's record,
+/// and a message may hold one machine's paths. A mod's room doesn't count it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Refused {
     pub(crate) count: u64,
     pub(crate) last: Option<(String, String, String)>,
 }
 
+/// The most bytes of a refusal's code that [`Refused`] keeps.
+const CODE_KEPT: usize = 64;
+
 /// The most bytes of a refused scene's path that [`Refused`] keeps.
 const PATH_KEPT: usize = 64;
 
 /// The most bytes of a refusal's message that [`Refused`] keeps, as many as a line `print` logs.
 const MESSAGE_KEPT: usize = 4096;
+
+/// The most bytes of text [`Refused`] keeps of its last refusal.
+pub(crate) const REFUSED_MOST: u64 = (CODE_KEPT + PATH_KEPT + MESSAGE_KEPT) as u64;
 
 impl Saved for SceneIn {
     const NAME: &'static str = "scene";
@@ -169,7 +176,7 @@ impl World {
             message = message.replace(scene, &path);
         }
         let last = (
-            error.code().to_owned(),
+            crate::cut(error.code(), CODE_KEPT).into_owned(),
             path.into_owned(),
             crate::cut(&message, MESSAGE_KEPT).into_owned(),
         );

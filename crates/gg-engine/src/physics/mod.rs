@@ -29,7 +29,7 @@ mod dim3;
 pub use contacts::{Contact, ContactEvent};
 pub use dim2::{
     BoxCollider2D, Bullet2D, BulletEmitter2D, BulletHit, CharacterController2D, CircleCollider2D,
-    Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor, RigidBody2D,
+    Fired, Joint2D, JointKind2D, MotorEvent, Physics2D, PlatformerMotor, RigidBody2D,
 };
 pub use dim3::{
     BoxCollider3D, CapsuleCollider3D, CastShape, CharacterController3D, Hit3D, Joint3D,

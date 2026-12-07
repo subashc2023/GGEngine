@@ -68,6 +68,7 @@ pub(crate) use debugger::Debugger;
 pub use mods::{GameMod, Mods};
 pub(crate) use mods::{ModText, RunMods};
 pub(crate) use random::Random;
+pub(crate) use room::beside;
 
 // A script's light userdata, a pointer, holds an entity's 64 bits.
 const _: () = assert!(

@@ -37,6 +37,10 @@ pub(crate) struct Gone {
     slots: Vec<Slot>,
 }
 
+/// Bytes each component that went measures in [`Gone::bytes`] beside its fields: its entity, its
+/// type, its place among the fields and its entity's.
+const WENT_BYTES: u64 = 64;
+
 #[derive(Clone)]
 struct Went {
     entity: Entity,
@@ -103,6 +107,20 @@ impl Gone {
         }
         self.went.truncate(kept);
         self.slots.truncate(slots);
+    }
+
+    /// What it measures in the world's measure: [`WENT_BYTES`] for each component that went, and
+    /// its fields as a row of their type counts them, a slot each and each text's bytes.
+    ///
+    /// It reads only what went, in order, so it's alike on every peer.
+    pub(crate) fn bytes(&self) -> u64 {
+        let texts = self.slots.iter().map(|slot| match slot {
+            Slot::Text(text) => text.len() as u64,
+            Slot::Bool(_) | Slot::Number(_) | Slot::Vector(_) | Slot::Entity(_) => 0,
+        });
+        let slots = (self.slots.len() as u64).saturating_mul(super::measure::SLOT_BYTES);
+        let went = (self.went.len() as u64).saturating_mul(WENT_BYTES);
+        texts.fold(slots.saturating_add(went), u64::saturating_add)
     }
 
     /// Each component that went: its entity, its fields as its type declared them then, and where

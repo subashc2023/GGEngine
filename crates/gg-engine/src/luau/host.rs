@@ -537,12 +537,15 @@ impl Host {
                     let mut world = shared.world.borrow_mut();
                     world.list_with(on, &mut list);
                     // A mod's rider takes its default where the world has room, counted before
-                    // the copy. The rest wait for a run that finds room.
+                    // the copy with the table it moves its entity to. The rest wait for a run that
+                    // finds room.
                     let mut full = None;
                     for &entity in &list {
                         if !world.has(entity, id) {
-                            let bytes =
-                                |world: &World, kept: &mut _| world.component_bytes(kept, id);
+                            let bytes = |world: &World, kept: &mut _| {
+                                let table = world.table_bytes_gaining(entity, Some(id));
+                                world.component_bytes(kept, id).saturating_add(table)
+                            };
                             if let Err(error) = room::adds(shared, &world, bytes) {
                                 full = Some((entity, error));
                                 break;

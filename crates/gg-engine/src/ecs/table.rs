@@ -33,6 +33,18 @@ pub type Row = Vec<(ComponentId, Box<dyn AnyColumn>)>;
 /// descriptions.
 #[derive(Clone, Default)]
 pub struct Components {
+    /// Shared with the world's copies until one registers or declares a type, so the copies a
+    /// [`Rewind`](crate::Rewind) keeps hold the types once.
+    registry: Arc<Registry>,
+    /// Each change gives it a number no other world's types have had.
+    revision: u64,
+    /// Whether the world has loaded mods. After that, no Rust type registers.
+    pub(super) mods_loaded: bool,
+}
+
+/// The types of [`Components`].
+#[derive(Clone, Default)]
+struct Registry {
     /// Looked up, never iterated.
     ids: HashMap<TypeId, ComponentId, Mixed>,
     /// By id.
@@ -40,10 +52,6 @@ pub struct Components {
     /// By name; looked up, never iterated. Names come from files, so its hasher is keyed.
     by_name: HashMap<Ident, ComponentId, Keyed>,
     types: Types,
-    /// Each change gives it a number no other world's types have had.
-    revision: u64,
-    /// Whether the world has loaded mods. After that, no Rust type registers.
-    pub(super) mods_loaded: bool,
 }
 
 #[derive(Clone)]
@@ -83,7 +91,7 @@ impl Components {
     /// - `ecs.bad_cleared`: a [field a delete clears](Component::cleared) isn't an
     ///   `Option<Entity>` of its own.
     pub fn register<T: Component>(&mut self) -> Result<ComponentId> {
-        if let Some(&id) = self.ids.get(&TypeId::of::<T>()) {
+        if let Some(&id) = self.registry.ids.get(&TypeId::of::<T>()) {
             return Ok(id);
         }
         // A mod may have declared `T`'s name, or a field type's name. The registration is refused
@@ -102,11 +110,13 @@ impl Components {
         }
         // A refused type is forgotten, with the types described for it. So a refused type leaves
         // its name free, like a script's refused type does.
-        let before = self.types.iter().len();
-        let index = (self.describe::<T>()).inspect_err(|_| self.types.truncate(before))?;
-        let id = ComponentId(u32::try_from(self.infos.len()).expect("fewer than 2^32 types"));
-        let name = self.types.info(index).name.clone();
-        self.infos.push(Info {
+        let registry = Arc::make_mut(&mut self.registry);
+        let before = registry.types.iter().len();
+        let described = Self::describe::<T>(&mut registry.types);
+        let index = described.inspect_err(|_| registry.types.truncate(before))?;
+        let id = ComponentId(u32::try_from(registry.infos.len()).expect("fewer than 2^32 types"));
+        let name = registry.types.info(index).name.clone();
+        registry.infos.push(Info {
             key: hash::type_key(&name),
             name: name.clone(),
             index,
@@ -115,17 +125,17 @@ impl Components {
             makes: T::makes(),
             new_column: NewColumn::Rust(|| Box::new(Vec::<T>::new()), size_of::<T>()),
         });
-        self.ids.insert(TypeId::of::<T>(), id);
-        self.by_name.insert(name, id);
+        registry.ids.insert(TypeId::of::<T>(), id);
+        registry.by_name.insert(name, id);
         self.revision = super::next_serial();
         Ok(id)
     }
 
-    /// Describes `T` for [`register`](Self::register).
+    /// Describes `T` in `types` for [`register`](Self::register).
     ///
     /// When refused, it may leave what it described.
-    fn describe<T: Component>(&mut self) -> Result<TypeIndex> {
-        let index = match T::describe(&mut self.types)? {
+    fn describe<T: Component>(types: &mut Types) -> Result<TypeIndex> {
+        let index = match T::describe(types)? {
             Type::Named(index) => index,
             other => {
                 return Err(Error::new(
@@ -138,10 +148,10 @@ impl Components {
                 ));
             }
         };
-        let name = &self.types.info(index).name;
+        let name = &types.info(index).name;
         // Refuses another type's description, because two component types would share a name. A
         // type that passes everything to a field might give its field's description.
-        let (owner, rust) = self.types.rust_type(index);
+        let (owner, rust) = types.rust_type(index);
         if owner != TypeId::of::<T>() {
             return Err(Error::new(
                 "reflect.name_taken",
@@ -153,7 +163,7 @@ impl Components {
             ));
         }
         if let Some(field) = T::exclusive() {
-            let fields = match &self.types.info(index).shape {
+            let fields = match &types.info(index).shape {
                 Shape::Struct {
                     fields,
                     tuple: false,
@@ -173,7 +183,7 @@ impl Components {
             }
         }
         for &field in T::cleared() {
-            let fields = match &self.types.info(index).shape {
+            let fields = match &types.info(index).shape {
                 Shape::Struct {
                     fields,
                     tuple: false,
@@ -213,12 +223,12 @@ impl Components {
         doc: &str,
         fields: Vec<(Ident, Kind, Value)>,
     ) -> Result<ComponentId> {
-        if let Some(index) = self.types.find(name) {
-            let what = match self.by_name.get(name) {
+        if let Some(index) = self.registry.types.find(name) {
+            let what = match self.registry.by_name.get(name) {
                 Some(_) => "a component type",
                 None => "a type of fields",
             };
-            let (_, rust) = self.types.rust_type(index);
+            let (_, rust) = self.registry.types.rust_type(index);
             return Err(Error::new(
                 "reflect.name_taken",
                 format!("`{name}` names {what} already, {rust}, but each type's name is its own"),
@@ -226,9 +236,10 @@ impl Components {
         }
         let (declared, info) = described(name, doc, fields)?;
         let name = declared.name.clone();
-        let index = self.types.declare(info);
-        let id = ComponentId(u32::try_from(self.infos.len()).expect("fewer than 2^32 types"));
-        self.infos.push(Info {
+        let registry = Arc::make_mut(&mut self.registry);
+        let index = registry.types.declare(info);
+        let id = ComponentId(u32::try_from(registry.infos.len()).expect("fewer than 2^32 types"));
+        registry.infos.push(Info {
             key: hash::type_key(&name),
             name: name.clone(),
             index,
@@ -237,7 +248,7 @@ impl Components {
             makes: false,
             new_column: NewColumn::Declared(declared),
         });
-        self.by_name.insert(name, id);
+        registry.by_name.insert(name, id);
         self.revision = super::next_serial();
         Ok(id)
     }
@@ -254,25 +265,26 @@ impl Components {
         doc: &str,
         fields: Vec<(Ident, Kind, Value)>,
     ) -> Result<Arc<Declared>> {
-        let info = &self.infos[id.0 as usize];
+        let info = &self.registry.infos[id.0 as usize];
         if let NewColumn::Rust(..) = info.new_column {
-            let (_, rust) = self.types.rust_type(info.index);
+            let (_, rust) = self.registry.types.rust_type(info.index);
             return Err(Error::new(
                 "reflect.name_taken",
                 format!("`{}` names {rust}, which no script declares", info.name),
             ));
         }
         let (declared, described) = described(&info.name, doc, fields)?;
-        let info = &mut self.infos[id.0 as usize];
+        let registry = Arc::make_mut(&mut self.registry);
+        let info = &mut registry.infos[id.0 as usize];
         info.new_column = NewColumn::Declared(Arc::clone(&declared));
-        self.types.redeclare(info.index, described);
+        registry.types.redeclare(info.index, described);
         self.revision = super::next_serial();
         Ok(declared)
     }
 
     /// Declared type `id`'s field names and kinds, or `None` for a Rust type.
     pub fn declared(&self, id: ComponentId) -> Option<&Arc<Declared>> {
-        match &self.infos[id.0 as usize].new_column {
+        match &self.registry.infos[id.0 as usize].new_column {
             NewColumn::Declared(declared) => Some(declared),
             NewColumn::Rust(..) => None,
         }
@@ -280,10 +292,13 @@ impl Components {
 
     /// Each type scripts declared, in registration order.
     pub(super) fn declared_types(&self) -> impl Iterator<Item = &Arc<Declared>> {
-        self.infos.iter().filter_map(|info| match &info.new_column {
-            NewColumn::Declared(declared) => Some(declared),
-            NewColumn::Rust(..) => None,
-        })
+        self.registry
+            .infos
+            .iter()
+            .filter_map(|info| match &info.new_column {
+                NewColumn::Declared(declared) => Some(declared),
+                NewColumn::Rust(..) => None,
+            })
     }
 
     /// `T`'s id, from [`register`](Self::register).
@@ -298,63 +313,70 @@ impl Components {
 
     /// The id of the type `type_id` names, once it has one.
     pub fn get(&self, type_id: TypeId) -> Option<ComponentId> {
-        self.ids.get(&type_id).copied()
+        self.registry.ids.get(&type_id).copied()
     }
 
     /// The id of the type named `name`, once it has one.
     pub fn named(&self, name: &str) -> Option<ComponentId> {
-        self.by_name.get(name).copied()
+        self.registry.by_name.get(name).copied()
     }
 
     /// The type's name in its description.
     pub fn name(&self, id: ComponentId) -> &str {
-        &self.infos[id.0 as usize].name
+        &self.registry.infos[id.0 as usize].name
     }
 
     /// Type `id`'s name, if there's a type of that id: a world rewound to before a type
     /// registered has none, and a type registered later may take its id.
     pub(super) fn name_of(&self, id: ComponentId) -> Option<&str> {
-        self.infos.get(id.0 as usize).map(|info| &*info.name)
+        self.registry
+            .infos
+            .get(id.0 as usize)
+            .map(|info| &*info.name)
     }
 
     /// The type's key in the world's hash.
     ///
     /// The key comes from the type's name, so it is the same in every world.
     pub(super) fn key(&self, id: ComponentId) -> u64 {
-        self.infos[id.0 as usize].key
+        self.registry.infos[id.0 as usize].key
     }
 
     /// Every component type's name, in registration order.
     pub fn names(&self) -> impl ExactSizeIterator<Item = &str> {
-        self.infos.iter().map(|info| &*info.name)
+        self.registry.infos.iter().map(|info| &*info.name)
     }
 
     pub(super) fn exclusive(&self, id: ComponentId) -> Option<&'static str> {
-        self.infos[id.0 as usize].exclusive
+        self.registry.infos[id.0 as usize].exclusive
     }
 
     /// Whether type `id`'s [`Component::made_bytes`] may count more than 0.
     pub(super) fn makes(&self, id: ComponentId) -> bool {
-        self.infos[id.0 as usize].makes
+        self.registry.infos[id.0 as usize].makes
     }
 
     /// Each type with an exclusive field, with the field's name, in registration order.
     pub(super) fn exclusives(&self) -> impl Iterator<Item = (ComponentId, &'static str)> {
         let ids = (0..).map(ComponentId);
-        let fields = ids.zip(&self.infos).map(|(id, info)| (id, info.exclusive));
+        let fields = ids
+            .zip(&self.registry.infos)
+            .map(|(id, info)| (id, info.exclusive));
         fields.filter_map(|(id, field)| Some((id, field?)))
     }
 
     /// Each type whose fields a delete clears, with the field names, in registration order.
     pub(super) fn cleared(&self) -> impl Iterator<Item = (ComponentId, &'static [&'static str])> {
         let ids = (0..).map(ComponentId);
-        let cleared = ids.zip(&self.infos).map(|(id, info)| (id, info.cleared));
+        let cleared = ids
+            .zip(&self.registry.infos)
+            .map(|(id, info)| (id, info.cleared));
         cleared.filter(|(_, fields)| !fields.is_empty())
     }
 
     /// An empty column of its type.
     pub fn new_column(&self, id: ComponentId) -> Box<dyn AnyColumn> {
-        match &self.infos[id.0 as usize].new_column {
+        match &self.registry.infos[id.0 as usize].new_column {
             NewColumn::Rust(new, _) => new(),
             NewColumn::Declared(declared) => Box::new(declared::Column::new(declared)),
         }
@@ -363,7 +385,7 @@ impl Components {
     /// The bytes a row of its type takes in its column, beside what the row's value holds on the
     /// heap.
     pub(super) fn room(&self, id: ComponentId) -> usize {
-        match &self.infos[id.0 as usize].new_column {
+        match &self.registry.infos[id.0 as usize].new_column {
             &NewColumn::Rust(_, room) => room,
             NewColumn::Declared(declared) => declared.fields.len() * size_of::<Slot>(),
         }
@@ -371,11 +393,11 @@ impl Components {
 
     /// Its type, as reflection describes it.
     pub fn ty(&self, id: ComponentId) -> Type {
-        Type::Named(self.infos[id.0 as usize].index)
+        Type::Named(self.registry.infos[id.0 as usize].index)
     }
 
     pub fn types(&self) -> &Types {
-        &self.types
+        &self.registry.types
     }
 
     /// Each registration, declaration or redeclaration gives another number, which no other
@@ -386,8 +408,11 @@ impl Components {
 
     /// Whether `other` has seen the same types in the same order, so its ids name the same types.
     pub(super) fn same(&self, other: &Self) -> bool {
-        let indices = self.infos.iter().map(|info| info.index);
-        self.types.same(&other.types) && indices.eq(other.infos.iter().map(|info| info.index))
+        let (ours, theirs) = (&self.registry, &other.registry);
+        let indices = ours.infos.iter().map(|info| info.index);
+        Arc::ptr_eq(ours, theirs)
+            || ours.types.same(&theirs.types)
+                && indices.eq(theirs.infos.iter().map(|info| info.index))
     }
 }
 
@@ -493,6 +518,9 @@ pub struct Table {
     entities: Vec<Entity>,
     /// Its part of the world's hash as of the last hash.
     hashed: Hashed,
+    /// The most rows it held since its last [`trim`](Self::trim). Its room's, never content: no
+    /// measure or hash reads it.
+    peak: usize,
 }
 
 /// When a column's rows last changed, in the world's change ticks.
@@ -562,6 +590,12 @@ impl Changed {
         self.latest = tick;
     }
 
+    /// Gives back the room of its rows' ticks past `rows` rows.
+    fn shrink_to(&mut self, rows: usize) {
+        self.rows.shrink_to(rows);
+        self.runs.shrink_to(rows.div_ceil(RUN));
+    }
+
     /// The bytes its rows' ticks take.
     pub(super) fn bytes(&self) -> usize {
         (self.rows.capacity() + self.runs.capacity()) * size_of::<u64>()
@@ -613,6 +647,7 @@ impl Table {
             joined: Changed::default(),
             entities: Vec::new(),
             hashed: Hashed::new(signature.len()),
+            peak: 0,
         }
     }
 
@@ -764,6 +799,7 @@ impl Table {
     /// The row is new in every column at `tick`.
     pub(super) fn push_entity(&mut self, entity: Entity, tick: u64) {
         self.entities.push(entity);
+        self.peak = self.peak.max(self.entities.len());
         self.joined.push(tick);
         for changed in &mut self.changed {
             changed.push(tick);
@@ -880,6 +916,38 @@ impl Table {
     pub(super) fn hashed_at(&mut self, tick: u64) {
         self.hashed.hashed_at(tick);
     }
+
+    /// The bytes its rows' room takes, about: each column's room, for as many rows as its entities
+    /// have room for, its change ticks', its entities' and its hash's.
+    pub(super) fn room_bytes(&self, components: &Components) -> usize {
+        let rows = self.entities.capacity();
+        let columns = self.components.iter().map(|&id| components.room(id));
+        let [ticks, entities, hashed] = self.overhead();
+        rows.saturating_mul(columns.sum::<usize>()) + ticks + entities + hashed
+    }
+
+    /// Starts its next count of rows held. Where `gives` and it held no more than a quarter of its
+    /// room's rows since its last trim, it gives back the rest of the room for twice that many,
+    /// all of it if it held none.
+    ///
+    /// So given back each trim, room lasts at most two trims past its rows, and a table whose rows
+    /// come and go between trims keeps its room. It reads and changes only capacities, which no
+    /// measure or hash reads, so peers may trim apart.
+    pub(super) fn trim(&mut self, gives: bool) {
+        let room = self.entities.capacity();
+        if gives && self.peak.saturating_mul(4) <= room && room > 0 {
+            let rows = self.peak.saturating_mul(2);
+            for column in &mut self.columns {
+                column.shrink_to(rows);
+            }
+            for changed in self.changed.iter_mut().chain([&mut self.joined]) {
+                changed.shrink_to(rows);
+            }
+            self.entities.shrink_to(rows);
+            self.hashed.shrink_to(rows);
+        }
+        self.peak = self.entities.len();
+    }
 }
 
 impl Clone for Table {
@@ -891,6 +959,7 @@ impl Clone for Table {
             joined: self.joined.clone(),
             entities: self.entities.clone(),
             hashed: self.hashed.clone(),
+            peak: self.entities.len(),
         }
     }
 
@@ -913,6 +982,7 @@ impl Clone for Table {
         }
         self.entities.clone_from(&source.entities);
         self.hashed.clone_from(&source.hashed);
+        self.peak = self.peak.max(self.entities.len());
     }
 }
 
@@ -996,6 +1066,12 @@ pub trait AnyColumn: Any + Send + Sync {
     /// What `row`'s value measures from its content, as [`hash::measure`] reads it, with what the
     /// engine makes of it ([`made_row`](Self::made_row)).
     fn measure_row(&self, row: usize, world: &World) -> u64;
+
+    /// What `row`'s value measures from its content alone, as [`hash::measure`] reads it.
+    fn content_row(&self, row: usize, world: &World) -> u64;
+
+    /// Gives back its rows' room past `rows` rows, keeping its values.
+    fn shrink_to(&mut self, rows: usize);
 
     /// What the engine makes of `row`'s value beside its fields ([`Component::made_bytes`]).
     fn made_row(&self, row: usize, world: &World) -> u64;
@@ -1105,6 +1181,14 @@ impl<T: Component> AnyColumn for Vec<T> {
 
     fn made_row(&self, row: usize, world: &World) -> u64 {
         self[row].made_bytes(world)
+    }
+
+    fn content_row(&self, row: usize, world: &World) -> u64 {
+        hash::measure(world, &self[row])
+    }
+
+    fn shrink_to(&mut self, rows: usize) {
+        Vec::shrink_to(self, rows);
     }
 
     fn digest(&self, rows: &[Entity], key: u64, world: &World, hidden: &[bool]) -> u64 {

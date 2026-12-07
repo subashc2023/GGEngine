@@ -1349,7 +1349,7 @@ impl World {
     ///
     /// The type is not [`Parent`] or [`ModelNode`] ([`writable_type`](Self::writable_type)). It is
     /// not [`PrefabRoot`] or [`ModelRoot`] either, because the world spawns and despawns entities
-    /// under them.
+    /// under them, nor [`Fired`](crate::Fired), which holds an emitter's bullets.
     ///
     /// Fails with `reflect.unknown_type` for an unknown type and `reflect.read_only` for those.
     pub(crate) fn unlinked_type(&self, name: &str) -> Result<ComponentId> {
@@ -1366,6 +1366,13 @@ impl World {
                 "reflect.read_only",
                 "the world spawns a `ModelRoot`'s model's nodes under it, and despawns them with \
                  it: a script gives and takes away none",
+            ));
+        }
+        if Some(id) == self.component::<crate::Fired>() {
+            return Err(Error::new(
+                "reflect.read_only",
+                "the engine gives a bullet its `Fired` as an emitter fires it, and counts the bullet \
+                 toward the emitter while it lives: a script gives and takes away none",
             ));
         }
         Ok(id)
