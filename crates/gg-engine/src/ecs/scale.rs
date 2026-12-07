@@ -285,7 +285,7 @@ fn scale_probe() {
         let (save, load) = jobs::on_threads(cores, || {
             let save = least(3, || {
                 bytes.clear();
-                world.save_packed(&mut bytes, None).expect("saved");
+                world.save_packed(&mut bytes, None, false).expect("saved");
             });
             let load = least(3, || {
                 let mut loaded = registered();
@@ -435,7 +435,7 @@ fn factory_probe() {
         let (save, load) = jobs::on_threads(cores, || {
             let save = least(3, || {
                 bytes.clear();
-                world.save_packed(&mut bytes, None).expect("saved");
+                world.save_packed(&mut bytes, None, false).expect("saved");
             });
             let load = least(3, || {
                 let mut fresh = World::default();

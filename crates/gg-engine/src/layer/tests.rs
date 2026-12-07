@@ -3921,6 +3921,7 @@ fn a_restart_keeps_what_the_layers_queued_for_the_world_as_edited() {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let layers = ["Restorable"];
         let text = snapshot::write_paused(&of, run, false, queued, "Tested", &layers, 0);

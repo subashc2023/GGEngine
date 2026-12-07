@@ -291,7 +291,7 @@ fn a_saved_tile_world_steps_on_alike() {
         "{near} {colliders}"
     );
     let mut bytes = Vec::new();
-    world.save_packed(&mut bytes, None).expect("saved");
+    world.save_packed(&mut bytes, None, false).expect("saved");
     let mut loaded = registered();
     loaded.load_packed(&bytes, true).expect("loaded");
     assert_eq!(loaded.hash(), world.hash(), "loaded");
@@ -334,6 +334,54 @@ fn a_saved_tile_world_steps_on_alike() {
     assert!(fell < rested - 0.5, "fell into the hole: {fell}");
 }
 
+/// A world with a body resting on a tile world's ground, sent to another run, loads with the
+/// chunks near the body made again, charged within the load's budget. It steps on as the world
+/// whose physics is made again in place does, the body still on the ground.
+#[test]
+fn a_sent_tile_world_makes_its_chunks_again() {
+    let mut world = registered();
+    let tiles = spawn_world(&mut world, 6);
+    let generator = generator(6);
+    let surface = (0..)
+        .find(|&row| tiles_solid(&generator, [3, row]))
+        .expect("ground");
+    let at = Transform {
+        translation: DVec3::new(3.5, -(surface as f64) + 2.0, 0.0),
+        scale: Vec3::new(0.8, 0.8, 1.0),
+        ..Transform::IDENTITY
+    };
+    let dropped = world.spawn((at, RigidBody2D::default(), BoxCollider2D::default()));
+    tick(&mut world, 90);
+    let height = |world: &World| {
+        world
+            .get::<Transform>(dropped)
+            .expect("alive")
+            .translation
+            .y
+    };
+    let rested = height(&world);
+    let mut bytes = Vec::new();
+    world.save_packed(&mut bytes, None, true).expect("saved");
+    let mut loaded = registered();
+    let budget = crate::ecs::Budget::another_run();
+    loaded
+        .load_packed_within(&bytes, true, &budget)
+        .expect("loaded");
+    let chunks = |world: &World| {
+        let physics = world.resource::<crate::Physics2D>().expect("made");
+        physics.tile_world_chunks(tiles)
+    };
+    assert_eq!(chunks(&loaded), chunks(&world));
+    let mut made = world.clone();
+    crate::physics::rebuild(&mut made, &crate::ecs::Budget::default(), None).expect("made");
+    for step in 0..30 {
+        tick(&mut made, 1);
+        tick(&mut loaded, 1);
+        assert_eq!(loaded.hash(), made.hash(), "step {step}");
+    }
+    assert!((height(&loaded) - rested).abs() < 0.01, "on the ground");
+}
+
 fn tiles_solid(generator: &TileGen, at: [i64; 2]) -> bool {
     let tiles = TileWorld {
         legend: legend(),
@@ -357,7 +405,7 @@ fn floors_are_hashed_and_saved() {
     }
     assert_ne!(world.hash(), bare);
     let mut bytes = Vec::new();
-    world.save_packed(&mut bytes, None).expect("saved");
+    world.save_packed(&mut bytes, None, false).expect("saved");
     let mut loaded = registered();
     loaded.load_packed(&bytes, true).expect("loaded");
     assert_eq!(loaded.hash(), world.hash());
@@ -411,7 +459,7 @@ fn bodies_rest_on_footprints() {
         height(&world)
     );
     let mut bytes = Vec::new();
-    world.save_packed(&mut bytes, None).expect("saved");
+    world.save_packed(&mut bytes, None, false).expect("saved");
     let mut loaded = registered();
     loaded.register::<crate::Footprint>().expect("registered");
     loaded.load_packed(&bytes, true).expect("loaded");

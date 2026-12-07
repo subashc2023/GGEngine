@@ -3,11 +3,12 @@
 //!
 //! A step follows rapier's handles unchecked: a body's colliders, a collider's body, a joint's
 //! bodies. A walk of rapier's sets counts down from the count each set keeps, and an insert takes
-//! the first place its free list names. So rapier's state from another run, such as a host's world
-//! or a server's state, may hold only what its bodies, characters and joints name.
+//! the first place its free list names. So rapier's state in a snapshot file may hold only what its
+//! bodies, characters and joints name.
 //!
-//! Islands, the broad phase, the narrow phase, solver state and shapes go unchecked, as
-//! docs/DEFECTS.md's Physics says.
+//! Islands, the broad phase, the narrow phase, solver state and shapes go unchecked. A run reads
+//! rapier's state only from its own snapshot files: a world from another run holds none, and its
+//! physics is made again from its components (`physics::rebuild`).
 //!
 //! Each dimension's module names, as this module's parent, `Rapier` (rapier's state), `Jointed`
 //! (a joint as the last step left it), `normalized_speed`, and its rapier's `ColliderHandle`,

@@ -623,12 +623,15 @@ impl Context {
             }
             // Every log goes, the authors' and any layer's. The renewed world refuses those logs,
             // so nothing is freed twice. A rewind's copies go too, as the joiner starts with none.
+            // Physics is made again from the components, as the joiner makes its own.
             Edit::Renew => {
                 let dropped = self.authors.entries(&self.world);
                 let kept = self.scenes.open.kept_gone(&self.world);
                 self.authors.clear(&mut self.world);
                 self.world.renew();
                 crate::rewind::forget(&mut self.world);
+                crate::physics::rebuild(&mut self.world, &crate::ecs::Budget::default(), None)
+                    .expect("an unbounded rebuild charges nothing, so it isn't refused");
                 self.scenes.open.forget_released(&self.world, &kept);
                 if dropped > 0 {
                     warn!(

@@ -488,6 +488,7 @@ impl Stack {
                         mods: &mods,
                         seen,
                         took: false,
+                        sent: true,
                     };
                     let text = crate::snapshot::write(&of, &Run::Playing, app, names, next);
                     // Assets renamed since they loaded go by their files' paths now, which the

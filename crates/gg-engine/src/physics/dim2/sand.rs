@@ -65,6 +65,9 @@ impl SandColliders {
     }
 
     /// Builds every chunk's collider of `sand` afresh, scaled by `scale`, on `body`.
+    ///
+    /// A rebuild charges each chunk's solid cells and slot before it makes them, and past its
+    /// budget builds nothing ([`Rapier::charge`]).
     pub(super) fn build(
         &mut self,
         rapier: &mut Rapier,
@@ -74,12 +77,17 @@ impl SandColliders {
     ) {
         let _zone = gg_core::zone!();
         self.clear(rapier, body);
+        let [across, down] = sand.cells.chunks();
+        let chunk = ROWS * size_of::<u64>() + size_of::<Option<ColliderHandle>>();
+        if !rapier.charge((across * down) as usize * chunk) {
+            return;
+        }
         self.size = [sand.cells.width(), sand.cells.height()];
         self.solid = Self::solid_of(sand);
-        let [across, _] = sand.cells.chunks();
+        self.chunks.reserve_exact(self.solid.len() / ROWS);
         for chunk in 0..self.solid.len() / ROWS {
             let mut handle = None;
-            let made = self.chunk_collider(chunk, across, scale);
+            let made = self.chunk_collider(rapier, chunk, across, scale);
             replace(rapier, &mut handle, made, body);
             self.chunks.push(handle);
         }
@@ -114,18 +122,19 @@ impl SandColliders {
                 continue;
             }
             held.copy_from_slice(&words);
-            let made = self.chunk_collider(chunk, across, scale);
+            let made = self.chunk_collider(rapier, chunk, across, scale);
             replace(rapier, &mut self.chunks[chunk], made, body);
         }
     }
 
     /// The collider of chunk `chunk`'s solid cells, of chunks `across` a row, scaled by `scale`.
-    /// `None` for a chunk without any.
+    /// `None` for a chunk without any, or past a rebuild's budget ([`Rapier::charge`]).
     ///
     /// It has no density, like a static body's, and no friction, like a wall's. It meets every
     /// collision group.
     fn chunk_collider(
         &mut self,
+        rapier: &Rapier,
         chunk: usize,
         across: u32,
         scale: Vec3,
@@ -133,6 +142,9 @@ impl SandColliders {
         let words = &self.solid[chunk * ROWS..][..ROWS];
         let corner = UVec2::new(chunk as u32 % across, chunk as u32 / across) * CHUNK;
         merged(words, corner, &mut self.rects);
+        if !rapier.charge_boxes(self.rects.len()) {
+            return None;
+        }
         boxes_collider(&self.rects, scale, [u32::MAX; 2])
     }
 }

@@ -168,7 +168,8 @@ impl LitMap {
 }
 
 /// The frame's light by tile: each lit map's tiles' light, kept between frames so a frame
-/// allocates nothing once it has grown.
+/// allocates nothing once it has grown, except for a legend too long for its [`Lookup`] to hold
+/// in place.
 #[derive(Default)]
 pub(crate) struct TileLights {
     maps: Vec<LitMap>,

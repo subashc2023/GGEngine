@@ -78,8 +78,15 @@ impl Budget {
         Self::new(crate::net::MOST_LOADED)
     }
 
-    fn bounded(&self) -> bool {
+    /// Whether it bounds anything: a load of a world from another run.
+    pub(crate) fn bounded(&self) -> bool {
         self.0.is_some()
+    }
+
+    /// The bytes charged so far.
+    #[cfg(test)]
+    pub(crate) fn used(&self) -> u64 {
+        (self.0.as_ref()).map_or(0, |spent| spent.used.load(Ordering::Relaxed))
     }
 
     /// Whether a charge passed a bound.

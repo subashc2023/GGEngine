@@ -671,18 +671,32 @@ impl World {
     ///   wouldn't read back.
     /// - `snapshot.too_deep`: a value nests deeper than a scene's limit, so no load would read it.
     /// - `snapshot.line_break`: opaque state or a resource's text breaks its line.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "a run writes its own worlds as bytes, and worlds it sends for another run"
+        )
+    )]
     pub(crate) fn save_whole(&self, out: &mut String) -> Result<()> {
-        self.save_seen(out, None)
+        self.save_seen(out, None, false)
     }
 
     /// Like [`save_whole`](Self::save_whole), but only what `seen` sees: a server's client's state.
     ///
     /// Hidden entities' slots are written retired at the highest generation. So a load spawns
     /// nothing there, and later spawns take the same slots as here. In a world with cells, `seen`'s
-    /// cell state replaces the world's. `None` sees everything.
+    /// cell state replaces the world's. `None` sees everything. If `sent`, the world goes to
+    /// another run, and its resources are written as such a run reads them
+    /// ([`Saved::save_sent`](super::Saved::save_sent)).
     ///
     /// Fails like `save_whole`.
-    pub(crate) fn save_seen(&self, out: &mut String, seen: Option<&Seen>) -> Result<()> {
+    pub(crate) fn save_seen(
+        &self,
+        out: &mut String,
+        seen: Option<&Seen>,
+        sent: bool,
+    ) -> Result<()> {
         use std::fmt::Write as _;
 
         let _zone = gg_core::zone!();
@@ -692,7 +706,7 @@ impl World {
             self.save_table(out, table, hidden)?;
         }
         self.save_children(out, hidden);
-        for (name, text) in self.save_resources(seen)? {
+        for (name, text) in self.save_resources(seen, sent)? {
             writeln!(out, "resource {name} {text}").expect("a string takes any text");
         }
         Ok(())
@@ -814,6 +828,8 @@ impl World {
     ///
     /// They come in the order their types first came. Each shows what `seen` sees
     /// ([`Saved::save_seen`](super::Saved::save_seen)), with cells' state replacing the world's.
+    /// If `sent`, each is written for another run
+    /// ([`Saved::save_sent`](super::Saved::save_sent)).
     ///
     /// Fails like a resource's `save_seen`, and with:
     ///
@@ -822,8 +838,9 @@ impl World {
     pub(crate) fn save_resources(
         &self,
         seen: Option<&Seen>,
+        sent: bool,
     ) -> Result<Vec<(&'static str, String)>> {
-        self.resources.save(self, seen)
+        self.resources.save(self, seen, sent)
     }
 
     /// Replaces this world's entities, resources and ID stream with the world `lines` give.
@@ -852,6 +869,11 @@ impl World {
     /// loads ([`Budget`]). The run's own worlds load unbounded. The charges include what a loader
     /// takes for a resource's text ([`Saved::GROWTH`](super::Saved::GROWTH)) or an opaque state's
     /// ([`OPAQUE_LOAD`]), before it reads.
+    ///
+    /// A world from another run, loaded within a bounded budget, reads each resource as another run
+    /// writes it ([`Saved::load_sent`](super::Saved::load_sent)). Its physics is made again from its
+    /// components, charged before each part is made
+    /// ([`physics::rebuild`](crate::physics::rebuild)).
     ///
     /// Fails, changing nothing, with:
     ///
@@ -1255,7 +1277,12 @@ impl World {
             // What its load builds as it reads, and in the resource, before it reads. The charge
             // stays while the resource does: to the load's end.
             tally.keep(state.len().saturating_mul(saved.growth))?;
-            let loaded = (saved.load)(state, &world);
+            let load = if budget.bounded() {
+                saved.load_sent
+            } else {
+                saved.load
+            };
+            let loaded = load(state, &world);
             match loaded {
                 Ok(resource) => world.resources.restore(saved.type_id, resource),
                 Err(error) => {
@@ -1286,6 +1313,12 @@ impl World {
                  as `gg rebuild --fresh` does"
             );
             changes.note_times(note, count);
+        }
+        // Another run's world holds no physics state of rapier's, which nothing could check. Its
+        // physics is made again from its components, within the budget. What this world's physics
+        // warned of isn't warned of again, so a client warns once, not at each state.
+        if budget.bounded() {
+            crate::physics::rebuild(&mut world, budget, Some(&*self))?;
         }
         // A note past the budget, or what the tally drops last, fails the load here. Nothing after
         // fails, so a refused load leaves this world whole, its resources and the types that save
@@ -1812,7 +1845,7 @@ mod tests {
         let mut text = String::new();
         saved.save_whole(&mut text).expect("saved");
         let mut bytes = Vec::new();
-        saved.save_packed(&mut bytes, None).expect("saved");
+        saved.save_packed(&mut bytes, None, false).expect("saved");
         let mut from_text = into();
         let text_changes = from_text.load_whole(lines(&text), opaque).expect("loaded");
         let mut from_bytes = into();
@@ -2221,7 +2254,7 @@ mod tests {
         assert_eq!(noted(&changes), want);
         assert_eq!(changes.formatted, 16, "from text");
         let mut bytes = Vec::new();
-        saved.save_packed(&mut bytes, None).expect("saved");
+        saved.save_packed(&mut bytes, None, false).expect("saved");
         let changes = widened().load_packed(&bytes, true).expect("loaded");
         assert_eq!(noted(&changes), want);
         assert_eq!(changes.formatted, 16 * 3, "from bytes");
@@ -2282,7 +2315,7 @@ mod tests {
             let mut text = String::new();
             saved.save_whole(&mut text).expect("saved");
             let mut bytes = Vec::new();
-            saved.save_packed(&mut bytes, None).expect("saved");
+            saved.save_packed(&mut bytes, None, false).expect("saved");
             let read = |world: &mut World, budget: &Budget| {
                 world.load_whole_within(lines(&text), true, budget)
             };
@@ -2393,7 +2426,7 @@ mod tests {
         // Opaque as a whole, and keeps nothing, so a load leaves it out.
         x.world.despawn(x.g).expect("alive");
         let mut bytes = Vec::new();
-        x.world.save_packed(&mut bytes, None).expect("saved");
+        x.world.save_packed(&mut bytes, None, false).expect("saved");
         let mut other_version = bytes.clone();
         other_version[0] = 0;
         let mut longer = bytes.clone();
@@ -2809,7 +2842,7 @@ mod tests {
         };
         packed_alike(&saved, registered, false);
         let mut bytes = Vec::new();
-        saved.save_packed(&mut bytes, None).expect("saved");
+        saved.save_packed(&mut bytes, None, false).expect("saved");
         let mut world = registered();
         let (allocations, changes) =
             crate::allocations::counted(|| world.load_packed(&bytes, false));
@@ -2976,7 +3009,7 @@ mod tests {
             saved.spawn(Bag { items: Vec::new() });
         }
         let mut bytes = Vec::new();
-        saved.save_packed(&mut bytes, None).expect("saved");
+        saved.save_packed(&mut bytes, None, false).expect("saved");
         let mut world = World::seeded(11);
         world.register::<Bag>().expect("registered");
         let (allocated, loaded) = crate::allocations::bytes(|| world.load_packed(&bytes, true));
@@ -3010,7 +3043,7 @@ mod tests {
             saved.spawn((Named("n".repeat(1 << 20)), Turn(turn)));
         }
         let mut bytes = Vec::new();
-        saved.save_packed(&mut bytes, None).expect("saved");
+        saved.save_packed(&mut bytes, None, false).expect("saved");
         let mut world = World::seeded(14);
         world.register::<Named>().expect("registered");
         world.register::<Turn>().expect("registered");

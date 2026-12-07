@@ -132,6 +132,29 @@ fn a_character_falls_lands_walks_and_stands() {
     }
 }
 
+/// Physics made again from the components, as a joiner's is, holds a standing character on its
+/// floor at the next step, and walks it as before: the floor is in rapier's broad phase before
+/// any step.
+#[test]
+fn a_character_stands_on_its_floor_in_physics_made_again() {
+    let mut world = World::default();
+    floor(&mut world);
+    let walker = character(&mut world, Vec2::new(0.0, 4.0));
+    step(&mut world, 80);
+    assert!(controller(&world, walker).grounded);
+    let mut made = super::super::tests::rebuilt(&world);
+    for velocity in [Vec2::ZERO, Vec2::new(2.0, 0.0)] {
+        set_velocity(&mut world, walker, velocity);
+        set_velocity(&mut made, walker, velocity);
+        for tick in 0..8 {
+            step(&mut world, 1);
+            step(&mut made, 1);
+            assert_eq!(at(&made, walker), at(&world, walker), "{velocity} {tick}");
+            assert!(controller(&made, walker).grounded, "{velocity} {tick}");
+        }
+    }
+}
+
 /// A character moves as its circle where it has no box, and lands a radius and its gap above the
 /// floor.
 #[test]

@@ -14,7 +14,7 @@ use rapier3d::control::CharacterCollision;
 use rapier3d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier3d::prelude::{
     ActiveCollisionTypes, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder, ColliderHandle,
-    ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
+    ColliderSet, Group, ImpulseJoint, ImpulseJointSet, IntegrationParameters, InteractionGroups,
     InteractionTestMode, IslandManager, MassProperties, MultibodyJointSet, NarrowPhase,
     PhysicsPipeline, Pose, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType,
     Rotation, SoftBodySet, TriMeshFlags, Vector,
@@ -24,11 +24,11 @@ use tracing::warn;
 
 use super::contacts::{Contacts, SavedContacts};
 use super::{
-    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, kept, kept_collider,
-    max_speed, normalized_speed, unfinite,
+    BodyType, Contact, ContactEvent, Finite, Link, Links, MADE_PHYSICS, MAX_SPEED, Outline, Sent,
+    kept, kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::draw::DrawnTransforms;
-use crate::ecs::Saved;
+use crate::ecs::{Budget, Saved};
 use crate::model::{ModelRoot, Surface};
 use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
@@ -474,6 +474,11 @@ fn groups(membership: u32, filter: u32) -> InteractionGroups {
 /// [`RigidBody3D`] and no `Physics3D`. A game may insert one first, with its gravity. A world keeps
 /// it when cleared, or when a scene replaced its entities. The next step follows the entities
 /// there.
+///
+/// A world sent to another run, such as a lockstep joiner or a server's client, holds only its
+/// gravity, speed cap and contacts. That run makes the rest again from the world's components, as
+/// the host does as it sends: rapier's state from another run is never stepped. A mesh collider is
+/// then made of that run's own model.
 pub struct Physics3D {
     /// Which way dynamic bodies fall, and how fast they speed up, in units per second squared.
     ///
@@ -526,7 +531,32 @@ struct Rapier {
     soft_bodies: SoftBodySet,
     ccd: CCDSolver,
     parameters: IntegrationParameters,
+    /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
+    #[serde(skip)]
+    charged: Budget,
 }
+
+impl Rapier {
+    /// Charges `bytes` for what a rebuild makes next, and says whether they fit its budget.
+    ///
+    /// Once one doesn't fit, none does, and the rebuild fails: what it makes after is dropped.
+    fn charge(&self, bytes: usize) -> bool {
+        super::charge(&self.charged, bytes)
+    }
+}
+
+/// What a rebuild charges before it makes each part of physics, in bytes ([`rebuild`]).
+///
+/// Each is rapier's part and the engine's link to it, twice for their sets' room to double, and
+/// what rapier's islands, broad phase and joint graph keep for it. A body's covers its box, sphere
+/// and capsule. A mesh collider is charged by its model's triangles. A debug build made a body of
+/// 3,360 bytes, a character of 3,070, a joint of 2,840 and a mesh's triangle of 590
+/// (`rebuilt_physics_is_charged_for_what_it_makes`).
+const MADE_BODY: usize = 2 * (size_of::<RigidBody>() + size_of::<Linked>()) + 3 * MADE_COLLIDER;
+const MADE_CHARACTER: usize = 2 * (size_of::<RigidBody>() + size_of::<Character>() + MADE_COLLIDER);
+const MADE_JOINT: usize = 4 * (size_of::<ImpulseJoint>() + size_of::<Jointed>()) + 256;
+const MADE_COLLIDER: usize = 2 * size_of::<Collider>() + 512;
+const MADE_TRIANGLE: usize = 768;
 
 /// An entity's body, with its components as the last step left them, or as it took them in.
 /// A change since then is a game's or an edit's. The next step takes it in.
@@ -570,6 +600,7 @@ impl Default for Physics3D {
                 soft_bodies: SoftBodySet::new(),
                 ccd: CCDSolver::new(),
                 parameters: checks::parameters(MAX_SPEED),
+                charged: Budget::default(),
             },
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
@@ -689,12 +720,14 @@ struct SavedCharacter {
 /// joint that its rapier state doesn't hold as theirs. So does text whose rapier state holds more
 /// than they name, or what the engine never makes, or whose gravity isn't finite
 /// (physics/checks.rs). A load sets rapier's integration parameters to the engine's.
+///
+/// A world sent to another run holds only gravity, the speed cap and contacts.
 impl Saved for Physics3D {
     const NAME: &'static str = "Physics3D";
 
-    /// A pile of 1,000 touching boxes and spheres reads in 1.7 bytes a byte of its 16 MB of text.
-    /// Text made to take more can, through rapier's free slots (DEFECTS.md's Physics).
-    const GROWTH: usize = 8;
+    /// What another run's text takes: contacts and their events, as 2D's do
+    /// ([`Physics2D::GROWTH`](super::Physics2D)).
+    const GROWTH: usize = 16;
 
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);
@@ -743,48 +776,36 @@ impl Saved for Physics3D {
         ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
     }
 
-    /// Like [`save`](Saved::save), without the bodies and characters (and their joints) of
-    /// entities `hides` says.
+    /// Gravity, the speed cap and contacts, which another run can't make from the world's
+    /// components ([`Sent`]). That run makes the rest again from those components.
+    fn save_sent(&self, _: &World, _: &dyn Fn(Entity) -> bool) -> Result<String> {
+        let sent = Sent {
+            gravity: self.gravity.to_array(),
+            max_speed: self.max_speed,
+            contacts: self.contacts.save(),
+        };
+        ron::to_string(&sent).map_err(|error| Error::new("physics.save", error.to_string()))
+    }
+
+    /// Physics holding only what [`save_sent`](Saved::save_sent) wrote, to be made again from
+    /// `world`'s components.
     ///
-    /// They are taken out of a copy, like a world's next step without those entities would take
-    /// them out. A client's world lacks those entities. It reads only the bodies it sees, with its
-    /// rapier as its own step leaves it.
-    ///
-    /// A joint whose rapier joint went with such a body goes too, unless its island held a body
-    /// that stays. If the client has the joint's entity, its next step finds the joint joining
-    /// nothing (`physics.joint_no_body`). A joint whose island held a staying body keeps naming
-    /// rapier's joint, which is gone, so the client refuses the text (`physics.load`): rapier
-    /// would keep the joint in that island (physics/joints.rs's `stranded`).
-    fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
-        let bodies = (self.links.linked.iter()).map(|it| (it.entity, it.body));
-        let characters = (self.characters.linked.iter()).map(|it| (it.entity, it.body));
-        let hidden: HashSet<_> = (bodies.chain(characters))
-            .filter_map(|(entity, body)| hides(entity).then_some(body))
-            .collect();
-        if hidden.is_empty() {
-            return self.save(world);
+    /// Text holding any other field, such as rapier's state, is refused at that field's name
+    /// (`physics.load`). So is gravity that isn't finite.
+    fn load_sent(text: &str, world: &World) -> Result<Self> {
+        let sent: Sent<[f32; 3]> =
+            ron::from_str(text).map_err(|error| Error::new("physics.load", error.to_string()))?;
+        let gravity = Vec3::from_array(sent.gravity);
+        if !gravity.is_finite() {
+            let message = format!("its gravity isn't finite: {gravity}");
+            return Err(Error::new("physics.load", message));
         }
-        let stranded = joint::stranded(&self.rapier, &self.joints, &hidden);
-        let mut seen = self.clone();
-        let rapier = &mut seen.rapier;
-        seen.links.retain(|linked| {
-            if !hides(linked.entity) {
-                return true;
-            }
-            remove_body(rapier, linked.body);
-            false
-        });
-        seen.characters.retain(|character| {
-            if !hides(character.entity) {
-                return true;
-            }
-            remove_body(rapier, character.body);
-            false
-        });
-        let held = &seen.rapier.impulse_joints;
-        let kept = |handle| held.contains(handle) || stranded.contains(&handle);
-        (seen.joints).retain(|jointed| jointed.handle.is_none_or(kept));
-        seen.save(world)
+        Ok(Self {
+            gravity,
+            max_speed: sent.max_speed,
+            contacts: Contacts::load(sent.contacts, world),
+            ..Self::default()
+        })
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
@@ -830,7 +851,7 @@ impl Saved for Physics3D {
                 capsule: world.component_from_text(&character.capsule)?,
             });
         }
-        // A step reaches rapier by the links' handles. Text from elsewhere (a host or server) may
+        // A step reaches rapier by the links' handles. A snapshot file edited or broken may
         // name them wrongly. So each body must be there and linked once, name its entity like its
         // link does (casts find it by that), and have its colliders on it. Each entity must be
         // linked once. Then rapier may hold only what's named (`checks`).
@@ -904,13 +925,74 @@ impl Saved for Physics3D {
 /// `Physics3D`.
 pub(super) fn step(world: &mut World) {
     if world.resource::<Physics3D>().is_none() {
-        let bodies = world.query::<&RigidBody3D>().next().is_some();
-        if !bodies && world.query::<&CharacterController3D>().next().is_none() {
+        if !needs_physics(world) {
             return;
         }
         world.insert_resource(Physics3D::default());
     }
     world.resource_scope(|world, physics: &mut Physics3D| physics.step(world));
+}
+
+/// Whether a step would give `world` a [`Physics3D`] it lacks: it has a body or a character.
+fn needs_physics(world: &World) -> bool {
+    world.query::<&RigidBody3D>().next().is_some()
+        || world.query::<&CharacterController3D>().next().is_some()
+}
+
+/// Makes `world`'s 3D physics again from its components ([`rebuild`](super::rebuild)), where it
+/// has a [`Physics3D`] or a step would give it one.
+///
+/// What `warned` warned of isn't warned of again, or else what the physics it had warned of.
+///
+/// Fails with `snapshot.too_large` past `budget`, putting the physics it had back.
+pub(super) fn rebuild(
+    world: &mut World,
+    budget: &Budget,
+    warned: Option<&Physics3D>,
+) -> Result<()> {
+    let (mut had, kept) = match world.remove_resource::<Physics3D>() {
+        Some(had) => (had, true),
+        None if needs_physics(world) => (Physics3D::default(), false),
+        None => return Ok(()),
+    };
+    let mut made = Physics3D {
+        gravity: had.gravity,
+        max_speed: had.max_speed,
+        contacts: std::mem::take(&mut had.contacts),
+        ..Physics3D::default()
+    };
+    made.rapier.charged = budget.clone();
+    let warned = warned.unwrap_or(&had);
+    made.links.children.clone_from(&warned.links.children);
+    made.links.refused.clone_from(&warned.links.refused);
+    made.characters
+        .children
+        .clone_from(&warned.characters.children);
+    made.characters
+        .refused
+        .clone_from(&warned.characters.refused);
+    made.unmoved.clone_from(&warned.unmoved);
+    // The resource, and each link's index by its entity's slot, for bodies, characters and joints.
+    // Past the budget, nothing is made, and the check below fails.
+    let _ = made
+        .rapier
+        .charge(MADE_PHYSICS + 3 * size_of::<u32>() * world.slots());
+    made.link_joints(world, &warned.joints);
+    // Past the budget, a take-in would link the joints left unlinked, uncharged.
+    if budget.check().is_ok() {
+        made.take_in(world);
+    }
+    made.rapier.charged = Budget::default();
+    if let Err(error) = budget.check() {
+        if kept {
+            had.contacts = made.contacts;
+            world.insert_resource(had);
+        }
+        return Err(error);
+    }
+    made.prime();
+    world.insert_resource(made);
+    Ok(())
 }
 
 impl Physics3D {
@@ -919,6 +1001,20 @@ impl Physics3D {
     /// Joints are taken in after the bodies and characters they join. Characters move as far as
     /// what they move into lets them. Stepping rapier carries them there.
     fn step(&mut self, world: &mut World) {
+        self.take_in(world);
+        self.move_characters(world);
+        self.step_rapier();
+        self.release_driven();
+        self.contacts.take(world, touching(&self.rapier));
+        self.write_back(world);
+        self.write_back_characters(world);
+    }
+
+    /// Takes in what changed since the last step: bodies, characters and joints
+    /// ([`step_physics`](crate::step_physics)).
+    ///
+    /// A rebuild charges what it makes ([`Rapier::charge`]), and makes nothing past its budget.
+    fn take_in(&mut self, world: &World) {
         self.unlink_gone(world);
         self.unlink_gone_characters(world);
         let rapier = &mut self.rapier;
@@ -938,17 +1034,35 @@ impl Physics3D {
             .find::<RigidBody3D>(world, "RigidBody3D", refused, |links, entity| {
                 match links.get_mut(entity) {
                     Some(linked) => take_changes(rapier, linked, world, (cap, driven)),
-                    None => links.push(make_body(rapier, world, entity)),
+                    None if rapier.charge(MADE_BODY) => {
+                        links.push(make_body(rapier, world, entity));
+                    }
+                    None => {}
                 }
             });
         self.find_characters(world);
         self.join(world);
-        self.move_characters(world);
-        self.step_rapier();
-        self.release_driven();
-        self.contacts.take(world, touching(&self.rapier));
-        self.write_back(world);
-        self.write_back_characters(world);
+    }
+
+    /// Puts each collider into rapier's broad phase where it is, as a step leaves it.
+    ///
+    /// So characters and casts find colliders made since the last step before the next. The next
+    /// step takes them as changed, as it takes those a step moved.
+    fn prime(&mut self) {
+        let Rapier {
+            bodies,
+            colliders,
+            broad_phase,
+            parameters,
+            ..
+        } = &mut self.rapier;
+        for (handle, collider) in colliders.iter() {
+            let bounds = collider.compute_broad_phase_aabb(parameters, bodies);
+            // A bound that isn't finite would break the tree. A step leaves such a collider out.
+            if bounds.mins.is_finite() && bounds.maxs.is_finite() {
+                broad_phase.set_aabb(parameters, handle, bounds);
+            }
+        }
     }
 
     fn step_rapier(&mut self) {
@@ -963,6 +1077,7 @@ impl Physics3D {
             soft_bodies,
             ccd,
             parameters,
+            charged: _,
         } = &mut self.rapier;
         parameters.normalized_max_linear_velocity =
             normalized_speed(self.max_speed, parameters.length_unit);
@@ -1400,7 +1515,13 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     let sphere_collider = world.get::<SphereCollider3D>(entity).copied();
     let capsule_collider = world.get::<CapsuleCollider3D>(entity).copied();
     let mesh_collider = world.get::<MeshCollider3D>(entity).copied();
-    let (meshed, surfaces) = mesh_collider.map_or((None, None), |mesh| {
+    // A rebuild charges a mesh before it's made, by its model's triangles.
+    let triangles = |_: &MeshCollider3D| {
+        let nodes = model_of(world, entity).and_then(|model| world.assets().nodes(model));
+        let triangles = nodes.map_or(0, |nodes| nodes.triangle_count());
+        rapier.charge(MADE_COLLIDER + triangles.saturating_mul(MADE_TRIANGLE))
+    };
+    let (meshed, surfaces) = (mesh_collider.filter(triangles)).map_or((None, None), |mesh| {
         mesh.collider(world, entity, transform.scale)
     });
     let mut colliders = [None; 4];
@@ -2066,153 +2187,196 @@ mod tests {
         assert_eq!(loaded.hash(), world.hash(), "stepped on");
     }
 
-    /// Physics saved for a client's view lacks the bodies and characters of the entities the view
-    /// hides, and the joints that went with them.
+    /// `world` with its physics made again from its components, unbounded, as a host does as it
+    /// sends its world.
+    fn rebuilt(world: &World) -> World {
+        let mut copy = world.clone();
+        let unbounded = Budget::default();
+        crate::physics::rebuild(&mut copy, &unbounded, None).expect("unbounded");
+        copy
+    }
+
+    /// Physics sent to another run holds only gravity, the speed cap and contacts. A client's
+    /// world reads it and makes the rest from the entities it sees, and steps as the server's world
+    /// without the hidden ones does once made again.
     ///
-    /// Stepped on in a world without those entities, it matches physics saved whole, bit for bit.
-    /// The crate the client sees falls like the server's.
+    /// The near crate and floor stay. A crate tied to another and a character are hidden, and so
+    /// is a chain's far link, whose joint reached the near link's island.
     #[test]
-    fn physics_seen_steps_on_as_physics_whole_does() {
+    fn physics_sent_is_made_again_from_what_a_client_sees() {
         let mut world = World::seeded(3);
+        let gravity = Vec3::new(0.5, -12.0, 0.0);
+        world.insert_resource(Physics3D {
+            gravity,
+            ..Physics3D::default()
+        });
         floor(&mut world);
-        let far = Transform {
-            translation: DVec3::new(100.0, 0.0, 0.0),
-            scale: Vec3::new(10.0, 1.0, 10.0),
-            ..Transform::IDENTITY
-        };
-        let fixed = RigidBody3D {
-            body_type: BodyType::Static,
-            ..RigidBody3D::default()
-        };
-        let far_floor = world.spawn((far, fixed, BoxCollider3D::default()));
-        let near = crate_at(&mut world, Vec3::new(0.0, 2.0, 0.0), Quat::IDENTITY);
-        let hidden = crate_at(&mut world, Vec3::new(100.0, 2.0, 0.0), Quat::IDENTITY);
+        let near = crate_at(&mut world, Vec3::new(0.0, 3.0, 0.0), Quat::IDENTITY);
+        let hidden = crate_at(&mut world, Vec3::new(4.0, 2.0, 0.0), Quat::IDENTITY);
+        let tied = crate_at(&mut world, Vec3::new(4.0, 2.0, 1.5), Quat::IDENTITY);
         let walker = Transform {
-            translation: DVec3::new(103.0, 2.0, 0.0),
+            translation: DVec3::new(-3.0, 2.0, 0.0),
             ..Transform::IDENTITY
         };
         let controller = CharacterController3D::default();
         let walker = world.spawn((walker, controller, CapsuleCollider3D::default()));
-        let tied = crate_at(&mut world, Vec3::new(100.0, 2.0, 1.5), Quat::IDENTITY);
-        let tie = Joint3D {
-            body_a: Some(hidden),
-            body_b: Some(tied),
-            anchor_a: Vec3::new(0.0, 0.0, 0.75),
-            anchor_b: Vec3::new(0.0, 0.0, -0.75),
-            ..Joint3D::default()
+        let link = crate_at(&mut world, Vec3::new(0.0, 1.0, -3.0), Quat::IDENTITY);
+        let far = crate_at(&mut world, Vec3::new(1.5, 1.0, -3.0), Quat::IDENTITY);
+        let mut tie = |a, b, anchor: Vec3| {
+            let tie = Joint3D {
+                body_a: Some(a),
+                body_b: Some(b),
+                anchor_a: anchor * 0.75,
+                anchor_b: anchor * -0.75,
+                ..Joint3D::default()
+            };
+            world.spawn(tie)
         };
-        let tie = world.spawn(tie);
-        step(&mut world, 20);
-        let gone = [far_floor, hidden, walker, tied, tie];
+        let ties = [tie(hidden, tied, Vec3::Z), tie(link, far, Vec3::X)];
+        step(&mut world, 30);
+        let gone = [hidden, tied, walker, far, ties[0], ties[1]];
         let hides = |entity: Entity| gone.contains(&entity);
         let physics = world.resource::<Physics3D>().expect("stepped");
         assert_eq!(physics.characters.linked.len(), 1);
-        assert_eq!(physics.rapier.impulse_joints.len(), 1);
-        let whole = physics.save(&world).expect("saved");
-        let seen = physics.save_seen(&world, &hides).expect("saved");
-        assert_eq!(physics.save_seen(&world, &|_| false).expect("saved"), whole);
+        let sent = physics.save_sent(&world, &hides).expect("saved");
+        assert!(
+            !sent.contains("rapier") && !sent.contains("bodies"),
+            "{sent}"
+        );
         let mut client = world.clone();
         for entity in gone {
             client.despawn(entity).expect("alive");
         }
-        let [mut from_whole, mut from_seen] = [&whole, &seen].map(|text| {
-            let mut copy = client.clone();
-            let loaded = Physics3D::load(text, &copy).expect("loaded");
-            copy.insert_resource(loaded);
-            copy
-        });
-        let physics = from_seen.resource::<Physics3D>().expect("loaded");
+        let mut server = rebuilt(&client);
+        client.remove_resource::<Physics3D>();
+        let read = Physics3D::load_sent(&sent, &client).expect("read");
+        assert_eq!(read.gravity, gravity);
+        client.insert_resource(read);
+        let mut client = rebuilt(&client);
+        let physics = client.resource::<Physics3D>().expect("made again");
         let held = (physics.rapier.bodies.len(), physics.characters.linked.len());
-        let joints = physics.joints.linked.len();
         assert_eq!(
-            (held, joints),
-            ((2, 0), 0),
-            "the near floor's and crate's bodies, no character and no joint"
+            (held, physics.joints.linked.len()),
+            ((3, 0), 0),
+            "the floor's, the near crate's and the link's"
         );
-        step(&mut from_whole, 60);
-        step(&mut from_seen, 60);
-        let text = |world: &World| {
-            let physics = world.resource::<Physics3D>().expect("stepped");
-            physics.save(world).expect("saved")
-        };
-        assert_eq!(text(&from_seen), text(&from_whole));
-        assert_eq!(from_seen.hash(), from_whole.hash());
-        step(&mut world, 60);
-        assert_eq!(transform(&from_seen, near), transform(&world, near));
+        step(&mut client, 60);
+        step(&mut server, 60);
+        assert_eq!(client.hash(), server.hash());
+        assert!(transform(&client, near).translation.y < 2.0, "it fell");
     }
 
-    /// A client refuses physics saved for its view (`physics.load`) where a joint went with hidden
-    /// bodies from an island that holds a body it sees.
-    ///
-    /// Loaded, its rapier would keep the joint in that island. A debug build's rapier panics at
-    /// the first step for a chain whose far two links are hidden, and for a hidden crate hinged to
-    /// the floor that touches a seen crate. For a seen crate roped to a hidden one, it panics once
-    /// the island lets go of the seen crate.
+    /// A rebuild charges at least the bytes it allocates, and less than four times them: for
+    /// boxes, spheres and capsules, joints, characters, and copies of a model's mesh of 20,000
+    /// triangles.
     #[test]
-    fn physics_seen_with_a_joint_stranded_in_its_islands_is_refused() {
-        type Case = fn(&mut World) -> Vec<Entity>;
-        let chain: Case = |world| {
-            floor(world);
-            let links =
-                [-1.5, 0.0, 1.5].map(|x| crate_at(world, Vec3::new(x, 1.0, 0.0), Quat::IDENTITY));
-            let mut tie = |a, b| {
-                let tie = Joint3D {
-                    body_a: Some(a),
-                    body_b: Some(b),
-                    anchor_a: Vec3::new(0.75, 0.0, 0.0),
-                    anchor_b: Vec3::new(-0.75, 0.0, 0.0),
-                    ..Joint3D::default()
-                };
-                world.spawn(tie)
-            };
-            let ties = [tie(links[0], links[1]), tie(links[1], links[2])];
-            vec![links[1], links[2], ties[0], ties[1]]
+    fn rebuilt_physics_is_charged_for_what_it_makes() {
+        let grid = {
+            let side = 101u32;
+            let height = |x: u32, z: u32| ((x * 7 + z * 13) % 5) as f32 * 0.1;
+            let corners = (0..side * side).map(|at| {
+                let (x, z) = (at % side, at / side);
+                [x as f32, height(x, z), z as f32]
+            });
+            let squares = (0..side - 1).flat_map(|z| (0..side - 1).map(move |x| z * side + x));
+            let indices =
+                squares.flat_map(|at| [at, at + side, at + 1, at + 1, at + side, at + side + 1]);
+            let surface = crate::model::tests::surface(
+                corners.collect(),
+                indices.collect(),
+                Transform::IDENTITY,
+            );
+            let mut cx = crate::Context::seeded(7);
+            let (model, _) = crate::model::tests::added(&mut cx, "grid", surface);
+            (cx, model)
         };
-        let hinged: Case = |world| {
-            let ground = floor(world);
-            let hinged = crate_at(world, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY);
-            crate_at(world, Vec3::new(1.0, 1.0, 0.0), Quat::IDENTITY);
-            let hinge = Joint3D {
-                body_a: Some(ground),
-                body_b: Some(hinged),
-                kind: JointKind3D::Revolute,
-                anchor_a: Vec3::new(0.0, 0.5, 0.0),
-                anchor_b: Vec3::new(0.0, -0.5, 0.0),
-                ..Joint3D::default()
+        // The context holds the model's assets, which the world shares.
+        let (cx, model) = grid;
+        let mut meshes = cx.world().clone();
+        for i in 0..4u8 {
+            let at = Transform {
+                translation: DVec3::new(f64::from(i) * 200.0, 0.0, 0.0),
+                ..Transform::IDENTITY
             };
-            vec![hinged, world.spawn(hinge)]
-        };
-        let roped: Case = |world| {
-            floor(world);
-            let stack =
-                [1.0, 2.0, 3.0].map(|y| crate_at(world, Vec3::new(0.0, y, 0.0), Quat::IDENTITY));
-            let hidden = crate_at(world, Vec3::new(3.0, 1.0, 0.0), Quat::IDENTITY);
-            let rope = Joint3D {
-                body_a: Some(stack[2]),
-                body_b: Some(hidden),
-                kind: JointKind3D::Rope,
-                length: 20.0,
-                ..Joint3D::default()
+            let root = model.spawn(&mut meshes, at);
+            let body = RigidBody3D {
+                body_type: BodyType::Static,
+                ..RigidBody3D::default()
             };
-            vec![hidden, world.spawn(rope)]
-        };
-        for (name, case) in [("chain", chain), ("hinged", hinged), ("roped", roped)] {
-            let mut world = World::seeded(3);
-            let gone = case(&mut world);
-            step(&mut world, 30);
-            let hides = |entity: Entity| gone.contains(&entity);
-            let physics = world.resource::<Physics3D>().expect("stepped");
-            let seen = physics.save_seen(&world, &hides).expect("saved");
-            let mut client = world.clone();
-            for &entity in &gone {
-                client.despawn(entity).expect("alive");
-            }
-            let refused = Physics3D::load(&seen, &client).err();
-            let refused = refused.unwrap_or_else(|| panic!("{name}: loaded"));
-            assert_eq!(refused.code(), "physics.load", "{name}");
-            let says = "joint names no joint of rapier's";
-            assert!(refused.to_string().contains(says), "{name}: {refused}");
+            meshes.insert(root, body).expect("alive");
+            meshes
+                .insert(root, MeshCollider3D::default())
+                .expect("alive");
         }
+        let mut bodies = World::seeded(3);
+        for i in 0..333u16 {
+            let at = Vec3::new(f32::from(i) * 2.0, 1.0, 0.0);
+            crate_at(&mut bodies, at, Quat::IDENTITY);
+            let round = crate_at(&mut bodies, at + Vec3::Z * 3.0, Quat::IDENTITY);
+            bodies.remove::<BoxCollider3D>(round).expect("alive");
+            bodies
+                .insert(round, SphereCollider3D::default())
+                .expect("alive");
+            let long = crate_at(&mut bodies, at + Vec3::Z * 6.0, Quat::IDENTITY);
+            bodies.remove::<BoxCollider3D>(long).expect("alive");
+            bodies
+                .insert(long, CapsuleCollider3D::default())
+                .expect("alive");
+        }
+        let mut joints = World::seeded(3);
+        for i in 0..500u16 {
+            let at = |x| Vec3::new(f32::from(i) * 4.0 + x, 1.0, 0.0);
+            let [a, b] = [0.0, 1.5].map(|x| crate_at(&mut joints, at(x), Quat::IDENTITY));
+            let tie = Joint3D {
+                body_a: Some(a),
+                body_b: Some(b),
+                ..Joint3D::default()
+            };
+            joints.spawn(tie);
+        }
+        let mut characters = World::seeded(3);
+        for i in 0..1_000u16 {
+            let at = Transform {
+                translation: DVec3::new(f64::from(i) * 2.0, 1.0, 0.0),
+                ..Transform::IDENTITY
+            };
+            let controller = CharacterController3D::default();
+            characters.spawn((at, controller, CapsuleCollider3D::default()));
+        }
+        let kinds = [
+            ("bodies", bodies),
+            ("joints", joints),
+            ("characters", characters),
+            ("meshes", meshes),
+        ];
+        for (kind, mut world) in kinds {
+            step(&mut world, 1);
+            let budget = Budget::another_run();
+            let made = crate::allocations::bytes(|| {
+                crate::physics::rebuild(&mut world, &budget, None).expect("made");
+            });
+            let (made, charged) = (made.0, budget.used());
+            println!("{kind}: made {made} bytes, charged {charged}");
+            assert!(made <= charged, "{kind}: made {made}, charged {charged}");
+            assert!(charged < 4 * made, "{kind}: made {made}, charged {charged}");
+        }
+    }
+
+    /// Casts find the colliders of physics made again from the components, as a joiner's is,
+    /// before its first step: a resting crate, and the floor beside it.
+    #[test]
+    fn casts_find_colliders_in_physics_made_again_before_a_step() {
+        let mut world = World::seeded(3);
+        let ground = floor(&mut world);
+        let dropped = crate_at(&mut world, Vec3::new(0.0, 3.0, 0.0), Quat::IDENTITY);
+        step(&mut world, 120);
+        let hits = |world: &World| {
+            let down = |x| Ray::new(DVec3::new(x, 5.0, 0.0), Vec3::NEG_Y).within(10.0);
+            let hit = |x| world.cast_ray(down(x)).map(|hit| hit.entity);
+            (hit(0.0), hit(3.0))
+        };
+        assert_eq!(hits(&world), (Some(dropped), Some(ground)));
+        assert_eq!(hits(&rebuilt(&world)), hits(&world));
     }
 
     /// Text naming what its rapier state doesn't hold as the body's is refused (`physics.load`).
@@ -2432,6 +2596,52 @@ mod tests {
         let written = |it: &IntegrationParameters| ron::to_string(it).expect("written");
         let engine = written(&physics.rapier.parameters);
         assert_eq!(written(&loaded.rapier.parameters), engine, "the engine's");
+    }
+
+    /// A world from another run whose physics holds rapier's state, such as an older host's, is
+    /// never stepped from that state. Here its island manager names an awake island it lacks,
+    /// which rapier's step would index past its islands. Its physics is refused and noted
+    /// (`physics.load`), and made again from its components.
+    #[test]
+    fn rapier_state_from_another_run_is_never_stepped() {
+        let mut world = World::seeded(7);
+        world.register_saved::<Physics3D>().expect("saved");
+        pile(&mut world);
+        step(&mut world, 30);
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        let physics = world.resource::<Physics3D>().expect("stepped");
+        let own = physics.save(&world).expect("saved");
+        let broken = edited(&own, "islands:(", "awake_island:", "Some(4096)");
+        assert_ne!(broken, own);
+        let text = text.replacen(&format!(" {own}\n"), &format!(" {broken}\n"), 1);
+        assert!(text.contains(&broken));
+        let mut loaded = World::seeded(1);
+        for registered in [
+            loaded.register::<Transform>(),
+            loaded.register::<RigidBody3D>(),
+            loaded.register::<BoxCollider3D>(),
+            loaded.register::<SphereCollider3D>(),
+            loaded.register::<CapsuleCollider3D>(),
+            loaded.register_saved::<Physics3D>(),
+        ] {
+            registered.expect("registered");
+        }
+        let lines = (1..).zip(text.lines());
+        let budget = Budget::another_run();
+        let changes = loaded.load_whole_within(lines, true, &budget);
+        let changes = changes.expect("loaded");
+        let noted = |change: &str| change.contains("Physics3D") && change.contains("`rapier`");
+        assert!(
+            changes.iter().any(|(change, _)| noted(change)),
+            "{changes:?}"
+        );
+        // Made again from the components, as the world's own physics made again.
+        let mut made = rebuilt(&world);
+        assert_eq!(loaded.hash(), made.hash());
+        step(&mut loaded, 60);
+        step(&mut made, 60);
+        assert_eq!(loaded.hash(), made.hash());
     }
 
     /// The world's hash after four seconds of a pile.

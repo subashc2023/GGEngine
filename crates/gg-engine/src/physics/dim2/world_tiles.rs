@@ -37,6 +37,10 @@ pub(super) struct WorldColliders {
     pub(super) footprints: (u64, TileEdits),
 }
 
+/// What a rebuild charges for each chunk's layers it has [`TileChunks`] make: a byte a tile and
+/// the chunk's slot, twice for the slots' room to double ([`Rapier::charge`]).
+const MADE_LAYERS: usize = 2 * (AREA + 64);
+
 /// The digest a chunk's collider is built from: its edits' and its blocked tiles'.
 fn chunk_digest(tiles: &TileWorld, footprints: &TileEdits, key: ChunkKey) -> u64 {
     tiles.edits.digest_of(key) ^ mix(footprints.digest_of(key) ^ 0xf007)
@@ -84,7 +88,8 @@ impl WorldColliders {
     ///
     /// A chunk keeps its collider while its edits' digest is as built, and the world's generator,
     /// solid characters, groups and `scale` are. Chunks are built in key order, from `made`'s
-    /// layers, made now if they aren't, stamped `pass`.
+    /// layers, made now if they aren't, stamped `pass`. A rebuild charges the layers it may make,
+    /// and makes none past its budget ([`Rapier::charge`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "what a world's colliders are built from"
@@ -112,8 +117,11 @@ impl WorldColliders {
             }
             kept
         });
+        if !rapier.charge(near.len() * MADE_LAYERS) {
+            return;
+        }
         made.want(near, pass, (tiles.most as usize).max(near.len()));
-        let mut scratch = None;
+        let (mut scratch, mut lookup) = (None, None);
         for &key in near {
             let digest = chunk_digest(tiles, footprints, key);
             if self
@@ -132,7 +140,8 @@ impl WorldColliders {
                 }
             };
             let made_by = (made.maker(), layers, footprints);
-            let collider = chunk_collider(tiles, made_by, key, scale, rects);
+            let lookup = lookup.get_or_insert_with(|| Lookup::new(&tiles.legend));
+            let collider = chunk_collider(rapier, (tiles, lookup), made_by, key, scale, rects);
             let (handle, built) = self.chunks.entry(key).or_insert((None, digest));
             replace(rapier, handle, collider, body);
             *built = digest;
@@ -143,10 +152,12 @@ impl WorldColliders {
     /// and shape.
     pub(super) fn shapes(
         &self,
+        rapier: &Rapier,
         (tiles, generator, footprints): (&TileWorld, Option<Generator<'_>>, &TileEdits),
         scale: Vec3,
     ) -> Vec<(ColliderHandle, SharedShape)> {
         let maker = maker(generator);
+        let lookup = Lookup::new(&tiles.legend);
         let mut layers = Box::new([0; AREA]);
         let mut rects = Vec::new();
         let mut shapes = Vec::new();
@@ -156,7 +167,8 @@ impl WorldColliders {
             };
             fill(maker.as_ref(), key, &mut layers);
             let made_by = (maker.as_ref(), &*layers, footprints);
-            let collider = chunk_collider(tiles, made_by, key, scale, &mut rects);
+            let tiles = (tiles, &lookup);
+            let collider = chunk_collider(rapier, tiles, made_by, key, scale, &mut rects);
             let shape = collider.map_or_else(placeholder, |it| it.shared_shape().clone());
             shapes.push((handle, shape));
         }
@@ -249,7 +261,13 @@ impl Physics2D {
             let inverse = placed.inverse();
             let space = (&inverse, f64::from(side), f64::from(SIDE) * f64::from(side));
             near.keys.clear();
-            for (handle, body) in rapier.bodies.iter() {
+            // A rebuild charges the chunks' keys as they're found, and finds none past its budget.
+            let found = |keys: &mut Vec<ChunkKey>, middle: DVec2, radius: f64| {
+                let before = keys.len();
+                near_point(middle, radius, space, keys);
+                rapier.charge((keys.len() - before) * size_of::<ChunkKey>())
+            };
+            'bodies: for (handle, body) in rapier.bodies.iter() {
                 if handle == linked.body || body.is_fixed() {
                     continue;
                 }
@@ -263,7 +281,9 @@ impl Physics2D {
                     let middle = bounds.center();
                     let radius = bounds.half_extents().length() + travel;
                     let middle = DVec2::new(middle.x, middle.y);
-                    near_point(middle, radius, space, &mut near.keys);
+                    if !found(&mut near.keys, middle, radius) {
+                        break 'bodies;
+                    }
                 }
             }
             for (entity, bullet) in world.query::<(Entity, &Bullet2D)>() {
@@ -273,13 +293,15 @@ impl Physics2D {
                 let travel = f64::from(bullet.velocity.length()) * dt;
                 let radius = f64::from(bullet.radius) + travel;
                 let middle = at.matrix.translation.truncate();
-                if radius.is_finite() {
-                    near_point(middle, radius, space, &mut near.keys);
+                if radius.is_finite() && !found(&mut near.keys, middle, radius) {
+                    break;
                 }
             }
             for (entity, _) in world.query::<(Entity, &BulletEmitter2D)>() {
-                if let Ok(at) = world.global_transform(entity) {
-                    near_point(at.matrix.translation.truncate(), 0.0, space, &mut near.keys);
+                if let Ok(at) = world.global_transform(entity)
+                    && !found(&mut near.keys, at.matrix.translation.truncate(), 0.0)
+                {
+                    break;
                 }
             }
             near.keys.sort_unstable();
@@ -288,6 +310,12 @@ impl Physics2D {
             let footprints = &mut linked.world_tiles.footprints;
             let digest = crate::footprint::digest_on(world, linked.entity);
             if footprints.0 != digest {
+                // A rebuild charges the tiles the footprints block before it finds them, and finds
+                // none past its budget.
+                let mut bytes = crate::footprint::blocked_bytes(world, linked.entity);
+                if !bytes.all(|bytes| rapier.charge(bytes)) {
+                    return;
+                }
                 *footprints = (digest, crate::footprint::blocked(world, linked.entity));
             }
             let footprints = footprints.1.clone();
@@ -315,19 +343,21 @@ fn fill(maker: Option<&Maker>, key: ChunkKey, layers: &mut [u8; AREA]) {
 
 /// The collider of chunk `key`'s solid tiles of `tiles`, made by `maker` as `layers` holds them,
 /// changed by its edits, and those `footprints` block, scaled across and up by `scale`. `None` for
-/// a chunk without solid tiles. `rects` is scratch.
+/// a chunk without solid tiles. `lookup` is of `tiles`' legend, made once for all its chunks.
+/// `rects` is scratch.
 ///
 /// It sits at the chunk's corner in its body's space, in `f64`, and its boxes about that corner,
 /// so a chunk billions of tiles out is as precise as one at the origin. It has no density and no
-/// friction, as a tile map's chunk has none.
+/// friction, as a tile map's chunk has none. It's none past a rebuild's budget
+/// ([`Rapier::charge`]).
 fn chunk_collider(
-    tiles: &TileWorld,
+    rapier: &Rapier,
+    (tiles, lookup): (&TileWorld, &Lookup<'_>),
     (maker, layers, footprints): (Option<&Maker>, &[u8; AREA], &TileEdits),
     key: ChunkKey,
     scale: Vec3,
     rects: &mut Vec<[UVec2; 2]>,
 ) -> Option<Collider> {
-    let lookup = Lookup::new(&tiles.legend);
     let mut solid = [false; AREA];
     let mut edits = tiles.edits.chunk(key).iter().peekable();
     for (place, solid) in (0..).zip(&mut solid) {
@@ -346,7 +376,7 @@ fn chunk_collider(
         solid[usize::from(place)] = true;
     }
     solid_rects(&solid, rects);
-    if rects.is_empty() {
+    if rects.is_empty() || !rapier.charge_boxes(rects.len()) {
         return None;
     }
     let scale = scale.truncate();

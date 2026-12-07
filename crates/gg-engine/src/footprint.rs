@@ -96,6 +96,35 @@ pub(crate) fn digest_on(world: &World, grid: Entity) -> u64 {
     })
 }
 
+/// The most bytes [`blocked`] makes for each of `grid`'s solid footprints, in order: its tiles' and
+/// those of the chunks it's in, as if it shared none with another.
+///
+/// A load of a world from another run charges them before `blocked` runs. That bounds the tiles
+/// `blocked` sets, though each set's time grows with its chunk's tiles (docs/DEFECTS.md's
+/// Physics).
+pub(crate) fn blocked_bytes(world: &World, grid: Entity) -> impl Iterator<Item = usize> + '_ {
+    let solid = footprints_on(world, grid).filter(|(_, _, footprint)| footprint.solid);
+    solid.map(|(_, at, footprint)| {
+        let [left, top, right, bottom] = footprint.tiles(at);
+        let side = i64::from(crate::tile_world::SIDE);
+        let chunks = |from: i64, to: i64| to.div_euclid(side) - from.div_euclid(side) + 1;
+        let tiles = (right - left + 1) * (bottom - top + 1);
+        let chunks = chunks(left, right) * chunks(top, bottom);
+        tiles as usize * BLOCKED_TILE + chunks as usize * BLOCKED_CHUNK
+    })
+}
+
+/// What [`blocked_bytes`] charges for a tile a footprint blocks, in bytes: its place and
+/// character, 8 bytes, in its chunk's list. The list doubles as it grows, and the lists it grew
+/// through together take less than four times its tiles'. A debug build made 21 bytes a tile of
+/// footprints of 64 tiles each way, spread apart (`rebuilt_physics_is_charged_for_what_it_makes`).
+const BLOCKED_TILE: usize = 32;
+
+/// What [`blocked_bytes`] charges for each chunk a footprint is in, in bytes: the chunk's entry
+/// among the edits' chunks, about twice what a debug build made. Footprints of a tile each, each
+/// in a chunk of its own, made 81 bytes a chunk beside their tiles.
+const BLOCKED_CHUNK: usize = 192;
+
 /// The tiles `grid`'s solid footprints block, as edits of [`BLOCKS`]: what a path grid and a tile
 /// world's colliders read.
 pub(crate) fn blocked(world: &World, grid: Entity) -> TileEdits {

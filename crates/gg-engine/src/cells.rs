@@ -20,6 +20,7 @@ use tracing::warn;
 use crate::ecs::Saved;
 use crate::ecs::{Parsed, text_digest};
 use crate::package::{self, Files};
+use crate::snapshot::MOST_SCENE;
 use crate::{Component, Entity, EntityId, Owner, Transform, World};
 
 /// The most cells in a world at once. Past it, only the nearest come in and the run warns
@@ -336,6 +337,25 @@ impl Saved for CellState {
             kept: kept.collect(),
             refused: saved.refused.into_iter().map(cell).collect(),
         })
+    }
+
+    /// Like [`load`](Saved::load), refusing a kept scene text past
+    /// [`MOST_SCENE`](crate::snapshot::MOST_SCENE) bytes, the most a run reads of a scene file
+    /// (`snapshot.too_large`). Such a text would parse into far more as its cell came in.
+    fn load_sent(text: &str, world: &World) -> Result<Self> {
+        let state = Self::load(text, world)?;
+        let texts = state.kept.values().flat_map(|kept| &kept.texts);
+        if let Some(long) = texts
+            .map(|kept| kept.text.len())
+            .find(|&len| len > MOST_SCENE)
+        {
+            let message = format!(
+                "a cell keeps a scene text of {long} bytes, past the {MOST_SCENE} a run reads of a \
+                 scene file"
+            );
+            return Err(Error::new("snapshot.too_large", message));
+        }
+        Ok(state)
     }
 }
 

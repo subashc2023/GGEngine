@@ -37,8 +37,8 @@ pub trait Saved: Resource {
     /// The most bytes [`load`](Self::load) takes for each byte of its text: what it builds as it
     /// reads, and the resource it makes.
     ///
-    /// A load of a world from another run charges its budget that much before `load` runs, so a
-    /// resource past the budget is refused unread (`snapshot.too_large`). The world keeps the
+    /// A load of a world from another run charges its budget that much before it reads the text,
+    /// so a resource past the budget is refused unread (`snapshot.too_large`). The world keeps the
     /// resource, so the load keeps the charge, and resources' charges add up.
     ///
     /// The default, 64, covers text read as a recording's values
@@ -53,7 +53,7 @@ pub trait Saved: Resource {
     /// Like [`save`](Self::save), as a server's client sees `world`.
     ///
     /// It leaves out the entities `hides` names, because the client's world lacks them. It defaults
-    /// to `save`; physics leaves out hidden entities' bodies.
+    /// to `save`.
     ///
     /// Fails like `save`.
     fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
@@ -69,6 +69,22 @@ pub trait Saved: Resource {
     ///
     /// Fails for text it doesn't take, as the type says.
     fn load(text: &str, world: &World) -> Result<Self>;
+
+    /// Like [`save_seen`](Self::save_seen), for a world sent to another run: a joiner's, a
+    /// client's or a parted world. It defaults to `save_seen`.
+    ///
+    /// Physics writes only what its components can't make again ([`Physics2D`](crate::Physics2D)).
+    #[doc(hidden)]
+    fn save_sent(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
+        self.save_seen(world, hides)
+    }
+
+    /// Like [`load`](Self::load), for text from another run, which
+    /// [`save_sent`](Self::save_sent) wrote. It defaults to `load`.
+    #[doc(hidden)]
+    fn load_sent(text: &str, world: &World) -> Result<Self> {
+        Self::load(text, world)
+    }
 }
 
 /// A world's resources, and the types that save themselves.
@@ -108,13 +124,20 @@ pub(super) struct SavedType {
     pub(super) type_id: TypeId,
     pub(super) name: &'static str,
     save: SaveSeen,
-    pub(super) load: fn(&str, &World) -> Result<Box<dyn AnyResource>>,
+    /// [`Saved::save_sent`].
+    save_sent: SaveSeen,
+    pub(super) load: Load,
+    /// [`Saved::load_sent`].
+    pub(super) load_sent: Load,
     /// [`Saved::GROWTH`].
     pub(super) growth: usize,
 }
 
 /// [`Saved::save_seen`], without the type.
 type SaveSeen = fn(&dyn AnyResource, &World, &dyn Fn(Entity) -> bool) -> Result<String>;
+
+/// [`Saved::load`], without the type.
+type Load = fn(&str, &World) -> Result<Box<dyn AnyResource>>;
 
 fn save_as<T: Saved>(
     resource: &dyn AnyResource,
@@ -126,8 +149,22 @@ fn save_as<T: Saved>(
     resource.expect("a type's resource").save_seen(world, hides)
 }
 
+fn save_sent_as<T: Saved>(
+    resource: &dyn AnyResource,
+    world: &World,
+    hides: &dyn Fn(Entity) -> bool,
+) -> Result<String> {
+    let resource: &dyn Any = resource;
+    let resource = resource.downcast_ref::<T>();
+    resource.expect("a type's resource").save_sent(world, hides)
+}
+
 fn load_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> {
     Ok(Box::new(T::load(text, world)?))
+}
+
+fn load_sent_as<T: Saved>(text: &str, world: &World) -> Result<Box<dyn AnyResource>> {
+    Ok(Box::new(T::load_sent(text, world)?))
 }
 
 /// `None` while [`World::resource_scope`] has the resource out, or after it was removed.
@@ -254,7 +291,8 @@ impl Resources {
     /// Each saved resource's text, by name, in type order.
     ///
     /// With `seen`, the text is as that client sees it: [`Saved::save_seen`], and the client's
-    /// cells' state in place of the world's.
+    /// cells' state in place of the world's. If `sent`, the text is for another run:
+    /// [`Saved::save_sent`].
     ///
     /// Fails like [`Saved::save_seen`], with `snapshot.bad_name` for a name that isn't a word and
     /// `snapshot.line_break` for text with a line break.
@@ -262,6 +300,7 @@ impl Resources {
         &self,
         world: &World,
         seen: Option<&Seen>,
+        sent: bool,
     ) -> Result<Vec<(&'static str, String)>> {
         use super::file::{one_line, one_word};
 
@@ -280,6 +319,7 @@ impl Resources {
             let cells = seen.map(|seen| &seen.cells);
             let text = match cells.filter(|_| slot.type_id == TypeId::of::<CellState>()) {
                 Some(cells) => cells.save(world)?,
+                None if sent => (saved.save_sent)(&**resource, world, &hides)?,
                 None => (saved.save)(&**resource, world, &hides)?,
             };
             one_line(&text, &format!("resource `{}`", saved.name))?;
@@ -343,7 +383,9 @@ impl World {
             type_id: TypeId::of::<T>(),
             name: T::NAME,
             save: save_as::<T>,
+            save_sent: save_sent_as::<T>,
             load: load_as::<T>,
+            load_sent: load_sent_as::<T>,
             growth: T::GROWTH,
         });
         Ok(())

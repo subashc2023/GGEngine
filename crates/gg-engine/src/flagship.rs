@@ -602,7 +602,7 @@ fn flagship_probe() {
     let mut bytes = Vec::new();
     let (saved, packed, pack) = jobs::on_threads(cores, || {
         let start = Instant::now();
-        world.save_packed(&mut bytes, None).expect("saved");
+        world.save_packed(&mut bytes, None, true).expect("saved");
         let saved = ms(start);
         let start = Instant::now();
         let packed = crate::net::pack_world(&bytes).expect("packed");
@@ -696,7 +696,9 @@ mod tests {
             assert_eq!(one.world().hash(), four.world().hash(), "tick {number}");
         }
         let mut bytes = Vec::new();
-        one.world().save_packed(&mut bytes, None).expect("saved");
+        one.world()
+            .save_packed(&mut bytes, None, false)
+            .expect("saved");
         let mut loaded = Context::seeded(9);
         register(loaded.world_mut());
         let data_loaded = load_mod(&mut loaded).data();

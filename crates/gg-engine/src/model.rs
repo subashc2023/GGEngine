@@ -149,6 +149,13 @@ impl Surface {
 }
 
 impl Nodes {
+    /// The most triangles [`triangles`](Self::triangles) gives, counted without making them.
+    pub(crate) fn triangle_count(&self) -> usize {
+        let primitives = self.parts.iter().filter_map(|part| part.primitive);
+        let surfaces = primitives.filter_map(|primitive| self.surfaces.get(primitive));
+        surfaces.map(|surface| surface.indices.len() / 3).sum()
+    }
+
     /// The model's triangles in its own space, as physics collides with them.
     ///
     /// They are each primitive's surface, where its part puts it. Triangles covering nothing

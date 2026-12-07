@@ -82,7 +82,7 @@ impl Component for PathGrid {
 impl Writable for PathGrid {}
 
 /// What each character of a grid is: blocked, open or a door.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct Classes<'w> {
     lookup: Lookup<'w>,
     doors: &'w str,
@@ -218,7 +218,7 @@ impl<'w> Source<'w> {
             }
             Self::World { tiles, decks, .. } => {
                 let made = Generator::of(world, grid).map_or(0, Generator::digest);
-                let decks = decks.map(|(decks, _)| &decks.legend);
+                let decks = decks.as_ref().map(|(decks, _)| &decks.legend);
                 (&tiles.legend, 1, mix(made ^ 0x5a5a), decks)
             }
         };
@@ -284,7 +284,7 @@ impl<'w> Source<'w> {
                 if footprints.get(key, place).is_some() {
                     return BLOCKED;
                 }
-                let deck = decks.and_then(|(decks, classes)| {
+                let deck = decks.as_ref().and_then(|(decks, classes)| {
                     let symbol = decks.edits.get(key, place).filter(|&symbol| symbol != ' ');
                     symbol.map(|symbol| classes.of(symbol))
                 });

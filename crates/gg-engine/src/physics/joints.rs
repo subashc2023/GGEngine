@@ -6,7 +6,8 @@
 //! - Types: `Joint` (its component), `Scale` (its vector of floats), `ScaleArray` (that vector as
 //!   a snapshot file holds it) and `Physics` (its resource), and `rapier`, its rapier's prelude.
 //! - What differs: `NAME` and `BODY` (its joint's and body's component names), `holds` (what each
-//!   kind of joint locks), `TURNS_ABOUT_AXIS`, `in_space`, and `Physics::body_and_scale`.
+//!   kind of joint locks), `TURNS_ABOUT_AXIS`, `in_space`, `MADE_JOINT` (what a rebuild charges
+//!   for a joint), and `Physics::body_and_scale`.
 //!
 //! So a fix to joints lands in both dimensions at once. Bodies and colliders stay apart.
 
@@ -14,17 +15,18 @@ use std::collections::HashSet;
 
 use gg_core::math::Vec3;
 use serde::{Deserialize, Serialize};
+use tracing::warn;
 
 use super::rapier::{
     ColliderSet, GenericJoint, GenericJointBuilder, ImpulseJointHandle, ImpulseJointSet,
     JointAxesMask, JointAxis, MotorModel, RigidBodyHandle, RigidBodySet,
 };
 use super::{
-    BODY, Joint, NAME, Physics, Rapier, Scale, ScaleArray, TURNS_ABOUT_AXIS, holds, in_space,
-    vector,
+    BODY, Joint, MADE_JOINT, NAME, Physics, Rapier, Scale, ScaleArray, TURNS_ABOUT_AXIS, holds,
+    in_space, vector,
 };
 use crate::draw::DrawnTransforms;
-use crate::physics::{Link, Links, joined, lines_between, warn_unjoined};
+use crate::physics::{Finite, Link, Links, joined, lines_between, warn_unjoined};
 use crate::{Entity, Error, Reflect, Result, World};
 
 /// What a kind of joint locks and frees. Each dimension's `holds` names one per kind.
@@ -116,6 +118,24 @@ impl Joint {
     }
 }
 
+/// Whether every float of a joint that reaches rapier is finite. `max_force` may be infinite,
+/// its default, and a NaN there drives with no force ([`Joint::generic`]).
+impl Finite for Joint {
+    fn finite(&self) -> bool {
+        let numbers = [
+            self.lower,
+            self.upper,
+            self.target_velocity,
+            self.target_position,
+            self.stiffness,
+            self.damping,
+            self.length,
+        ];
+        let points = [self.anchor_a, self.anchor_b, self.axis];
+        points.iter().all(|it| it.is_finite()) && numbers.iter().all(|it| it.is_finite())
+    }
+}
+
 /// A joint as the last step left it. A change since then is a game's or an edit's.
 #[derive(Clone)]
 pub(in crate::physics) struct Jointed {
@@ -125,9 +145,12 @@ pub(in crate::physics) struct Jointed {
     /// The bodies rapier's joint joins, and their entities' scales, which scale its anchors.
     pub(in crate::physics) bodies: [RigidBodyHandle; 2],
     pub(in crate::physics) scales: [Scale; 2],
+    /// The component as last taken, finite unless it never was.
     pub(in crate::physics) joint: Joint,
     /// Why the joint joins nothing, as last warned. Set only while it joins nothing.
     pub(in crate::physics) warned: Option<String>,
+    /// Whether the component was last found not finite, and so warned of.
+    pub(in crate::physics) unfinite: bool,
 }
 
 impl Link for Jointed {
@@ -201,53 +224,44 @@ pub(in crate::physics) fn load(
             scales: joint.scales.map(Scale::from_array),
             joint: world.component_from_text(&joint.joint)?,
             warned: joint.warned,
+            unfinite: false,
         });
     }
     Links::new(joints, Vec::new()).map_err(|twice| refused(twice, "is its second"))
 }
 
-/// The handles of `joints` whose rapier joints go with a body of `hidden` while their islands in
-/// rapier hold a body that stays.
-///
-/// rapier takes a removed joint out of its island at its next step, and doesn't save that it's
-/// due. So rapier's state saved without the hidden bodies keeps such a joint in an island that
-/// outlasts it. A debug build's rapier checks at each step that each joint in an island joins a
-/// body of that island. The check panics at once, or once the island lets go of the joint's
-/// staying body. An island of hidden bodies alone goes with its last body, joints and all.
-pub(in crate::physics) fn stranded(
-    rapier: &Rapier,
-    joints: &Links<Jointed>,
-    hidden: &HashSet<RigidBodyHandle>,
-) -> HashSet<ImpulseJointHandle> {
-    let Rapier {
-        bodies,
-        islands,
-        impulse_joints,
-        ..
-    } = rapier;
-    // rapier 0.36 hides `persistent_island_of` from its docs, as introspection. An island's ID
-    // tells only which bodies share it.
-    let island = |body| islands.persistent_island_of(bodies, body);
-    let staying = (bodies.iter()).filter_map(|(body, _)| (!hidden.contains(&body)).then_some(body));
-    // The islands that keep a body.
-    let held: HashSet<u32> = staying.filter_map(island).collect();
-    let stranded = joints.linked.iter().filter_map(|jointed| {
-        let handle = jointed.handle?;
-        let joint = impulse_joints.get(handle)?;
-        let ends = [joint.body1(), joint.body2()];
-        let goes = ends.iter().any(|end| hidden.contains(end));
-        let stays = (ends.into_iter().filter_map(island)).any(|it| held.contains(&it));
-        (goes && stays).then_some(handle)
-    });
-    stranded.collect()
-}
-
 impl Physics {
+    /// Links each joint of `world` in query order, joining nothing yet, for a rebuild: each with
+    /// what `warned` last warned of its entity, if it did.
+    ///
+    /// So the joints stay in query order, which a lockstep joiner's and its host's worlds share,
+    /// and their solver order with it. [`join`](Self::join) joins them, and warns only of what
+    /// `warned` didn't. Past the rebuild's budget it links no more ([`Rapier::charge`]).
+    pub(in crate::physics) fn link_joints(&mut self, world: &World, warned: &Links<Jointed>) {
+        for (entity, &joint) in world.query::<(Entity, &Joint)>() {
+            if !self.rapier.charge(2 * size_of::<Jointed>()) {
+                return;
+            }
+            let was = warned.get(entity);
+            self.joints.push(Jointed {
+                entity,
+                handle: None,
+                bodies: [RigidBodyHandle::invalid(); 2],
+                scales: [Scale::ONE; 2],
+                joint,
+                warned: was.and_then(|it| it.warned.clone()),
+                unfinite: was.is_some_and(|it| it.unfinite),
+            });
+        }
+    }
+
     /// Takes out each joint whose entity has gone or lost its joint component.
     ///
     /// Then, for each entity with one, in query order, it makes the joint or takes in what
     /// changed. Where the joint joins nothing, it takes the joint out and warns once per reason.
-    /// Runs after the bodies and characters are found.
+    /// A joint that isn't finite keeps the last it took that was, or isn't made until it is, and is
+    /// warned of once while it stays so (`physics.not_finite`). Runs after the bodies and
+    /// characters are found. A rebuild makes no joint past its budget.
     pub(in crate::physics) fn join(&mut self, world: &World) {
         let joints = &mut self.rapier.impulse_joints;
         self.joints.retain(|jointed| {
@@ -257,10 +271,13 @@ impl Physics {
             }
             kept
         });
-        for (entity, &joint) in world.query::<(Entity, &Joint)>() {
+        for (entity, &now) in world.query::<(Entity, &Joint)>() {
+            let finite = now.finite();
+            let last = self.joints.get(entity).map(|jointed| jointed.joint);
+            let joint = last.filter(|_| !finite).unwrap_or(now);
             let bodies = [joint.body_a, joint.body_b];
             let joined = joined(world, bodies, BODY, |body| self.body_and_scale(body));
-            if self.joints.get(entity).is_none() {
+            if last.is_none() {
                 self.joints.push(Jointed {
                     entity,
                     handle: None,
@@ -268,9 +285,28 @@ impl Physics {
                     scales: [Scale::ONE; 2],
                     joint,
                     warned: None,
+                    unfinite: false,
                 });
             }
             let jointed = self.joints.get_mut(entity).expect("linked");
+            if !finite && !jointed.unfinite {
+                let id = world.id(entity).expect("found alive");
+                warn!(
+                    code = "physics.not_finite",
+                    entity = %id,
+                    component = NAME,
+                    "Entity {id}'s {NAME} isn't finite, holding a NaN or an infinity: its joint \
+                     keeps the last it took that was, or isn't made, until it is"
+                );
+            }
+            jointed.unfinite = !finite;
+            // Never taken finite: a link made now, or in a rebuild.
+            if !joint.finite() {
+                continue;
+            }
+            if jointed.handle.is_none() && !self.rapier.charge(MADE_JOINT) {
+                continue;
+            }
             let Rapier {
                 bodies: rigid,
                 colliders,

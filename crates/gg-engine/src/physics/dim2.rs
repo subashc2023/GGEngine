@@ -17,20 +17,20 @@ use rapier2d::dynamics::{RigidBody, RigidBodyPosition};
 use rapier2d::pipeline::{ContactModificationContext, PhysicsHooks};
 use rapier2d::prelude::{
     ActiveCollisionTypes, ActiveHooks, BroadPhaseBvh, CCDSolver, Collider, ColliderBuilder,
-    ColliderHandle, ColliderSet, Group, ImpulseJointSet, IntegrationParameters, InteractionGroups,
-    InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase, PhysicsPipeline, Pose,
-    QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet, RigidBodyType, Rotation,
-    SoftBodySet, Vector,
+    ColliderHandle, ColliderSet, Group, ImpulseJoint, ImpulseJointSet, IntegrationParameters,
+    InteractionGroups, InteractionTestMode, IslandManager, MultibodyJointSet, NarrowPhase,
+    PhysicsPipeline, Pose, QueryFilter, RigidBodyBuilder, RigidBodyHandle, RigidBodySet,
+    RigidBodyType, Rotation, SoftBodySet, Vector,
 };
 use serde::{Deserialize, Serialize};
 
 use super::contacts::{Contacts, SavedContacts};
 use super::{
-    BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, kept, kept_collider,
-    max_speed, normalized_speed, unfinite,
+    BodyType, Contact, ContactEvent, Finite, Link, Links, MADE_PHYSICS, MAX_SPEED, Outline, Sent,
+    kept, kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::draw::DrawnTransforms;
-use crate::ecs::Saved;
+use crate::ecs::{Budget, Saved};
 use crate::recording::text;
 use crate::{
     Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, TileWorld, Transform,
@@ -302,6 +302,10 @@ fn groups(membership: u32, filter: u32) -> InteractionGroups {
 /// `Physics2D`. A game may insert one first,
 /// with its gravity. A world keeps it when cleared, or when a scene replaced its entities. The next
 /// step follows the entities there.
+///
+/// A world sent to another run, such as a lockstep joiner or a server's client, holds only its
+/// gravity, speed cap and contacts. That run makes the rest again from the world's components, as
+/// the host does as it sends: rapier's state from another run is never stepped.
 pub struct Physics2D {
     /// Which way dynamic bodies fall, and how fast they speed up, in units per second squared.
     ///
@@ -357,7 +361,39 @@ struct Rapier {
     soft_bodies: SoftBodySet,
     ccd: CCDSolver,
     parameters: IntegrationParameters,
+    /// What a rebuild charges before it makes each part ([`rebuild`]): unbounded otherwise.
+    #[serde(skip)]
+    charged: Budget,
 }
+
+impl Rapier {
+    /// Charges `bytes` for what a rebuild makes next, and says whether they fit its budget.
+    ///
+    /// Once one doesn't fit, none does, and the rebuild fails: what it makes after is dropped.
+    fn charge(&self, bytes: usize) -> bool {
+        super::charge(&self.charged, bytes)
+    }
+
+    /// [`charge`](Self::charge)s for a collider of `boxes` boxes, if it has any.
+    fn charge_boxes(&self, boxes: usize) -> bool {
+        boxes == 0 || self.charge(MADE_COLLIDER + boxes * MADE_PART)
+    }
+}
+
+/// What a rebuild charges before it makes each part of physics, in bytes ([`rebuild`]).
+///
+/// Each is rapier's part and the engine's link to it, twice for their sets' room to double, and
+/// what rapier's islands, broad phase and joint graph keep for it. A body's covers its box and
+/// circle. A tile map's, sand grid's or tile world's chunk is a collider of its boxes, a part each.
+/// A debug build made a box's body of 2,950 bytes, a character of 2,320, a joint of 2,000 and a
+/// part of 490 (`rebuilt_physics_is_charged_for_what_it_makes`).
+const MADE_BODY: usize = 2 * (size_of::<RigidBody>() + size_of::<Linked>()) + 2 * MADE_COLLIDER;
+const MADE_CHARACTER: usize = 2 * (size_of::<RigidBody>() + size_of::<Character>() + MADE_COLLIDER);
+const MADE_JOINT: usize = 4 * (size_of::<ImpulseJoint>() + size_of::<Jointed>()) + 256;
+const MADE_COLLIDER: usize = 2 * size_of::<Collider>() + 512;
+/// About twice the 490 bytes made, because rapier's compound shape and its tree of boxes, which
+/// no size here measures, may grow with an upgrade of rapier's.
+const MADE_PART: usize = 1024;
 
 /// An entity's body, with its components as the last step left them, or as it took them in.
 /// A change since then is a game's or an edit's. The next step takes it in.
@@ -405,6 +441,7 @@ impl Default for Physics2D {
                 soft_bodies: SoftBodySet::new(),
                 ccd: CCDSolver::new(),
                 parameters: checks::parameters(MAX_SPEED),
+                charged: Budget::default(),
             },
             pipeline: PhysicsPipeline::new(),
             links: Links::default(),
@@ -594,12 +631,14 @@ impl<'a> RapierRef<'a> {
 /// joint that its rapier state doesn't hold as theirs. So does text whose rapier state holds more
 /// than they name, or what the engine never makes, or whose gravity isn't finite
 /// (physics/checks.rs). A load sets rapier's integration parameters to the engine's.
+///
+/// A world sent to another run holds only gravity, the speed cap and contacts.
 impl Saved for Physics2D {
     const NAME: &'static str = "Physics2D";
 
-    /// A pile of 2,000 touching boxes reads in 2.4 bytes a byte of its 19 MB of text. Text made to
-    /// take more can, through rapier's free slots (DEFECTS.md's Physics).
-    const GROWTH: usize = 8;
+    /// What another run's text takes: contacts and their events, at most 12 bytes a byte as
+    /// `sent_physics_reads_within_its_growth` measures.
+    const GROWTH: usize = 16;
 
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);
@@ -672,48 +711,36 @@ impl Saved for Physics2D {
         ron::to_string(&saved).map_err(|error| Error::new("physics.save", error.to_string()))
     }
 
-    /// Like [`save`](Saved::save), without the bodies and characters (and their joints) of
-    /// entities `hides` says.
+    /// Gravity, the speed cap and contacts, which another run can't make from the world's
+    /// components ([`Sent`]). That run makes the rest again from those components.
+    fn save_sent(&self, _: &World, _: &dyn Fn(Entity) -> bool) -> Result<String> {
+        let sent = Sent {
+            gravity: self.gravity.to_array(),
+            max_speed: self.max_speed,
+            contacts: self.contacts.save(),
+        };
+        ron::to_string(&sent).map_err(|error| Error::new("physics.save", error.to_string()))
+    }
+
+    /// Physics holding only what [`save_sent`](Saved::save_sent) wrote, to be made again from
+    /// `world`'s components.
     ///
-    /// They are taken out of a copy, like a world's next step without those entities would take
-    /// them out. A client's world lacks those entities. It reads only the bodies it sees, with its
-    /// rapier as its own step leaves it.
-    ///
-    /// A joint whose rapier joint went with such a body goes too, unless its island held a body
-    /// that stays. If the client has the joint's entity, its next step finds the joint joining
-    /// nothing (`physics.joint_no_body`). A joint whose island held a staying body keeps naming
-    /// rapier's joint, which is gone, so the client refuses the text (`physics.load`): rapier
-    /// would keep the joint in that island (physics/joints.rs's `stranded`).
-    fn save_seen(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
-        let bodies = (self.links.linked.iter()).map(|it| (it.entity, it.body));
-        let characters = (self.characters.linked.iter()).map(|it| (it.entity, it.body));
-        let hidden: HashSet<_> = (bodies.chain(characters))
-            .filter_map(|(entity, body)| hides(entity).then_some(body))
-            .collect();
-        if hidden.is_empty() {
-            return self.save(world);
+    /// Text holding any other field, such as rapier's state, is refused at that field's name
+    /// (`physics.load`). So is gravity that isn't finite.
+    fn load_sent(text: &str, world: &World) -> Result<Self> {
+        let sent: Sent<[f32; 2]> =
+            ron::from_str(text).map_err(|error| Error::new("physics.load", error.to_string()))?;
+        let gravity = Vec2::from_array(sent.gravity);
+        if !gravity.is_finite() {
+            let message = format!("its gravity isn't finite: {gravity}");
+            return Err(Error::new("physics.load", message));
         }
-        let stranded = joint::stranded(&self.rapier, &self.joints, &hidden);
-        let mut seen = self.clone();
-        let rapier = &mut seen.rapier;
-        seen.links.retain(|linked| {
-            if !hides(linked.entity) {
-                return true;
-            }
-            remove_body(rapier, linked.body);
-            false
-        });
-        seen.characters.retain(|character| {
-            if !hides(character.entity) {
-                return true;
-            }
-            remove_body(rapier, character.body);
-            false
-        });
-        let held = &seen.rapier.impulse_joints;
-        let kept = |handle| held.contains(handle) || stranded.contains(&handle);
-        (seen.joints).retain(|jointed| jointed.handle.is_none_or(kept));
-        seen.save(world)
+        Ok(Self {
+            gravity,
+            max_speed: sent.max_speed,
+            contacts: Contacts::load(sent.contacts, world),
+            ..Self::default()
+        })
     }
 
     fn load(text: &str, world: &World) -> Result<Self> {
@@ -781,7 +808,7 @@ impl Saved for Physics2D {
                     .transpose()?,
             });
         }
-        // A step reaches rapier by the links' handles. Text from elsewhere (a host or server) may
+        // A step reaches rapier by the links' handles. A snapshot file edited or broken may
         // name them wrongly. So each body must be there and linked once, with its colliders on it,
         // and each entity must be linked once. Then rapier may hold only what's named (`checks`).
         let refused = |entity: Entity, what: &str| {
@@ -841,7 +868,7 @@ impl Saved for Physics2D {
             for it in &linked {
                 let scale = it.transform.scale;
                 if let Some(map) = &it.tile_map
-                    && !it.tiles.shapes(map, scale, &mut shapes)
+                    && !it.tiles.shapes(rapier, map, scale, &mut shapes)
                 {
                     return Err(refused(
                         it.entity,
@@ -851,10 +878,11 @@ impl Saved for Physics2D {
                 if let Some(tiles) = world.get::<TileWorld>(it.entity) {
                     let footprints = crate::footprint::blocked(world, it.entity);
                     let generator = crate::tile_gen::Generator::of(world, it.entity);
-                    shapes.extend(
-                        it.world_tiles
-                            .shapes((tiles, generator, &footprints), scale),
-                    );
+                    shapes.extend(it.world_tiles.shapes(
+                        rapier,
+                        (tiles, generator, &footprints),
+                        scale,
+                    ));
                 }
             }
             world_tiles::restore(&mut rapier.colliders, shapes)?;
@@ -892,16 +920,77 @@ impl Saved for Physics2D {
 /// `Physics2D`.
 pub(super) fn step(world: &mut World) {
     if world.resource::<Physics2D>().is_none() {
-        let bodies = world.query::<&RigidBody2D>().next().is_some()
-            || world.query::<&CharacterController2D>().next().is_some()
-            || world.query::<&Bullet2D>().next().is_some()
-            || world.query::<&BulletEmitter2D>().next().is_some();
-        if !bodies {
+        if !needs_physics(world) {
             return;
         }
         world.insert_resource(Physics2D::default());
     }
     world.resource_scope(|world, physics: &mut Physics2D| physics.step(world));
+}
+
+/// Whether a step would give `world` a [`Physics2D`] it lacks: it has a body, character, bullet
+/// or emitter.
+fn needs_physics(world: &World) -> bool {
+    world.query::<&RigidBody2D>().next().is_some()
+        || world.query::<&CharacterController2D>().next().is_some()
+        || world.query::<&Bullet2D>().next().is_some()
+        || world.query::<&BulletEmitter2D>().next().is_some()
+}
+
+/// Makes `world`'s 2D physics again from its components ([`rebuild`](super::rebuild)), where it
+/// has a [`Physics2D`] or a step would give it one.
+///
+/// What `warned` warned of isn't warned of again, or else what the physics it had warned of.
+///
+/// Fails with `snapshot.too_large` past `budget`, putting the physics it had back.
+pub(super) fn rebuild(
+    world: &mut World,
+    budget: &Budget,
+    warned: Option<&Physics2D>,
+) -> Result<()> {
+    let (mut had, kept) = match world.remove_resource::<Physics2D>() {
+        Some(had) => (had, true),
+        None if needs_physics(world) => (Physics2D::default(), false),
+        None => return Ok(()),
+    };
+    let mut made = Physics2D {
+        gravity: had.gravity,
+        max_speed: had.max_speed,
+        contacts: std::mem::take(&mut had.contacts),
+        ..Physics2D::default()
+    };
+    made.rapier.charged = budget.clone();
+    let warned = warned.unwrap_or(&had);
+    made.links.children.clone_from(&warned.links.children);
+    made.links.refused.clone_from(&warned.links.refused);
+    made.characters
+        .children
+        .clone_from(&warned.characters.children);
+    made.characters
+        .refused
+        .clone_from(&warned.characters.refused);
+    made.unmoved.clone_from(&warned.unmoved);
+    // The resource, and each link's index by its entity's slot, for bodies, characters and joints.
+    // Past the budget, nothing is made, and the check below fails.
+    let _ = made
+        .rapier
+        .charge(MADE_PHYSICS + 3 * size_of::<u32>() * world.slots());
+    made.link_joints(world, &warned.joints);
+    // Past the budget, a take-in would link the joints left unlinked, uncharged.
+    if budget.check().is_ok() {
+        made.take_in(world);
+    }
+    made.rapier.charged = Budget::default();
+    if let Err(error) = budget.check() {
+        if kept {
+            had.contacts = made.contacts;
+            world.insert_resource(had);
+        }
+        return Err(error);
+    }
+    made.prime();
+    world.insert_resource(made);
+    Ok(())
 }
 
 impl Physics2D {
@@ -910,6 +999,21 @@ impl Physics2D {
     /// Joints are taken in after the bodies and characters they join. Characters move as far as
     /// what they move into lets them. Stepping rapier carries them there.
     fn step(&mut self, world: &mut World) {
+        self.take_in(world);
+        self.move_characters(world);
+        self.fly_bullets(world);
+        self.step_rapier();
+        self.release_driven();
+        self.contacts.take(world, touching(&self.rapier));
+        self.write_back(world);
+        self.write_back_characters(world);
+    }
+
+    /// Takes in what changed since the last step: bodies, characters, joints and tile worlds'
+    /// chunks near what moves ([`step_physics`](crate::step_physics)).
+    ///
+    /// A rebuild charges what it makes ([`Rapier::charge`]), and makes nothing past its budget.
+    fn take_in(&mut self, world: &mut World) {
         self.unlink_gone(world);
         self.unlink_gone_characters(world);
         let rapier = &mut self.rapier;
@@ -927,19 +1031,36 @@ impl Physics2D {
             .find::<RigidBody2D>(world, "RigidBody2D", refused, |links, entity| {
                 match links.get_mut(entity) {
                     Some(linked) => take_changes(rapier, linked, world, (cap, driven)),
-                    None => links.push(make_body(rapier, world, entity)),
+                    None if rapier.charge(MADE_BODY) => {
+                        links.push(make_body(rapier, world, entity));
+                    }
+                    None => {}
                 }
             });
         self.find_characters(world);
         self.join(world);
         self.stream_worlds(world);
-        self.move_characters(world);
-        self.fly_bullets(world);
-        self.step_rapier();
-        self.release_driven();
-        self.contacts.take(world, touching(&self.rapier));
-        self.write_back(world);
-        self.write_back_characters(world);
+    }
+
+    /// Puts each collider into rapier's broad phase where it is, as a step leaves it.
+    ///
+    /// So characters, motors and queries find colliders made since the last step before the next.
+    /// The next step takes them as changed, as it takes those a step moved.
+    fn prime(&mut self) {
+        let Rapier {
+            bodies,
+            colliders,
+            broad_phase,
+            parameters,
+            ..
+        } = &mut self.rapier;
+        for (handle, collider) in colliders.iter() {
+            let bounds = collider.compute_broad_phase_aabb(parameters, bodies);
+            // A bound that isn't finite would break the tree. A step leaves such a collider out.
+            if bounds.mins.is_finite() && bounds.maxs.is_finite() {
+                broad_phase.set_aabb(parameters, handle, bounds);
+            }
+        }
     }
 
     /// Puts each body a transform's change drove this step exactly where the change put it, going
@@ -965,6 +1086,7 @@ impl Physics2D {
             soft_bodies,
             ccd,
             parameters,
+            charged: _,
         } = &mut self.rapier;
         parameters.normalized_max_linear_velocity =
             normalized_speed(self.max_speed, parameters.length_unit);
@@ -1421,12 +1543,19 @@ fn remove_body(rapier: &mut Rapier, body: RigidBodyHandle) {
     );
 }
 
+/// Makes `entity`'s body, its colliders and its link.
+///
+/// A rebuild charges the copy of its tile map the link keeps, and past its budget makes the body
+/// without the map ([`Rapier::charge`]).
 fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
     let rigid_body = *world.get::<RigidBody2D>(entity).expect("found with one");
     let transform = *world.get::<Transform>(entity).expect("found with one");
     let box_collider = world.get::<BoxCollider2D>(entity).copied();
     let circle_collider = world.get::<CircleCollider2D>(entity).copied();
-    let tile_map = world.get::<TileMap>(entity).cloned();
+    let tile_map = world.get::<TileMap>(entity);
+    let tile_map = tile_map
+        .filter(|map| rapier.charge(copied_bytes(map)))
+        .cloned();
     let mut built = RigidBodyBuilder::new(body_type(rigid_body.body_type))
         .translation(at(transform.translation.truncate()))
         .rotation(angle(transform.rotation))
@@ -1470,6 +1599,16 @@ fn make_body(rapier: &mut Rapier, world: &World, entity: Entity) -> Linked {
         world_tiles: WorldColliders::default(),
         angle,
     }
+}
+
+/// The bytes a copy of `map` allocates: its rows and legend, and their texts.
+fn copied_bytes(map: &TileMap) -> usize {
+    let rows = (map.tiles.iter()).map(|row| size_of::<String>() + row.len());
+    let tile = |tile: &crate::Tile| {
+        let texts = [&tile.symbol, &tile.joins_with, &tile.under];
+        size_of::<crate::Tile>() + texts.iter().map(|text| text.len()).sum::<usize>()
+    };
+    rows.chain(map.legend.iter().map(tile)).sum()
 }
 
 /// Takes into `linked`'s body what changed in its components since the last step left them.
@@ -1792,133 +1931,230 @@ mod tests {
             .expect("alive, with one")
     }
 
-    /// Physics saved for a client's view lacks the bodies of the entities the view hides, and the
-    /// joints that went with them.
+    /// `world` with its physics made again from its components, unbounded, as a host does as it
+    /// sends its world.
+    pub(super) fn rebuilt(world: &World) -> World {
+        let mut copy = world.clone();
+        let unbounded = Budget::default();
+        crate::physics::rebuild(&mut copy, &unbounded, None).expect("unbounded");
+        copy
+    }
+
+    /// Physics sent to another run holds only gravity, the speed cap and contacts. A client's
+    /// world reads it and makes the rest from the entities it sees, and steps as the server's world
+    /// without the hidden ones does once made again.
     ///
-    /// Stepped on in a world without those entities, it matches physics saved whole, bit for bit.
-    /// The box the client sees falls like the server's.
+    /// A chain's near link stays, and the far links and their joints are hidden. rapier's state
+    /// of the server's, without them, would hold a joint in the near link's island, which a debug
+    /// build's rapier panics at.
     #[test]
-    fn physics_seen_steps_on_as_physics_whole_does() {
+    fn physics_sent_is_made_again_from_what_a_client_sees() {
         let mut world = World::seeded(3);
+        let gravity = Vec2::new(0.5, -12.0);
+        world.insert_resource(Physics2D {
+            gravity,
+            max_speed: 300.0,
+            ..Physics2D::default()
+        });
         floor(&mut world);
-        let near = crate_at(&mut world, 0.0, 2.0, 0.0);
-        let hidden = crate_at(&mut world, 100.0, 2.0, 0.0);
-        let tied = crate_at(&mut world, 101.5, 2.0, 0.0);
-        let tie = Joint2D {
-            body_a: Some(hidden),
-            body_b: Some(tied),
-            anchor_a: Vec2::new(0.75, 0.0),
-            anchor_b: Vec2::new(-0.75, 0.0),
-            ..Joint2D::default()
+        let near = crate_at(&mut world, 0.0, 3.0, 0.0);
+        let links = [-1.5, 0.0, 1.5].map(|x| crate_at(&mut world, x, 1.0, 0.0));
+        let mut tie = |a, b| {
+            let tie = Joint2D {
+                body_a: Some(a),
+                body_b: Some(b),
+                anchor_a: Vec2::new(0.75, 0.0),
+                anchor_b: Vec2::new(-0.75, 0.0),
+                ..Joint2D::default()
+            };
+            world.spawn(tie)
         };
-        let tie = world.spawn(tie);
-        step(&mut world, 20);
-        let gone = [hidden, tied, tie];
+        let ties = [tie(links[0], links[1]), tie(links[1], links[2])];
+        step(&mut world, 30);
+        assert!(world.contacts().next().is_some());
+        let gone = [links[1], links[2], ties[0], ties[1]];
         let hides = |entity: Entity| gone.contains(&entity);
         let physics = world.resource::<Physics2D>().expect("stepped");
-        assert_eq!(physics.rapier.impulse_joints.len(), 1);
-        let whole = physics.save(&world).expect("saved");
-        let seen = physics.save_seen(&world, &hides).expect("saved");
-        assert_eq!(physics.save_seen(&world, &|_| false).expect("saved"), whole);
+        let sent = physics.save_sent(&world, &hides).expect("saved");
+        assert!(
+            !sent.contains("rapier") && !sent.contains("bodies"),
+            "{sent}"
+        );
         let mut client = world.clone();
         for entity in gone {
             client.despawn(entity).expect("alive");
         }
-        let [mut from_whole, mut from_seen] = [&whole, &seen].map(|text| {
-            let mut copy = client.clone();
-            let loaded = Physics2D::load(text, &copy).expect("loaded");
-            copy.insert_resource(loaded);
-            copy
-        });
-        let physics = from_seen.resource::<Physics2D>().expect("loaded");
+        let mut server = rebuilt(&client);
+        client.remove_resource::<Physics2D>();
+        let read = Physics2D::load_sent(&sent, &client).expect("read");
+        assert_eq!((read.gravity, read.max_speed), (gravity, 300.0));
+        assert_eq!(read.contacts().count(), physics.contacts().count());
+        client.insert_resource(read);
+        let mut client = rebuilt(&client);
+        let physics = client.resource::<Physics2D>().expect("made again");
         let held = (physics.rapier.bodies.len(), physics.joints.linked.len());
         assert_eq!(
             held,
-            (2, 0),
-            "the floor's and the near box's bodies, and no joint"
+            (3, 0),
+            "the floor's, the near box's and the near link's"
         );
-        step(&mut from_whole, 60);
-        step(&mut from_seen, 60);
-        let text = |world: &World| {
-            let physics = world.resource::<Physics2D>().expect("stepped");
-            physics.save(world).expect("saved")
-        };
-        assert_eq!(text(&from_seen), text(&from_whole));
-        assert_eq!(from_seen.hash(), from_whole.hash());
-        step(&mut world, 60);
-        assert_eq!(transform(&from_seen, near), transform(&world, near));
+        step(&mut client, 60);
+        step(&mut server, 60);
+        assert_eq!(client.hash(), server.hash());
+        assert!(transform(&client, near).translation.y < 2.0, "it fell");
     }
 
-    /// A client refuses physics saved for its view (`physics.load`) where a joint went with hidden
-    /// bodies from an island that holds a body it sees.
-    ///
-    /// Loaded, its rapier would keep the joint in that island. A debug build's rapier panics at
-    /// the first step for a chain whose far two links are hidden, and for a hidden crate hinged to
-    /// the floor that touches a seen crate. For a seen crate roped to a hidden one, it panics once
-    /// the island lets go of the seen crate.
+    /// A run reading another's world again and again, as a client reads states, warns once of
+    /// what its physics made again warns of: a body under a parent (`physics.child_body`), and a
+    /// joint naming a body gone (`physics.joint_no_body`).
     #[test]
-    fn physics_seen_with_a_joint_stranded_in_its_islands_is_refused() {
-        type Case = fn(&mut World) -> Vec<Entity>;
-        let chain: Case = |world| {
-            floor(world);
-            let links = [-1.5, 0.0, 1.5].map(|x| crate_at(world, x, 1.0, 0.0));
-            let mut tie = |a, b| {
-                let tie = Joint2D {
-                    body_a: Some(a),
-                    body_b: Some(b),
-                    anchor_a: Vec2::new(0.75, 0.0),
-                    anchor_b: Vec2::new(-0.75, 0.0),
-                    ..Joint2D::default()
-                };
-                world.spawn(tie)
-            };
-            let ties = [tie(links[0], links[1]), tie(links[1], links[2])];
-            vec![links[1], links[2], ties[0], ties[1]]
+    fn worlds_from_another_run_warn_once_of_what_physics_finds() {
+        let logged = crate::testing::logged();
+        let mut world = World::seeded(3);
+        world.register_saved::<Physics2D>().expect("saved");
+        let ground = floor(&mut world);
+        let child = crate_at(&mut world, 0.0, 2.0, 0.0);
+        world.set_parent(child, Some(ground)).expect("alive");
+        let gone = crate_at(&mut world, 3.0, 2.0, 0.0);
+        let tie = Joint2D {
+            body_a: Some(child),
+            body_b: Some(gone),
+            ..Joint2D::default()
         };
-        let hinged: Case = |world| {
-            let ground = floor(world);
-            let hinged = crate_at(world, 0.0, 1.0, 0.0);
-            crate_at(world, 1.0, 1.0, 0.0);
-            let hinge = Joint2D {
-                body_a: Some(ground),
-                body_b: Some(hinged),
-                kind: JointKind2D::Revolute,
-                anchor_a: Vec2::new(0.0, 0.5),
-                anchor_b: Vec2::new(0.0, -0.5),
-                ..Joint2D::default()
-            };
-            vec![hinged, world.spawn(hinge)]
-        };
-        let roped: Case = |world| {
-            floor(world);
-            let stack = [1.0, 2.0, 3.0].map(|y| crate_at(world, 0.0, y, 0.0));
-            let hidden = crate_at(world, 3.0, 1.0, 0.0);
-            let rope = Joint2D {
-                body_a: Some(stack[2]),
-                body_b: Some(hidden),
-                kind: JointKind2D::Rope,
-                length: 20.0,
-                ..Joint2D::default()
-            };
-            vec![hidden, world.spawn(rope)]
-        };
-        for (name, case) in [("chain", chain), ("hinged", hinged), ("roped", roped)] {
-            let mut world = World::seeded(3);
-            let gone = case(&mut world);
-            step(&mut world, 30);
-            let hides = |entity: Entity| gone.contains(&entity);
-            let physics = world.resource::<Physics2D>().expect("stepped");
-            let seen = physics.save_seen(&world, &hides).expect("saved");
-            let mut client = world.clone();
-            for &entity in &gone {
-                client.despawn(entity).expect("alive");
-            }
-            let refused = Physics2D::load(&seen, &client).err();
-            let refused = refused.unwrap_or_else(|| panic!("{name}: loaded"));
-            assert_eq!(refused.code(), "physics.load", "{name}");
-            let says = "joint names no joint of rapier's";
-            assert!(refused.to_string().contains(says), "{name}: {refused}");
+        world.spawn(tie);
+        world.despawn(gone).expect("alive");
+        step(&mut world, 1);
+        let mut text = String::new();
+        world.save_seen(&mut text, None, true).expect("saved");
+        let codes = || logged.codes.try_iter().collect::<Vec<_>>();
+        let warned = codes();
+        let count = |codes: &[String], code: &str| codes.iter().filter(|it| *it == code).count();
+        assert_eq!(count(&warned, "physics.child_body"), 1, "{warned:?}");
+        assert_eq!(count(&warned, "physics.joint_no_body"), 1, "{warned:?}");
+        let mut client = registered();
+        client.register::<Joint2D>().expect("registered");
+        for _ in 0..3 {
+            let lines = (1..).zip(text.lines());
+            let budget = Budget::another_run();
+            client
+                .load_whole_within(lines, true, &budget)
+                .expect("loaded");
         }
+        let warned = codes();
+        assert_eq!(count(&warned, "physics.child_body"), 1, "{warned:?}");
+        assert_eq!(count(&warned, "physics.joint_no_body"), 1, "{warned:?}");
+    }
+
+    /// Physics made again keeps its joints in query order, whatever the physics it replaces warned
+    /// of. So a lockstep host, whose physics warned of a joint joining nothing, and its joiner,
+    /// whose own world never did, join and take out joints alike, and step alike.
+    ///
+    /// Here the warned joint joins a body given later, and goes in one tick with a joint before it.
+    /// rapier's joint graph swap-removes them, so taken out in another order, the joints left would
+    /// solve in another order.
+    #[test]
+    fn joints_made_again_keep_query_order_whatever_was_warned() {
+        let mut world = World::seeded(3);
+        floor(&mut world);
+        let boxes: Vec<Entity> = (0..6u8)
+            .map(|i| crate_at(&mut world, f32::from(i) * 1.5 - 4.0, 3.0, 0.0))
+            .collect();
+        let at = Transform {
+            translation: DVec3::new(6.0, 3.0, 0.0),
+            ..Transform::IDENTITY
+        };
+        let late = world.spawn(at);
+        let tie = |world: &mut World, a, b| {
+            world.spawn(Joint2D {
+                body_a: Some(a),
+                body_b: Some(b),
+                anchor_a: Vec2::new(0.75, 0.0),
+                anchor_b: Vec2::new(-0.75, 0.0),
+                ..Joint2D::default()
+            })
+        };
+        let first = tie(&mut world, boxes[0], boxes[1]);
+        let warned = tie(&mut world, boxes[1], late);
+        step(&mut world, 1);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let jointed = physics.joints.get(warned).expect("linked");
+        assert!(jointed.warned.is_some(), "it joins nothing, warned of");
+        // The host, as at its Renew: its own physics warned of the joint.
+        let mut host = rebuilt(&world);
+        // The joiner: physics as another run's text gives it, which warned of nothing.
+        let mut joiner = world.clone();
+        let had = joiner.remove_resource::<Physics2D>().expect("stepped");
+        let sent = had.save_sent(&joiner, &|_| false).expect("saved");
+        let read = Physics2D::load_sent(&sent, &joiner).expect("read");
+        joiner.insert_resource(read);
+        let mut joiner = rebuilt(&joiner);
+        let order = |world: &World| {
+            let physics = world.resource::<Physics2D>().expect("made");
+            let linked = physics.joints.linked.iter();
+            linked.map(|it| it.entity).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&host), [first, warned], "the host's");
+        assert_eq!(order(&joiner), [first, warned], "the joiner's");
+        for world in [&mut host, &mut joiner] {
+            world.insert(late, RigidBody2D::default()).expect("alive");
+            world.insert(late, BoxCollider2D::default()).expect("alive");
+            step(world, 1);
+            for pair in boxes[2..].windows(2) {
+                tie(world, pair[0], pair[1]);
+            }
+            step(world, 1);
+            world.despawn(first).expect("alive");
+            world.despawn(warned).expect("alive");
+        }
+        for tick in 0..240 {
+            step(&mut host, 1);
+            step(&mut joiner, 1);
+            assert_eq!(host.hash(), joiner.hash(), "tick {tick}");
+        }
+    }
+
+    /// Physics from another run holding any other field, such as rapier's state, is refused at
+    /// its name (`physics.load`), and so is gravity that isn't finite.
+    #[test]
+    fn physics_sent_with_more_than_it_holds_is_refused() {
+        let mut world = World::seeded(3);
+        pile(&mut world);
+        step(&mut world, 4);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let sent = physics.save_sent(&world, &|_| false).expect("saved");
+        Physics2D::load_sent(&sent, &world).expect("its own text loads");
+        let own = physics.save(&world).expect("saved");
+        let rapier = sent.replacen("contacts:", "rapier:(),contacts:", 1);
+        let nan = edited(&sent, "(", "gravity:", "(0.0,NaN)");
+        for (text, says) in [
+            (&own, "rapier"),
+            (&rapier, "rapier"),
+            (&nan, "gravity isn't finite"),
+        ] {
+            let refused = Physics2D::load_sent(text, &world).err();
+            let refused = refused.unwrap_or_else(|| panic!("loaded {text}"));
+            assert_eq!(refused.code(), "physics.load", "{refused}");
+            assert!(refused.to_string().contains(says), "{refused}");
+        }
+    }
+
+    /// Text sent to another run reads into at most 12 bytes a byte, within its growth: contacts
+    /// and events of entity IDs as short as text writes them.
+    #[test]
+    fn sent_physics_reads_within_its_growth() {
+        let world = World::seeded(3);
+        let touching = (1..100_000u64).map(|id| format!("(({id},{}),false)", id + 1));
+        let events = (1..100_000u64).map(|id| format!("(({id},{}),true,false)", id + 1));
+        let text = format!(
+            "(gravity:(0.0,-9.8),max_speed:400.0,contacts:(touching:[{}],events:[{}]))",
+            touching.collect::<Vec<_>>().join(","),
+            events.collect::<Vec<_>>().join(",")
+        );
+        let (bytes, read) = crate::allocations::bytes(|| Physics2D::load_sent(&text, &world));
+        assert_eq!(read.expect("read").contacts.touching().count(), 99_999);
+        let growth = bytes as f64 / text.len() as f64;
+        assert!(growth <= 12.0, "{growth:.1} bytes a byte");
+        assert!(growth <= Physics2D::GROWTH as f64);
     }
 
     /// A dropped box falls, lands and rests on a floor, its z and scale unchanged. The static
@@ -2457,6 +2693,417 @@ mod tests {
         let written = |it: &IntegrationParameters| ron::to_string(it).expect("written");
         let engine = written(&physics.rapier.parameters);
         assert_eq!(written(&loaded.rapier.parameters), engine, "the engine's");
+    }
+
+    /// A world with a pile's types, as another run that loads it registers them.
+    fn registered() -> World {
+        let mut world = World::seeded(1);
+        for registered in [
+            world.register::<Transform>(),
+            world.register::<RigidBody2D>(),
+            world.register::<BoxCollider2D>(),
+            world.register::<CircleCollider2D>(),
+            world.register_saved::<Physics2D>(),
+        ] {
+            registered.expect("registered");
+        }
+        world
+    }
+
+    /// A world from another run whose physics holds rapier's state, such as an older host's, is
+    /// never stepped from that state. Here its island manager names an awake island it lacks,
+    /// which rapier's step would index past its islands. Its physics is refused and noted
+    /// (`physics.load`), and made again from its components.
+    #[test]
+    fn rapier_state_from_another_run_is_never_stepped() {
+        let mut world = World::seeded(7);
+        world.register_saved::<Physics2D>().expect("saved");
+        pile(&mut world);
+        step(&mut world, 30);
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let own = physics.save(&world).expect("saved");
+        let broken = edited(&own, "islands:(", "awake_island:", "Some(4096)");
+        assert_ne!(broken, own);
+        let text = text.replacen(&format!(" {own}\n"), &format!(" {broken}\n"), 1);
+        assert!(text.contains(&broken));
+        let mut loaded = registered();
+        let lines = (1..).zip(text.lines());
+        let budget = Budget::another_run();
+        let changes = loaded.load_whole_within(lines, true, &budget);
+        let changes = changes.expect("loaded");
+        let noted = |change: &str| change.contains("Physics2D") && change.contains("`rapier`");
+        assert!(
+            changes.iter().any(|(change, _)| noted(change)),
+            "{changes:?}"
+        );
+        // Made again from the components, as the world's own physics made again.
+        let mut made = rebuilt(&world);
+        assert_eq!(loaded.hash(), made.hash());
+        step(&mut loaded, 60);
+        step(&mut made, 60);
+        assert_eq!(loaded.hash(), made.hash());
+    }
+
+    /// A rebuild charges at least the bytes it allocates, and less than four times them: for boxes
+    /// and balls, joints, characters, a tile map of a box a tile, a sand grid of a box a cell, a
+    /// sand grid of air, a ragged tile map, a long row over many empty ones, and a tile world's
+    /// solid footprints, wide and of a tile each.
+    #[test]
+    fn rebuilt_physics_is_charged_for_what_it_makes() {
+        type Spawn = fn(&mut World);
+        let bodies: Spawn = |world| {
+            for i in 0..1_000u16 {
+                crate_at(world, f32::from(i) * 2.0, 1.0, 0.0);
+            }
+        };
+        let joints: Spawn = |world| {
+            for i in 0..500u16 {
+                let [a, b] = [0.0, 1.5].map(|x| crate_at(world, f32::from(i) * 4.0 + x, 1.0, 0.0));
+                let tie = Joint2D {
+                    body_a: Some(a),
+                    body_b: Some(b),
+                    ..Joint2D::default()
+                };
+                world.spawn(tie);
+            }
+        };
+        let characters: Spawn = |world| {
+            for i in 0..1_000u16 {
+                let at = Transform {
+                    translation: DVec3::new(f64::from(i) * 2.0, 1.0, 0.0),
+                    ..Transform::IDENTITY
+                };
+                world.spawn((
+                    at,
+                    CharacterController2D::default(),
+                    BoxCollider2D::default(),
+                ));
+            }
+        };
+        let tiles: Spawn = |world| {
+            let row =
+                |y: usize| (0..256).map(move |x| if (x + y).is_multiple_of(2) { '#' } else { '.' });
+            let map = TileMap {
+                tiles: (0..256).map(|y| row(y).collect()).collect(),
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                ..TileMap::default()
+            };
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            world.spawn((Transform::IDENTITY, body, map));
+        };
+        let sand: Spawn = |world| {
+            use crate::{SandMaterial, SandMotion};
+            let materials = vec![
+                SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
+                SandMaterial::new("rock", SandMotion::Static, 3.0, Vec4::ONE),
+            ];
+            let mut sand = Sand::new(256, 256, materials);
+            for (x, y) in (0..256u32).flat_map(|x| (0..256).map(move |y| (x, y))) {
+                if (x + y).is_multiple_of(2) {
+                    sand.set(x, y, 1);
+                }
+            }
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            world.spawn((Transform::IDENTITY, body, sand));
+        };
+        let air: Spawn = |world| {
+            use crate::{SandMaterial, SandMotion};
+            let materials = vec![SandMaterial::new(
+                "air",
+                SandMotion::Static,
+                0.0,
+                Vec4::ZERO,
+            )];
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            world.spawn((Transform::IDENTITY, body, Sand::new(1024, 1024, materials)));
+        };
+        let ragged: Spawn = |world| {
+            // A grid of a million chunks, all but a row of them past every row's end.
+            let mut tiles = vec!["#.".repeat(16_000)];
+            tiles.extend(std::iter::repeat_n(String::new(), 32_000));
+            let map = TileMap {
+                tiles,
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                ..TileMap::default()
+            };
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            world.spawn((Transform::IDENTITY, body, map));
+        };
+        let plain: Spawn = |world| {
+            // No solid tile: what's made is mostly the copy of the map the body keeps.
+            let map = TileMap {
+                tiles: vec![".".repeat(200_000); 32],
+                legend: vec![crate::Tile::new('#', 0).solid(), crate::Tile::new('.', 0)],
+                ..TileMap::default()
+            };
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            world.spawn((Transform::IDENTITY, body, map));
+        };
+        // A tile world's solid footprints: `across` by 20, of `size` tiles each way, `apart` tiles
+        // from the next, off the chunks' corners.
+        fn footprints(world: &mut World, across: i64, size: u32, apart: i64) {
+            let body = RigidBody2D {
+                body_type: BodyType::Static,
+                ..RigidBody2D::default()
+            };
+            let tiles = world.spawn((Transform::IDENTITY, body, crate::TileWorld::default()));
+            for (x, y) in (0..across).flat_map(|x| (0..20).map(move |y| (x, y))) {
+                let tile = [x * apart + 17, y * apart + 9];
+                let at = Transform::from_translation(crate::TileWorld::middle(tile).extend(0.0));
+                let footprint = crate::Footprint {
+                    columns: size,
+                    rows: size,
+                    solid: true,
+                };
+                let building = world.spawn((at, footprint));
+                world.set_parent(building, Some(tiles)).expect("parented");
+            }
+        }
+        let wide: Spawn = |world| footprints(world, 10, 64, 100);
+        let small: Spawn = |world| footprints(world, 100, 1, 40);
+        let kinds = [
+            ("bodies", bodies),
+            ("joints", joints),
+            ("characters", characters),
+            ("tiles", tiles),
+            ("sand", sand),
+            ("air", air),
+            ("ragged", ragged),
+            ("plain", plain),
+            ("wide footprints", wide),
+            ("small footprints", small),
+        ];
+        for (kind, spawn) in kinds {
+            let mut world = World::seeded(3);
+            spawn(&mut world);
+            step(&mut world, 1);
+            let budget = Budget::another_run();
+            let made = crate::allocations::bytes(|| {
+                crate::physics::rebuild(&mut world, &budget, None).expect("made");
+            });
+            let (made, charged) = (made.0, budget.used());
+            println!("{kind}: made {made} bytes, charged {charged}");
+            assert!(made <= charged, "{kind}: made {made}, charged {charged}");
+            assert!(charged < 4 * made, "{kind}: made {made}, charged {charged}");
+        }
+    }
+
+    /// A ragged tile map from another run, whose chunk grid would pass the load's budget, is
+    /// refused before the grid is made (`snapshot.too_large`). Its text is a few megabytes: a row
+    /// of 640,000 tiles over 640,000 empty rows. Its grid would be 400 million chunks.
+    #[test]
+    fn a_ragged_tile_map_past_the_budget_is_refused_unmade() {
+        let mut world = World::seeded(3);
+        let mut tiles = vec!["#".repeat(640_000)];
+        tiles.extend(std::iter::repeat_n(String::new(), 640_000));
+        let map = TileMap {
+            tiles,
+            legend: vec![crate::Tile::new('#', 0).solid()],
+            ..TileMap::default()
+        };
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, map));
+        let budget = Budget::another_run();
+        let (made, refused) = crate::allocations::bytes(|| {
+            crate::physics::rebuild(&mut world, &budget, None).expect_err("past the budget")
+        });
+        assert_eq!(refused.code(), "snapshot.too_large", "{refused}");
+        assert!(made < 64 << 20, "made {made} bytes");
+        assert!(world.resource::<Physics2D>().is_none(), "none made");
+    }
+
+    /// A rebuild whose joints pass its budget makes nothing after: 20,000 joints, of which the
+    /// budget links about 300, aren't linked by a take-in, uncharged, before the refusal
+    /// (`snapshot.too_large`).
+    #[test]
+    fn joints_past_the_budget_are_refused_unlinked() {
+        let mut world = World::seeded(3);
+        let [a, b] = [0.0, 1.5].map(|x| crate_at(&mut world, x, 1.0, 0.0));
+        for _ in 0..20_000 {
+            let tie = Joint2D {
+                body_a: Some(a),
+                body_b: Some(b),
+                ..Joint2D::default()
+            };
+            world.spawn(tie);
+        }
+        let before = MADE_PHYSICS + 3 * size_of::<u32>() * world.slots();
+        let budget = Budget::new((before + 300 * 2 * size_of::<Jointed>()) as u64);
+        let (made, refused) = crate::allocations::bytes(|| {
+            crate::physics::rebuild(&mut world, &budget, None).expect_err("past the budget")
+        });
+        assert_eq!(refused.code(), "snapshot.too_large", "{refused}");
+        assert!(made < 512 << 10, "made {made} bytes");
+    }
+
+    /// A tile world's footprints from another run, whose blocked tiles would pass the load's
+    /// budget, are refused before the tiles are found (`snapshot.too_large`). There are 200 of 64
+    /// tiles each way: about 17 MB of tiles, against a budget of 4 MB.
+    #[test]
+    fn footprints_past_the_budget_are_refused_unmade() {
+        let mut world = World::seeded(3);
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        let tiles = world.spawn((Transform::IDENTITY, body, crate::TileWorld::default()));
+        for (x, y) in (0..10).flat_map(|x| (0..20).map(move |y| (x, y))) {
+            let tile = [x * 100, y * 100];
+            let at = Transform::from_translation(crate::TileWorld::middle(tile).extend(0.0));
+            let footprint = crate::Footprint {
+                columns: 64,
+                rows: 64,
+                solid: true,
+            };
+            let building = world.spawn((at, footprint));
+            world.set_parent(building, Some(tiles)).expect("parented");
+        }
+        let budget = Budget::new(4 << 20);
+        let (made, refused) = crate::allocations::bytes(|| {
+            crate::physics::rebuild(&mut world, &budget, None).expect_err("past the budget")
+        });
+        assert_eq!(refused.code(), "snapshot.too_large", "{refused}");
+        assert!(made < 4 << 20, "made {made} bytes");
+    }
+
+    /// A tile world's chunks near what moves are built with one lookup of its legend, not one a
+    /// chunk. Here a legend of 70,000 tiles, whose lookup sorts its characters as it's made, and a
+    /// box near 248 chunks: 4.3 million comparisons, where a lookup a chunk made 57 million.
+    #[test]
+    fn a_tile_world_s_chunks_share_a_lookup() {
+        let mut world = World::seeded(3);
+        let legend = (0..70_000u32).map(|index| {
+            let symbol = char::from_u32(0x4e00 + index % 20_000).expect("a character");
+            crate::Tile::new(symbol, 0).solid()
+        });
+        let tiles = crate::TileWorld {
+            legend: legend.collect(),
+            ..crate::TileWorld::default()
+        };
+        let body = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        world.spawn((Transform::IDENTITY, body, tiles));
+        let wide = BoxCollider2D {
+            size: Vec2::splat(320.0),
+            ..BoxCollider2D::default()
+        };
+        world.spawn((Transform::IDENTITY, RigidBody2D::default(), wide));
+        let (looked, ()) = crate::tile_map::looks(|| step(&mut world, 1));
+        let tiles = world.query::<(Entity, &crate::TileWorld)>().next();
+        let tiles = tiles.expect("a tile world").0;
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let [near, _] = physics.tile_world_chunks(tiles);
+        assert!(near > 200, "{near} chunks near");
+        assert!(looked < 10_000_000, "compared {looked} times");
+    }
+
+    /// What physics makes of a world from another run is charged within the load's budget. Past
+    /// it, the load is refused (`snapshot.too_large`) and the world it would replace is unchanged.
+    #[test]
+    fn physics_made_past_the_budget_refuses_the_load() {
+        let mut world = World::seeded(7);
+        world.register_saved::<Physics2D>().expect("saved");
+        for i in 0..2_000u16 {
+            crate_at(&mut world, f32::from(i) * 2.0, 1.0, 0.0);
+        }
+        step(&mut world, 1);
+        let physics = world.resource::<Physics2D>().expect("stepped");
+        let mut text = String::new();
+        world.save_seen(&mut text, None, true).expect("saved");
+        let load = |budget: &Budget| {
+            let mut loaded = registered();
+            let before = loaded.hash();
+            let lines = (1..).zip(text.lines());
+            let done = loaded.load_whole_within(lines, true, budget).map(|_| ());
+            (done, loaded, before)
+        };
+        let probe = Budget::another_run();
+        let (done, loaded, _) = load(&probe);
+        done.expect("loaded");
+        let physics_made = loaded.resource::<Physics2D>().expect("made");
+        assert_eq!(physics_made.links.linked.len(), physics.links.linked.len());
+        let used = probe.used();
+        let made = Budget::another_run();
+        let mut copy = world.clone();
+        crate::physics::rebuild(&mut copy, &made, None).expect("made");
+        let charged = made.used();
+        assert!(charged > 2_000 * MADE_BODY as u64, "{charged}");
+        let (done, loaded, before) = load(&Budget::new(used - charged / 2));
+        let refused = done.expect_err("past the budget");
+        assert_eq!(refused.code(), "snapshot.too_large", "{refused}");
+        assert!(
+            refused.to_string().contains("physics made again"),
+            "{refused}"
+        );
+        assert_eq!(loaded.hash(), before, "unchanged");
+        assert!(loaded.resource::<Physics2D>().is_none());
+    }
+
+    /// Physics from another run builds no more than its charge, `GROWTH` bytes a byte of its
+    /// text, past what the same world without that text builds.
+    ///
+    /// Here rapier's arena holds 100,000 free places, about 25 bytes of text each, each of which
+    /// rapier would read into a body's room.
+    #[test]
+    fn physics_from_another_run_builds_within_its_charge() {
+        let mut world = World::seeded(7);
+        world.register_saved::<Physics2D>().expect("saved");
+        crate_at(&mut world, 0.0, 1.0, 0.0);
+        step(&mut world, 2);
+        let own = (world.resource::<Physics2D>().expect("stepped"))
+            .save(&world)
+            .expect("saved");
+        let mut saved: SavedPhysics<Rapier> = ron::from_str(&own).expect("read");
+        let fixed = || RigidBodyBuilder::fixed();
+        let made: Vec<_> = (0..100_000)
+            .map(|_| saved.rapier.bodies.insert(fixed()))
+            .collect();
+        for handle in made {
+            remove_body(&mut saved.rapier, handle);
+        }
+        let free = ron::to_string(&saved).expect("written");
+        let mut text = String::new();
+        world.save_whole(&mut text).expect("saved");
+        let with = text.replacen(&format!(" {own}\n"), &format!(" {free}\n"), 1);
+        assert!(with.contains(&free));
+        let without: String = (text.lines())
+            .filter(|line| !line.starts_with("resource Physics2D "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        let built = |text: &str| {
+            let mut loaded = registered();
+            let budget = crate::ecs::Budget::another_run();
+            let lines = (1..).zip(text.lines());
+            let (bytes, loaded) =
+                crate::allocations::bytes(|| loaded.load_whole_within(lines, true, &budget));
+            loaded.expect("loaded");
+            bytes
+        };
+        let charged = (free.len() * Physics2D::GROWTH) as u64;
+        let more = built(&with).saturating_sub(built(&without));
+        assert!(more <= charged, "built {more} more, charged {charged}");
     }
 
     /// The world's hash after four seconds of a pile.

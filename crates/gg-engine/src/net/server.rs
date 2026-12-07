@@ -2668,11 +2668,20 @@ mod tests {
         root: PathBuf,
         fox: Option<Model>,
         walks: Vec<Walk>,
-        /// The world's hash after each tick's latest run.
+        /// What each tick's latest run left.
         hashes: Hashes,
     }
 
-    type Hashes = Rc<RefCell<BTreeMap<u64, WorldHash>>>;
+    type Hashes = Rc<RefCell<BTreeMap<u64, Ticked>>>;
+
+    /// What a tick's run of an [`Arena`] left: the world's hash, where the foxes are (player 0's,
+    /// player 1's, then the steered one's), and where the ball is.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Ticked {
+        hash: WorldHash,
+        foxes: [Vec3; 3],
+        ball: Vec3,
+    }
 
     impl Arena {
         /// Makes an arena of the Fox's files in `root` ([`fox_files`]) that keeps its hashes in
@@ -2788,7 +2797,19 @@ mod tests {
             }
             step_animation(world);
             step_physics(world);
-            self.hashes.borrow_mut().insert(tick.number, world.hash());
+            let mut foxes = [Vec3::ZERO; 3];
+            for (owner, at) in world.query::<(&Owner, &Transform)>() {
+                foxes[usize::from(owner.player)] = at.translation.as_vec3();
+            }
+            if let Some((_, at)) = world.query::<(&NavAgent, &Transform)>().next() {
+                foxes[2] = at.translation.as_vec3();
+            }
+            let ticked = Ticked {
+                hash: world.hash(),
+                foxes,
+                ball: ball_at(world),
+            };
+            self.hashes.borrow_mut().insert(tick.number, ticked);
         }
 
         fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -2920,10 +2941,16 @@ mod tests {
     /// A server's [`Arena`] and two clients over a slow link come to the same 3D world.
     ///
     /// Each client walks its fox, predicts the other's fox, and corrects toward the server's
-    /// states. Once both foxes stand, predictions are right. Then each client's ticks over two
-    /// seconds hash like the server's did, though the ball still rolls. So a 3D world read from a
-    /// state steps like the server's, navmesh and all. A debug build's client may catch up past
-    /// some ticks, reading each state whole.
+    /// states. Once both foxes stand, each client's ticks over two seconds leave the standing
+    /// foxes where the server's did, and the steered fox and the rolling ball within a millimeter.
+    /// They leave the world's layout hash as the server's too: its entities, tables and parents.
+    /// A client makes its physics again from each state, so its ball parts from the server's by
+    /// what rapier carried between steps, and the next state corrects it. So a 3D world read from
+    /// a state steps as the server's does, navmesh and all, except for that. A debug build's
+    /// client may catch up past some ticks, reading each state whole.
+    ///
+    /// The content hash isn't compared. The steered fox heads for the ball, so the ball's bits
+    /// reach its path, its pose and its model's nodes too, and no hash leaves out only those.
     #[test]
     fn a_server_s_clients_come_to_its_3d_world() {
         let _alone = crate::testing::alone();
@@ -3002,11 +3029,17 @@ mod tests {
                 "player {player:?}'s ran {} ticks",
                 ran.len()
             );
-            let parted: Vec<&u64> = ran.iter().filter(|&t| hashes[t] != served[t]).collect();
-            assert!(
-                parted.is_empty(),
-                "player {player:?}'s parted at {parted:?}"
-            );
+            let parted = ran.iter().filter(|&t| {
+                let (ours, theirs) = (hashes[t], served[t]);
+                let near = |a: Vec3, b: Vec3| a.distance(b) < 1e-3;
+                ours.foxes[..2] != theirs.foxes[..2]
+                    || !near(ours.foxes[2], theirs.foxes[2])
+                    || !near(ours.ball, theirs.ball)
+                    || ours.hash.layout != theirs.hash.layout
+            });
+            let parted: Vec<(u64, Ticked, Ticked)> =
+                parted.map(|&t| (t, hashes[&t], served[&t])).collect();
+            assert!(parted.is_empty(), "player {player:?}'s parted: {parted:?}");
             let [corrections, ..] = client.client().corrected;
             assert!(corrections > 0, "player {player:?}'s never corrected");
         }

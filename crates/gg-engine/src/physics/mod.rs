@@ -4,7 +4,8 @@
 //!   move as their components describe them. Casts are only in space. Joints are one source for
 //!   both (joints.rs).
 //! - [`contacts`].
-//! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it.
+//! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it. A world
+//!   sent to another run holds none of it: that run makes it again ([`rebuild`]).
 //! - Colliders' outlines and joints' lines, drawn where their entities draw.
 //!
 //! rapier's builds are its `f64` ones, `rapier2d-f64` and `rapier3d-f64`. The manifests name them
@@ -13,13 +14,16 @@
 
 use std::f32::consts::TAU;
 
+use gg_core::Result;
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
 use gg_core::math::{Mat4, Vec3, Vec4, libm};
 use gg_renderer::{Draws, Line, Shaders};
+use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::draw::DrawnTransforms;
+use crate::ecs::Budget;
 use crate::{Component, Entity, Reflect, Transform, World};
 
 mod contacts;
@@ -131,6 +135,72 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Makes `world`'s physics again from its components alone, for a world that came from another
+/// run, or goes to one.
+///
+/// A load of a world from another run does it: a lockstep joiner's of its host's world, and a
+/// server's client's of each state ([`World::load_whole_within`]). So rapier's state from another
+/// run, which nothing could check, is never stepped. A lockstep host does it as it sends its world
+/// ([`Edit::Renew`](crate::edits::Edit::Renew)), so host and joiner step alike from there.
+///
+/// - Each dimension's resource is made afresh where the world has one or its next step would. It
+///   keeps its gravity, speed cap and contacts.
+/// - Bodies, characters, joints and tile worlds' chunks near what moves are made as a step makes
+///   them, each kind in query order. Lockstep's layout hash keeps that order alike on both peers,
+///   and rapier's solver order with it.
+/// - Each collider goes into rapier's broad phase where it is. So characters, motors and casts
+///   find it before the first step, as they would after a step.
+/// - What the physics of `before` warned of, such as a body under a parent, isn't warned of again
+///   for the entity of that handle. Without `before`, what the world's own physics warned of. So a
+///   client, whose `before` is its last state, warns once, not at each state. A joiner's `before`
+///   is its own world from before the join, so it may miss a warning of an entity that took a
+///   handle warned of there. Only logs differ.
+///
+/// What rapier carried between steps is gone: contacts' warm starts, sleep, and the state of swept
+/// bodies and one-way colliders' pairs. Mesh colliders are made of the run's own models.
+///
+/// `budget` is charged before each part is made: the resource, and each body, character, joint and
+/// collider. A chunk's collider is charged by its boxes and a mesh's by its triangles. A tile
+/// map's chunk grid is charged by its slots, with the copy of the map its body keeps, a sand
+/// grid's chunks by their cells, and a tile world's footprints by the tiles they block.
+///
+/// # Errors
+///
+/// - `snapshot.too_large`, past `budget`. A load then drops the world.
+pub(crate) fn rebuild(world: &mut World, budget: &Budget, before: Option<&World>) -> Result<()> {
+    let _zone = gg_core::zone!();
+    let warned2 = before.and_then(World::resource::<Physics2D>);
+    dim2::rebuild(world, budget, warned2)?;
+    let warned3 = before.and_then(World::resource::<Physics3D>);
+    dim3::rebuild(world, budget, warned3)
+}
+
+/// What a rebuild charges for a dimension's resource as it's made, before its parts, in bytes:
+/// rapier's pipeline, sets and trees ([`rebuild`]). A debug build made 34 KB of a 2D one, and 39 KB
+/// of a 3D one. The charge is over three times that, because no size here measures rapier's
+/// pipeline, which an upgrade of rapier's may grow.
+const MADE_PHYSICS: usize = 128 << 10;
+
+/// Charges `budget` `bytes` for what a rebuild makes next, and says whether they fit
+/// ([`rebuild`]).
+fn charge(budget: &Budget, bytes: usize) -> bool {
+    let place = || "physics made again from the world's components".to_owned();
+    budget.charge(bytes as u64, place).is_ok()
+}
+
+/// What a world sent to another run holds of [`Physics2D`] or [`Physics3D`]: gravity (`G`, its
+/// components), the speed cap and contacts. That run makes the rest again ([`rebuild`]).
+///
+/// A load refuses any other field, such as rapier's state, at its name, never reading its value:
+/// ron would skip the value in time that grows with the square of its length.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sent<G> {
+    gravity: G,
+    max_speed: f32,
+    contacts: contacts::SavedContacts,
 }
 
 /// rapier's speed cap, in units per second: [`Physics2D::max_speed`]'s and

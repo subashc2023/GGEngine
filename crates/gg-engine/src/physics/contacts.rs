@@ -283,8 +283,10 @@ impl Contacts {
 /// [`Contacts`] in a snapshot file.
 ///
 /// Each contact is saved as its entities' IDs and sensor flag. Each event also saves whether it
-/// started. Text without them reads as none.
+/// started. Text without them reads as none. Text with another field is refused at its name, as
+/// physics' sent form is ([`Sent`](super::Sent)).
 #[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct SavedContacts {
     touching: Vec<([u64; 2], bool)>,
     events: Vec<([u64; 2], bool, bool)>,

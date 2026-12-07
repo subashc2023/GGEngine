@@ -399,7 +399,7 @@ impl View {
             head,
             tables: vec![None; world.tables().len()],
             children: None,
-            resources: world.save_resources(Some(&seen))?,
+            resources: world.save_resources(Some(&seen), true)?,
             states: Vec::new(),
             seen,
         })
@@ -681,7 +681,7 @@ mod tests {
     /// The text of what nothing hides of `world`, whole.
     fn whole(world: &World) -> String {
         let mut text = String::new();
-        (world.save_seen(&mut text, Some(&Seen::default()))).expect("saved");
+        (world.save_seen(&mut text, Some(&Seen::default()), true)).expect("saved");
         text
     }
 

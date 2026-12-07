@@ -782,6 +782,40 @@ fn a_world_s_text_holds_what_its_cells_keep() {
     assert_eq!(old.cells_in.len(), 1);
 }
 
+/// A world from another run whose cells keep a scene text past 16 MiB, the most a run reads of a
+/// scene file, has its cells' state refused and noted. The run's own world keeps it.
+#[test]
+fn a_kept_text_from_another_run_past_a_scene_file_s_most_is_refused() {
+    let world = |seed| {
+        let mut world = World::seeded(seed);
+        world.register_saved::<CellState>().expect("saved");
+        world
+    };
+    let mut saved = world(1);
+    let mut cells = CellState::default();
+    let long = KeptText::new(&"x".repeat((16 << 20) + 1));
+    let kept = Kept { texts: vec![long] };
+    cells.kept.insert(Cell(IVec3::ZERO), kept);
+    saved.insert_resource(cells.clone());
+    let mut text = String::new();
+    saved.save_whole(&mut text).expect("saved");
+    let mut sent = world(2);
+    let lines = (1..).zip(text.lines());
+    let budget = crate::ecs::Budget::another_run();
+    let changes = sent
+        .load_whole_within(lines, true, &budget)
+        .expect("loaded");
+    let noted = changes
+        .iter()
+        .any(|(change, _)| change.contains("resource `cells`"));
+    assert!(noted, "{changes:?}");
+    assert!(sent.resource::<CellState>().is_none(), "refused");
+    let mut own = world(2);
+    own.load_whole((1..).zip(text.lines()), true)
+        .expect("loaded");
+    assert_eq!(own.resource::<CellState>(), Some(&cells));
+}
+
 /// What a component that aims at an entity holds.
 #[derive(Clone, Component)]
 struct Aim(Entity);
@@ -826,7 +860,9 @@ fn a_client_s_view_loads_as_it_hashes() {
     };
     assert_eq!(seen.cells, cells);
     let mut text = String::new();
-    world.save_seen(&mut text, Some(&seen)).expect("saved");
+    world
+        .save_seen(&mut text, Some(&seen), true)
+        .expect("saved");
     let mut client = world.clone();
     let lines = (1..).zip(text.lines());
     client.load_whole(lines, true).expect("read");
@@ -856,7 +892,9 @@ fn a_client_s_view_loads_as_it_hashes() {
     assert_eq!(seen, Seen::default());
     let (mut whole, mut viewed) = (String::new(), String::new());
     world.save_whole(&mut whole).expect("saved");
-    world.save_seen(&mut viewed, Some(&seen)).expect("saved");
+    world
+        .save_seen(&mut viewed, Some(&seen), true)
+        .expect("saved");
     assert_eq!(viewed, whole);
     assert_eq!(world.hash_seen(Some(&seen)), world.hash());
 }

@@ -746,6 +746,7 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
         mods: &host.cx.mods.applied(),
         seen: None,
         took: false,
+        sent: true,
     };
     let names = host.stack.names().to_vec();
     let text = crate::snapshot::write(&of, &crate::snapshot::Run::Playing, "Tested", &names, 0);
@@ -788,6 +789,213 @@ fn a_joiner_joins_the_whole_mid_game_and_hashes_alike() {
         text.len(),
         packed.len()
     );
+}
+
+/// Bodies, joints and characters in the plane and in space, which each tick's physics steps.
+///
+/// A joint, `Rope`, joins nothing at first: its second body has none. From tick `at`, as the test
+/// sets it for both peers, its body gets one. Four ticks later, a chain of joints ties four boxes.
+/// Four more, the rope and the hinge, a joint before it, go in one tick.
+struct Physical {
+    at: Rc<Cell<u64>>,
+}
+
+impl Layer for Physical {
+    fn attach(&mut self, cx: &mut Context) {
+        use gg_core::math::{DVec3, Vec2, Vec3};
+
+        use crate::{
+            BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CharacterController2D,
+            CharacterController3D, CircleCollider2D, Joint2D, Joint3D, JointKind2D, RigidBody2D,
+            RigidBody3D, Transform,
+        };
+        let world = cx.world_mut();
+        let at = |x: f64, y: f64, z: f64| Transform {
+            translation: DVec3::new(x, y, z),
+            ..Transform::IDENTITY
+        };
+        let fixed2 = RigidBody2D {
+            body_type: BodyType::Static,
+            ..RigidBody2D::default()
+        };
+        let wide = BoxCollider2D {
+            size: Vec2::new(40.0, 1.0),
+            ..BoxCollider2D::default()
+        };
+        world.spawn((at(0.0, -0.5, 0.0), fixed2, wide));
+        let mut boxes = Vec::new();
+        for i in 0..12u8 {
+            let (x, y) = (f64::from(i % 4) * 0.8 - 1.2, 1.5 + f64::from(i) * 0.7);
+            let body = world.spawn((at(x, y, 0.0), RigidBody2D::default()));
+            let shaped = if i % 3 == 2 {
+                world.insert(body, CircleCollider2D::default())
+            } else {
+                world.insert(body, BoxCollider2D::default())
+            };
+            shaped.expect("alive");
+            boxes.push(body);
+        }
+        let hinge = Joint2D {
+            body_a: Some(boxes[0]),
+            body_b: Some(boxes[1]),
+            kind: JointKind2D::Revolute,
+            anchor_a: Vec2::new(0.4, 0.0),
+            anchor_b: Vec2::new(-0.4, 0.0),
+            ..Joint2D::default()
+        };
+        world.spawn(hinge);
+        let late = world.spawn(at(6.0, 2.0, 0.0));
+        let rope = Joint2D {
+            body_a: Some(boxes[3]),
+            body_b: Some(late),
+            kind: JointKind2D::Rope,
+            length: 4.0,
+            ..Joint2D::default()
+        };
+        world.spawn(rope);
+        let walker = CharacterController2D {
+            velocity: Vec2::new(1.5, 0.0),
+            ..CharacterController2D::default()
+        };
+        let tall = BoxCollider2D {
+            size: Vec2::new(1.0, 2.0),
+            ..BoxCollider2D::default()
+        };
+        world.spawn((at(-8.0, 3.0, 0.0), walker, tall));
+        let fixed3 = RigidBody3D {
+            body_type: BodyType::Static,
+            ..RigidBody3D::default()
+        };
+        let floor = Transform {
+            scale: Vec3::new(40.0, 1.0, 40.0),
+            ..at(0.0, -0.5, 0.0)
+        };
+        world.spawn((floor, fixed3, BoxCollider3D::default()));
+        let crates: Vec<_> = (0..6u8)
+            .map(|i| {
+                let at = at(f64::from(i) * 0.6, 1.0 + f64::from(i) * 1.1, 0.0);
+                world.spawn((at, RigidBody3D::default(), BoxCollider3D::default()))
+            })
+            .collect();
+        let rope = Joint3D {
+            body_a: Some(crates[4]),
+            body_b: Some(crates[5]),
+            anchor_a: Vec3::new(0.0, 0.5, 0.0),
+            anchor_b: Vec3::new(0.0, -0.5, 0.0),
+            ..Joint3D::default()
+        };
+        world.spawn(rope);
+        let walker = CharacterController3D {
+            velocity: Vec3::new(0.0, 0.0, 1.5),
+            ..CharacterController3D::default()
+        };
+        world.spawn((at(5.0, 3.0, -8.0), walker, CapsuleCollider3D::default()));
+    }
+
+    fn tick(&mut self, world: &mut World, tick: Tick) {
+        use crate::{BoxCollider2D, Entity, Joint2D, JointKind2D, RigidBody2D};
+        // The first joint of a kind, and the joint.
+        let kind = |world: &World, kind| {
+            let joints = world.query::<(Entity, &Joint2D)>();
+            let mut of = joints.filter(|(_, joint)| joint.kind == kind);
+            of.next().map(|(entity, &joint)| (entity, joint))
+        };
+        let since = tick.number.checked_sub(self.at.get());
+        if since == Some(0) {
+            let (_, rope) = kind(world, JointKind2D::Rope).expect("spawned at attach");
+            let late = rope.body_b.expect("named");
+            world.insert(late, RigidBody2D::default()).expect("alive");
+            world.insert(late, BoxCollider2D::default()).expect("alive");
+        } else if since == Some(4) {
+            let boxes: Vec<Entity> = (world.query::<(Entity, &RigidBody2D, &BoxCollider2D)>())
+                .filter(|(_, body, _)| body.body_type == crate::BodyType::Dynamic)
+                .map(|(entity, ..)| entity)
+                .take(4)
+                .collect();
+            for pair in boxes.windows(2) {
+                let tie = Joint2D {
+                    body_a: Some(pair[0]),
+                    body_b: Some(pair[1]),
+                    kind: JointKind2D::Spring,
+                    length: 1.0,
+                    stiffness: 40.0,
+                    ..Joint2D::default()
+                };
+                world.spawn(tie);
+            }
+        } else if since == Some(8) {
+            for of in [JointKind2D::Revolute, JointKind2D::Rope] {
+                let (joint, _) = kind(world, of).expect("spawned at attach");
+                world.despawn(joint).expect("alive");
+            }
+        }
+        crate::step_physics(world);
+    }
+}
+
+/// A joiner joins a world of falling bodies, joints and characters, and both peers' worlds hash
+/// alike tick by tick after, as they land, roll and walk. In lockstep and in rollback.
+///
+/// The world sent holds none of rapier's state. Both peers make physics again from the world's
+/// components at the join, so neither steps another run's rapier state.
+///
+/// The host warned of its rope joining nothing, and the joiner never did. After the join, the rope
+/// joins, and goes in one tick with the hinge before it, once more joints tie boxes. The peers'
+/// joints are in query order alike, so they take them out of rapier alike, and solve alike after.
+#[test]
+fn a_joiner_and_its_host_step_physics_alike_after_a_join() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    for rollback in [false, true] {
+        let at = Rc::new(Cell::new(u64::MAX));
+        let peer = |net: &Net, seed: u64| {
+            let mut stack = Stack::default();
+            stack.push_layer(Physical { at: at.clone() });
+            Peer::of(stack, net, Context::seeded(seed), rollback, None)
+        };
+        let mut host = peer(&Net::Host(crate::args::Listen::at("127.0.0.1:0")), 1);
+        for _ in 0..40 {
+            host.turn();
+        }
+        let of = crate::snapshot::Of {
+            world: host.cx.world(),
+            scenes: &host.cx.scenes.files,
+            cached: &host.cx.scenes.cached,
+            open: &host.cx.scenes.open,
+            scripts: &[],
+            mods: &[],
+            seen: None,
+            took: false,
+            sent: true,
+        };
+        let names = host.stack.names().to_vec();
+        let run = crate::snapshot::Run::Playing;
+        let text = crate::snapshot::write(&of, &run, "Tested", &names, 0).expect("written");
+        let rapier = |text: &[u8]| text.windows(11).any(|it| it == b"broad_phase");
+        assert!(!rapier(&text), "the world sent holds rapier's state");
+        let address = host.net().listening.expect("listening").to_string();
+        let mut joiner = peer(&Net::Join(crate::args::Endpoint::Address(address)), 2);
+        join(&mut host, &mut joiner);
+        let from = host.next.max(joiner.next);
+        at.set(from + 10);
+        for at in from + 1..from + 90 {
+            meet(&mut host, &mut joiner, at);
+            if rollback {
+                settle(&mut host, &mut joiner, at);
+            }
+            let hashes = [&host, &joiner].map(|peer| peer.cx.world().hash());
+            assert_eq!(
+                hashes[0],
+                hashes[1],
+                "rollback {rollback}, tick {at}: first difference {:?}",
+                host.cx.world().difference(joiner.cx.world())
+            );
+        }
+        let resting = |peer: &Peer| peer.cx.world().contacts().count();
+        assert!(resting(&joiner) > 0, "the bodies landed");
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
 /// A peer whose frames stop a while (restoring a large world) doesn't make the link seem slow.
@@ -2058,6 +2266,7 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
         mods: &[],
         seen: None,
         took: false,
+        sent: false,
     };
     let playing = &crate::snapshot::Run::Playing;
     let text = crate::snapshot::write(&of, playing, "Tested", host.stack.names(), host.next);
@@ -4713,6 +4922,7 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
         mods: &mods,
         seen: None,
         took: false,
+        sent: true,
     };
     let playing = crate::snapshot::Run::Playing;
     let mut text = crate::snapshot::write(&of, &playing, app, &names, host.next).expect("written");
@@ -4807,6 +5017,7 @@ fn a_run_restored_alone_from_a_joiner_s_snapshot_writes_no_saves_file() {
         mods: &mods,
         seen: None,
         took: joiner.cx.took_world,
+        sent: false,
     };
     let playing = Run::Playing;
     let text = crate::snapshot::write(&of, &playing, "Tested", &names, joiner.next);
@@ -4865,6 +5076,7 @@ fn a_joiner_refuses_a_world_no_host_sends() {
             mods: &[],
             seen: None,
             took: false,
+            sent: true,
         };
         let playing = crate::snapshot::Run::Playing;
         let next = host.next;
@@ -5210,6 +5422,7 @@ impl Peer {
             mods: &mods,
             seen: None,
             took: false,
+            sent: false,
         };
         let names = self.stack.names().to_vec();
         let run = crate::snapshot::Run::Playing;

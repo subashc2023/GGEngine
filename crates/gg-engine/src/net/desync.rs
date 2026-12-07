@@ -145,7 +145,7 @@ impl Lockstep {
     /// Host: sends the joiner `world`, its own after `tick`, where the hashes parted.
     fn send_parted(&mut self, tick: u64, world: &World) {
         let mut text = format!("parted {tick}\n");
-        match world.save_whole(&mut text) {
+        match world.save_seen(&mut text, None, true) {
             Ok(()) => {
                 text.push_str("end\n");
                 self.send(text);

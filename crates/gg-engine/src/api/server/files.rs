@@ -393,6 +393,7 @@ pub(super) fn write_snapshots(taken: &Receiver<Taken>, app: &str) {
             mods: &mods,
             seen: None,
             took,
+            sent: false,
         };
         let written = snapshot::write_paused(&of, &run, paused, &queued, app, &layers, ticks);
         let written = written.and_then(|text| {

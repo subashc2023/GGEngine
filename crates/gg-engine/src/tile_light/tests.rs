@@ -172,6 +172,26 @@ fn legend() -> Vec<Tile> {
         .collect()
 }
 
+/// [`legend`] and 40 tiles of box-drawing characters: 45 tiles, so a lookup of a character outside
+/// ASCII searches a sorted table of them.
+fn long_legend() -> Vec<Tile> {
+    let drawing = (0x2500..0x2528).filter_map(char::from_u32);
+    (legend().into_iter())
+        .chain(drawing.map(|symbol| Tile::new(symbol, 0)))
+        .collect()
+}
+
+/// `world` with `legend` in place of its map's or tile world's.
+fn with_legend(mut world: World, legend: &[Tile]) -> World {
+    for map in world.query_mut::<&mut TileMap>() {
+        map.legend = legend.to_vec();
+    }
+    for tiles in world.query_mut::<&mut TileWorld>() {
+        tiles.legend = legend.to_vec();
+    }
+    world
+}
+
 /// A generated map of 4,000 by 1,200 tiles, lit, with a lamp near its surface's middle.
 fn large() -> World {
     let map = TileMap {
@@ -298,23 +318,33 @@ fn lit_frames(world: &World) -> (bool, usize, u64) {
 }
 
 /// Drawing a lit tile world draws its tiles in view lit, as many as a map's, and its frames
-/// allocate nothing once they have run.
+/// allocate nothing once they have run, with a short legend or a long one with characters outside
+/// ASCII.
 #[test]
 fn lit_tile_world_frames_allocate_nothing() {
-    let (lit, drawn, allocated) = lit_frames(&large_world(0.0));
-    assert!(lit, "lit");
-    assert!(drawn > 1000, "{drawn} drawn");
-    assert_eq!(allocated, 0);
+    for legend in [legend(), long_legend()] {
+        let tiles = legend.len();
+        let (lit, drawn, allocated) = lit_frames(&with_legend(large_world(0.0), &legend));
+        assert!(lit, "lit, {tiles} tiles");
+        assert!(drawn > 1000, "{drawn} drawn, {tiles} tiles");
+        assert_eq!(allocated, 0, "{tiles} tiles");
+    }
 }
 
 /// Drawing a lit map of 4,000 by 1,200 tiles draws only the tiles in view, and its frames allocate
-/// nothing once they have run.
+/// nothing once they have run, with a short legend or a long one with characters outside ASCII.
 #[test]
 fn lit_frames_draw_what_they_see_and_allocate_nothing() {
-    let (_, tiles, allocated) = lit_frames(&large());
-    // The view and a tile round it, at most.
-    assert!(tiles > 1000 && tiles <= 67 * 39 + 1, "{tiles} drawn");
-    assert_eq!(allocated, 0);
+    for legend in [legend(), long_legend()] {
+        let count = legend.len();
+        let (_, tiles, allocated) = lit_frames(&with_legend(large(), &legend));
+        // The view and a tile round it, at most.
+        assert!(
+            tiles > 1000 && tiles <= 67 * 39 + 1,
+            "{tiles} drawn, {count} tiles"
+        );
+        assert_eq!(allocated, 0, "{count} tiles");
+    }
 }
 
 /// What a frame of [`large`] costs on the CPU, lighting and listing the tiles in view.

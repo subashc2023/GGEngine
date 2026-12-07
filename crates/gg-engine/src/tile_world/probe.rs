@@ -143,7 +143,7 @@ fn tile_world_probe() {
     );
     let mut bytes = Vec::new();
     let start = Instant::now();
-    world.save_packed(&mut bytes, None).expect("saved");
+    world.save_packed(&mut bytes, None, false).expect("saved");
     let saved = ms(start);
     let start = Instant::now();
     let mut loaded = registered();

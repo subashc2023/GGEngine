@@ -19,8 +19,8 @@ use rapier3d::prelude::{
 use tracing::warn;
 
 use super::{
-    CapsuleCollider3D, Physics3D, Rapier, RigidBody3D, at, groups, remove_body, replace, rotation,
-    user_data, vector,
+    CapsuleCollider3D, MADE_CHARACTER, Physics3D, Rapier, RigidBody3D, at, groups, remove_body,
+    replace, rotation, user_data, vector,
 };
 use crate::physics::{Link, kept, unfinite};
 use crate::{Component, Entity, Tick, Transform, World};
@@ -207,7 +207,10 @@ impl Physics3D {
                 }
                 match characters.get_mut(entity) {
                     Some(character) => character.take_changes(rapier, world),
-                    None => characters.push(Character::make(rapier, world, entity)),
+                    None if rapier.charge(MADE_CHARACTER) => {
+                        characters.push(Character::make(rapier, world, entity));
+                    }
+                    None => {}
                 }
             },
         );

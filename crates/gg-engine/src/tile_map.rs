@@ -1,6 +1,7 @@
 //! Tile maps: grids of a sheet's cells, written as text, whose solid tiles collide in 2D physics.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use gg_core::math::{Mat4, UVec2, Vec2, Vec3, Vec4};
 use gg_renderer::{Sampler, Sprite, Texture};
@@ -411,15 +412,56 @@ impl Window {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The characters [`Lookup`]s compared on this thread, as they were made and looked in, for
+    /// tests.
+    static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts `count` of a [`Lookup`]'s comparisons in a test. Nothing otherwise.
+fn looked(count: u64) {
+    #[cfg(test)]
+    LOOKED.with(|looked| looked.set(looked.get() + count));
+    #[cfg(not(test))]
+    let _ = count;
+}
+
+/// The characters [`Lookup`]s compared on this thread while `run` ran, as they were made and
+/// looked in, and what it returned.
+#[cfg(test)]
+pub(crate) fn looks<R>(run: impl FnOnce() -> R) -> (u64, R) {
+    let before = LOOKED.with(std::cell::Cell::get);
+    let returned = run();
+    (LOOKED.with(std::cell::Cell::get) - before, returned)
+}
+
+/// The most sorted characters a [`Lookup`] holds without allocating.
+const IN_PLACE: usize = 256;
+
 /// What each character of a legend is: the index of its tile, the legend's first for it.
 ///
-/// It finds an ASCII character's tile and ground in tables, and any other's by going through the
-/// legend.
-#[derive(Clone, Copy)]
+/// It finds an ASCII character's tile and ground in tables. It finds any other's by going through
+/// a legend of at most [`SCAN`](Self::SCAN) tiles, and by a binary search of a longer one's
+/// one-character symbols, sorted as it's made. So a lookup costs at most `SCAN` comparisons or the
+/// log of the legend's length, and a legend's text can't make each tile of a map go through it all.
+///
+/// It holds up to [`IN_PLACE`] sorted characters in place, in 2 KB, so drawing and colonies, which
+/// make one each frame and tick, allocate nothing for them. A lookup allocates only for a legend
+/// with more distinct one-character symbols outside ASCII, or for one of 65,535 tiles or more with
+/// more distinct one-character symbols in all. It then holds all its sorted characters on the
+/// heap, 8 bytes each, copied once as it's made, and its clones share them.
+#[derive(Clone)]
 pub(crate) struct Lookup<'m> {
     ascii: [u16; 128],
     /// Each ASCII character's ground ([`ground`](Self::ground)), `NONE` for none.
     grounds: [u16; 128],
+    /// A long legend's one-character symbols that `ascii` doesn't hold, each with its first tile's
+    /// index, sorted by character: every one of a legend too long for `ascii`. The first `held` of
+    /// `in_place` while they fit, else `spilled`. None for a short legend.
+    in_place: [(char, u32); IN_PLACE],
+    held: u16,
+    spilled: Option<Arc<[(char, u32)]>>,
     legend: &'m [Tile],
 }
 
@@ -427,12 +469,14 @@ impl<'m> Lookup<'m> {
     /// No tile, in `ascii`.
     const NONE: u16 = u16::MAX;
 
+    /// The most tiles of a legend that a lookup outside ASCII goes through one by one.
+    const SCAN: usize = 32;
+
     pub(crate) fn new(legend: &'m [Tile]) -> Self {
         let mut ascii = [Self::NONE; 128];
         // Last to first, so the first for a character counts.
         for (index, tile) in legend.iter().enumerate().rev() {
-            let mut chars = tile.symbol.chars();
-            if let (Some(symbol), None) = (chars.next(), chars.next())
+            if let Some(symbol) = one(&tile.symbol)
                 && symbol.is_ascii()
                 && index < usize::from(Self::NONE)
             {
@@ -442,13 +486,60 @@ impl<'m> Lookup<'m> {
         let mut lookup = Self {
             ascii,
             grounds: [Self::NONE; 128],
+            in_place: [('\0', 0); IN_PLACE],
+            held: 0,
+            spilled: None,
             legend,
         };
+        if legend.len() > Self::SCAN {
+            lookup.sort();
+        }
         for byte in 0..128u8 {
             let ground = lookup.ground_slow(char::from(byte));
             lookup.grounds[usize::from(byte)] = ground.unwrap_or(Self::NONE);
         }
         lookup
+    }
+
+    /// Sorts the legend's characters that `ascii` doesn't hold into `in_place`, or into `spilled`
+    /// past [`IN_PLACE`] of them.
+    fn sort(&mut self) {
+        let legend = self.legend;
+        let whole = legend.len() >= usize::from(Self::NONE);
+        let symbols = (0u32..).zip(legend).filter_map(move |(index, tile)| {
+            let symbol = one(&tile.symbol)?;
+            (whole || !symbol.is_ascii()).then_some((symbol, index))
+        });
+        // First to last, so each character keeps its first tile.
+        for (symbol, index) in symbols.clone() {
+            let held = usize::from(self.held);
+            let Err(at) = Self::search(&self.in_place[..held], symbol) else {
+                continue;
+            };
+            if held == IN_PLACE {
+                let mut spilled: Vec<(char, u32)> = symbols.collect();
+                // Stable, so each character's first tile leads its run, and the rest of the run
+                // goes.
+                spilled.sort_by(|a, b| {
+                    looked(1);
+                    a.0.cmp(&b.0)
+                });
+                spilled.dedup_by_key(|&mut (symbol, _)| symbol);
+                self.spilled = Some(Arc::from(spilled));
+                return;
+            }
+            self.in_place.copy_within(at..held, at + 1);
+            self.in_place[at] = (symbol, index);
+            self.held += 1;
+        }
+    }
+
+    /// Where `symbol` is in `sorted`, or where it would go.
+    fn search(sorted: &[(char, u32)], symbol: char) -> Result<usize, usize> {
+        sorted.binary_search_by(|&(at, _)| {
+            looked(1);
+            at.cmp(&symbol)
+        })
     }
 
     /// Whether any tile is ground ([`Joins::ground`]).
@@ -489,13 +580,20 @@ impl<'m> Lookup<'m> {
 
     /// The index of `symbol`'s tile in the legend.
     pub(crate) fn index(&self, symbol: char) -> Option<usize> {
-        match symbol.is_ascii() && self.legend.len() < usize::from(Self::NONE) {
-            true => {
-                let index = self.ascii[symbol as usize];
-                (index != Self::NONE).then_some(usize::from(index))
-            }
-            false => self.legend.iter().position(|tile| tile.is(symbol)),
+        if symbol.is_ascii() && self.legend.len() < usize::from(Self::NONE) {
+            let index = self.ascii[symbol as usize];
+            return (index != Self::NONE).then_some(usize::from(index));
         }
+        if self.legend.len() <= Self::SCAN {
+            return self.legend.iter().position(|tile| {
+                looked(1);
+                tile.is(symbol)
+            });
+        }
+        let held = &self.in_place[..usize::from(self.held)];
+        let sorted = self.spilled.as_deref().unwrap_or(held);
+        let found = Self::search(sorted, symbol);
+        found.ok().map(|at| sorted[at].1 as usize)
     }
 
     /// `symbol`'s tile.
@@ -520,6 +618,58 @@ pub(crate) fn row_chars(text: &str, from: u32, to: u32) -> RowChars<'_> {
     }
     let count = to.saturating_sub(from) as usize;
     RowChars::Other(text.chars().skip(from as usize).take(count))
+}
+
+/// Puts in `done` the [`TileMap::solid_rects`] of `rows`, each a row's characters from column
+/// `at.x`, the first at row `at.y`, as if the rest of the map had none. `lookup` says which tiles
+/// are solid.
+pub(crate) fn solid_rects_of<C: Iterator<Item = char>>(
+    lookup: &Lookup<'_>,
+    rows: impl Iterator<Item = C>,
+    at: UVec2,
+    done: &mut Vec<[UVec2; 2]>,
+) {
+    done.clear();
+    // Runs of the row above still open: start column, end column, top row.
+    let mut open: Vec<(u32, u32, u32)> = Vec::new();
+    let mut runs: Vec<(u32, u32)> = Vec::new();
+    // A run open above that row `row` continues stays open. The rest close.
+    let mut merge = |runs: &[(u32, u32)], row: u32| {
+        open.retain(|&(from, to, top)| {
+            let continued = runs.contains(&(from, to));
+            if !continued {
+                done.push([UVec2::new(from, top), UVec2::new(to - from, row - top)]);
+            }
+            continued
+        });
+        for &(from, to) in runs {
+            if !open.iter().any(|&(f, t, _)| (f, t) == (from, to)) {
+                open.push((from, to, row));
+            }
+        }
+    };
+    let mut row = at.y;
+    for symbols in rows {
+        runs.clear();
+        let mut start = None;
+        let mut column = at.x;
+        for symbol in symbols {
+            match (lookup.solid(symbol), start) {
+                (true, None) => start = Some(column),
+                (false, Some(from)) => {
+                    runs.push((from, column));
+                    start = None;
+                }
+                _ => {}
+            }
+            column += 1;
+        }
+        runs.extend(start.map(|from| (from, column)));
+        merge(&runs, row);
+        row += 1;
+    }
+    merge(&[], row);
+    done.sort_unstable_by_key(|[at, _]| (at.y, at.x));
 }
 
 /// [`row_chars`]' iterator.
@@ -649,8 +799,9 @@ impl TileMap {
     ///
     /// A `described` sheet's cells stand on their tiles, lit, as [`Cells`] says.
     ///
-    /// It allocates nothing. It looks each tile up twice: once to count them, because the renderer
-    /// makes room for them all at once.
+    /// It allocates nothing, except a [`Lookup`] of more characters than it holds in place. It
+    /// looks each tile up twice: once to count them, because the renderer makes room for them all
+    /// at once.
     pub(crate) fn sprites<'m>(
         &'m self,
         matrix: Mat4,
@@ -678,10 +829,11 @@ impl TileMap {
             (ground_rows.clone())
                 .flat_map(move |row| columns.clone().map(move |column| [column, row]))
         };
+        let grounds = lookup.clone();
         let ground_at = move |column: i64, row: i64| {
             let text = self.tiles.get(usize::try_from(row).ok()?)?;
             let column = u32::try_from(column).ok()?;
-            lookup.ground(row_chars(text, column, column + 1).next()?)
+            grounds.ground(row_chars(text, column, column + 1).next()?)
         };
         let pieces = move |[column, row]: [u32; 2]| {
             let [x, y] = [i64::from(column), i64::from(row)];
@@ -697,7 +849,7 @@ impl TileMap {
         let floor = move |cell: u32| cells.floor(cell, color, self.sampler);
         let grounds = corners().flat_map(move |[column, row]| {
             pieces([column, row]).filter_map(move |(ground, covered)| {
-                let tile = lookup.at(ground);
+                let tile = &self.legend[usize::from(ground)];
                 let (piece, quarters) = tile.joins.piece(covered)?;
                 let cell = tile.cell_of(column, row, seconds, piece);
                 let corner = Vec3::new(column as f32, -(row as f32), 0.0);
@@ -708,6 +860,8 @@ impl TileMap {
             })
         });
         let objects = self.rows_of(window).flat_map(move |(row, text)| {
+            // A clone copies the lookup's table in place and shares a spilled one: no allocation.
+            let lookup = lookup.clone();
             (from..)
                 .zip(row_chars(text, from, to))
                 .flat_map(move |(column, symbol)| {
@@ -766,48 +920,26 @@ impl TileMap {
     /// Puts in `done` the [`solid_rects`](Self::solid_rects) of `window`'s tiles alone, as if the
     /// rest of the map had none.
     pub(crate) fn solid_rects_in(&self, window: Window, done: &mut Vec<[UVec2; 2]>) {
-        done.clear();
-        let lookup = Lookup::new(&self.legend);
-        // Runs of the row above still open: start column, end column, top row.
-        let mut open: Vec<(u32, u32, u32)> = Vec::new();
-        let mut runs: Vec<(u32, u32)> = Vec::new();
+        self.solid_rects_by(&Lookup::new(&self.legend), window, done);
+    }
+
+    /// [`solid_rects_in`](Self::solid_rects_in), by `lookup`, of the map's legend: one lookup for
+    /// many windows.
+    pub(crate) fn solid_rects_by(
+        &self,
+        lookup: &Lookup<'_>,
+        window: Window,
+        done: &mut Vec<[UVec2; 2]>,
+    ) {
         let [first, end] = window.rows;
         let rows = u32::try_from(self.tiles.len()).unwrap_or(u32::MAX).min(end);
         let [from, to] = window.columns;
-        for row in first..=rows {
-            runs.clear();
-            if let Some(text) = self.tiles.get(row as usize).filter(|_| row < rows) {
-                let mut start = None;
-                let mut column = from;
-                for symbol in row_chars(text, from, to) {
-                    let solid = lookup.solid(symbol);
-                    match (solid, start) {
-                        (true, None) => start = Some(column),
-                        (false, Some(from)) => {
-                            runs.push((from, column));
-                            start = None;
-                        }
-                        _ => {}
-                    }
-                    column += 1;
-                }
-                runs.extend(start.map(|from| (from, column)));
-            }
-            // A run open above that this row continues stays open. The rest close.
-            open.retain(|&(from, to, top)| {
-                let continued = runs.contains(&(from, to));
-                if !continued {
-                    done.push([UVec2::new(from, top), UVec2::new(to - from, row - top)]);
-                }
-                continued
-            });
-            for &(from, to) in &runs {
-                if !open.iter().any(|&(f, t, _)| (f, t) == (from, to)) {
-                    open.push((from, to, row));
-                }
-            }
-        }
-        done.sort_unstable_by_key(|[at, _]| (at.y, at.x));
+        let texts = self
+            .tiles
+            .get(first as usize..rows as usize)
+            .unwrap_or_default();
+        let texts = texts.iter().map(|text| row_chars(text, from, to));
+        solid_rects_of(lookup, texts, UVec2::new(from, first), done);
     }
 
     /// Puts `with` in place of each solid tile whose middle is within `radius` of `at`, in the
@@ -1213,6 +1345,79 @@ mod tests {
             "the corner up and left of 1, 0 alone, and no object"
         );
     }
+
+    /// A lookup of a long legend allocates nothing while its characters outside ASCII fit in place,
+    /// however often they repeat, as drawing and colonies make one each frame and tick. Past that,
+    /// it allocates, and still finds each character's first tile. A legend past 65,535 tiles
+    /// allocates nothing while all its characters fit.
+    #[test]
+    fn a_lookup_allocates_only_past_what_it_holds_in_place() {
+        let legend = |distinct: usize| -> Vec<Tile> {
+            let ascii = (b'a'..=b'z').map(char::from);
+            let other = (0x4e00..).filter_map(char::from_u32).take(distinct);
+            let again = std::iter::repeat_n('\u{4e00}', 300);
+            let symbols = ascii.chain(other).chain(again);
+            symbols.map(|symbol| Tile::new(symbol, 0)).collect()
+        };
+        let most = IN_PLACE;
+        for (distinct, allocates) in [(1, false), (most, false), (most + 1, true)] {
+            let legend = legend(distinct);
+            let (allocated, lookup) = crate::allocations::counted(|| Lookup::new(&legend));
+            let told = format!("{distinct} characters: {allocated} allocations");
+            assert_eq!(allocated > 0, allocates, "{told}");
+            assert_eq!(lookup.index('\u{4e00}'), Some(26), "{told}");
+            assert_eq!(lookup.index('m'), Some(12), "{told}");
+            let last = char::from_u32(0x4e00 + distinct as u32 - 1).expect("a character");
+            assert_eq!(lookup.index(last), Some(25 + distinct), "{told}");
+            assert_eq!(lookup.index('é'), None, "{told}");
+        }
+        // Past 65,535 tiles, ASCII's characters are in the table too, still in place.
+        let symbols = (b'a'..=b'z').map(char::from).chain(['\u{4e00}']).cycle();
+        let whole: Vec<Tile> = (symbols.take(70_000)).map(|at| Tile::new(at, 0)).collect();
+        let (allocated, lookup) = crate::allocations::counted(|| Lookup::new(&whole));
+        assert_eq!(allocated, 0, "70,000 tiles of 27 characters");
+        assert_eq!(lookup.index('m'), Some(12));
+        assert_eq!(lookup.index('\u{4e00}'), Some(26));
+        assert_eq!(lookup.index('é'), None);
+    }
+
+    /// A lookup finds each character's first tile in the legend, as going through it finds it, in
+    /// a short legend, long ones whose characters it holds in place or spills, and one past 65,535
+    /// tiles. A character the legend lacks, or has only in a symbol of several, finds none.
+    #[test]
+    fn a_lookup_finds_each_character_s_first_tile() {
+        let symbol = |index: u32| -> String {
+            match index % 7 {
+                0 => char::from_u32(0xe0 + index % 40)
+                    .expect("a character")
+                    .into(),
+                1 => char::from(b'!' + (index % 90) as u8).into(),
+                2 => "ab".into(),
+                3 => String::new(),
+                _ => char::from_u32(0x4e00 + index % 5_000)
+                    .expect("a character")
+                    .into(),
+            }
+        };
+        let asked: Vec<char> = (0..100)
+            .filter_map(|it| char::from_u32(0x4e00 + it * 61))
+            .chain((0..128).map(char::from))
+            .chain((0xe0..0x120).filter_map(char::from_u32))
+            .collect();
+        for length in [5, 32, 33, 300, 1_000, 70_000] {
+            let tile = |index| Tile {
+                symbol: symbol(index),
+                ..Tile::new('.', 0)
+            };
+            let legend: Vec<Tile> = (0..length).map(tile).collect();
+            let lookup = Lookup::new(&legend);
+            for &it in &asked {
+                let scanned = legend.iter().position(|tile| tile.is(it));
+                assert_eq!(lookup.index(it), scanned, "{it:?} of {length}");
+            }
+        }
+    }
+
     /// Variants stay put across frames, and frames step at the rate.
     #[test]
     fn variants_hold_and_frames_play() {

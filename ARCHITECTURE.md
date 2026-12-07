@@ -1245,6 +1245,9 @@ A game can also host and join sessions from its own UI, so its players need no f
     that sends one, because both peers would apply a forged edit alike, unseen by the hashes.
 - **A joiner starts from the host's world**, sent as a snapshot file compressed by zstd. So a
   restarted peer rejoins.
+  - Its physics comes as components, with only gravity, the speed cap and contacts beside them.
+    Host and joiner make the rest again from the components as the world is sent
+    ([Physics](#physics)).
   - A joiner that loses its host waits for it.
   - A host that loses its joiner plays on alone. The joiner's player stays in the world.
   - A peer is lost once nothing comes from it for 10 s. Its link says it's there only while its
@@ -1286,6 +1289,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     decompresses and rebuilds at most 64 MiB.
   - A state read more than half a second behind the client's ticks corrects nothing, and a run of
     them warns once (`net.late_state`). So a correction runs at most that many ticks again.
+  - A client makes its physics again from each state ([Physics](#physics)). So it predicts bodies
+    in contact only near the server's, and corrects at each state while they touch.
   - Commands of a queue that edits go only to the server.
   - A client runs its own scripts, never its server's text ([Trust](#trust)). It loads them only as
     it starts, so a script saved during a session reaches a client at its next start.
@@ -1460,7 +1465,8 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
   - What the load builds and drops on the way to its values is bounded too: 4 GiB plus 64 bytes
     for each byte read. It notes each change at most once for each part it reads, a column left
     out once for all its rows, and each note keeps at most 1 KiB of text. So its time grows with
-    what it reads ([DEFECTS.md](docs/DEFECTS.md)'s Networking).
+    what it reads ([DEFECTS.md](docs/DEFECTS.md)'s Networking), except where making physics
+    again takes longer (its Physics).
   - It matches a saved struct's fields to its type's once a column, and counts a note made again
     without formatting it. So values of a narrow type that note changes load about as fast a byte
     as values that don't. A wide type's take up to about 3 times as long a byte: in a release
@@ -1473,12 +1479,17 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
   - A loader's charge comes before it reads. A saved resource's text is charged at its type's
     `Saved::GROWTH` bytes a byte, never given back, because the world keeps the resource. An
     opaque component's state is charged 64 bytes a byte for what its load builds on the way, and
-    its length for what the component keeps. A loader that builds or keeps more passes the bound
-    unseen, as physics' can ([DEFECTS.md](docs/DEFECTS.md)'s Physics).
+    its length for what the component keeps. A game's loader that builds or keeps more passes the
+    bound unseen ([DEFECTS.md](docs/DEFECTS.md)'s Networking).
   - Past it the load fails (`snapshot.too_large`), changing nothing. A joiner leaves, and so does
     a client refused its first world. A client refused a later state drops it.
+  - Such a world's physics holds none of rapier's state, which nothing could check, so no run
+    steps another run's. The load makes physics again from the world's components, charging each
+    part before it's made: bodies, characters, joints and colliders, a tile map's chunk grid and
+    copy, and the tiles a tile world's footprints block ([Physics](#physics)).
   - A host's or server's snapshot holds only what a run sends, in at most 2^20 lines, its scene
-    files' texts at most 16 MiB ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
+    files' texts at most 16 MiB ([snapshot.rs](crates/gg-engine/src/snapshot.rs)). So does each
+    scene text its cells keep.
 - What a session holds of the world beside the world itself is bounded in bytes: a peer's copies
   ([Peers](#peers)), a server's kept states and joining worlds ([A server and its
   clients](#a-server-and-its-clients)), and what a link reads ahead and holds unsent ([Trust and
@@ -1693,6 +1704,21 @@ Physics is rapier's, in gg-engine's `physics` module.
     `Physics2D` and `Physics3D` resources.
   - Snapshots copy these resources. Snapshot files hold them through rapier's own serialization.
   - Bodies made again from only their components wouldn't step like the world did.
+- **A world from another run holds none of rapier's state.** A joiner's world, a client's states
+  and a parted world hold only gravity, the speed cap and contacts, because nothing could check
+  rapier's.
+  - The run that loads one makes physics again from its components, as a step makes bodies
+    ([physics/mod.rs](crates/gg-engine/src/physics/mod.rs)'s `rebuild`). Bodies, characters and
+    joints each come in query order, which lockstep's layout hash keeps alike on both peers. Each
+    collider goes into the broad phase at once, so characters, motors and casts find their floors
+    at the first tick.
+  - A lockstep host does it too as it sends its world (`Edit::Renew`), so host and joiner step
+    alike from the join. A client does it at each state.
+  - Physics starts cold there: contacts' warm starts, sleep, and swept bodies' and one-way pairs'
+    state are gone. So a client's predictions of bodies in contact part from its server's at the
+    bits, and each state corrects them.
+  - A mesh collider is made of the loading run's own model, so a joiner needs its host's model
+    files.
 - **What would spread is refused.**
   - A body under a parent isn't moved (`physics.child_body`).
   - A component that isn't finite is refused (`physics.not_finite`), so a NaN doesn't spread
@@ -1776,10 +1802,10 @@ Physics is rapier's, in gg-engine's `physics` module.
   rides it. A body set further is put there.
 - **Joints are one source for both dimensions**, compiled into each, as rapier's are. Bodies and
   colliders stay apart until a fix has to land twice.
-- **Contacts and casts read rapier's state as the last step left it.** They are ordered by
-  entities' IDs, so every platform, peer and replay has them alike. The tool API's `touching` is
-  the exception: it tests a body whose transform or colliders were set since as its components
-  are now. It only reads.
+- **Contacts and casts read rapier's state as the last step left it**, or as physics made again
+  places it. They are ordered by entities' IDs, so every platform, peer and replay has them alike.
+  The tool API's `touching` is the exception: it tests a body whose transform or colliders were
+  set since as its components are now. It only reads.
 - **Speed is capped**, at `max_speed` on `Physics2D` and `Physics3D`: 400 units a second, rapier's
   default. The cap is part of the simulation, so snapshots hold it.
 - **Determinism.**

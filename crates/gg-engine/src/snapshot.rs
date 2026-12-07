@@ -52,7 +52,9 @@
 //! [`World::save_whole`] writes them, and still loads. Every other line is as version 3's.
 //!
 //! A lockstep host or a server sends its world as a file of version 3, playing. Its joiner or
-//! client refuses any other, and loads its world within a budget ([`Snapshot::sent`]).
+//! client refuses any other, and loads its world within a budget ([`Snapshot::sent`]). The world's
+//! physics holds no rapier state: the joiner or client makes it again from the world's components
+//! ([`Of::sent`]).
 //!
 //! ```text
 //! gg-snapshot 3
@@ -110,7 +112,7 @@ const MOST_LINES: usize = 1 << 20;
 
 /// The most bytes of a scene file's text that a snapshot from a host or server may hold: the most
 /// a run reads of its own ([`Context::read_scene_text`](crate::Context::read_scene_text)).
-const MOST_SCENE: usize = 16 << 20;
+pub(crate) const MOST_SCENE: usize = 16 << 20;
 
 /// How many of a load's changes a restore warns of one by one (`snapshot.changed`). One more
 /// warning counts the rest, because a world from another run may note millions, at 5 to 8 µs a
@@ -156,6 +158,10 @@ pub(crate) struct Of<'r> {
     /// Whether the world came from a lockstep host or a server
     /// ([`Context::took_world`](crate::Context)): the file's `took` line.
     pub(crate) took: bool,
+    /// Whether the snapshot goes to another run, a lockstep joiner or a server's client. Its
+    /// worlds' resources are then written as such a run reads them
+    /// ([`Saved::save_sent`](crate::ecs::Saved::save_sent)): physics without rapier's state.
+    pub(crate) sent: bool,
 }
 
 /// The snapshot file of `of` for app `app`, with `layers` from the bottom up, after `ticks` ticks.
@@ -198,6 +204,7 @@ pub(crate) fn write_paused(
         mods,
         seen,
         took,
+        sent,
     } = *of;
     // Text lines gather in `out`, and go to `file` before each world's bytes and at the end.
     let mut file = Vec::new();
@@ -252,7 +259,7 @@ pub(crate) fn write_paused(
         }
     }
     write_scenes(&mut out, scenes, open, world);
-    write_world(&mut file, &mut out, world, seen)?;
+    write_world(&mut file, &mut out, world, seen, sent)?;
     // Entities in queued commands are the world as edited's.
     #[cfg_attr(
         not(feature = "dev"),
@@ -272,7 +279,7 @@ pub(crate) fn write_paused(
         } => {
             writeln!(out, "edited {ticks} {}", world.hash()).expect(written);
             write_scenes(&mut out, scenes, open, world);
-            write_world(&mut file, &mut out, world, None)?;
+            write_world(&mut file, &mut out, world, None, sent)?;
             edited = world;
         }
     }
@@ -290,7 +297,7 @@ pub(crate) fn write_paused(
 }
 
 /// Writes `out`'s lines into `file`, then `world`'s `world` line and bytes, seeing what `seen`
-/// sees ([`World::save_packed`]).
+/// sees, for another run if `sent` ([`World::save_packed`]).
 ///
 /// Fails like `save_packed`.
 fn write_world(
@@ -298,9 +305,10 @@ fn write_world(
     out: &mut String,
     world: &World,
     seen: Option<&Seen>,
+    sent: bool,
 ) -> Result<()> {
     let mut bytes = Vec::new();
-    world.save_packed(&mut bytes, seen)?;
+    world.save_packed(&mut bytes, seen, sent)?;
     file.extend_from_slice(out.as_bytes());
     out.clear();
     let entities = world.entities(None).map_or(0, |entities| entities.len());
@@ -1436,6 +1444,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let file = super::write(&of, run, app, layers, ticks);
         file.map(|file| as_text(&file, world, run))
@@ -1522,6 +1531,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let file = super::write(&of, &held, "Tested", &[], 9).expect("written");
         let text = as_text(&file, saved.world(), &held);
@@ -1664,6 +1674,7 @@ mod tests {
             mods: &mods,
             seen: None,
             took: false,
+            sent: false,
         };
         let text = write_paused(&of, &Run::Playing, false, &[], "Tested", &["Tester"], 77);
         let text = text.expect("written");
@@ -1749,6 +1760,7 @@ mod tests {
             mods: &mods,
             seen: None,
             took,
+            sent: false,
         };
         let written = |took| {
             let text = write_paused(&of(took), &Run::Playing, false, &[], "Tested", &[], 3);
@@ -1923,6 +1935,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let held = Run::Held {
             world: Box::new(world.clone()),
@@ -1984,6 +1997,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let commands = vec![Value::UInt(7), Value::Entity(hero)];
         let queued = [("Keeper", commands.clone()), ("Idle", Vec::new())];
@@ -2033,6 +2047,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let sent = |file: Vec<u8>| Snapshot::sent(file, "the host".to_owned(), "Tested");
         let playing = super::write(&of, &Run::Playing, "Tested", &[], 5).expect("written");
@@ -2109,6 +2124,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let written = super::write(&of, &Run::Playing, "Tested", &[], 0).expect("written");
         let at = (written.windows(7).position(|line| line == b"\nworld ")).expect("a world line");
@@ -2186,6 +2202,7 @@ mod tests {
             mods: &[],
             seen: None,
             took: false,
+            sent: false,
         };
         let held = Run::Held {
             world: Box::new(world.clone()),
@@ -2314,6 +2331,7 @@ mod tests {
             mods: &mods,
             seen: None,
             took: false,
+            sent: false,
         };
         let file = super::write(&of, &Run::Playing, "Tested", &["Tester"], 5).expect("written");
         let text = as_text(&file, &world, &Run::Playing);

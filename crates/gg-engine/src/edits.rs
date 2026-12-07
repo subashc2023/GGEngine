@@ -55,8 +55,9 @@ pub(crate) enum Edit {
     /// Drops every author's log and what they kept, and renews the world through the context.
     ///
     /// The renewal works as [`World::renew`](crate::World::renew) says. A lockstep host renews as
-    /// it sends its joiner its world, because no joiner log could undo into that world. A replay
-    /// renews at the same place.
+    /// it sends its joiner its world, because no joiner log could undo into that world. Its physics
+    /// is made again from the world's components, as the joiner makes its own. A replay renews at
+    /// the same place.
     Renew,
 }
 

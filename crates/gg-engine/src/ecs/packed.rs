@@ -72,11 +72,17 @@ impl World {
     /// Writes the world whole as bytes, as the module says, seeing only what `seen` sees.
     ///
     /// It writes what [`save_seen`](Self::save_seen) writes: hidden entities' slots retired at the
-    /// highest generation, and `seen`'s cell state in the world's place.
+    /// highest generation, `seen`'s cell state in the world's place, and resources as another run
+    /// reads them if `sent`.
     ///
     /// Fails like `save_seen`, with `snapshot.too_deep` for a value nested deeper than a scene's
     /// limit, and like a resource's save.
-    pub(crate) fn save_packed(&self, out: &mut Vec<u8>, seen: Option<&Seen>) -> Result<()> {
+    pub(crate) fn save_packed(
+        &self,
+        out: &mut Vec<u8>,
+        seen: Option<&Seen>,
+        sent: bool,
+    ) -> Result<()> {
         let _zone = gg_core::zone!();
         let hidden = seen.map_or(&[][..], |seen| &seen.hidden[..]);
         let is_hidden = |index: usize| hidden.get(index) == Some(&true);
@@ -210,7 +216,7 @@ impl World {
         }
         varint(out, parents);
         out.extend_from_slice(&children);
-        let resources = self.save_resources(seen)?;
+        let resources = self.save_resources(seen, sent)?;
         varint(out, resources.len() as u64);
         for (name, text) in resources {
             string(out, name);

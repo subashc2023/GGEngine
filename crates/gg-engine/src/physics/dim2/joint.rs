@@ -8,7 +8,7 @@ use gg_core::math::{Vec2, Vec3};
 use rapier2d::prelude as rapier;
 use rapier2d::prelude::{JointAxesMask, RigidBodyHandle};
 
-use super::{Physics2D, Rapier, vector};
+use super::{MADE_JOINT, Physics2D, Rapier, vector};
 use crate::ecs::Writable;
 use crate::{Component, Entity, Reflect};
 
@@ -50,6 +50,10 @@ pub enum JointKind2D {
 /// naming one body twice also joins nothing (`physics.joint_one_body`). A change, or a body made
 /// again, is taken at the next step. rapier's joint goes with the component, its entity or either
 /// body. An edit's delete of either body clears the field naming it ([`Component::cleared`]).
+///
+/// A joint with a NaN or an infinity in a field other than `max_force` keeps the last it took
+/// that had none, or isn't made until it has none. It's warned of once while it stays so
+/// (`physics.not_finite`).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Joint2D {
     /// The first body.
@@ -183,7 +187,7 @@ impl Physics2D {
 mod common;
 
 use common::Holds;
-pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save, stranded};
+pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
 
 #[cfg(test)]
 mod tests {
@@ -298,6 +302,52 @@ mod tests {
             "{slid}"
         );
         assert_eq!(hanging.z, 2.0, "its z as it was");
+    }
+
+    /// A joint with a NaN or an infinity is refused, and warned of once while it stays so
+    /// (`physics.not_finite`). A box pinned by an anchor not finite from the start falls free,
+    /// where rapier, given that anchor, held it still in the air. Pinned once the anchor is
+    /// finite, it hangs; then an infinite length keeps the pin as it was.
+    #[test]
+    fn a_joint_not_finite_is_refused() {
+        let logged = crate::testing::logged();
+        let warned = || {
+            let codes = logged.codes.try_iter();
+            codes.filter(|code| code == "physics.not_finite").count()
+        };
+        let mut world = World::default();
+        let held = post(&mut world, 0.0, 6.0);
+        let hung = crate_at(&mut world, 1.0, 6.0, 0.0);
+        let pin = Joint2D {
+            kind: JointKind2D::Revolute,
+            anchor_a: Vec2::new(f32::NAN, 0.0),
+            anchor_b: Vec2::new(-0.5, 0.0),
+            ..Joint2D::default()
+        };
+        let joint = join(&mut world, held, hung, pin);
+        step(&mut world, 30);
+        let fell = transform(&world, hung).translation;
+        assert!(fell.is_finite() && fell.y < 5.5, "fell free: {fell}");
+        assert_eq!(warned(), 1, "once, though it stepped 30 times");
+        world
+            .get_mut::<Transform>(hung)
+            .expect("alive")
+            .translation
+            .y = 6.0;
+        world.get_mut::<RigidBody2D>(hung).expect("alive").velocity = Vec2::ZERO;
+        world.get_mut::<Joint2D>(joint).expect("alive").anchor_a = Vec2::new(0.5, 0.0);
+        step(&mut world, 120);
+        let off = |world: &World| {
+            let anchor = anchored(world, hung, Vec2::new(-0.5, 0.0));
+            anchor.distance(Vec2::new(0.5, 6.0))
+        };
+        assert!(off(&world) < 0.05, "pinned: {}", off(&world));
+        world.get_mut::<Joint2D>(joint).expect("alive").length = f32::INFINITY;
+        world.get_mut::<Joint2D>(joint).expect("alive").anchor_a = Vec2::new(4.0, 0.0);
+        step(&mut world, 60);
+        assert_eq!(warned(), 1, "again, once");
+        assert!(off(&world) < 0.05, "pinned as it was: {}", off(&world));
+        assert!(transform(&world, hung).translation.is_finite());
     }
 
     /// A moving world of every joint kind steps bit for bit like its copies. The copies are one

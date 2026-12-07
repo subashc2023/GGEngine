@@ -23,8 +23,8 @@ use rapier2d::prelude::{
 use tracing::warn;
 
 use super::{
-    BoxCollider2D, CircleCollider2D, Physics2D, Rapier, RigidBody2D, angle, at, groups, one_way_up,
-    remove_body, replace, user_data,
+    BoxCollider2D, CircleCollider2D, MADE_CHARACTER, Physics2D, Rapier, RigidBody2D, angle, at,
+    groups, one_way_up, remove_body, replace, user_data,
 };
 use crate::physics::{Link, kept, kept_collider, unfinite};
 use crate::{Component, Entity, Tick, Transform, World};
@@ -692,7 +692,10 @@ impl Physics2D {
                 }
                 match characters.get_mut(entity) {
                     Some(character) => character.take_changes(rapier, world),
-                    None => characters.push(Character::make(rapier, world, entity)),
+                    None if rapier.charge(MADE_CHARACTER) => {
+                        characters.push(Character::make(rapier, world, entity));
+                    }
+                    None => {}
                 }
             },
         );

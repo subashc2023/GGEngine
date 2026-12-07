@@ -400,7 +400,9 @@ fn added(world: &mut World) {
 /// of jobs, walkers walk, and the waiting searches the budgets reach are served.
 ///
 /// A world without a [`PathGrid`] costs a lookup. Steady ticks allocate nothing once walkers' paths
-/// and the searches' memory have grown to what they need.
+/// and the searches' memory have grown to what they need. Only a grid's legend of more than 256
+/// distinct one-character symbols outside ASCII, or of 65,535 tiles or more with more than 256 in
+/// all, allocates each tick: its lookup's table, 8 bytes a symbol.
 pub fn step_colony(world: &mut World, tick: Tick) {
     world.set_now(tick.number);
     if world.component::<PathGrid>().is_none() {

@@ -7,7 +7,7 @@ use gg_core::math::Vec3;
 use rapier3d::prelude as rapier;
 use rapier3d::prelude::{JointAxesMask, RigidBodyHandle};
 
-use super::{Physics3D, Rapier, vector};
+use super::{MADE_JOINT, Physics3D, Rapier, vector};
 use crate::ecs::Writable;
 use crate::{Component, Entity, Reflect};
 
@@ -48,6 +48,10 @@ pub enum JointKind3D {
 /// one body twice does the same (`physics.joint_one_body`). A change, or a body made again, is
 /// taken at the next step. rapier's joint goes with the component, its entity or either body. An
 /// edit's delete of either body clears the field naming it ([`Component::cleared`]).
+///
+/// A joint with a NaN or an infinity in a field other than `max_force` keeps the last it took
+/// that had none, or isn't made until it has none. It's warned of once while it stays so
+/// (`physics.not_finite`).
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Joint3D {
     /// The first body.
@@ -182,7 +186,7 @@ impl Physics3D {
 mod common;
 
 use common::Holds;
-pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save, stranded};
+pub(in crate::physics) use common::{Jointed, SavedJoint, joint_lines, load, save};
 
 #[cfg(test)]
 mod tests {

@@ -362,7 +362,7 @@ fn a_joiner_s_copies_count_as_its_host_s() {
     let refused = gg_core::Error::new("scene.not_found", "no scene at /home/host/game/gone.ron");
     host.refuse_scene("scenes/gone.ron", &refused);
     let mut packed = Vec::new();
-    host.save_packed(&mut packed, None).expect("saved");
+    host.save_packed(&mut packed, None, true).expect("saved");
     let mut joiner = World::seeded(2);
     let registered = joiner.register_all::<(Rewind, Transform, crate::Name)>();
     registered.expect("described");
