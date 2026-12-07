@@ -20,7 +20,7 @@ use crate::audio::{Audio, HEARD};
 use crate::camera::Camera;
 use crate::draw::DrawnTransforms;
 use crate::ecs::node_id;
-use crate::font::{self, Align, Fonts, TextStyle};
+use crate::font::{Align, Fonts, TextStyle};
 use crate::light::{Light, LightKind};
 use crate::{
     CharacterController2D, CharacterController3D, Entity, EntityId, ModelRoot, Parent, RigidBody2D,
@@ -578,7 +578,7 @@ fn name(
         return;
     };
     let at = at + Vec3::Y * (NAME_GAP * per_point);
-    label(named, drawn.id, text);
+    let label = label(named, drawn.id, text);
     let style = TextStyle {
         font: None,
         size: NAME_POINTS * per_point,
@@ -586,20 +586,21 @@ fn name(
         align: [Align::Center, Align::End],
     };
     let placed = Mat4::from_rotation_translation(look.viewpoint.rotation, at);
-    let glyphs = fonts.lay_out(placed, text, &style, drawn.pick());
+    let glyphs = fonts.lay_out(placed, label, &style, drawn.pick());
     out.draws.extend_glyphs(out.shaders, glyphs);
     out.drew[Overlay::Names as usize] += 1;
 }
 
-/// Writes an entity's label into `text`: its name `named`, else its ID.
+/// An entity's label: its name `named`, else its ID, written into `text`.
 ///
-/// A name is copied only as far as a text draws ([`font::cut`]), because a stranger's world can
-/// hold names of any length.
-fn label(named: Option<&str>, id: EntityId, text: &mut String) {
+/// A name isn't copied, because a stranger's world can hold names of any length. Laying it out
+/// cuts it where a text draws, and draws none past the frame's text, before reading it whole.
+fn label<'t>(named: Option<&'t str>, id: EntityId, text: &'t mut String) -> &'t str {
     match named {
-        Some(name) => text.push_str(font::cut(name)),
+        Some(name) => name,
         None => {
             let _ = write!(text, "{id}");
+            text
         }
     }
 }
@@ -1035,17 +1036,17 @@ mod tests {
         assert_eq!(adds_lines(&mut cx, Overlay::Names), both, "parts have none");
     }
 
-    /// A name's label copies only the bytes a text draws, cut at a character's start.
+    /// A name's label is the name, copied nowhere, so a long name past the frame's text costs no
+    /// copy. An entity without one is labeled by its ID.
     #[test]
-    fn a_names_label_copies_only_what_a_text_draws() {
+    fn a_names_label_copies_no_name() {
         let id = EntityId::new(7).expect("not 0");
         let mut text = String::new();
-        let name = format!("{}é past it", "n".repeat(font::MOST_TEXT - 1));
-        label(Some(&name), id, &mut text);
-        assert_eq!(text, name[..font::MOST_TEXT - 1]);
-        text.clear();
-        label(None, id, &mut text);
-        assert_eq!(text, "0000000000000007");
+        let name = "n".repeat(crate::font::MOST_TEXT + 1);
+        let label_of = label(Some(&name), id, &mut text).as_ptr();
+        assert_eq!(label_of, name.as_ptr(), "the name itself");
+        assert_eq!(text.capacity(), 0, "nothing copied");
+        assert_eq!(label(None, id, &mut text), "0000000000000007");
     }
 
     #[test]

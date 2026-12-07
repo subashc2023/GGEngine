@@ -711,8 +711,8 @@ pub(crate) struct Snapshot {
         )
     )]
     queued: Vec<(String, Text)>,
-    /// The type changes `snapshot.changed` warned of, kept only for a world as edited still to
-    /// load. Only looked up; never iterated.
+    /// The type changes `snapshot.changed` warned of, one by one or by their count, kept only for
+    /// a world as edited still to load. Only looked up; never iterated.
     ///
     /// The world as edited is restored after the world, with the same types. Keeping these means it
     /// warns only of its own changes. Without one, nothing loads after the world, so nothing is
@@ -1343,12 +1343,16 @@ impl Snapshot {
         })?;
         // Each note is short, however long the text it quotes: the load shortened it. The first
         // [`WARNED`] are warned of one by one, and the rest by their count, because a load from
-        // another run may note millions.
+        // another run may note millions. Every change goes in `warned`, counted ones too, so the
+        // world as edited shows none of them again.
         let mut warned = self.warned.lock().expect("no thread panics holding it");
         let (mut shown, mut rest, mut values) = (0, 0_u64, 0_u64);
         for (change, count) in changes.iter() {
             if warned.contains(change) {
                 continue;
+            }
+            if self.held.is_some() {
+                warned.insert(change.to_owned());
             }
             if shown == WARNED {
                 (rest, values) = (rest + 1, values.saturating_add(count));
@@ -1362,9 +1366,6 @@ impl Snapshot {
                 "The {what} is restored otherwise than it was saved, to match its types as they \
                  are: {change}"
             );
-            if self.held.is_some() {
-                warned.insert(change.to_owned());
-            }
         }
         if rest > 0 {
             warn!(
@@ -2239,6 +2240,46 @@ mod tests {
         let codes: Vec<String> = logged.codes.try_iter().collect();
         let changed = codes.iter().filter(|&code| code == "snapshot.changed");
         assert_eq!(changed.count(), 17, "{codes:?}");
+    }
+
+    /// The world as edited warns of none of the changes the world's restore warned of, counted
+    /// ones included.
+    ///
+    /// Here both worlds give the same 100 fields their type lacks. The world's restore warns 16
+    /// times and counts the other 84, so the world as edited's warns of nothing.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn the_world_as_edited_warns_of_no_change_the_world_counted() {
+        let mut world = World::seeded(1);
+        world.spawn(Fielded { z: 7 });
+        let held = Run::Held {
+            world: Box::new(world.clone()),
+            scenes: Vec::new(),
+            open: Open::default(),
+            ticks: 3,
+        };
+        let none = Open::default();
+        let text = write(&world, &[], &none, &held, "Tested", &[], 5).expect("written");
+        let given: String = (0..100)
+            .map(|at| format!("(\"f{at:03}\", UInt(0)), "))
+            .collect();
+        let text = text.replace("(\"z\", ", &format!("{given}(\"z\", "));
+        assert_eq!(text.matches("f099").count(), 2, "{text}");
+        let read = Snapshot::parse(text, "a file".to_owned(), "Tested");
+        let snapshot = read.expect("read");
+        let mut restored = Context::seeded(2);
+        let registered = restored.world_mut().register::<Fielded>();
+        registered.expect("registered");
+        let logged = crate::testing::logged();
+        let changed = || {
+            let codes = logged.codes.try_iter();
+            codes.filter(|code| code == "snapshot.changed").count()
+        };
+        (snapshot.restore(restored.world_mut(), &[])).expect("restored");
+        assert_eq!(changed(), 17, "the world's");
+        let mut edited = restored.world().clone();
+        snapshot.restore_held(&mut edited).expect("restored");
+        assert_eq!(changed(), 0, "the world as edited's");
     }
 
     /// A snapshot's header lines are read by their shapes.

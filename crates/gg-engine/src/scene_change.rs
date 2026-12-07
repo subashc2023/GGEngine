@@ -55,7 +55,8 @@ const PATH_KEPT: usize = 64;
 /// The most bytes of a refusal's message that [`Refused`] keeps, as many as a line `print` logs.
 const MESSAGE_KEPT: usize = 4096;
 
-/// The most bytes of text [`Refused`] keeps of its last refusal.
+/// The bytes of text [`Refused`] keeps of each part of its last refusal, together. A part cut
+/// short also keeps the note [`crate::cut`] adds, up to 44 bytes more, which this leaves out.
 pub(crate) const REFUSED_MOST: u64 = (CODE_KEPT + PATH_KEPT + MESSAGE_KEPT) as u64;
 
 impl Saved for SceneIn {

@@ -849,9 +849,15 @@ thread_local! {
     static RAISED: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-/// The most bytes [`RAISED`] keeps room for between errors. A longer text's room goes at the next
-/// error.
+/// The most bytes [`RAISED`] keeps room for between errors. A longer text's room goes once Luau
+/// has copied it, or, where the copy failed, at the next error.
 const RAISED_ROOM: usize = 4 << 10;
+
+/// The room [`RAISED`] keeps on this thread.
+#[cfg(test)]
+pub(super) fn raised_room() -> usize {
+    RAISED.with_borrow(String::capacity)
+}
 
 /// What `result` holds, or `None` with its error kept for [`raising`].
 fn stashed<T>(result: mlua::Result<T>) -> Option<T> {
@@ -1001,7 +1007,15 @@ unsafe extern "C-unwind" fn raising(state: *mut ffi::lua_State) -> c_int {
         drop((error, script));
         ffi::lua_rawcheckstack(state, 1);
         ffi::lua_pushlstring_(state, text.cast(), len);
-        guarded(|| RAISED.with_borrow_mut(String::clear));
+        // A script's own error may be as long as its VM's largest string.
+        guarded(|| {
+            RAISED.with_borrow_mut(|raised| {
+                raised.clear();
+                if raised.capacity() > RAISED_ROOM {
+                    *raised = String::new();
+                }
+            });
+        });
         ffi::lua_error(state)
     }
 }

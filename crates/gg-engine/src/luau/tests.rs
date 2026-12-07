@@ -3608,6 +3608,25 @@ fn engine_errors_a_script_keeps_count_against_its_vm_s_memory() {
     assert_eq!(kind, "string");
 }
 
+/// An engine call failing with a script's long error keeps none of its text's room outside the VM
+/// once raised.
+///
+/// Here `tostring`'s `__tostring` raises 4 MB. Kept until the next error, the room held 4 MB on the
+/// Rust heap.
+#[test]
+fn an_engine_error_keeps_no_room_for_its_text_once_raised() {
+    let mut host = Host::new(None).expect("Luau starts");
+    let mut world = World::default();
+    let text = "local long = { __tostring = function() error(string.rep(\"x\", 4000000), 0) end }\n\
+        local ok, error = pcall(tostring, setmetatable({}, long))\n\
+        return ok, #error";
+    let ran = called::<(bool, usize)>(&mut host, &mut world, text, ());
+    let (ok, len) = ran.expect("ran");
+    assert!(!ok && len >= 4_000_000, "{ok} {len}");
+    let room = super::hooks::raised_room();
+    assert!(room <= 4 << 10, "{room} bytes of room kept");
+}
+
 /// A type's tables of handles share one list of its names in a VM, so a table keeps no copy of
 /// them. The VM's memory limit holds less by what its handles keep for as long as it lives.
 ///
@@ -3646,6 +3665,38 @@ fn tables_of_a_type_s_handles_share_its_names() {
     let named = host.shared.named.borrow();
     assert_eq!(named.len(), 1);
     assert_eq!(Rc::strong_count(&named[0]), 18, "one list, 17 tables'");
+}
+
+/// A table of handles that fails for want of memory still counts the handles it made, so the
+/// VM's limit holds as little as where the table was made whole.
+///
+/// Here the VM can't make the first field's 256 KiB name, after its handle was made. Uncounted, the
+/// handle kept that name outside the VM for good, as later tables of the type find it made.
+#[test]
+fn handles_made_before_a_table_fails_count_against_the_vm_s_memory() {
+    let long = |at: usize| format!("f{at}{}", "x".repeat(1 << 18));
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let mut world = World::default();
+    let fields = (0..4).map(|at| number(long(at))).collect();
+    world
+        .declare("Long", "A test's.", fields)
+        .expect("declared");
+    let made = "assert(gg.component(\"Long\"))";
+    let mut whole = Host::new(None).expect("Luau starts");
+    called::<()>(&mut whole, &mut world, made, ()).expect("made");
+    let mut failed = Host::new(None).expect("Luau starts");
+    called::<()>(&mut failed, &mut world, "component = gg.component", ()).expect("ran");
+    failed.limit_memory(1 << 30);
+    let outside = failed.shared.outside.get();
+    let tight = failed.lua.used_memory() + outside + (128 << 10);
+    failed.limit_memory(tight);
+    let text = "return pcall(component, \"Long\")";
+    let (ok, _): (bool, Lua_) = called(&mut failed, &mut world, text, ()).expect("ran");
+    assert!(!ok, "made within 128 KiB");
+    failed.limit_memory(1 << 30);
+    called::<()>(&mut failed, &mut world, made, ()).expect("made");
+    let counted = |host: &Host| host.shared.outside.get();
+    assert_eq!(counted(&failed), counted(&whole));
 }
 
 /// A script's component's table reads a hook not yet assigned as nil, and a field it lacks as an

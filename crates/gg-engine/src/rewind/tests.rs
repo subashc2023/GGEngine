@@ -264,6 +264,42 @@ fn worlds_stepped_alike_drop_the_same_copies() {
     }
 }
 
+/// Spare slots count with the copies kept, and go past the ring's bytes together. Rings cut short
+/// by forgets, each shorter than the last and ending on a large copy, leave those copies in slots
+/// no later ring reaches. Spare slots that fit stay, for their memory.
+///
+/// Where spare slots went only with the copies kept, each forget left one more large copy: past
+/// the ring's bytes after the third, and twice them after the sixth.
+#[test]
+fn spare_slots_count_within_the_ring_s_bytes() {
+    let (mut world, mover) = rewinding(64);
+    let name = world.spawn(crate::Name(String::new()));
+    let named = |world: &mut World, bytes: usize| {
+        world.get_mut::<crate::Name>(name).expect("named").0 = "z".repeat(bytes);
+    };
+    named(&mut world, 1 << 20);
+    let most = 3 * bytes_of(&world);
+    limit(&mut world, most);
+    for (round, ticks) in [12, 10, 8, 6, 4, 2].into_iter().enumerate() {
+        named(&mut world, 0);
+        for _ in 0..ticks {
+            tick(&mut world, mover, None);
+        }
+        named(&mut world, 1 << 20);
+        tick(&mut world, mover, None);
+        assert!(held(&world).1 <= most, "round {round}: the copies kept");
+        forget(&mut world);
+        let slotted: u64 = copies(&world).map(bytes_of).sum();
+        assert!(
+            slotted <= most,
+            "round {round}: {slotted} bytes in spare slots, of {most}"
+        );
+        if round == 1 {
+            assert_eq!(copies(&world).count(), 13, "the spare slots that fit stay");
+        }
+    }
+}
+
 /// An author's edit drops the ticks kept before it: playing back stops where the edit left the
 /// world, so the log still undoes the edit, and lets go of what it kept.
 #[test]

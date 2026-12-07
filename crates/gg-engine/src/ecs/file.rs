@@ -2246,6 +2246,9 @@ mod tests {
     /// so note 8 changes each, or as they are. Each time is the least of three, because others'
     /// work on the machine only slows a run. From bytes, values as they are aren't matched to their
     /// type, and load far faster: that's printed, not compared.
+    ///
+    /// It measures a narrow type only. A wider one notes at up to about 3 times as long a byte, as
+    /// ARCHITECTURE.md's Trust says, so it would fail the 1.4.
     #[test]
     #[ignore = "a measure, for release builds"]
     fn noting_values_load_near_the_speed_of_others() {

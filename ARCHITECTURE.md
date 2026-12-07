@@ -409,7 +409,10 @@ the details.
   - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
     compiles each file once, and keeps each mod's bytecode apart.
   - A load compiles at most 16 MiB of files in all, the game's own mods' first. A mod whose files
-    would pass that is refused (`mod.budget`).
+    would pass that is refused (`mod.budget`). An installed mod whose files' sizes pass what's left
+    is refused unread. Each byte read of an installed mod's files takes from what's left, though
+    the mod is refused. So a load reads at most 16 MiB of installed scripts, and a byte more of
+    each file that grows as the load reads it.
   - After refusals, a load runs again at most 16 times, and those reruns spend at most 16 budgets.
     Its reads of the data after each mod with data scripts share 16 full reads. Past any of these,
     it refuses every mod, the game's own included, so the run's mods and data stay what a load of
@@ -1268,9 +1271,11 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Where a state's hash differs from its prediction, the client takes its world back to the
     server's. It then runs the later ticks again, like rollback does.
   - A thread of its own, `gg-net-read`, reads each state into the client's copy of the server's
-    world. So a state's load holds no frame: the frame that starts a read waits for it at most 4
-    ms, and a later frame takes it. A state read more than half a second behind the client's ticks
-    corrects nothing, so a correction runs at most that many ticks again.
+    world. So a state's load holds a frame at most 4 ms: the frame that starts a read waits that
+    long for it, and a later frame takes it. The main thread still decodes each state: it
+    decompresses and rebuilds at most 64 MiB.
+  - A state read more than half a second behind the client's ticks corrects nothing, and a run of
+    them warns once (`net.late_state`). So a correction runs at most that many ticks again.
   - Commands of a queue that edits go only to the server.
   - A client runs its own scripts, never its server's text ([Trust](#trust)). It loads them only as
     it starts, so a script saved during a session reaches a client at its next start.
@@ -1400,8 +1405,9 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
     ticks, by marks scripts can't take away; a spawner's instances, and their drops, by its
     `most`; a tick's hits and a swing's struck. A swarmer counts what it drops.
   - Once the tables' room passes 64 MiB together, every 8 ticks a table that held at most a
-    quarter of its room gives the rest back, so the room a mod fills and frees doesn't outlast its
-    rows. Below that, tables keep their room, so their rows come and go without allocating.
+    quarter of its room keeps room for twice its rows, so the room a mod fills and frees doesn't
+    outlast its rows. Below that, tables keep their room, so their rows come and go without
+    allocating.
 - A `Rewind`'s copies of the world count at most 1 GiB together, past which the oldest go. A copy
   past that alone is kept alone. The room counts the world once, so a `Rewind` a mod gives, raises
   or tweens counts as any component.
@@ -1409,21 +1415,27 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
     constant for the rest, the record of a refused scene change at its most among it. The count
     reads only what every peer holds alike, so every peer drops the same copies.
   - Copies share the world's component types. A copy goes into the memory of a slot whose room
-    is at most 4 times its count, else into memory of its own, so the ring's memory stays within
-    about 5 times its count.
+    is at most 4 times its count, else into memory of its own. Spare slots, left by a join's
+    forget, a playback or an author's edit, keep their old copies until reused. They count within
+    the 1 GiB with the copies kept, and past it they go. So beside what DEFECTS.md lists, the
+    ring's memory, spare slots and all, stays within about 5 times its count
+    ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
 - A world from another run loads within 4 GiB past its bytes
   ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's
     first world and of each state after. A client loads each state off the main thread, so a
-    state holds no frame ([A server and its clients](#a-server-and-its-clients)).
+    state's load holds a frame at most 4 ms. Its decoding, at most 64 MiB, stays on the main
+    thread ([A server and its clients](#a-server-and-its-clients)).
   - What the load builds and drops on the way to its values is bounded too: 4 GiB plus 64 bytes
     for each byte read. It notes each change at most once for each part it reads, a column left
     out once for all its rows, and each note keeps at most 1 KiB of text. So its time grows with
-    what it reads: a 1 GiB world's takes about 20 s at worst ([DEFECTS.md](docs/DEFECTS.md)'s
-    Networking).
+    what it reads ([DEFECTS.md](docs/DEFECTS.md)'s Networking).
   - It matches a saved struct's fields to its type's once a column, and counts a note made again
-    without formatting it. So values that note changes load about as fast as values that don't.
-    A restore warns of its load's first 16 changes one by one, and of the rest by their count
+    without formatting it. So values of a narrow type that note changes load about as fast a byte
+    as values that don't. A wide type's take up to about 3 times as long a byte: in a release
+    build, 31 ns against 19 for 48 fields, and 36 against 12.7 for list elements of 16 fields.
+    The bounds above hold the worst, whatever the type.
+  - A restore warns of its load's first 16 changes one by one, and of the rest by their count
     (`snapshot.changed`).
   - A count read from the bytes makes room for no more elements than the bytes left hold, a byte
     each, because a large reservation commits memory on Windows.
@@ -2192,17 +2204,20 @@ nothing.
     a draw) and 2^20 skins' joints. Skinning moves at most 512 MiB of vertices.
   - Past a cap, later draws and emitters don't draw, and skins that don't fit draw as bound. Each
     cap warns `renderer.too_many_draws` once a run.
+  - These caps, with the scene's and the culling's, keep each buffer a frame makes within the
+    device's limits, each at least 1 GiB. The lights' clusters are the exception
+    ([DEFECTS.md](docs/DEFECTS.md)).
   - Text is capped before it's shaped ([font.rs](crates/gg-engine/src/font.rs)).
     - A text draws, measures and wraps only its first 64 KiB (`engine.text_too_long`).
     - A frame lays out at most 1 MiB of text, in the order drawn: the layers' own, the canvas's
       included, before the world's `Text`s. A text that would pass it draws nothing that frame
-      (`engine.too_much_text`).
+      (`engine.too_much_text`). Measuring and wrapping text, as a game's UI does, isn't counted
+      against it.
     - Each warns once a run.
     - Texts stay shaped for 60 frames unused. Past 1 MiB or 2^20 glyphs kept, only the last
-      frame's stay. So what text keeps shaped stays within a few hundred MiB, whoever wrote it.
-  - These caps, with the scene's and the culling's, keep each buffer a frame makes within the
-    device's limits, each at least 1 GiB. The lights' clusters are the exception
-    ([DEFECTS.md](docs/DEFECTS.md)).
+      frame's stay. So what text keeps shaped stays within a few hundred MiB, whoever wrote it,
+      at a glyph a byte. A font that decomposes characters can shape about 1.5 glyphs a byte, and
+      keep that much more.
 - **Order.** Opaque draws come first, then what blends, then lines, then the canvas.
   - Everything opaque draws in the view's two culled passes.
   - What blends draws back to front by its depth along the view, and by entity ID within one

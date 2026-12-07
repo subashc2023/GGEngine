@@ -977,7 +977,7 @@ once its chunk has run.
     the tick asked for.
     - Each table of the world counts 256 bytes and 128 a column, empty or not. A table keeps room
       for the most rows it held lately. Once the tables' room passes 64 MiB together, every 8
-      ticks a table that held at most a quarter of its room gives the rest back.
+      ticks a table that held at most a quarter of its room keeps room for twice its rows.
     - Each 2D body, collider, character controller and joint counts 1 KiB beside its component for
       what the physics engine keeps of it, and each 3D one 2 KiB.
     - A script's components that left their entities count their fields until the script's
@@ -1154,7 +1154,10 @@ A load of the mods runs again after refusals at most 16 times.
 - Each file compiles once a load, however many times the load runs it. Its bytecode is kept by
   its mod and its path, so two mods' files never share it, and a refused mod's goes.
 - A load compiles at most 16 MiB of its mods' files together, the game's own mods' first. A mod
-  whose files would pass that is refused with `mod.budget`, and later mods that fit still load.
+  whose files would pass that is refused with `mod.budget`, and later mods that fit still load. An
+  installed mod whose files' sizes would pass it isn't read. Each byte read of a mod's files
+  takes its part, though the mod is refused, such as for a file that isn't UTF-8 or for another
+  game's.
   Compiling takes about a second at most, on the main thread ([DEFECTS.md](DEFECTS.md)).
 
 ### Reading data

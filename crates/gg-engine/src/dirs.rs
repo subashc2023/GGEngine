@@ -98,17 +98,23 @@ pub(crate) fn is_folder_name(identifier: &str) -> bool {
 /// Reads the first `most` bytes of the file at `path`. Regular files only, so a FIFO or device
 /// such as /dev/zero can neither hang the read nor fill memory.
 pub(crate) fn read_file(path: &Path, most: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    read_file_into(path, most, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// Like [`read_file`], into `bytes`, which keep what was read though the read fails partway.
+pub(crate) fn read_file_into(path: &Path, most: u64, bytes: &mut Vec<u8>) -> io::Result<()> {
     // Checked before opening, because opening a FIFO waits for a writer.
     let metadata = fs::metadata(path)?;
     if !metadata.is_file() {
         let not_regular = "it isn't a regular file";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, not_regular));
     }
-    let mut bytes = Vec::new();
     // An error, not `fs::read`'s abort, if memory runs out.
     bytes.try_reserve_exact(metadata.len().min(most).try_into().unwrap_or(0))?;
-    File::open(path)?.take(most).read_to_end(&mut bytes)?;
-    Ok(bytes)
+    File::open(path)?.take(most).read_to_end(bytes)?;
+    Ok(())
 }
 
 /// Like [`write_whole`], but makes the directories.

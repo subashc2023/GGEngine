@@ -8,7 +8,8 @@
 //!
 //! Each state that comes is the world after a server tick. The client reads it into a world of its
 //! own (the client's types and assets), on a thread of its own, `gg-net-read`. So a state's load
-//! holds no frame. It compares that world's hash with the world after that tick as predicted.
+//! holds a frame at most [`READ_WAIT`], though its decoding runs on the main thread. It compares
+//! that world's hash with the world after that tick as predicted.
 //! Where they differ, the client takes its world back to the server's and runs the ticks after
 //! again. Its inputs the server hasn't applied apply in those ticks. Inputs whose ticks have gone
 //! apply at the first tick, like the server would apply them.
@@ -65,20 +66,16 @@ const CATCH_UP: u64 = 4;
 /// The most ticks a client runs past the latest state it has: half a second's. Then it waits for
 /// the next state.
 ///
-/// A state read more than this many ticks before the next tick corrects nothing, so a correction
-/// runs at most this many ticks again. The latest state read after it corrects instead.
+/// A state read more than this many ticks before the next tick corrects nothing (`net.late_state`),
+/// so a correction runs at most this many ticks again. The latest state read after it corrects
+/// instead.
 const WINDOW: u64 = 32;
 
 /// How long the frame that starts a state's read waits for it: 4 ms, a quarter of a tick.
 ///
 /// So a small state's correction comes in that frame, as if read on the main thread. A larger
-/// state's comes in a later frame, which doesn't wait. Tests wait for each state, as if it were
-/// read at once.
-const READ_WAIT: Duration = if cfg!(test) {
-    Duration::from_secs(60)
-} else {
-    Duration::from_millis(4)
-};
+/// state's comes in a later frame, which doesn't wait.
+const READ_WAIT: Duration = Duration::from_millis(4);
 
 /// How many ticks behind the latest state the frames draw the other players' entities: 78.125 ms.
 ///
@@ -179,6 +176,9 @@ pub(crate) struct Client {
     reading: Option<Reading>,
     reads: u64,
     wait: Duration,
+    /// What the next read waits on before it starts, so a test sees it in flight.
+    #[cfg(test)]
+    gate: Option<Receiver<()>>,
     /// The world's hash after each tick run past the latest state taken.
     hashes: BTreeMap<u64, WorldHash>,
     /// The sounds each tick's runs played, past the latest state taken.
@@ -209,6 +209,9 @@ pub(crate) struct Client {
     desynced: bool,
     /// Whether the latest state taken couldn't be read, so a run of such states warns once.
     unread: bool,
+    /// Whether the latest state read came too late to correct to, so a run of such reads warns
+    /// once.
+    late: bool,
     sent: Option<Instant>,
     buffer: Vec<u8>,
 }
@@ -257,6 +260,9 @@ struct Job {
     text: Arc<String>,
     budget: Budget,
     read: u64,
+    /// What the read waits on before it starts ([`Client::gate`]).
+    #[cfg(test)]
+    gate: Option<Receiver<()>>,
 }
 
 /// A read done: the copy, which read it was, and the world's hash, or why it couldn't be read.
@@ -292,13 +298,19 @@ impl Reader {
         thread::Builder::new()
             .name("gg-net-read".to_owned())
             .spawn(move || {
-                for Job {
-                    mut copy,
-                    text,
-                    budget,
-                    read,
-                } in taken
-                {
+                for job in taken {
+                    #[cfg(test)]
+                    if let Some(gate) = &job.gate {
+                        // Opened by a message, or by its sender dropped.
+                        let _ = gate.recv();
+                    }
+                    let Job {
+                        mut copy,
+                        text,
+                        budget,
+                        read,
+                        ..
+                    } = job;
                     let hash = read_state(&mut copy, &text, &budget);
                     // A read no longer wanted drops its copy here, not on the main thread.
                     if budget.aborted() {
@@ -383,6 +395,8 @@ impl Client {
             reading: None,
             reads: 0,
             wait: READ_WAIT,
+            #[cfg(test)]
+            gate: None,
             hashes: BTreeMap::new(),
             played: BTreeMap::new(),
             lead: LEAD as f64,
@@ -396,6 +410,7 @@ impl Client {
             stalls: Stalls::default(),
             desynced: false,
             unread: false,
+            late: false,
             sent: None,
             buffer: vec![0; 1 << 16],
         })
@@ -916,10 +931,13 @@ impl Client {
     /// A state that can't be read is dropped. The first of a run of them warns, with the load's
     /// code.
     ///
+    /// A state read more than [`WINDOW`] ticks before `next` is late. It corrects nothing, and its
+    /// lead, of old timing, starts no catch-up. The first of a run of them warns
+    /// `net.late_state`.
+    ///
     /// Returns the tick after the state's, unless the prediction after the state's tick hashes as
-    /// the server's, or the state is more than [`WINDOW`] ticks before `next`. At the returned
-    /// tick, the client's world is taken back to the server's ([`start_of`](Self::start_of)), and
-    /// the ticks to `next` run again.
+    /// the server's, or the state is late. At the returned tick, the client's world is taken back
+    /// to the server's ([`start_of`](Self::start_of)), and the ticks to `next` run again.
     pub(crate) fn settle(&mut self, next: u64, world: &World) -> Option<u64> {
         let wait = match self.reading {
             Some(_) => Duration::ZERO,
@@ -945,6 +963,21 @@ impl Client {
             }
         };
         self.unread = false;
+        // A read that took long would run too many ticks again, and its lead is of old timing.
+        let late = tick + WINDOW < next;
+        if !late {
+            self.late = false;
+        } else if !mem::replace(&mut self.late, true) {
+            warn!(
+                code = "net.late_state",
+                tick,
+                next,
+                "The server's state after tick {tick} was read {} ticks behind the client, past \
+                 the {WINDOW} it corrects within: the client doesn't correct to it, nor to those \
+                 after until one reads in time",
+                next - tick
+            );
+        }
         if hash == state.hash {
             self.desynced = false;
         } else if !mem::replace(&mut self.desynced, true) {
@@ -959,7 +992,9 @@ impl Client {
         self.sample(tick);
         self.ours = self.ours.split_off(&state.next);
         if tick < next {
-            self.follow_lead(&state);
+            if !late {
+                self.follow_lead(&state);
+            }
         } else {
             // The client fell behind: its world goes on from the state's, past its own ticks.
             // Those ticks' inputs go out empty, because the server ran them without any of the
@@ -976,15 +1011,7 @@ impl Client {
         self.played = self.played.split_off(&(tick + 1));
         let predicted = self.hashes.get(&tick) == Some(&state.hash);
         self.hashes = self.hashes.split_off(&(tick + 1));
-        if predicted && tick < next {
-            return None;
-        }
-        // A read that took long would run too many ticks again.
-        if tick + WINDOW < next {
-            debug!(
-                tick,
-                next, "Read the server's state after tick {tick} too late to correct to"
-            );
+        if late || (predicted && tick < next) {
             return None;
         }
         self.local = state.next;
@@ -1013,6 +1040,8 @@ impl Client {
             text,
             budget: budget.clone(),
             read: self.reads,
+            #[cfg(test)]
+            gate: self.gate.take(),
         };
         let sent = self.reader.jobs.send(job);
         sent.expect("the reading thread runs while the client does");
@@ -1836,14 +1865,7 @@ mod tests {
         }
         ours.load_whole((1..).zip(text.lines()), true)
             .expect("loaded");
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
-            "Tested",
-            BUILD,
-            &[],
-        )
-        .expect("started");
+        let mut client = waiting();
         client.restored(0, &ours);
         step_navigation(&mut ours);
         client.texts.insert(1, Arc::new(text.clone()));
@@ -1909,32 +1931,42 @@ mod tests {
         }
     }
 
-    /// A client reads its server's states off the main thread, so a slow read holds no frame.
+    /// A client whose `settle` waits for each read it starts, as if it read at once.
+    fn waiting() -> Client {
+        let endpoint = Endpoint::Address("127.0.0.1:1".to_owned());
+        let client = Client::start(&endpoint, TESTED, "Tested", BUILD, &[]);
+        let mut client = client.expect("started");
+        client.wait = Duration::from_secs(60);
+        client
+    }
+
+    /// A client reads its server's states off the main thread, so a slow read holds no frame past
+    /// its wait.
     ///
     /// With no wait, `settle` returns at once while a state is read, and the correction to it once
     /// read. A join meanwhile drops the read without waiting for it, and its world is never taken.
+    /// Each read here waits on a gate the test opens, so it's in flight however fast it would be.
     #[test]
     fn a_client_reads_its_server_s_states_off_the_main_thread() {
         let mut ours = World::seeded(4);
         ours.register::<Transform>().expect("registered");
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
-            "Tested",
-            BUILD,
-            &[],
-        )
-        .expect("started");
+        let mut client = waiting();
         client.restored(0, &ours);
         client.wait = Duration::ZERO;
-        let (text, hash) = placed(10_000);
+        let (text, hash) = placed(2);
+        let (open, gate) = mpsc::channel();
+        client.gate = Some(gate);
         given(&mut client, 1, &text, hash);
         assert_eq!(client.settle(2, &ours), None, "still reading");
+        open.send(()).expect("the read waits");
         assert_eq!(settled(&mut client, 2, &ours), 2);
         assert_eq!(client.start_of(2).hash(), hash);
+        let (open, gate) = mpsc::channel::<()>();
+        client.gate = Some(gate);
         given(&mut client, 3, &text, hash);
         assert_eq!(client.settle(4, &ours), None, "still reading");
         client.restored(3, &ours);
+        drop(open);
         let (text, hash) = placed(3);
         given(&mut client, 4, &text, hash);
         assert_eq!(settled(&mut client, 5, &ours), 5);
@@ -1945,14 +1977,7 @@ mod tests {
     #[test]
     fn a_run_of_states_the_client_cant_read_warns_once() {
         let logged = crate::testing::logged();
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
-            "Tested",
-            BUILD,
-            &[],
-        )
-        .expect("started");
+        let mut client = waiting();
         let ours = World::seeded(4);
         client.restored(0, &ours);
         let mut read = String::new();
@@ -1976,19 +2001,45 @@ mod tests {
         assert_eq!(unread.count(), 2, "{codes:?}");
     }
 
+    /// A state read more than [`WINDOW`] ticks behind corrects nothing, and its lead starts no
+    /// catch-up. A run of such reads warns once (`net.late_state`), and a read in time ends the
+    /// run.
+    ///
+    /// Each state here says the client's inputs came 100 ticks late, which a state read in time
+    /// would answer by catching up.
+    #[test]
+    fn a_run_of_late_reads_warns_once_and_follows_no_lead() {
+        let logged = crate::testing::logged();
+        let mut ours = World::seeded(4);
+        ours.register::<Transform>().expect("registered");
+        let mut client = waiting();
+        client.restored(0, &ours);
+        let (text, hash) = placed(2);
+        let late = |client: &mut Client, tick: u64| {
+            given(client, tick, &text, hash);
+            if let Some(state) = &mut client.state {
+                state.lead = -100;
+            }
+            let next = tick + WINDOW + 1;
+            assert_eq!(client.settle(next, &ours), None, "late after tick {tick}");
+            assert_eq!(client.behind, 0, "caught up after tick {tick}");
+        };
+        late(&mut client, 1);
+        late(&mut client, 2);
+        given(&mut client, 3, &text, hash);
+        assert_eq!(client.settle(4, &ours), Some(4), "in time");
+        late(&mut client, 5);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        let warned = codes.iter().filter(|&code| code == "net.late_state");
+        assert_eq!(warned.count(), 2, "{codes:?}");
+    }
+
     /// The client reads each state within a world from another run's budget. A state whose rows'
     /// room passes it is refused before a row is read.
     #[test]
     fn a_client_reads_its_server_s_states_within_the_budget() {
         let logged = crate::testing::logged();
-        let mut client = Client::start(
-            &Endpoint::Address("127.0.0.1:1".to_owned()),
-            TESTED,
-            "Tested",
-            BUILD,
-            &[],
-        )
-        .expect("started");
+        let mut client = waiting();
         let mut ours = World::seeded(4);
         ours.register::<crate::testing::Huge>().expect("registered");
         client.restored(0, &ours);

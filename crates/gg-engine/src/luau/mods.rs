@@ -232,6 +232,10 @@ impl Mods {
         let texts = match &cx.mods.recorded {
             Some(recorded) => recorded.clone(),
             None => {
+                // The game's own mods take the load's bytes first, as `Set::check` counts them.
+                let taken: u64 = (own.iter().flat_map(|own| own.files))
+                    .map(|(_, text)| text.len() as u64)
+                    .sum();
                 let own = own.iter().map(|own| ModText {
                     manifest: own.manifest.to_owned(),
                     files: (own.files.iter())
@@ -239,8 +243,9 @@ impl Mods {
                         .collect(),
                 });
                 let room = MOST_MODS.saturating_sub(own.len());
+                let left = MOST_LOAD.saturating_sub(taken);
                 let installed = (cx.mods.dir.as_deref())
-                    .map(|dir| installed(dir, room))
+                    .map(|dir| installed(dir, room, left))
                     .unwrap_or_default();
                 own.chain(installed).collect()
             }
@@ -357,7 +362,8 @@ impl Set {
     /// depend on it.
     ///
     /// Stops with the mods it hasn't settled left in `order` once the load has run again
-    /// [`RERUNS`] times, or its reruns have spent [`RERUN_BUDGETS`] budgets.
+    /// [`RERUNS`] times, its reruns have spent [`RERUN_BUDGETS`] budgets, or its reads of the data
+    /// have passed their pool ([`data::Pool`]), in every run together.
     fn settle(
         &mut self,
         world: &mut World,
@@ -406,14 +412,12 @@ impl Set {
             let mut at = 0;
             while let Some((manifest, text)) = order.get(at) {
                 let left = reruns.as_mut().map(|(_, left)| left);
-                match self.load_one(world, manifest, text.clone(), &compiles, left) {
+                match self.load_one(world, manifest, text.clone(), &compiles, left)? {
                     Ok(loaded) => {
                         self.mods.push(loaded);
                         at += 1;
                     }
-                    Err(Short::Spent) => return Err(Stopped::Spent),
-                    Err(Short::Read) => return Err(Stopped::Read),
-                    Err(Short::Failed(error)) => {
+                    Err(error) => {
                         let name = manifest.name.clone();
                         refuse(&name, &error);
                         // Mods that leave without data scripts leave the data as it was, so the
@@ -529,6 +533,9 @@ impl Set {
     ///
     /// In a rerun of the load, the budget is what the reruns have `left` if that's less, and what
     /// its chunks spend comes off it. Each script compiles once in `compiles`.
+    ///
+    /// Returns the mod loaded, or the error it's refused for. Stops the load
+    /// ([`Stopped::Spent`]) where it ran past what the reruns had left.
     fn load_one(
         &self,
         world: &mut World,
@@ -536,15 +543,20 @@ impl Set {
         text: ModText,
         compiles: &Compiles,
         left: Option<&mut u64>,
-    ) -> std::result::Result<Loaded, Short> {
+    ) -> std::result::Result<Result<Loaded>, Stopped> {
         let name = &manifest.name;
-        let grant = Grant::parse(&manifest.capabilities).map_err(Short::Failed)?;
-        let held = Some((Held::new(name.clone(), grant), MEMORY));
-        let mut host = Host::new(held).map_err(Short::Failed)?;
+        let host = Grant::parse(&manifest.capabilities).and_then(|grant| {
+            let held = Some((Held::new(name.clone(), grant), MEMORY));
+            Host::new(held)
+        });
+        let mut host = match host {
+            Ok(host) => host,
+            Err(error) => return Ok(Err(error)),
+        };
         *host.shared.data.borrow_mut() = self.data.clone();
         let budget = data::budget(left.as_deref());
         if budget == 0 {
-            return Err(Short::Spent);
+            return Err(Stopped::Spent);
         }
         host.shared.budget.set(budget);
         let scripts = &text.files[manifest.data.len()..];
@@ -559,19 +571,17 @@ impl Set {
         }
         if let Err(error) = loaded {
             // Past less than its budget, it ran past what the reruns had left.
-            let spent = unspent == 0 && budget < BUDGET;
-            return Err(if spent {
-                Short::Spent
-            } else {
-                Short::Failed(error)
-            });
+            return match unspent == 0 && budget < BUDGET {
+                true => Err(Stopped::Spent),
+                false => Ok(Err(error)),
+            };
         }
-        Ok(Loaded {
+        Ok(Ok(Loaded {
             text,
             name: name.clone(),
             version: manifest.version.clone(),
             host,
-        })
+        }))
     }
 }
 
@@ -802,13 +812,19 @@ const MOST_LOAD: u64 = 16 << 20;
 /// or not, counts once for each.
 const MOST_MOD: u64 = MOST_LOAD;
 
-/// The UTF-8 text of the regular file at `path`, of at most `most` bytes.
+/// The UTF-8 text of the regular file at `path`, of at most `most` bytes. Adds the bytes it read to
+/// `read`, whether the text is refused or not: up to `most` and one more, which finds it past.
 ///
 /// A mod comes from a stranger, and its files are read before its VM's memory limit applies. So a
 /// link to a FIFO or a device such as /dev/zero can neither hang the read nor fill memory.
-fn read_text(path: &Path, most: u64) -> std::io::Result<String> {
+fn read_text(path: &Path, most: u64, read: &mut u64) -> std::io::Result<String> {
     use std::io::{Error, ErrorKind};
-    let bytes = crate::dirs::read_file(path, most + 1)?;
+    let mut bytes = Vec::new();
+    let result = crate::dirs::read_file_into(path, most + 1, &mut bytes);
+    *read = read.saturating_add(bytes.len() as u64);
+    #[cfg(test)]
+    READ_BYTES.with(|read| read.set(read.get() + bytes.len() as u64));
+    result?;
     if bytes.len() as u64 > most {
         let why = format!("it's past the most a mod's file may have, {most} bytes");
         return Err(Error::new(ErrorKind::InvalidData, why));
@@ -816,15 +832,28 @@ fn read_text(path: &Path, most: u64) -> std::io::Result<String> {
     String::from_utf8(bytes).map_err(|_| Error::new(ErrorKind::InvalidData, "it isn't UTF-8"))
 }
 
-/// The mods installed in `dir`, one folder each, in folder-name order, at most `most` of them.
-/// None if `dir` isn't there.
+#[cfg(test)]
+thread_local! {
+    /// The bytes [`read_text`] has read on this thread.
+    static READ_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The mods installed in `dir`, one folder each, in folder-name order, at most `most` of them,
+/// whose scripts take at most `left` bytes together. None if `dir` isn't there.
+///
+/// It reads a mod's scripts only where their sizes fit what's left of `left`, and each file only
+/// within what's left. Each byte read takes from what's left, though the mod is refused: for a
+/// file that isn't UTF-8 or a later file missing, or by the load later, such as for another game's.
+/// So it reads at most `left` bytes of scripts, as many as the load compiles, and a byte more of
+/// each file that grew past what's left since its size was read.
 ///
 /// Warns `mod.unreadable` of a mod whose files can't be read, aren't regular files, aren't UTF-8
 /// or are past [`MOST_MANIFEST`] or [`MOST_SCRIPT`] bytes, or [`MOST_MOD`] together. Warns
-/// `mod.bad` of one whose manifest doesn't read, lists a file twice or more than [`MOST_FILES`],
-/// or names a script outside its folder, as a link out of it does. Warns `mod.bad` once of the
-/// folders past the `most`th mod, which it doesn't read.
-fn installed(dir: &Path, most: usize) -> Vec<ModText> {
+/// `mod.budget` of one whose scripts are past what's left of `left`. Warns `mod.bad` of one whose
+/// manifest doesn't read, lists a file twice or more than [`MOST_FILES`], or names a script
+/// outside its folder, as a link out of it does. Warns `mod.bad` once of the folders past the
+/// `most`th mod, which it doesn't read.
+fn installed(dir: &Path, most: usize, mut left: u64) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -832,20 +861,36 @@ fn installed(dir: &Path, most: usize) -> Vec<ModText> {
         .filter(|path| path.is_dir())
         .collect();
     folders.sort();
-    let read = |folder: &Path| -> Result<ModText> {
+    let read = |folder: &Path, left: &mut u64| -> Result<ModText> {
         let unreadable = |path: &Path, error: std::io::Error| {
             let what = format!("can't read {}", path.display());
             Error::new("mod.unreadable", what).with_source(error)
         };
         let at = folder.join("mod.ron");
-        let text = read_text(&at, MOST_MANIFEST).map_err(|error| unreadable(&at, error))?;
+        let text = read_text(&at, MOST_MANIFEST, &mut 0).map_err(|error| unreadable(&at, error))?;
         let listed = manifest(&text).map_err(|error| {
             let message = format!("{}: {error}", at.display());
             error.with_message(message)
         })?;
         let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
-        let mut files = Vec::new();
-        let mut total = 0;
+        let past_most = || {
+            let what = format!(
+                "can't read {}: its scripts are past the most a mod's may have together, \
+                 {MOST_MOD} bytes",
+                folder.display()
+            );
+            Error::new("mod.unreadable", what)
+        };
+        let past_left = || {
+            let what = format!(
+                "mod `{}`: its files would take those of the mods the load takes past \
+                 {MOST_LOAD} bytes, the most a load compiles",
+                shown(&listed.name)
+            );
+            Error::new("mod.budget", what)
+        };
+        // Their sizes first, so scripts past what's left go unread.
+        let (mut listed_files, mut sizes) = (Vec::new(), 0_u64);
         for path in listed.files().cloned().collect::<Vec<_>>() {
             let file = folder.join(&path);
             // A link may lead out of the folder, though the path stays inside.
@@ -859,17 +904,32 @@ fn installed(dir: &Path, most: usize) -> Vec<ModText> {
                 );
                 return Err(Error::new("mod.bad", what));
             }
+            sizes = sizes.saturating_add(fs::metadata(&file).map_or(0, |file| file.len()));
+            listed_files.push((path, file));
+        }
+        if sizes > MOST_MOD {
+            return Err(past_most());
+        }
+        if sizes > *left {
+            return Err(past_left());
+        }
+        let mut files = Vec::new();
+        let mut total = 0;
+        for (path, file) in listed_files {
+            // Read within what's left, as a file may have grown since its size was read. What it
+            // read takes from what's left, though the mod is refused.
+            let most = MOST_SCRIPT.min(*left);
+            let mut read = 0;
+            let script = read_text(&file, most, &mut read);
+            *left = left.saturating_sub(read);
+            if read > most && most < MOST_SCRIPT {
+                return Err(past_left());
+            }
             // Named by the path's first bytes, as the manifest gives it.
-            let script = (read_text(&file, MOST_SCRIPT))
-                .map_err(|error| unreadable(&folder.join(shown(&path)), error))?;
+            let script = script.map_err(|error| unreadable(&folder.join(shown(&path)), error))?;
             total += script.len() as u64;
             if total > MOST_MOD {
-                let what = format!(
-                    "can't read {}: its scripts are past the most a mod's may have together, \
-                     {MOST_MOD} bytes",
-                    folder.display()
-                );
-                return Err(Error::new("mod.unreadable", what));
+                return Err(past_most());
             }
             files.push((path, script));
         }
@@ -890,7 +950,7 @@ fn installed(dir: &Path, most: usize) -> Vec<ModText> {
             );
             break;
         }
-        match read(folder) {
+        match read(folder, &mut left) {
             Ok(text) => mods.push(text),
             Err(error) => warn!(code = error.code(), "{error:#}; the game runs without it"),
         }
@@ -1055,7 +1115,9 @@ mod tests {
             (held.unprinted.get(), host.lua.used_memory())
         };
         // A reference value. A Luau or mlua change may move it (object sizes, a VM's startup), and
-        // so may a function added to `gg`, as its table grows; a platform never.
+        // so may a function added to `gg`, as its table grows; a platform never. Luau takes small
+        // objects' memory a page at a time, 16,360 bytes (luau0-src's `kSmallPageSize`), so a few
+        // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
             576_264,
@@ -1600,6 +1662,89 @@ mod tests {
         assert_eq!(codes(&logged), ["mod.budget", "data.bad"]);
         // `a`'s first data script, which fails, and `c`'s script.
         assert_eq!(compiled() - before, 2);
+    }
+
+    /// Installed mods' scripts are read only within what's left of the load's bytes, the game's own
+    /// mods' first. A mod whose scripts' sizes pass it is refused unread (`mod.budget`), and a
+    /// later mod that fits is read.
+    ///
+    /// Where each mod was read before the load refused it, 64 mods read 1 GiB from disk.
+    #[test]
+    fn installed_mods_are_read_within_the_load_s_bytes() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-read-cap");
+        let both = "\"read:Counter\", \"write:Counter\"";
+        let padded = |name: &str, bytes: usize| {
+            let script = format!("{}{}", counting_by(name, "1"), " ".repeat(bytes));
+            install(&dir.0, name, "Modded", both, &script);
+        };
+        padded("a", 400 << 10);
+        padded("b", 400 << 10);
+        padded("c", 400 << 10);
+        padded("d", 100 << 10);
+        let read = || READ_BYTES.with(std::cell::Cell::get);
+        let before = read();
+        let mods = installed(&dir.0, MOST_MODS, 1 << 20);
+        let manifests: u64 = mods.iter().map(|text| text.manifest.len() as u64).sum();
+        let names: Vec<String> = (mods.iter())
+            .map(|text| manifest(&text.manifest).expect("read").name)
+            .collect();
+        assert_eq!(names, ["a", "b", "d"]);
+        assert_eq!(codes(&logged), ["mod.budget"]);
+        let scripts = read() - before - manifests;
+        // `c`'s manifest is read, and its script isn't.
+        assert!(scripts < 1 << 20, "{scripts} bytes of scripts read");
+    }
+
+    /// Each byte read of an installed mod's scripts takes from what's left of the load's bytes,
+    /// whatever becomes of the mod. Mods of 300 KiB whose script isn't UTF-8, or whose later
+    /// script is missing, are read until what's left runs short; those after are refused unread
+    /// (`mod.budget`), and a small mod that fits what's left still loads.
+    ///
+    /// Where only a mod read whole took its bytes, these 8 mods read 2.5 MB of a load's 1 MiB, and
+    /// 64 such mods of 16 MiB read 1 GiB.
+    #[test]
+    fn installed_mods_that_fail_are_read_within_the_load_s_bytes() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-read-failing");
+        for at in 0..8 {
+            let name = format!("m{at}");
+            let folder = dir.0.join(&name);
+            fs::create_dir_all(&folder).expect("a directory");
+            let manifest = format!(
+                "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+                 scripts: [\"a.luau\", \"b.luau\"])"
+            );
+            fs::write(folder.join("mod.ron"), manifest).expect("written");
+            let script = match at % 2 {
+                // Not UTF-8.
+                0 => vec![0xff; 300 << 10],
+                // Read whole, before `b.luau`, which is missing.
+                _ => vec![b' '; 300 << 10],
+            };
+            fs::write(folder.join("a.luau"), script).expect("written");
+            if at % 2 == 0 {
+                fs::write(folder.join("b.luau"), "local _ = 1").expect("written");
+            }
+        }
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "z", "Modded", both, &counting_by("Z", "1"));
+        let manifests: u64 = (fs::read_dir(&dir.0).expect("listed"))
+            .map(|entry| entry.expect("listed").path().join("mod.ron"))
+            .map(|manifest| fs::metadata(manifest).expect("written").len())
+            .sum();
+        let read = || READ_BYTES.with(std::cell::Cell::get);
+        let before = read();
+        let mods = installed(&dir.0, MOST_MODS, 1 << 20);
+        let names: Vec<String> = (mods.iter())
+            .map(|text| manifest(&text.manifest).expect("read").name)
+            .collect();
+        let scripts = read() - before - manifests;
+        assert!(scripts <= 1 << 20, "{scripts} bytes of scripts read");
+        assert_eq!(names, ["z"]);
+        let mut wanted = vec!["mod.unreadable"; 3];
+        wanted.extend(["mod.budget"; 5]);
+        assert_eq!(codes(&logged), wanted);
     }
 
     /// The reads of the data after each mod share a pool of 16 full reads a load. Past it, every

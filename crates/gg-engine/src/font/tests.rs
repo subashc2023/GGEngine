@@ -689,6 +689,54 @@ fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
     assert_eq!(warned, ["engine.text_too_long"], "once, for all its cuts");
 }
 
+/// A text cut where no entity draws it, as a game's UI measures it, is named in the warning by its
+/// first bytes.
+#[test]
+fn a_cut_text_s_warning_names_its_start() {
+    use tracing::field::{Field, Visit};
+    use tracing_subscriber::layer::{self, SubscriberExt};
+
+    /// Sends each event's `text` field.
+    struct Texts(mpsc::Sender<String>);
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Texts {
+        fn on_event(&self, event: &tracing::Event<'_>, _: layer::Context<'_, S>) {
+            struct Text(Option<String>);
+            impl Visit for Text {
+                fn record_str(&mut self, field: &Field, value: &str) {
+                    if field.name() == "text" {
+                        self.0 = Some(value.to_owned());
+                    }
+                }
+                fn record_debug(&mut self, _: &Field, _: &dyn std::fmt::Debug) {}
+            }
+            let mut text = Text(None);
+            event.record(&mut text);
+            if let Some(text) = text.0 {
+                let _ = self.0.send(text);
+            }
+        }
+    }
+
+    let (baked, _) = inter();
+    let mut fonts = Fonts::new(&mut Textures::default());
+    let font = fonts.push(Texture::WHITE, Some(baked));
+    let style = TextStyle {
+        font: Some(font),
+        size: 1.0,
+        color: Vec4::ONE,
+        align: [Align::Start; 2],
+    };
+    let long = format!("Chapter one. {}", "word ".repeat(MOST_TEXT / 4));
+    let _logged = crate::testing::logged();
+    let (sent, texts) = mpsc::channel();
+    let subscriber = tracing_subscriber::registry().with(Texts(sent));
+    let _texts = tracing::subscriber::set_default(subscriber);
+    fonts.measure(&long, &style);
+    let named: Vec<String> = texts.try_iter().collect();
+    assert_eq!(named, [crate::reflect::shown(&long)]);
+    assert!(named[0].starts_with("Chapter one."), "{named:?}");
+}
+
 /// A frame lays out at most [`MOST_FRAME_TEXT`] bytes of text: a text past it draws nothing, and
 /// the next frame draws it.
 ///

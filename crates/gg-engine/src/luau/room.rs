@@ -821,10 +821,23 @@ mod tests {
     /// A mod's `Rewind` of ten minutes keeps copies whose memory fits the ring's bytes. A copy of
     /// a context's world shares the world's component types, and counts a constant for the rest of
     /// the world beside its content, and the slots entities left, which each copy holds.
+    ///
+    /// The world's physics steps a 2D and a 3D body each tick, apart, so each copy holds physics'
+    /// own state, which the constant counts.
     #[test]
     fn a_mod_s_ten_minutes_of_copies_fit_the_ring_s_bytes() {
+        use crate::{BoxCollider2D, BoxCollider3D, RigidBody2D, RigidBody3D};
+
         let mut cx = Context::seeded(1);
         let world = cx.world_mut();
+        let apart = Transform::from_translation(gg_core::math::DVec3::new(100.0, 0.0, 0.0));
+        world.spawn((
+            Transform::IDENTITY,
+            RigidBody2D::default(),
+            BoxCollider2D::default(),
+        ));
+        world.spawn((apart, RigidBody3D::default(), BoxCollider3D::default()));
+        crate::step_physics(world);
         let mut host = modded(&["write"], 1 << 30);
         let rewind = "local made = {}\n\
                       for i = 1, 500 do made[i] = gg.spawn({ Name = \"\" }) end\n\
@@ -840,6 +853,7 @@ mod tests {
             let (bytes, ()) = crate::allocations::bytes(|| {
                 crate::step_rewind(world);
             });
+            crate::step_physics(world);
             let kept = crate::rewind::held(world).0;
             if kept <= ticks {
                 break;

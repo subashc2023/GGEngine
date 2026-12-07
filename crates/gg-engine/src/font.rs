@@ -293,8 +293,8 @@ const KEPT_FRAMES: u64 = 60;
 /// A longer text does so only for its start, cut at a character's start, and warns
 /// `engine.text_too_long` once a run. Shaping keeps 56 bytes a glyph (with glam's `scalar-math`),
 /// so a text from a stranger, such as a server's state, keeps about 3.5 MiB. The cut also keeps a
-/// glyph's byte offset, [`Shaped::at`], within its `u32`. The engine's and its games' texts are at
-/// most 0.5 KiB.
+/// glyph's byte offset, [`Shaped::at`], within its `u32`. The engine's and the repo's games' texts
+/// are at most 0.5 KiB.
 pub(crate) const MOST_TEXT: usize = 1 << 16;
 
 /// The most bytes of text a context lays out in a frame, found kept or shaped: 1 MiB.
@@ -689,23 +689,30 @@ impl Fonts {
 
     /// The first line's baseline of the text [`lay_out`](Self::lay_out) laid out last, up from its
     /// origin, in the units of its style's size.
+    ///
+    /// A text the frame's [`MOST_FRAME_TEXT`] refuses lays nothing out, so it leaves the baseline
+    /// at the text before it. Read it only after a text drew glyphs.
     pub(crate) fn baseline(&self) -> f32 {
         self.baseline
     }
 
     /// `text`'s first [`MOST_TEXT`] bytes, cut at a character's start: what of it draws.
     ///
-    /// The first text cut warns `engine.text_too_long`, naming entity `id` (0 for none).
+    /// The first text cut warns `engine.text_too_long`, naming entity `id` (0 for none), and the
+    /// text by its first bytes, as a game's UI measures and wraps text no entity holds.
     fn cut<'t>(&mut self, text: &'t str, id: u64) -> &'t str {
         let cut = cut(text);
         if cut.len() < text.len() && !mem::replace(&mut self.warned_long, true) {
+            let start = crate::reflect::shown(text);
             warn!(
                 code = "engine.text_too_long",
                 entity = EntityId::new(id).map(|id| id.to_string()),
+                text = start,
                 bytes = text.len(),
                 most = MOST_TEXT,
-                "A text of {} bytes is past the {MOST_TEXT} bytes a text draws, so only its first \
-                 {} draw, measure and wrap. Later texts past it aren't warned of",
+                "A text of {} bytes starting {start:?} is past the {MOST_TEXT} bytes a text \
+                 draws, so only its first {} draw, measure and wrap. Later texts past it aren't \
+                 warned of",
                 text.len(),
                 cut.len()
             );

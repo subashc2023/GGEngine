@@ -341,7 +341,7 @@ fn handles<'f>(
     let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
-    let (room, mut kept) = (refs.capacity(), 0);
+    let (room, mut kept, mut set) = (refs.capacity(), 0, Ok(()));
     for (index, (field, ty)) in fields.enumerate() {
         let Some(ty) = reached_as(&ty) else {
             continue;
@@ -353,11 +353,17 @@ fn handles<'f>(
         if let (true, Ident::Owned(field)) = (refs.len() > before, field) {
             kept += field.len();
         }
-        table.raw_set(&**field, handle)?;
+        set = table.raw_set(&**field, handle);
+        if set.is_err() {
+            break;
+        }
     }
     kept += (refs.capacity() - room) * size_of::<FieldRef>();
     drop(refs);
+    // The handles made stay, even where the table failed for want of memory, and a later table
+    // finds them, so they count now.
     shared.keeps(lua, kept);
+    set?;
     let no_field = move |lua: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
         let component = crate::reflect::shown(&named.component);
         let Lua_::String(key) = &key else {

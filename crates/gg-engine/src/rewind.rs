@@ -32,9 +32,11 @@ mod tests;
 ///   client keeps none past each correction to the server's world.
 ///
 /// Memory is a world's copy per tick, `seconds` × 64 copies, and more under rollback or a SyncTest
-/// ([`step_rewind`]). The copies count within 1 GiB together, and their memory stays within about
-/// 5 times that, as a slot reused keeps its room. Copies share the world's component types. A
-/// mod's room counts the world once, not each copy.
+/// ([`step_rewind`]). The copies count within 1 GiB together. Spare slots, left by a join's
+/// forget, a playback or an author's edit, keep their old copies until reused, and count within
+/// that 1 GiB with the copies kept: past it, they go. Beside what docs/DEFECTS.md lists, the ring's
+/// memory, spare slots and all, stays within about 5 times that, as a slot reused keeps its room.
+/// Copies share the world's component types. A mod's room counts the world once, not each copy.
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct Rewind {
     /// How far back it keeps, in seconds.
@@ -73,9 +75,12 @@ pub(crate) const RING_BYTES: u64 = MAX_WORLD as u64;
 const LARGER: u64 = 4;
 
 /// Bytes each copy counts for what its measure leaves out of the world it holds: the world's own
-/// fields and its resources' places. A copy of a context's world takes about 2 KiB of them, as it
-/// shares the component types with the world.
-const COPY_BYTES: u64 = 4 << 10;
+/// fields, its resources' places, and physics' own state beside its bodies'.
+///
+/// A copy of a context's world allocates about 1.5 KiB in all, as it shares the component types
+/// with the world. Once its physics has stepped 2D and 3D bodies, gone since or not, it allocates
+/// about 50 KiB.
+const COPY_BYTES: u64 = 64 << 10;
 
 /// The ticks a [`Rewind`] of `seconds` keeps copies of at most: one at least, and [`MOST`].
 fn kept_most(seconds: f32) -> usize {
@@ -100,6 +105,9 @@ struct Kept {
     /// The bytes of the `len` copies kept, together. Drops read only it, never spare slots or
     /// memory, so every peer drops alike, though a joiner's ring starts with no spares.
     held: u64,
+    /// The bytes of every slot's copy together, spare ones too, as `sizes` holds them. It steers
+    /// only which spare slots go ([`keep`]), never which copies are kept.
+    slotted: u64,
     /// What the ring's measures keep, so each walks only the rows changed since. A copy of the
     /// ring measures afresh.
     measured: Measured,
@@ -115,6 +123,7 @@ impl Default for Kept {
             start: 0,
             len: 0,
             held: 0,
+            slotted: 0,
             measured: Measured::content(),
             most: RING_BYTES,
         }
@@ -129,6 +138,7 @@ impl Clone for Kept {
             start: self.start,
             len: self.len,
             held: self.held,
+            slotted: self.slotted,
             measured: Measured::content(),
             most: self.most,
         }
@@ -140,8 +150,13 @@ impl Clone for Kept {
     fn clone_from(&mut self, source: &Self) {
         self.worlds.clone_from(&source.worlds);
         self.sizes.clone_from(&source.sizes);
-        (self.start, self.len, self.held, self.most) =
-            (source.start, source.len, source.held, source.most);
+        (self.start, self.len, self.held, self.slotted, self.most) = (
+            source.start,
+            source.len,
+            source.held,
+            source.slotted,
+            source.most,
+        );
     }
 }
 
@@ -251,7 +266,7 @@ pub(crate) fn release(world: &mut World) {
     if let Some(kept) = world.resource_mut::<Kept>() {
         kept.worlds.clear();
         kept.sizes.clear();
-        (kept.start, kept.len, kept.held) = (0, 0, 0);
+        (kept.start, kept.len, kept.held, kept.slotted) = (0, 0, 0, 0);
     }
 }
 
@@ -278,6 +293,10 @@ fn copy_bytes(world: &World, measured: &mut Measured) -> u64 {
 /// - Past the ring's bytes with the new copy, the oldest copies go, and the spare slots with them
 ///   but one, which takes the new copy. So the ring's memory holds no copy it doesn't keep but
 ///   that one. A copy past the ring's bytes alone is kept alone.
+/// - Past the ring's bytes with the new copy and the spare slots' copies, the spare slots go but
+///   the one that takes the new copy. So every slot's copy counts within the ring's bytes, such as
+///   those that forgets left in slots a shorter ring never reached. Spare slots never change what's
+///   kept, so peers keep alike though their spares differ.
 /// - It copies into the memory of the slot it reuses, unless a copy of the world shares the slot,
 ///   or the slot's room is more than [`LARGER`] times the new copy's bytes: then it copies the
 ///   world afresh. A slot's room reads capacities, which differ between peers, so it steers only
@@ -294,6 +313,16 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
         // A slot for each copy kept, and one for the new copy.
         slots = most.min(kept.len + 1);
     }
+    // The spare slots' bytes, but the next one's, which the new copy takes.
+    let next = if kept.len < kept.worlds.len() {
+        kept.sizes[(kept.start + kept.len) % kept.worlds.len()]
+    } else {
+        0
+    };
+    let spare = (kept.slotted.saturating_sub(kept.held)).saturating_sub(next);
+    if (kept.held.saturating_add(bytes)).saturating_add(spare) > kept.most {
+        slots = slots.min(kept.len + 1);
+    }
     if kept.worlds.len() > slots {
         // The copies kept go first, oldest to newest; the spare slots after, which go but one.
         kept.worlds.rotate_left(kept.start);
@@ -301,6 +330,7 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
         kept.start = 0;
         kept.worlds.truncate(slots);
         kept.sizes.truncate(slots);
+        kept.slotted = (kept.sizes.iter()).fold(0, |slotted, &size| slotted.saturating_add(size));
     }
     if kept.worlds.len() < most && kept.len == kept.worlds.len() {
         // Room to grow: the new copy goes after the newest, which is the last slot while the ring
@@ -312,6 +342,7 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
         }
         kept.worlds.push(Arc::new(world.clone()));
         kept.sizes.push(bytes);
+        kept.slotted = kept.slotted.saturating_add(bytes);
     } else {
         let slot = (kept.start + kept.len) % kept.worlds.len();
         let fits = |copy: &&mut World| copy.room_bytes() <= bytes.saturating_mul(LARGER);
@@ -321,7 +352,8 @@ fn keep(kept: &mut Kept, world: &World, most: usize) {
             // more than the copy needs.
             None => kept.worlds[slot] = Arc::new(world.clone()),
         }
-        kept.sizes[slot] = bytes;
+        let was = mem::replace(&mut kept.sizes[slot], bytes);
+        kept.slotted = kept.slotted.saturating_sub(was).saturating_add(bytes);
     }
     kept.len += 1;
     kept.held = kept.held.saturating_add(bytes);
