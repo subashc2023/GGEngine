@@ -207,6 +207,7 @@ impl Context {
         let Some(scene) = self.world.take_asked_scene() else {
             return;
         };
+        let _region = crate::hang::region(crate::hang::Region::Content);
         let started = Instant::now();
         match self.change_scene(&scene) {
             Ok(roots) => debug!(

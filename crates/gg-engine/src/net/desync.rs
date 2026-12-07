@@ -170,6 +170,7 @@ impl Lockstep {
         let Some(ours) = self.worlds.remove(&tick) else {
             return;
         };
+        let _region = crate::hang::world(text.len());
         // Loaded into a copy of ours, with the same types and assets. What's opaque comes back as
         // the host's world names it, as in a world never drawn and compared as the same.
         let mut theirs = ours.world.clone();

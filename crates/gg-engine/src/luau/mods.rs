@@ -14,6 +14,8 @@ use super::compile::Compiles;
 use super::data::{self, Short, Staged};
 use super::{BUDGET, Held, Host, SharedData};
 use crate::grant::Grant;
+use crate::hang::{self, Region};
+use crate::mods_in_play::Record;
 use crate::reflect::shown;
 use crate::{Context, Data, World};
 
@@ -199,6 +201,8 @@ pub(crate) struct RunMods {
     pub(crate) dir: Option<PathBuf>,
     /// A replay's recorded mods, run in place of those installed.
     pub(crate) recorded: Option<Vec<ModText>>,
+    /// The record of installed mods in play, in a run that keeps one.
+    pub(crate) record: Option<Rc<Record>>,
     sets: Vec<Weak<RefCell<Set>>>,
 }
 
@@ -209,6 +213,8 @@ impl Mods {
     /// if `limits` allows. Warns of each mod it refuses:
     ///
     /// - `mod.unreadable`: installed files that can't be read, or scripts past 16 MiB together.
+    /// - `mod.held`: an installed mod that ran as the game last ended badly, which this run starts
+    ///   without: the player chose so, or didn't answer.
     /// - `mod.bad`: a manifest that doesn't read, is past 1 MiB, lists a file twice or more than
     ///   256 files, a file path that isn't a `.luau` file inside its folder, a capability of the
     ///   tool API's, or a name past 128 bytes or another mod has. Also files past 16 MiB together,
@@ -231,25 +237,35 @@ impl Mods {
     ///
     /// A replay runs its recording's, which hold the game's own as they were.
     pub fn load_with(cx: &mut Context, limits: Grant, own: &[GameMod<'_>]) -> Self {
-        let (own, installed) = match &cx.mods.recorded {
-            Some(recorded) => (Vec::new(), recorded.clone()),
+        let _region = hang::region(Region::Mods);
+        let own = own.iter().map(|own| ModText {
+            manifest: own.manifest.to_owned(),
+            files: (own.files.iter())
+                .map(|&(path, text)| (path.to_owned(), text.to_owned()))
+                .collect(),
+        });
+        let own: Vec<ModText> = own.collect();
+        let (own, others) = match &cx.mods.recorded {
+            Some(recorded) => {
+                hang::mods(&names(recorded.iter().filter(|text| !own.contains(text))));
+                (Vec::new(), recorded.clone())
+            }
             None => {
                 // The game's own mods take the load's bytes first, as `Set::check` counts them.
-                let taken: u64 = (own.iter().flat_map(|own| own.files))
+                let taken: u64 = (own.iter().flat_map(|own| &own.files))
                     .map(|(_, text)| text.len() as u64)
                     .sum();
-                let own = own.iter().map(|own| ModText {
-                    manifest: own.manifest.to_owned(),
-                    files: (own.files.iter())
-                        .map(|&(path, text)| (path.to_owned(), text.to_owned()))
-                        .collect(),
-                });
-                let own: Vec<ModText> = own.collect();
                 let room = MOST_MODS.saturating_sub(own.len());
                 let left = MOST_LOAD.saturating_sub(taken);
+                let record = cx.mods.record.as_deref();
                 let installed = (cx.mods.dir.as_deref())
-                    .map(|dir| installed(dir, room, left))
+                    .map(|dir| installed(dir, room, left, record))
                     .unwrap_or_default();
+                let names = names(&installed);
+                hang::mods(&names);
+                if let Some(record) = record {
+                    record.play(&names);
+                }
                 (own, installed)
             }
         };
@@ -259,7 +275,7 @@ impl Mods {
             mods: Vec::new(),
             data: cx.hosts.data.clone(),
         };
-        set.load(cx.world_mut(), own, installed);
+        set.load(cx.world_mut(), own, others);
         let set = Rc::new(RefCell::new(set));
         cx.mods.sets.retain(|kept| kept.strong_count() > 0);
         cx.mods.sets.push(Rc::downgrade(&set));
@@ -737,14 +753,25 @@ impl RunMods {
     /// A lockstep joiner or a server's client calls this, because the other run's mods come with
     /// its world. Their data stage runs again, so the run's data becomes the other run's.
     pub(crate) fn take(&self, world: &mut World, mods: &[ModText]) {
+        let _region = hang::region(Region::Mods);
         for set in self.sets.iter().filter_map(Weak::upgrade) {
             let mut set = set.borrow_mut();
             if set.mods.iter().map(|loaded| &loaded.text).eq(mods) {
                 continue;
             }
+            hang::mods(&names(mods));
             set.load(world, Vec::new(), mods.to_vec());
         }
     }
+}
+
+/// The names of the mods of `texts` that a load may run: its first [`MOST_MODS`], except those
+/// whose manifests don't read or whose names are too long, which it refuses.
+fn names<'a>(texts: impl IntoIterator<Item = &'a ModText>) -> Vec<String> {
+    (texts.into_iter().take(MOST_MODS))
+        .filter_map(|text| Some(manifest(&text.manifest).ok()?.name))
+        .filter(|name| name.len() <= MOST_NAME)
+        .collect()
 }
 
 /// Reads the manifest in `text`, a `mod.ron`'s.
@@ -869,7 +896,9 @@ thread_local! {
 /// manifest doesn't read, lists a file twice or more than [`MOST_FILES`], or names a script
 /// outside its folder, as a link out of it does. Warns `mod.bad` once of the folders past the
 /// `most`th mod, which it doesn't read.
-fn installed(dir: &Path, most: usize, mut left: u64) -> Vec<ModText> {
+///
+/// Warns `mod.held` of a mod that `record` holds, whose scripts it doesn't read.
+fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) -> Vec<ModText> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -888,6 +917,13 @@ fn installed(dir: &Path, most: usize, mut left: u64) -> Vec<ModText> {
             let message = format!("{}: {error}", at.display());
             error.with_message(message)
         })?;
+        if record.is_some_and(|record| record.holds(&listed.name)) {
+            let what = format!(
+                "mod `{}` ran as the game last ended badly, so this run starts without it",
+                shown(&listed.name)
+            );
+            return Err(Error::new("mod.held", what));
+        }
         let within = fs::canonicalize(folder).map_err(|error| unreadable(folder, error))?;
         let past_most = || {
             let what = format!(
@@ -1768,7 +1804,7 @@ mod tests {
         padded("d", 100 << 10);
         let read = || READ_BYTES.with(std::cell::Cell::get);
         let before = read();
-        let mods = installed(&dir.0, MOST_MODS, 1 << 20);
+        let mods = installed(&dir.0, MOST_MODS, 1 << 20, None);
         let manifests: u64 = mods.iter().map(|text| text.manifest.len() as u64).sum();
         let names: Vec<String> = (mods.iter())
             .map(|text| manifest(&text.manifest).expect("read").name)
@@ -1819,7 +1855,7 @@ mod tests {
             .sum();
         let read = || READ_BYTES.with(std::cell::Cell::get);
         let before = read();
-        let mods = installed(&dir.0, MOST_MODS, 1 << 20);
+        let mods = installed(&dir.0, MOST_MODS, 1 << 20, None);
         let names: Vec<String> = (mods.iter())
             .map(|text| manifest(&text.manifest).expect("read").name)
             .collect();
@@ -2145,6 +2181,39 @@ mod tests {
         mods.run(cx.world_mut());
         let counted = cx.world().get::<Counter>(counters[0]).expect("a counter");
         assert_eq!(counted.count, 10);
+    }
+
+    /// A mod the player started without is refused (`mod.held`) before its scripts are read, and so
+    /// is one that depends on it (`mod.dependency`). The run's record then names the installed mods
+    /// it loaded, one whose script failed too, beside those held. The game's own mods are neither
+    /// held nor recorded.
+    #[test]
+    fn a_held_mod_stays_out_and_those_loaded_are_recorded() {
+        let logged = crate::testing::logged();
+        let (dir, state) = (Scratch::new("mods-held"), Scratch::new("mods-held-state"));
+        install_staged(&dir.0, "bad", &[], "", &counting_by("Bad", "1"));
+        install_staged(&dir.0, "on-bad", &["bad"], "", &counting_by("OnBad", "1"));
+        install_staged(&dir.0, "good", &[], "", &counting_by("Good", "1"));
+        install_staged(&dir.0, "failing", &[], "", "error(1)");
+        // Were its scripts read, it would be refused as unreadable.
+        fs::remove_file(dir.0.join("bad").join("data.luau")).expect("removed");
+        let (mut record, _) = Record::open(&state.0, false).expect("the record");
+        record.hold(["bad".to_owned(), "own".to_owned()].into(), true);
+        let (mut cx, _) = modded(&dir.0, 0);
+        cx.mods.record = Some(Rc::new(record));
+        let own = [GameMod {
+            manifest: "(name: \"own\", version: \"1.0.0\", game: \"Modded\", capabilities: [])",
+            files: &[],
+        }];
+        let _mods = Mods::load_with(&mut cx, Grant::all(), &own);
+        assert_eq!(names(&cx), ["good", "own"]);
+        let codes = codes(&logged);
+        assert_eq!(codes[..2], ["mod.held", "mod.dependency"], "{codes:?}");
+        drop(cx);
+        // It waits, because a process another test starts may hold the lock for a moment.
+        let (_, found) = Record::open(&state.0, true).expect("the record");
+        let found: Vec<String> = found.into_iter().collect();
+        assert_eq!(found, ["bad", "failing", "good", "on-bad", "own"]);
     }
 
     /// A mod's script casts rays and finds paths only if its mod may read the whole world.

@@ -191,6 +191,7 @@ mod game_ui;
 mod gltf;
 pub mod grant;
 pub mod grid;
+mod hang;
 mod hitboxes;
 mod horde;
 #[cfg(feature = "dev")]
@@ -225,6 +226,7 @@ mod main_loop;
 mod memory;
 mod minimap;
 mod model;
+mod mods_in_play;
 mod motor_juice;
 mod mouse_look;
 mod name;
@@ -310,6 +312,7 @@ use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -537,6 +540,10 @@ pub struct App {
     files: Files,
     /// `--mods`'s folder, in place of the installed mods.
     mods: Option<PathBuf>,
+    /// The record of installed mods in play, in a run that keeps one ([`mods_in_play`]).
+    mods_in_play: Option<Rc<mods_in_play::Record>>,
+    /// Set by [`hang_limit`](Self::hang_limit).
+    hang_limit: Option<u32>,
     /// When [`run`] began. The run's load is timed from it.
     started: Option<Instant>,
     /// How sessions the layers host and join start ([`Context::host`]).
@@ -577,6 +584,8 @@ impl App {
             from_package: false,
             files: Files::default(),
             mods: None,
+            mods_in_play: None,
+            hang_limit: None,
             started: None,
             own_sessions: layer::OwnSessions::default(),
             embeds_game: false,
@@ -686,6 +695,37 @@ impl App {
             (None, Some(stem)) => dirs::dir(stem, kind, os, var),
             (None, None) => dirs::dir(self.name, kind, os, var),
         }
+    }
+
+    /// The run's record of installed mods in play ([`mods_in_play`]), for a run that keeps one.
+    ///
+    /// Where the last run left names in it, this asks the player whether to start without those
+    /// mods, in a box that blocks. `None` without a folder of installed mods, so a game without
+    /// mods makes no files.
+    fn record_mods(&self, restarted: bool) -> Option<mods_in_play::Record> {
+        let dir = self.user_dir(dirs::Kind::Data)?;
+        let installed = self.mods.clone().unwrap_or_else(|| dir.join("mods"));
+        if !installed.is_dir() {
+            return None;
+        }
+        let (mut record, names) = mods_in_play::Record::open(&dir, restarted)?;
+        if !names.is_empty() {
+            match mods_in_play::ask(self.name, &names) {
+                mods_in_play::Answer::With => {}
+                mods_in_play::Answer::Without => record.hold(names, true),
+                mods_in_play::Answer::None => record.hold(names, false),
+            }
+        }
+        Some(record)
+    }
+
+    /// Has the run end as hung after `seconds` in any watched region, in place of each region's
+    /// limit, for a test of a run that hangs.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn hang_limit(mut self, seconds: u32) -> Self {
+        self.hang_limit = Some(seconds);
+        self
     }
 
     /// Gives the window the icon `png`, a PNG's bytes, such as `include_bytes!(env!("GG_ICON"))`.
@@ -1108,6 +1148,21 @@ impl App {
 /// - 1 on an engine or layer error ([`Context::fail`]), a Vulkan validation message, or a replay
 ///   that diverges.
 /// - 2 on bad arguments.
+///
+/// With an installed mod, another run's world or mods, or a server's clients in play, a run that
+/// hangs ends the process with 1 too, without returning (`engine.hung`). A build with debug
+/// assertions gives each of these 5 times as long:
+///
+/// - 15 s in one tick, or in one frame's drawing of the world.
+/// - Ticks, drawings or loads of over 2 s each, for minutes.
+/// - A load of mods, content or another run's world several times as long as a fair one takes.
+///
+/// A windowed run of a build without `dev` first starts the game again, once, with its arguments
+/// except its session's, `--restore` and `--record`.
+///
+/// Such a windowed run also remembers the installed mods it runs until it ends without an error. If
+/// it crashes or hangs, the next start asks the player, in a message box, whether to start without
+/// them.
 pub fn run(app: App) -> ExitCode {
     let started = Instant::now();
     let mut argv = std::env::args_os();
@@ -1115,27 +1170,32 @@ pub fn run(app: App) -> ExitCode {
         .next()
         .and_then(|path| Some(Path::new(&path).file_stem()?.to_string_lossy().into_owned()))
         .unwrap_or_else(|| app.name.to_lowercase());
-    run_args(app, started, &program, argv)
+    let args: Vec<OsString> = argv.collect();
+    run_args(app, started, &program, args.clone(), Some(args))
 }
 
 /// Like [`run`], with `args` in place of the process's arguments after its name.
 ///
 /// It is for tests, whose own arguments are their harness's, and for apps that take their own flags
-/// first, like the editor. `--help`'s usage names the program after the app.
+/// first, like the editor. `--help`'s usage names the program after the app. A run that hangs never
+/// starts again: these arguments aren't the executable's.
 pub fn run_with(app: App, args: impl IntoIterator<Item = impl Into<OsString>>) -> ExitCode {
     let program = app.name.to_lowercase();
     let args = args.into_iter().map(Into::into);
-    run_args(app, Instant::now(), &program, args)
+    run_args(app, Instant::now(), &program, args, None)
 }
 
 /// The body of [`run`] and [`run_with`].
 ///
 /// A run that ends in an error or a panic shows it in a message box where [`fatal::shown`] says.
+/// There, one that hangs starts the game again as it was given `own`, the executable's arguments,
+/// unless it was itself started so.
 fn run_args(
     app: App,
     started: Instant,
     program: &str,
     args: impl IntoIterator<Item = OsString>,
+    own: Option<Vec<OsString>>,
 ) -> ExitCode {
     // Before any thread starts.
     bundle::search_only_in_bundle();
@@ -1164,6 +1224,8 @@ fn run_args(
     // event twice.
     let log = gg_core::log::init(app.name, Some(&log_dir(app.name)), !args.embedded);
     let name = app.name;
+    let again = own.filter(|_| fatal::shown(&args) && !args.restarted);
+    let _watching = hang::watch(app.hang_limit, again.and_then(hang::Again::new));
     let ran = panic::catch_unwind(AssertUnwindSafe(|| {
         run_logged(app, started, &args, log.as_deref())
     }));
@@ -1216,6 +1278,7 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         headless = args.headless,
         embedded = args.embedded,
         supervised = args.supervised,
+        restarted = args.restarted,
         frames = args.frames,
         size = args.size.map(|[width, height]| format!("{width}x{height}")),
         capture = args.capture.map(|frame| frame.get()),
@@ -1240,6 +1303,9 @@ fn run_logged(mut app: App, started: Instant, args: &Args, log: Option<&Path>) -
         return ExitCode::FAILURE;
     }
     app.mods.clone_from(&args.mods);
+    if fatal::shown(args) {
+        app.mods_in_play = app.record_mods(args.restarted).map(Rc::new);
+    }
     app.started = Some(started);
     // Jobs start before the replay too, because the replay ticks on them like a run does.
     if let Err(error) = jobs::start(args.threads) {

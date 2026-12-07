@@ -328,6 +328,8 @@ impl Server {
                     continue;
                 }
             };
+            // A client's commands, which the ticks apply, are a stranger's.
+            crate::hang::stranger();
             let number = self.numbered;
             self.numbered += 1;
             let made = Hangup::of(&shaken.stream).and_then(|hangup| {

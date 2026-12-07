@@ -1174,6 +1174,16 @@ A mod loads in two stages, as Factorio's do: its `data` scripts declare prototyp
 - The game must register its Rust component types before it loads mods (`ecs.registered_late`).
 - A game may ship mods in its code (`GameMod`), which load before those installed. The showcase
   ships `games/showcase/mods/factory`: its factory's recipes and machines, and a sink.
+- A run that a mod hangs ends itself (`engine.hung`): after a tick of 15 s, minutes of ticks of over
+  2 s each, or a load of mods of 30 s. Builds with debug assertions give 5 times as long. A player's
+  game then starts again.
+- A player's game that crashed, hung or was killed while installed mods ran asks about them in a
+  message box at its next start. Mods the player starts without are held: each is refused with
+  `mod.held`, and the next start asks again.
+  - Where nobody answers, the mods are held for that run only. That's so on Linux without `zenity`,
+    which shows the box.
+  - `mods-in-play.ron`, beside the `mods` folder, names the mods. Development builds, headless runs
+    and servers hold none.
 
 ### The data stage
 
@@ -1278,6 +1288,7 @@ A mod is refused with a warning, and the game runs without it, for:
 | a dependency not installed, refused, or depending back on it | `mod.dependency` |
 | data that doesn't read | `data.bad` |
 | files that can't be read, or scripts past 16 MiB together | `mod.unreadable` |
+| running as the game last ended badly, unless the player starts with it | `mod.held` |
 | scripts past 16 MiB together, from a snapshot, a recording or another run | `mod.bad` |
 | files that would take the load's past 16 MiB together | `mod.budget` |
 | mods past a load's 64th, whose one warning names the first | `mod.bad` |
@@ -1399,7 +1410,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.world_full` | a mod's call, or its rider taking its default, would add to the world past 1 GiB, as [the sandbox](#the-sandbox) measures it; or a mod's script declares defaults past it as it loads. In a tick, it's the `cause` of the `script.error` |
 | `script.field_reset` | warn: a reload changed a field's kind, so each takes its default |
 | `script.unanimated` | warn, once a VM: scripts started a tween, a clip or a parameter change, and no layer has stepped the world's animation |
-| `mod.bad`, `mod.unreadable`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
+| `mod.bad`, `mod.unreadable`, `mod.held`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
 | `data.bad` | a mod's data stage: a data script failed or declared a component, or its data doesn't read, naming the mod and key |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `grant.unknown` | a manifest asks for a capability there isn't |

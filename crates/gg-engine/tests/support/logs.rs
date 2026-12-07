@@ -5,10 +5,16 @@ use std::path::Path;
 
 /// Asserts that this process's latest log in `dir`, named `prefix…-PID.jsonl`, ends in an error
 /// with `code`.
+#[allow(dead_code, reason = "each test uses one of the two")]
+pub fn assert_ends_in_error(dir: &Path, prefix: &str, code: &str) {
+    assert_process_ends_in_error(dir, prefix, std::process::id(), code);
+}
+
+/// Like [`assert_ends_in_error`], for the process of ID `pid`. Returns the log's last line.
 ///
 /// Other apps' logs share the folder, and a PID can be an earlier run's, so the latest counts.
-pub fn assert_ends_in_error(dir: &Path, prefix: &str, code: &str) {
-    let ending = format!("-{}.jsonl", std::process::id());
+pub fn assert_process_ends_in_error(dir: &Path, prefix: &str, pid: u32, code: &str) -> String {
+    let ending = format!("-{pid}.jsonl");
     let log = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -28,4 +34,5 @@ pub fn assert_ends_in_error(dir: &Path, prefix: &str, code: &str) {
     let error =
         last.contains("\"level\":\"ERROR\"") && last.contains(&format!("\"code\":\"{code}\""));
     assert!(error, "{}: {last}", log.display());
+    last.to_owned()
 }

@@ -1124,6 +1124,7 @@ pub(crate) fn pack_world(file: &[u8]) -> io::Result<String> {
 /// Fails with `InvalidData` for lines that aren't base64, or a file that isn't `size` bytes, and
 /// like zstd does.
 pub(crate) fn unpack_world(packed: &str, size: usize) -> io::Result<Vec<u8>> {
+    let _region = crate::hang::world(size);
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
     let joined: String = packed.lines().collect();
     let bytes = crate::gltf::base64(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;

@@ -1298,6 +1298,15 @@ impl ApplicationHandler for Handler<'_> {
                 world_bytes,
             ));
         }
+        // A clean end, for the record of mods in play: with no error, the last frame's and the
+        // layers' among them.
+        if self.error.is_none()
+            && self.panic.is_none()
+            && !self.app.stack.failed()
+            && let Some(record) = &self.cx.mods.record
+        {
+            record.ended();
+        }
         #[cfg(feature = "dev")]
         {
             self.dev.viewports = None;

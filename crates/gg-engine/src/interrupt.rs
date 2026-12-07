@@ -69,7 +69,7 @@ pub(crate) fn watch_stdin(wake: impl FnOnce() + Send + 'static) {
 /// `process::exit` would run them: C's `atexit` handlers on Unix, and DLLs' detach on Windows. A
 /// driver's handler may wait for a lock that the hung main thread holds, and then the process
 /// never ends.
-fn end_now(status: u8) -> ! {
+pub(crate) fn end_now(status: u8) -> ! {
     #[cfg(unix)]
     {
         // SAFETY: `_exit` takes any status and ends the process without running handlers or

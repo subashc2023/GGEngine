@@ -2788,6 +2788,14 @@ Pipelines are made on their own threads, `gg-pipelines`, which start and end wit
 - Pipelines don't use the job system's threads: gg-renderer doesn't own them, and a tick may hold
   them.
 
+A watchdog's thread, `gg-hang`, ends a run whose main thread hangs with a stranger in play
+([Trust](#trust)).
+
+- It watches only the regions a stranger can hang, such as a tick, and never whole frames. So a
+  dialog, the OS's menus and the game's own start take as long as they like.
+- It ends the process, because nothing can end a hung thread. Its mods and worlds run on the main
+  thread, so a simulation thread would hang as well.
+
 ## Platforms
 
 - **Vulkan 1.4**, with a few features Vulkan doesn't require but every target has

@@ -18,6 +18,8 @@ pub(crate) struct Args {
     pub(crate) embedded: bool,
     /// The run ends once stdin ends, for example when its supervisor (`gg run`) ends.
     pub(crate) supervised: bool,
+    /// A run of the game that hung started this one ([`again`]).
+    pub(crate) restarted: bool,
     /// A headless run ticks in real time instead of a tick a frame as fast as it can.
     pub(crate) real_time: bool,
     pub(crate) frames: Option<u64>,
@@ -152,12 +154,13 @@ pub(crate) enum Dump {
 }
 
 /// The run flags a replay refuses, because a replay renders, records and serves nothing.
-const NOT_REPLAYED: [&str; 26] = [
+const NOT_REPLAYED: [&str; 27] = [
     "--record",
     "--restore",
     "--headless",
     "--real-time",
     "--embedded",
+    "--restarted",
     "--frames",
     "--size",
     "--capture",
@@ -194,6 +197,8 @@ Options:
   --supervised        End as the tool API's `quit` does once stdin ends, as when the supervisor
                       holding it (`gg run`) ends, however it ends; a run still going 3 s later,
                       hung, ends at once; a replay ends at its end alone
+  --restarted         For the game itself, which starts again with it after a hang: wait up to 5 s
+                      for the run before to end, and only end if this run hangs too
   --real-time         With --headless, a tick's time a frame: a watched game, or peers over --link,
                       play as windowed ones do; --frames and --capture count frames as they come
   --frames <N>        Exit after N frames
@@ -277,6 +282,12 @@ Environment:
 Exits 0 on success; 1 on an error, a validation message, a replay that diverges or a tick that
 diverges run again; 2 on bad arguments. A build without `dev` ignores arguments it doesn't know,
 as launchers pass, warning `engine.args`.
+
+A run with an installed mod, another run's world or a server's clients in play ends itself once it
+hangs (`engine.hung`), with 1: in a tick or a drawing of the world for 15 s, in a load far past its
+time, or in ticks, drawings or loads of over 2 s each for minutes. A build with debug assertions
+gives 5 times as long. A windowed build without `dev` then starts the game again, without its
+session, --restore and --record.
 "
     )
 }
@@ -305,6 +316,7 @@ fn parse_with(
         headless: false,
         embedded: false,
         supervised: false,
+        restarted: false,
         real_time: false,
         frames: None,
         size: None,
@@ -472,6 +484,38 @@ fn parse_with(
     Ok(Some(parsed))
 }
 
+/// The arguments a game starts again with after a hang, from `args`, those its run was given:
+/// `--restarted`, and all but these, with their values.
+///
+/// - A session's: the new run would go back to the host or server that hung this one.
+/// - `--restore`'s: so would a snapshot of its world.
+/// - `--record`'s: the new run would write over the recording of the run that hung.
+pub(crate) fn again(args: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
+    let mut again = Vec::new();
+    let mut args = args.into_iter().peekable();
+    while let Some(arg) = args.next() {
+        let text = arg.to_str().unwrap_or_default();
+        let (flag, valued) = match text.split_once('=') {
+            Some((flag, _)) => (flag, true),
+            None => (text, false),
+        };
+        match flag {
+            "--rollback" => {}
+            // The address is left out where the next argument is another flag, as `parse` reads it.
+            "--host" | "--join" | "--serve" | "--connect" => {
+                let address = |next: &OsString| !next.to_string_lossy().starts_with('-');
+                let _ = args.next_if(|next| !valued && address(next));
+            }
+            "--code" | "--link" | "--restore" | "--record" => {
+                let _ = args.next_if(|_| !valued);
+            }
+            _ => again.push(arg),
+        }
+    }
+    again.push("--restarted".into());
+    again
+}
+
 /// Takes `flag` into `parsed` if `flag` is one of `--help`'s options.
 ///
 /// Reads the flag's value with `value_of`. Returns whether `flag` was taken.
@@ -484,6 +528,7 @@ fn option(
         "--headless" => parsed.headless = true,
         "--embedded" => parsed.embedded = true,
         "--supervised" => parsed.supervised = true,
+        "--restarted" => parsed.restarted = true,
         "--real-time" => parsed.real_time = true,
         "--validation" => parsed.validation = true,
         "--no-validation" => parsed.validation = false,
@@ -853,6 +898,56 @@ mod tests {
 
     fn parse_strs(args: &[&str]) -> Result<Option<Args>> {
         parse_with(args.iter().map(OsString::from), None, true)
+    }
+
+    /// A game starts again after a hang with the arguments it was given, except its session's,
+    /// `--restore` and `--record`. What's left still parses.
+    #[test]
+    fn a_game_starts_again_without_its_session() {
+        let code = "7KQ2-9XMB-4TZD-P0WH";
+        for (given, kept) in [
+            (&[][..], &[][..]),
+            (
+                &[
+                    "--mods",
+                    "mine",
+                    "--connect",
+                    "a:1",
+                    "--code",
+                    code,
+                    "--vsync",
+                ],
+                &["--mods", "mine", "--vsync"],
+            ),
+            (
+                &["--connect=a:1", "--code=7KQ2", "--link=1,2,3", "--gpu=AMD"],
+                &["--gpu=AMD"],
+            ),
+            // Through a relay, the session flag has no address. The relay is for the game's own
+            // sessions too.
+            (
+                &["--join", "--relay", "r:1", "--code", code, "--rollback"],
+                &["--relay", "r:1"],
+            ),
+            (&["--host", "a:1", "--link", "1,2,3"], &[]),
+            (
+                &["--restore", "a.snapshot", "--max-fps", "60"],
+                &["--max-fps", "60"],
+            ),
+            (&["--record", "run.recording"], &[]),
+            // A launcher's own, as a build without `dev` ignores them.
+            (&["-epicapp=Game", "--host"], &["-epicapp=Game"]),
+        ] {
+            let again = again(given.iter().map(OsString::from));
+            let expected: Vec<OsString> = (kept.iter().chain(&["--restarted"]))
+                .map(OsString::from)
+                .collect();
+            assert_eq!(again, expected, "{given:?}");
+            let parsed = parse_with(again, None, false).unwrap().unwrap();
+            assert!(parsed.restarted && parsed.net.is_none(), "{given:?}");
+        }
+        assert!(!parse_strs(&[]).unwrap().unwrap().restarted);
+        assert!(parse_strs(&["--replay", "a", "--restarted"]).is_err());
     }
 
     #[test]

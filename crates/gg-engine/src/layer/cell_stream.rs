@@ -450,6 +450,7 @@ impl Context {
         let Some((_, cells, _)) = self.world.world_cells() else {
             return;
         };
+        let _region = crate::hang::region(crate::hang::Region::Content);
         let folder = cells.folder.clone();
         let listed = (self.cells).listed(self.root.as_deref(), &self.files, &folder);
         for cell in coming {

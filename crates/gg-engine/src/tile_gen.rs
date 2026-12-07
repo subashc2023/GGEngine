@@ -499,6 +499,7 @@ impl TileGen {
 ///
 /// It allocates nothing while no map needs filling.
 pub(crate) fn fill(world: &mut World) {
+    let _region = crate::hang::region(crate::hang::Region::Content);
     if world.component::<TileGen>().is_some() {
         let fills =
             (world.query::<(&TileGen, &TileMap)>()).any(|(generator, map)| generator.fills(map));

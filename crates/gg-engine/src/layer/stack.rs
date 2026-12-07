@@ -19,6 +19,7 @@ use crate::edits::Edit;
 use crate::edits::{Authors, Done};
 #[cfg(doc)]
 use crate::game_ui::GameUi;
+use crate::hang::{self, Region};
 #[cfg(feature = "dev")]
 use crate::net::Ticket;
 use crate::net::{Outside, Session, SessionStatus, Turn};
@@ -506,6 +507,7 @@ impl Stack {
                 net.send_world(&cx.world, &mut write, next);
             }
             Turn::Restore((tick, text)) => {
+                let _region = hang::world(text.len());
                 let from = format!("the host's or the server's world at tick {tick}");
                 let snapshot = Snapshot::sent(text, from, net.app());
                 // The server chooses a client's player. Its layers pick it up as it restores.
@@ -522,7 +524,9 @@ impl Stack {
                     cx.name_as(
                         (snapshot.names.iter()).map(|(path, name)| (name.clone(), path.clone())),
                     );
+                    let content = hang::region(Region::Content);
                     cx.load_restored(snapshot.added());
+                    drop(content);
                     // A joiner's host's scripts replace its own files' scripts, and its world's
                     // components follow them. A client keeps its own: a server is a stranger,
                     // whose text runs as no client's game code (ARCHITECTURE.md's Trust). The
@@ -885,6 +889,9 @@ impl Stack {
         // A joiner's or a client's snapshot holds its host's or server's world, saves included.
         // So does a snapshot that says so, as of a run whose game's menu joined, restored alone.
         self.took_world |= self.joins() || snapshot.took;
+        if self.took_world {
+            hang::stranger();
+        }
         self.tell_session(cx);
         // A script whose file fails loads as the snapshot held it.
         cx.hosts.keep(&snapshot.scripts);
@@ -1353,6 +1360,7 @@ impl Stack {
         cx: &mut Context,
         tick: Tick,
     ) {
+        let _region = hang::region(Region::Tick);
         // A client's ticks may all run again, as may a rollback peer's ticks on predicted inputs.
         // The world before such a tick is no more final than after it.
         let final_tick = match net.as_deref() {

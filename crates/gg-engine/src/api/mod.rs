@@ -525,7 +525,8 @@ static STOPS: AtomicU32 = AtomicU32::new(0);
 
 /// Says a script waits at a stop until the result drops.
 ///
-/// `ping` reads the debugger itself. Only [`frames_held`] reads this, for links' threads.
+/// `ping` reads the debugger itself. Only [`script_waits`] reads this, for links' threads and the
+/// watchdog's.
 #[cfg(feature = "dev")]
 pub(crate) fn script_stopped() -> Stopped {
     STOPS.fetch_add(1, Ordering::Relaxed);
@@ -549,8 +550,16 @@ impl Drop for Stopped {
 /// A session's links say the run is there while its frames count on or this holds (`net`'s link).
 pub(crate) fn frames_held() -> bool {
     #[cfg(feature = "dev")]
-    let held = STOPS.load(Ordering::Relaxed) > 0 || loads();
+    let loads = loads();
     #[cfg(not(feature = "dev"))]
-    let held = false;
-    WAITING.load(Ordering::Relaxed) != 0 || held
+    let loads = false;
+    WAITING.load(Ordering::Relaxed) != 0 || script_waits() || loads
+}
+
+/// Whether a script waits at a debugger's stop, which only a development build has.
+pub(crate) fn script_waits() -> bool {
+    #[cfg(feature = "dev")]
+    return STOPS.load(Ordering::Relaxed) > 0;
+    #[cfg(not(feature = "dev"))]
+    false
 }

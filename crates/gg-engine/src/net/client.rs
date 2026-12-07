@@ -610,10 +610,13 @@ impl Client {
                             self.lose("the server's world names no player or port");
                             return None;
                         };
-                        self.trip = self
-                            .hello
-                            .take()
-                            .map_or(Duration::ZERO, |hello| now - hello);
+                        // A server sends a link one world, after its hello. A client takes no more,
+                        // because each can hold its main thread for long.
+                        let Some(hello) = self.hello.take() else {
+                            self.lose("the server sent a second world");
+                            return None;
+                        };
+                        self.trip = now - hello;
                         self.came = now;
                         self.player = Some(player);
                         if let Some(link) = &mut self.link {
@@ -1729,6 +1732,42 @@ mod tests {
         assert!(client.link.is_none(), "lost");
         let codes: Vec<String> = logged.codes.try_iter().collect();
         assert!(codes.iter().any(|code| code == "net.lost"), "{codes:?}");
+    }
+
+    /// A server sends a link one world. A second loses the server before it unpacks, so a server
+    /// can't hold its client with one world after another over a link.
+    #[test]
+    fn a_server_s_second_world_loses_it() {
+        let _real_time = crate::testing::real_time();
+        let mut client = Client::start(
+            &Endpoint::Address("127.0.0.1:1".to_owned()),
+            TESTED,
+            "Tested",
+            BUILD,
+            &[],
+        )
+        .expect("started");
+        let [(made, keys), _other] = super::super::secure::linked();
+        let link = Link::new(
+            made,
+            Vec::new(),
+            keys,
+            false,
+            None,
+            Clock::default(),
+            Reads::PEER,
+        );
+        let now = Instant::now();
+        (client.link, client.hello) = (Some(link.expect("a link")), Some(now));
+        let packed = super::super::pack_world(b"a world").expect("packed");
+        client.read("world 5 1 9 7", now);
+        for line in packed.lines() {
+            client.read(line, now);
+        }
+        assert_eq!(client.read("end", now), Some((5, b"a world".to_vec())));
+        assert!(client.link.is_some(), "kept");
+        client.read("world 6 1 9 7", now);
+        assert!(client.link.is_none() && client.coming.is_none(), "lost");
     }
 
     /// A state rebuilds whole against its base, and is kept for the next.

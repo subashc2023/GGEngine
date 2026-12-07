@@ -67,6 +67,7 @@ impl Context {
         cx.cells.preparing = Preparing::threaded();
         cx.mods.game = app.name.to_owned();
         cx.mods.dir = (app.mods.clone()).or_else(|| Some(state.as_ref()?.join("mods")));
+        cx.mods.record.clone_from(&app.mods_in_play);
         cx.state = state;
         cx.read_script_saves();
         if aloud {
