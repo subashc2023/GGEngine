@@ -39,11 +39,11 @@ use crate::{Entity, PrefabRoot, Transform, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn register(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("spawn", lua.create_function(spawn)?)?;
-    gg.raw_set("despawn", lua.create_function(despawn)?)?;
-    gg.raw_set("add", lua.create_function(add)?)?;
-    gg.raw_set("remove", lua.create_function(remove)?)?;
-    gg.raw_set("alive", lua.create_function(alive)?)?;
+    gg.raw_set("spawn", super::hooks::function(lua, spawn)?)?;
+    gg.raw_set("despawn", super::hooks::function(lua, despawn)?)?;
+    gg.raw_set("add", super::hooks::function(lua, add)?)?;
+    gg.raw_set("remove", super::hooks::function(lua, remove)?)?;
+    gg.raw_set("alive", super::hooks::function(lua, alive)?)?;
     Ok(())
 }
 

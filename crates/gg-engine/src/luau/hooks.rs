@@ -9,10 +9,11 @@
 //! This module also reads function upvalues, and where a function's code is, for [`super`]'s
 //! check of what a chunk keeps. It checks the integers Luau's libraries read, and charges their
 //! work to the call's budget ([`CHECKED`]). The engine's own functions pay for their arguments too
-//! ([`CALLS`]).
+//! ([`CALLS`]), and raise their errors as Luau strings ([`function`]).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{CStr, c_int};
 #[cfg(feature = "dev")]
 use std::mem;
@@ -22,7 +23,8 @@ use std::{panic, process, ptr};
 use Cast::{Int, Long, LongNumber};
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
-use mlua::{Function, Lua, Table, Value, Variadic, ffi};
+use mlua::state::RawLua;
+use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic, ffi};
 
 use super::Interrupt;
 use super::patterns::{self, Failed, Matcher, POSITION, UNFINISHED};
@@ -829,20 +831,239 @@ pub(super) fn making(bytes: u64) -> u64 {
 }
 
 /// The interrupts `gg.component` or `gg.declare` pays for a table of `handles`: [`HANDLES`], each
-/// handle at [`HANDLED`]'s rate, and the `bytes` of the names it copies for them at [`TEXT`]'s:
-/// its type's, which a type's handles share, and its fields'.
+/// handle at [`HANDLED`]'s rate, and the `bytes` of the names it reads for them at [`TEXT`]'s: its
+/// type's and its fields', which it compares with the list of names its type's tables share.
 pub(super) fn handled(handles: u64, bytes: u64) -> u64 {
     (HANDLES.saturating_add(HANDLED.cost(handles))).saturating_add(TEXT.cost(bytes))
 }
 
-/// mlua's C function for each Rust function it gives Luau, which [`charging`] calls in its place.
+/// mlua's C function for each Rust function it gives Luau, which [`raising`] calls in its place.
 static CALLBACK: OnceLock<ffi::lua_CFunction> = OnceLock::new();
+
+thread_local! {
+    /// What the engine's function that just ran failed with, which [`raising`] raises once mlua's
+    /// function returns ([`function`]).
+    static FAILED: RefCell<Option<mlua::Error>> = const { RefCell::new(None) };
+    /// The text [`raising`] raises, held here while Luau copies it. So a copy that fails for want
+    /// of memory, which Luau throws past Rust's frames, leaves nothing of Rust's to drop.
+    static RAISED: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// The most bytes [`RAISED`] keeps room for between errors. A longer text's room goes at the next
+/// error.
+const RAISED_ROOM: usize = 4 << 10;
+
+/// What `result` holds, or `None` with its error kept for [`raising`].
+fn stashed<T>(result: mlua::Result<T>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            FAILED.with_borrow_mut(|failed| *failed = Some(error));
+            None
+        }
+    }
+}
+
+/// An engine function's arguments as mlua reads them: `None` where they don't convert, the error
+/// kept for [`raising`] ([`function`]).
+struct Args<A>(Option<A>);
+
+impl<A: FromLuaMulti> FromLuaMulti for Args<A> {
+    fn from_lua_multi(values: MultiValue, lua: &Lua) -> mlua::Result<Self> {
+        Ok(Self(stashed(A::from_lua_multi(values, lua))))
+    }
+
+    // mlua's `#[doc(hidden)]` conversion, which `Lua::create_function` calls, as of the 0.12.2 the
+    // workspace pins. Passed on, the arguments convert as they would without `Args`: from the
+    // stack, each named by its place, allocating nothing. mlua's default makes a list of them first.
+    unsafe fn from_stack_args(
+        nargs: c_int,
+        i: usize,
+        to: Option<&str>,
+        lua: &RawLua,
+    ) -> mlua::Result<Self> {
+        // SAFETY: mlua calls this as it calls `A`'s, with the arguments on the stack.
+        Ok(Self(stashed(unsafe {
+            A::from_stack_args(nargs, i, to, lua)
+        })))
+    }
+}
+
+/// What an engine function returns, `None` where it failed, as mlua pushes it: where the push
+/// fails, the error is kept for [`raising`] ([`function`]).
+struct Raised<R>(Option<R>);
+
+impl<R: IntoLuaMulti> IntoLuaMulti for Raised<R> {
+    fn into_lua_multi(self, lua: &Lua) -> mlua::Result<MultiValue> {
+        let values = self
+            .0
+            .and_then(|values| stashed(values.into_lua_multi(lua)));
+        Ok(values.unwrap_or_default())
+    }
+
+    // mlua's `#[doc(hidden)]` push, which `Lua::create_function` calls, as of 0.12.2. Passed on,
+    // the values push as they would without `Raised`, allocating nothing.
+    unsafe fn push_into_stack_multi(self, lua: &RawLua) -> mlua::Result<c_int> {
+        let Some(values) = self.0 else {
+            return Ok(0);
+        };
+        // SAFETY: mlua calls this as it calls `R`'s, with room on the stack as that needs.
+        Ok(stashed(unsafe { values.push_into_stack_multi(lua) }).unwrap_or(0))
+    }
+}
+
+/// A Luau function of the engine's Rust function `f`, made as `Lua::create_function` makes one,
+/// whose errors a script gets as Luau strings ([`raising`]).
+///
+/// Every Rust function the engine gives scripts is made here, so none of its errors reaches a
+/// script as mlua's error, which keeps its message and a traceback on the Rust heap, outside the
+/// VM's memory limit, until the VM collects it. [`check_raising`] refuses a VM where one is
+/// mlua's own.
+///
+/// mlua's errors are kept back: those reading the arguments, through mlua's `#[doc(hidden)]`
+/// `FromLuaMulti::from_stack_args` ([`Args`]), those of `f`, and those pushing what it returns,
+/// through `IntoLuaMulti::push_into_stack_multi` ([`Raised`]). So mlua's function returns, and
+/// raises none.
+pub(super) fn function<A, R>(
+    lua: &Lua,
+    f: impl Fn(&Lua, A) -> mlua::Result<R> + 'static,
+) -> mlua::Result<Function>
+where
+    A: FromLuaMulti,
+    R: IntoLuaMulti,
+{
+    let function = lua.create_function(move |lua, Args(args): Args<A>| {
+        Ok(Raised(args.and_then(|args| stashed(f(lua, args)))))
+    })?;
+    raised(lua, function)
+}
+
+/// A C closure of `function`, mlua's for a Rust function just made, that raises its errors as
+/// Luau strings ([`raising`]).
+fn raised(lua: &Lua, function: Function) -> mlua::Result<Function> {
+    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack. It returns what the
+    // stack holds then: the closure made, with mlua's upvalue, or nothing. `lua_rawcheckstack`
+    // makes room for the two values pushed. `function` was just made by `Lua::create_function`, so
+    // its C function is mlua's for every Rust function.
+    unsafe {
+        lua.exec_raw::<Option<Function>>(function, |state| {
+            ffi::lua_rawcheckstack(state, 2);
+            let callback = ffi::lua_tocfunction(state, 1);
+            let ours = callback.is_some_and(|callback| {
+                std::ptr::fn_addr_eq(*CALLBACK.get_or_init(|| callback), callback)
+            });
+            let one = !ffi::lua_getupvalue(state, 1, 1).is_null();
+            if !ours || !one || !ffi::lua_getupvalue(state, 1, 2).is_null() {
+                ffi::lua_settop(state, 0);
+                return;
+            }
+            ffi::lua_pushcclosurek(state, raising, ptr::null(), 1, None);
+            ffi::lua_remove(state, 1);
+        })?
+    }
+    .ok_or_else(|| mlua::Error::runtime("not one of mlua's Rust functions"))
+}
+
+/// An engine function scripts call, in place of mlua's ([`function`]): it runs mlua's, then
+/// raises what that failed with as a Luau string.
+///
+/// The string is `path:line: [code] message`, as gg_core writes `[code] message`: the script and
+/// line that called, and the engine's code. It holds no traceback. Its upvalue is mlua's function's
+/// own, which mlua's C function reads, so that runs in this frame like in its own.
+unsafe extern "C-unwind" fn raising(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: Luau calls the closure `raised` made, or `charging` calls it in its own frame, with
+    // mlua's upvalue first. mlua's function reads only that upvalue and its arguments. Nothing of
+    // Rust's that needs dropping is left in this frame as it raises.
+    unsafe {
+        let Some(&callback) = CALLBACK.get() else {
+            // `raised` made the closure after learning mlua's.
+            process::abort()
+        };
+        // An error kept by a panic that unwound past this frame goes before the call.
+        guarded(|| FAILED.with_borrow_mut(Option::take));
+        let returned = callback(state);
+        let Some(error) = guarded(|| FAILED.with_borrow_mut(Option::take)) else {
+            return returned;
+        };
+        let (script, line) = position(state);
+        let (text, len) = guarded(|| {
+            RAISED.with_borrow_mut(|raised| {
+                raised.clear();
+                if raised.capacity() > RAISED_ROOM {
+                    *raised = String::new();
+                }
+                let at = (!script.is_empty() || line > 0)
+                    .then(|| format!("{}:{line}: ", crate::reflect::shown(&script)));
+                super::script_error(&error, at.as_deref(), raised);
+                (raised.as_ptr(), raised.len())
+            })
+        });
+        drop((error, script));
+        ffi::lua_rawcheckstack(state, 1);
+        ffi::lua_pushlstring_(state, text.cast(), len);
+        guarded(|| RAISED.with_borrow_mut(String::clear));
+        ffi::lua_error(state)
+    }
+}
+
+/// Fails unless every Rust function a script reaches through `lua`'s globals, their tables, and
+/// `entities`, an entity's metatable, raises its errors as Luau strings ([`function`]).
+///
+/// A function made otherwise is mlua's own, whose errors keep their messages outside the VM.
+pub(super) fn check_raising(lua: &Lua, entities: &Table) -> mlua::Result<()> {
+    let Some(&callback) = CALLBACK.get() else {
+        return Ok(());
+    };
+    let mut seen = HashSet::new();
+    let mut tables = vec![
+        ("".to_owned(), lua.globals()),
+        ("entity.".to_owned(), entities.clone()),
+    ];
+    while let Some((prefix, table)) = tables.pop() {
+        if !seen.insert(table.to_pointer()) {
+            continue;
+        }
+        for pair in table.pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            let key = match key {
+                Value::String(key) => key.to_string_lossy(),
+                _ => continue,
+            };
+            match value {
+                Value::Table(inner) => tables.push((format!("{prefix}{key}."), inner)),
+                Value::Function(function) if mlua_s(lua, &function, callback)? => {
+                    let message = format!(
+                        "`{prefix}{key}` raises its errors as mlua's: make it with \
+                         `hooks::function`"
+                    );
+                    return Err(mlua::Error::runtime(message));
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `function` is mlua's own for a Rust function, whose C function is `callback`.
+fn mlua_s(lua: &Lua, function: &Function, callback: ffi::lua_CFunction) -> mlua::Result<bool> {
+    let mut found = false;
+    // SAFETY: `exec_raw` runs the closure with `function` alone on the stack, where
+    // `lua_tocfunction` reads it without calling it.
+    unsafe {
+        lua.exec_raw::<()>(function, |state| {
+            found = ffi::lua_tocfunction(state, 1)
+                .is_some_and(|found| std::ptr::fn_addr_eq(found, callback));
+        })?;
+    }
+    Ok(found)
+}
 
 /// Puts a C closure ([`charging`]) in place of each of [`CALLS`] that pays for its arguments: in
 /// `gg` and its tables, `print` in `lua`'s globals, and `entities`, an entity's metatable.
 ///
-/// Fails if a function in `gg` or its tables isn't listed, or one listed isn't one of mlua's for a
-/// Rust function.
+/// Fails if a function in `gg` or its tables isn't listed, or one listed isn't one of the engine's
+/// that raise their errors as strings ([`function`]).
 pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Result<()> {
     let globals = lua.globals();
     let table = |path: &str| -> mlua::Result<(Table, String)> {
@@ -860,7 +1081,9 @@ pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Res
         let (table, key) = table(path)?;
         let function: Function = table.raw_get(&*key)?;
         let charged = paying(lua, index, function).map_err(|_| {
-            mlua::Error::runtime(format!("`{path}` isn't a Rust function of mlua's"))
+            mlua::Error::runtime(format!(
+                "`{path}` isn't a Rust function that raises its errors as strings"
+            ))
         })?;
         let readonly = table.is_readonly();
         table.set_readonly(false);
@@ -886,8 +1109,8 @@ pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Res
     Ok(())
 }
 
-/// A C closure of `function`, mlua's for a Rust function, that pays for its arguments as entry
-/// `index` of [`CALLS`] says, then calls it ([`charging`]).
+/// A C closure of `function`, one of [`raising`]'s, that pays for its arguments as entry `index`
+/// of [`CALLS`] says, then calls it ([`charging`]).
 fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
     // SAFETY: `exec_raw` runs the closure with `function` alone on the stack. It returns what the
     // stack holds then: the closure made, with two upvalues, mlua's for the function and the
@@ -895,10 +1118,8 @@ fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
     unsafe {
         lua.exec_raw::<Option<Function>>(function, |state| {
             ffi::lua_rawcheckstack(state, 3);
-            let callback = ffi::lua_tocfunction(state, 1);
-            let ours = callback.is_some_and(|callback| {
-                std::ptr::fn_addr_eq(*CALLBACK.get_or_init(|| callback), callback)
-            });
+            let ours = ffi::lua_tocfunction(state, 1)
+                .is_some_and(|found| std::ptr::fn_addr_eq(found, raising as ffi::lua_CFunction));
             let one = !ffi::lua_getupvalue(state, 1, 1).is_null();
             if !ours || !one || !ffi::lua_getupvalue(state, 1, 2).is_null() {
                 ffi::lua_settop(state, 0);
@@ -909,22 +1130,22 @@ fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
             ffi::lua_remove(state, 1);
         })?
     }
-    .ok_or_else(|| mlua::Error::runtime("not one of mlua's Rust functions"))
+    .ok_or_else(|| mlua::Error::runtime("not one of the engine's functions that raise strings"))
 }
 
-/// An engine's function scripts call, in place of mlua's ([`paying`]): it pays for its
-/// arguments, failing past the budget as an interrupt does, then runs mlua's.
+/// An engine's function scripts call, in place of [`raising`]'s ([`paying`]): it pays for its
+/// arguments, failing past the budget as an interrupt does, then runs that.
 ///
 /// Its upvalues are mlua's function's own, which mlua's C function reads, and its index in
 /// [`CALLS`].
 unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
-    // SAFETY: Luau calls the closure `paying` made, with its two upvalues. mlua's C function reads
-    // only its first upvalue, mlua's, and its arguments, so it runs in this frame like in its own.
-    // An error raised leaves nothing of Rust's that needs dropping.
+    // SAFETY: Luau calls the closure `paying` made, with its two upvalues. `raising` and mlua's C
+    // function read only the first upvalue, mlua's, and the arguments, so they run in this frame
+    // like in their own. An error raised leaves nothing of Rust's that needs dropping.
     unsafe {
         let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), ptr::null_mut());
-        let (Some((_, pays)), Some(&callback)) = (CALLS.get(index as usize), CALLBACK.get()) else {
-            // `paying` made the closure with its place in `CALLS`, after learning mlua's.
+        let Some((_, pays)) = CALLS.get(index as usize) else {
+            // `paying` made the closure with its place in `CALLS`.
             process::abort()
         };
         let top = ffi::lua_gettop(state);
@@ -985,7 +1206,7 @@ unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
         if !paid {
             over(state)
         }
-        callback(state)
+        raising(state)
     }
 }
 

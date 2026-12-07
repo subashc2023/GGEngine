@@ -11,8 +11,8 @@ use crate::grant::Capability;
 
 /// Adds `gg.clock` and `gg.set_clock` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("clock", lua.create_function(clock)?)?;
-    gg.raw_set("set_clock", lua.create_function(set_clock)?)
+    gg.raw_set("clock", super::hooks::function(lua, clock)?)?;
+    gg.raw_set("set_clock", super::hooks::function(lua, set_clock)?)
 }
 
 /// `gg.clock()`: the world's clock as a table, or nil without one.

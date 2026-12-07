@@ -15,8 +15,11 @@ use crate::{Contact, Entity, World};
 
 /// Adds `gg.contacts` and `gg.contact_events` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("contacts", lua.create_function(contacts)?)?;
-    gg.raw_set("contact_events", lua.create_function(contact_events)?)?;
+    gg.raw_set("contacts", super::hooks::function(lua, contacts)?)?;
+    gg.raw_set(
+        "contact_events",
+        super::hooks::function(lua, contact_events)?,
+    )?;
     Ok(())
 }
 

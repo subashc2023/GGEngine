@@ -99,16 +99,19 @@ const RERUN_BUDGETS: u64 = 16;
 /// another. A refusal runs the load again without the mod, unless it and the mods leaving with it
 /// list no data scripts, which leaves the data as it was. One load runs again at most 16 times,
 /// and those reruns spend at most 16 budgets together: a mod's stage gets what they have left, if
-/// less than a budget. Past either, every mod is refused (`mod.budget`), the game's own included:
-/// those the load hasn't settled, and those its last run had loaded, since they loaded beside data
-/// of mods now refused. So failing mods run the load's scripts 17 times at most, and spend 16
-/// budgets more at most, though they may get every mod refused.
+/// less than a budget. The reads of the data after each mod with data scripts, in all the load's
+/// runs, make at most 16 full reads' values and strings together. Past any of these, every mod is
+/// refused (`mod.budget`), the game's own included: those the load hasn't settled, and those its
+/// last run had loaded, since they loaded beside data of mods now refused. So failing mods run the
+/// load's scripts 17 times at most, and spend 16 budgets more at most, though they may get every
+/// mod refused.
 ///
 /// A load takes at most 64 mods, each named by at most 128 bytes and listing at most 256 files,
-/// wherever the mods come from. Each is held to installed mods' bytes: 1 MiB of manifest, 16 MiB a
-/// file and 64 MiB together. Each file compiles once a load, however many times the load runs it,
-/// and keeps its bytecode by its mod and path: two mods' files never share it. A refused mod's
-/// bytecode goes.
+/// wherever the mods come from. Each is held to installed mods' bytes: 1 MiB of manifest, and
+/// 16 MiB of files together. The mods a load takes hold 16 MiB of files together, the game's own
+/// first: a mod whose files would pass that is refused (`mod.budget`). Each file compiles once a
+/// load, however many times the load runs it, and keeps its bytecode by its mod and path: two
+/// mods' files never share it. A refused mod's bytecode goes.
 ///
 /// A run's mods go whole into its snapshots and recording, data scripts included. So a lockstep
 /// joiner runs its host's mods, and a replay runs its recording's, each granted no more than its
@@ -203,21 +206,20 @@ impl Mods {
     /// Their scripts declare their components in that world. Each mod is granted what it asks for
     /// if `limits` allows. Warns of each mod it refuses:
     ///
-    /// - `mod.unreadable`: installed files that can't be read, or scripts past 16 MiB each or
-    ///   64 MiB together.
+    /// - `mod.unreadable`: installed files that can't be read, or scripts past 16 MiB together.
     /// - `mod.bad`: a manifest that doesn't read, is past 1 MiB, lists a file twice or more than
     ///   256 files, a file path that isn't a `.luau` file inside its folder, a capability of the
-    ///   tool API's, or a name past 128 bytes or another mod has. Also files past 16 MiB each or
-    ///   64 MiB together, and mods past the 64th, wherever they come from: one warning names the
-    ///   first.
+    ///   tool API's, or a name past 128 bytes or another mod has. Also files past 16 MiB together,
+    ///   and mods past the 64th, wherever they come from: one warning names the first.
     /// - `grant.unknown`: a capability that doesn't exist.
     /// - `mod.wrong_game`: another game's mod.
     /// - `mod.ungranted`: more than `limits`, or a chunk reaching past what it asked for.
     /// - `mod.dependency`: a dependency that isn't there or was refused, or a cycle of them.
     /// - `data.bad`: its data stage failing or leaving what isn't data, naming the key.
     /// - `reflect.name_taken`: a declared component type another script declared.
-    /// - `mod.budget`: the load ran again 16 times, or its reruns spent their 16 budgets, before it
-    ///   settled the mod.
+    /// - `mod.budget`: files that would take the load's past 16 MiB together; or the load ran
+    ///   again 16 times, its reruns spent their 16 budgets, or its reads of the data passed 16 full
+    ///   reads, before it settled the mod.
     /// - A script's load failing.
     pub fn load(cx: &mut Context, limits: Grant) -> Self {
         Self::load_with(cx, limits, &[])
@@ -319,6 +321,11 @@ impl Set {
                     "the mods' load's runs after refusals spent their {RERUN_BUDGETS} budgets of \
                      {BUDGET} of Luau's interrupts"
                 ),
+                Stopped::Read => format!(
+                    "the mods' load's reads of their data, one after each mod with data scripts, \
+                     passed {} full reads, the most a load makes",
+                    data::READS
+                ),
             };
             for (manifest, _) in order.drain(..) {
                 let name = &manifest.name;
@@ -361,6 +368,8 @@ impl Set {
         let forget = |order: &[(Manifest, ModText)]| {
             compiles.keep(|name| order.iter().any(|(manifest, _)| manifest.name == name));
         };
+        // What the reads of the data have left, in every run of the load.
+        let mut pool = data::Pool::load();
         // Once the load has run again: how often, and the interrupts its reruns have left.
         let mut reruns: Option<(u32, u64)> = None;
         let rerun = |reruns: &mut Option<(u32, u64)>| {
@@ -379,9 +388,10 @@ impl Set {
                 })
                 .collect();
             let left = reruns.as_mut().map(|(_, left)| left);
-            let data = match data::stage(&staged, &compiles, left) {
+            let data = match data::stage(&staged, &compiles, left, &mut pool) {
                 Ok(data) => data,
                 Err((_, Short::Spent)) => return Err(Stopped::Spent),
+                Err((_, Short::Read)) => return Err(Stopped::Read),
                 Err((at, Short::Failed(error))) => {
                     let name = order[at].0.name.clone();
                     refuse(&name, &error);
@@ -402,6 +412,7 @@ impl Set {
                         at += 1;
                     }
                     Err(Short::Spent) => return Err(Stopped::Spent),
+                    Err(Short::Read) => return Err(Stopped::Read),
                     Err(Short::Failed(error)) => {
                         let name = manifest.name.clone();
                         refuse(&name, &error);
@@ -497,6 +508,19 @@ impl Set {
             return Err(bad(format!(
                 "its files are past the most a mod's may have together, {MOST_MOD} bytes"
             )));
+        }
+        // A load compiles the files of each mod it takes, the game's own first.
+        let taken = (read.iter().flat_map(|(_, text)| &text.files))
+            .map(|(_, script)| script.len() as u64)
+            .sum::<u64>();
+        if taken + total > MOST_LOAD {
+            return Err(Error::new(
+                "mod.budget",
+                format!(
+                    "mod `{name}`: its files would take those of the mods the load takes past \
+                     {MOST_LOAD} bytes, the most a load compiles"
+                ),
+            ));
         }
         Ok(())
     }
@@ -636,6 +660,8 @@ enum Stopped {
     Reruns,
     /// Its reruns spent their [`RERUN_BUDGETS`] budgets.
     Spent,
+    /// Its reads of the data passed their pool ([`data::Pool`]).
+    Read,
 }
 
 /// Takes mod `name` out of `order`, and the mods that depend on it, directly or not, refusing each
@@ -766,9 +792,15 @@ const RON_SHOWN: usize = 512;
 /// The most bytes of each of a mod's scripts.
 const MOST_SCRIPT: u64 = 16 << 20;
 
-/// The most bytes of a mod's scripts together. A file listed through several links, hard or not,
-/// counts once for each.
-const MOST_MOD: u64 = 64 << 20;
+/// The most bytes of the files of the mods one load takes, together, which it compiles.
+///
+/// Each file compiles once a load, at 16 to 28 MB/s on the main thread, and its bytecode, 0.5 to
+/// 2.8 times its text, stays until the load ends. So a load compiles for about a second at most.
+const MOST_LOAD: u64 = 16 << 20;
+
+/// The most bytes of a mod's scripts together: a load's. A file listed through several links, hard
+/// or not, counts once for each.
+const MOST_MOD: u64 = MOST_LOAD;
 
 /// The UTF-8 text of the regular file at `path`, of at most `most` bytes.
 ///
@@ -1026,7 +1058,7 @@ mod tests {
         // so may a function added to `gg`, as its table grows; a platform never.
         assert_eq!(
             held(&mods).1,
-            559_904,
+            576_264,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {
@@ -1135,7 +1167,7 @@ mod tests {
     }
 
     /// A mod list past what a load takes is refused with `mod.bad`, wherever it comes from: past
-    /// 64 mods, 256 files a manifest, a manifest's 1 MiB, or a file's 16 MiB or a mod's 64 MiB. One
+    /// 64 mods, 256 files a manifest, a manifest's 1 MiB, or a file's or a mod's 16 MiB. One
     /// warning tells of the mods past the 64th. Installed mods' folders past the room the game's
     /// own mods leave aren't read.
     ///
@@ -1289,12 +1321,9 @@ mod tests {
 
     /// A mod's scripts catch errors that name the file loading by its path's first bytes. A mod
     /// taken as text, as a client takes its server's, may list a path as long as its manifest
-    /// allows, with no disk to bound it. Each error its chunk or its tick catches is under 1 KiB.
-    ///
-    /// They're caught in the chunk's and the tick's own frames: mlua's traceback names each Luau
-    /// function's chunk by the path's first 255 bytes, as Luau does, so an error caught deeper
-    /// holds more of it (docs/DEFECTS.md). Where `gg.declare`'s refusals named the path whole, each
-    /// held all 64 KiB of it.
+    /// allows, with no disk to bound it. Each error its chunk or its tick catches is under 1 KiB:
+    /// an engine error names the line that called by the path's first 64 bytes, and holds no
+    /// traceback. Where `gg.declare`'s refusals named the path whole, each held all 64 KiB of it.
     #[test]
     fn a_mod_s_errors_name_its_long_path_by_its_first_bytes() {
         let dir = Scratch::new("mods-long-path");
@@ -1522,6 +1551,102 @@ mod tests {
         assert_eq!(names(&cx), ["d"]);
         // Five mods of two files each, though the data scripts ran many times.
         assert_eq!(compiled() - before, 10);
+    }
+
+    /// A load compiles at most 16 MiB of its mods' files together, the game's own mods' first. A
+    /// mod whose files would take it past is refused (`mod.budget`) before any of them compiles,
+    /// and a later mod that fits loads.
+    ///
+    /// Where a load took each mod within its own 64 MiB, 64 mods compiled 4 GiB, for minutes.
+    #[test]
+    fn a_load_compiles_at_most_16_mib_of_files() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-load-cap");
+        let manifest = |name: &str, data: &str, scripts: &str| {
+            format!(
+                "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", \
+                 capabilities: [\"read:Counter\", \"write:Counter\"], data: [{data}], \
+                 scripts: [{scripts}])"
+            )
+        };
+        let big = " ".repeat(15 << 20);
+        let (a, a_files) = (
+            manifest("a", "\"a.luau\", \"big.luau\"", ""),
+            [("a.luau", "error(\"no\")"), ("big.luau", big.as_str())],
+        );
+        let padded = format!("{}{}", counting_by("Padded", "1"), " ".repeat(2 << 20));
+        let (b, b_files) = (manifest("b", "", "\"b.luau\""), [("b.luau", &*padded)]);
+        let good = counting_by("Good", "1");
+        let (c, c_files) = (manifest("c", "", "\"c.luau\""), [("c.luau", &*good)]);
+        let own = [
+            GameMod {
+                manifest: &a,
+                files: &a_files,
+            },
+            GameMod {
+                manifest: &b,
+                files: &b_files,
+            },
+            GameMod {
+                manifest: &c,
+                files: &c_files,
+            },
+        ];
+        let (mut cx, _) = modded(&dir.0, 0);
+        let compiled = || super::super::compile::COMPILED.with(std::cell::Cell::get);
+        let before = compiled();
+        let _mods = Mods::load_with(&mut cx, Grant::all(), &own);
+        assert_eq!(names(&cx), ["c"]);
+        assert_eq!(codes(&logged), ["mod.budget", "data.bad"]);
+        // `a`'s first data script, which fails, and `c`'s script.
+        assert_eq!(compiled() - before, 2);
+    }
+
+    /// The reads of the data after each mod share a pool of 16 full reads a load. Past it, every
+    /// mod is refused (`mod.budget`), as past the reruns. A mod without data scripts leaves the data
+    /// as it was, unread.
+    ///
+    /// The pool here holds three reads of a mod's data, a small scale of the load's. Where each
+    /// read had a full read's room, 64 mods after one that left a million values read 64 million.
+    #[test]
+    fn a_load_s_reads_of_its_data_share_a_pool() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-reads");
+        let many = "data.extend({ { type = \"item\", name = \"many\", \
+                    values = table.create(1000, 1) } })";
+        install_staged(&dir.0, "a", &[], many, &counting_by("A", "1"));
+        let both = "\"read:Counter\", \"write:Counter\"";
+        for name in ["b", "c", "d", "e", "f"] {
+            install(
+                &dir.0,
+                name,
+                "Modded",
+                both,
+                &counting_by(&name.to_uppercase(), "1"),
+            );
+        }
+        let read = || super::super::data::READ.with(std::cell::Cell::get);
+        let (mut cx, _) = modded(&dir.0, 0);
+        let before = read();
+        let _mods = Mods::load(&mut cx, Grant::all());
+        assert_eq!(names(&cx).len(), 6);
+        let once = read() - before;
+        assert!((1000..1100).contains(&once), "{once} values read");
+        drop(_mods);
+        // Mods with data scripts read the data after each.
+        let dir = Scratch::new("mods-reads-pooled");
+        install_staged(&dir.0, "a", &[], many, &counting_by("A", "1"));
+        for name in ["b", "c", "d", "e", "f"] {
+            let counting = counting_by(&name.to_uppercase(), "1");
+            install_staged(&dir.0, name, &[], "local _ = 1", &counting);
+        }
+        super::super::data::POOLED.set(Some(3 * once));
+        let (mut cx, _) = modded(&dir.0, 0);
+        let mods = Mods::load(&mut cx, Grant::all());
+        super::super::data::POOLED.set(None);
+        assert!(names(&cx).is_empty());
+        assert_eq!(codes(&logged), ["mod.budget"; 6]);
+        assert_eq!(mods.data().items(), 0);
     }
 
     /// Each mod runs its own scripts under its own grant, though two of them name files whose

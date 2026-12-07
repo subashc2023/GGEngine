@@ -206,9 +206,9 @@ fn asked(world: &mut World) -> &mut Asked {
 
 /// Adds `gg.save`, `gg.load` and `gg.quit` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("save", lua.create_function(save)?)?;
-    gg.raw_set("load", lua.create_function(load)?)?;
-    gg.raw_set("quit", lua.create_function(quit)?)
+    gg.raw_set("save", super::hooks::function(lua, save)?)?;
+    gg.raw_set("load", super::hooks::function(lua, load)?)?;
+    gg.raw_set("quit", super::hooks::function(lua, quit)?)
 }
 
 /// The name `name` gives a save.

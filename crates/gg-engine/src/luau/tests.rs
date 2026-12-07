@@ -3325,10 +3325,21 @@ pub(super) fn called<R: mlua::FromLuaMulti>(
     })
 }
 
-/// The code of the engine's error `ran` failed with, if any.
+/// The code of the engine's error `ran` failed with, if any, read from its text as a script gets
+/// it (`path:line: [code] message`).
 pub(super) fn code_of<R>(ran: &mlua::Result<R>) -> Option<&'static str> {
-    let error = ran.as_ref().err()?;
-    error.downcast_ref::<Error>().map(Error::code)
+    thread_local! {
+        /// Each code read, kept for the thread's tests to compare.
+        static CODES: RefCell<HashSet<&'static str>> = RefCell::default();
+    }
+    let text = ran.as_ref().err()?.to_string();
+    let code = super::code_in(&text)?;
+    let kept = CODES.with_borrow(|codes| codes.get(code).copied());
+    Some(kept.unwrap_or_else(|| {
+        let code: &'static str = Box::leak(code.into());
+        CODES.with_borrow_mut(|codes| codes.insert(code));
+        code
+    }))
 }
 
 /// The mistakes scripts make most fail with the engine's codes, and a misspelt field names the
@@ -3392,6 +3403,249 @@ fn common_script_mistakes_fail_with_codes() {
         let (code, message) = tried(text);
         assert_eq!(code, Some(expected), "{text}: {message}");
     }
+}
+
+/// A script's `pcall` gets an engine call's error as a Luau string, `path:line: [code] message`:
+/// the line that called, then the engine's code, without a traceback. mlua's errors reading an
+/// argument are `script.bad_argument`. So on a game's VM and on a grantless mod's.
+///
+/// Where the engine raised mlua's errors, a script got userdata.
+#[test]
+fn a_script_gets_an_engine_call_s_error_as_a_string_with_its_code() {
+    // Each call, and its code on a game's VM and on a grantless mod's.
+    let calls = [
+        (
+            "gg.component(\"Nope\")",
+            "reflect.unknown_type",
+            "mod.ungranted",
+        ),
+        ("gg.despawn(gone)", "ecs.no_entity", "mod.ungranted"),
+        ("mover[1] = 2", "script.bad_argument", "script.bad_argument"),
+        (
+            "gg.srgb(\"red\")",
+            "script.bad_argument",
+            "script.bad_argument",
+        ),
+        (
+            "math.sin(\"x\")",
+            "script.bad_argument",
+            "script.bad_argument",
+        ),
+        (
+            "gg.quat.mul(1, 2)",
+            "script.bad_argument",
+            "script.bad_argument",
+        ),
+    ];
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mover = handle(world.spawn(Mover::new()).to_bits());
+    let gone = world.spawn(());
+    world.despawn(gone).expect("alive");
+    let gone = handle(gone.to_bits());
+    let grantless = Held::new("grantless".to_owned(), crate::grant::Grant::default());
+    let hosts = [
+        (false, Host::new(None)),
+        (true, Host::new(Some((grantless, 1 << 26)))),
+    ];
+    for (held, host) in hosts {
+        let mut host = host.expect("Luau starts");
+        let globals = host.lua.globals();
+        globals.raw_set("mover", mover).expect("a global");
+        globals.raw_set("gone", gone).expect("a global");
+        for (call, game, held_code) in calls {
+            let code = if held { held_code } else { game };
+            let text = format!(
+                "local ok, error = pcall(function()\n\
+                 {call}\n\
+                 end)\n\
+                 return ok, type(error), tostring(error)"
+            );
+            let ran = called::<(bool, String, String)>(&mut host, &mut world, &text, ());
+            let (ok, kind, message) = ran.unwrap_or_else(|error| panic!("{call}: {error}"));
+            assert!(!ok, "{call} failed");
+            assert_eq!(kind, "string", "{call}: {message}");
+            assert_eq!(code_in(&message), Some(code), "{call}: {message}");
+            assert!(message.contains(&format!(":2: [{code}] ")), "{message}");
+            assert!(!message.contains("traceback"), "{message}");
+        }
+    }
+}
+
+/// Every Rust function a script reaches raises its errors as strings: each function of `gg`, its
+/// tables and `math`, `print`, `tostring` and `require`, an entity's metamethods, a table of
+/// handles' `__index`, and the setters `gg.ui.of` makes, each given arguments of every kind wrong.
+/// A VM holding one that raises mlua's errors doesn't start.
+///
+/// The engine keeps mlua's errors back by passing on two of mlua's `#[doc(hidden)]` methods, as of
+/// the 0.12.2 the workspace pins: `FromLuaMulti::from_stack_args` and
+/// `IntoLuaMulti::push_into_stack_multi`. An upgrade of mlua that changes them, or that fails
+/// elsewhere in its function, lets its errors escape as userdata, which this finds.
+#[test]
+fn every_engine_function_raises_its_errors_as_strings() {
+    let text = r#"
+        local Mover = gg.component("Mover")
+        local tried, failed, escaped = 0, 0, {}
+        local function try(name, f, ...)
+            tried += 1
+            local ok, error = pcall(f, ...)
+            if not ok then
+                failed += 1
+                if type(error) ~= "string" then
+                    table.insert(escaped, name)
+                end
+            end
+        end
+        local wrong = {
+            {},
+            { {}, {}, {}, {}, {}, {} },
+            { "x", "x", "x", "x", "x", "x" },
+            { 0 / 0, true, vector.zero, -1, "x", {} },
+            { mover, mover, mover, mover },
+        }
+        local seen = {}
+        local function sweep(prefix, functions)
+            local names = {}
+            for name in functions do
+                table.insert(names, name)
+            end
+            table.sort(names)
+            for _, name in names do
+                local value = functions[name]
+                if type(value) == "function" then
+                    for _, args in wrong do
+                        try(prefix .. name, value, table.unpack(args, 1, 6))
+                    end
+                elseif type(value) == "table" and not seen[value] then
+                    seen[value] = true
+                    sweep(prefix .. name .. ".", value)
+                end
+            end
+        end
+        sweep("gg.", gg)
+        sweep("math.", math)
+        if ui_of then
+            sweep("gg.ui.of(1).", gg.ui.of(1))
+        end
+        for _, f in { print, tostring, require or print } do
+            for _, args in wrong do
+                try("global", f, table.unpack(args, 1, 6))
+            end
+        end
+        try("entity read", function() return mover.speed end)
+        try("entity write", function() mover[Mover.speed] = "fast" end)
+        try("entity text", function() return tostring(Mover.speed) end)
+        try("handles", function() return Mover.nope end)
+        try("handles' key", function() return Mover[1] end)
+        return tried, failed, table.concat(escaped, ", ")
+    "#;
+    let mut world = World::default();
+    world.register::<Mover>().expect("described");
+    let mover = handle(world.spawn(Mover::new()).to_bits());
+    let reader = Held::new("reader".to_owned(), crate::grant::Grant::all());
+    let hosts = [
+        ("a game's", true, Host::new(None)),
+        ("a mod's", false, Host::new(Some((reader, 1 << 26)))),
+    ];
+    for (whose, ui, host) in hosts {
+        let mut host = host.expect("Luau starts");
+        let globals = host.lua.globals();
+        globals.raw_set("mover", mover).expect("a global");
+        globals.raw_set("ui_of", ui).expect("a global");
+        let ran = called::<(u32, u32, String)>(&mut host, &mut world, text, ());
+        let (tried, failed, escaped) = ran.unwrap_or_else(|error| panic!("{whose}: {error}"));
+        assert!(
+            escaped.is_empty(),
+            "{whose}: these raised mlua's errors: {escaped}"
+        );
+        assert!(
+            tried > 500 && failed > 400,
+            "{whose}: {failed} of {tried} failed"
+        );
+    }
+    // A VM holding a function of mlua's own.
+    let lua = Host::vm(true).expect("Luau starts");
+    let own = lua.create_function(|_, ()| Ok(())).expect("made");
+    lua.globals().raw_set("own", own).expect("a global");
+    let entities = lua.create_table().expect("a table");
+    let refused = super::hooks::check_raising(&lua, &entities).expect_err("refused");
+    assert!(refused.to_string().contains("`own`"), "{refused}");
+}
+
+/// A script that keeps the engine's errors keeps them in its VM's memory, which the VM's limit
+/// holds: each error kept costs its VM at least its text, and keeping more fails as the memory
+/// runs out. Each error here lists the world's 40 types.
+///
+/// Where the engine raised mlua's errors, each kept its message and a traceback on the Rust heap,
+/// outside the VM's limit: 1 MiB of VM kept 1,901 errors of 2.4 KB, 4.6 MB.
+#[test]
+fn engine_errors_a_script_keeps_count_against_its_vm_s_memory() {
+    let mut host = Host::new(None).expect("Luau starts");
+    host.limit_memory(1 << 20);
+    let mut world = World::default();
+    for at in 0..40 {
+        let name = format!("T{at:059}");
+        world
+            .declare(&name, "A test's.", Vec::new())
+            .expect("declared");
+    }
+    let text = "local kept, first = {}, 0\n\
+        local ok = pcall(function()\n\
+            for i = 1, 1000000 do\n\
+                local _, error = pcall(gg.component, \"Nope\" .. i)\n\
+                if i == 1 then first = #tostring(error) end\n\
+                kept[i] = error\n\
+            end\n\
+        end)\n\
+        return #kept, first, ok, type(kept[1])";
+    let ran = called::<(usize, usize, bool, String)>(&mut host, &mut world, text, ());
+    let (kept, first, ok, kind) = ran.expect("ran");
+    assert!(!ok, "keeping {kept} errors fits");
+    assert!(
+        kept * first <= 1 << 20,
+        "{kept} errors of {first} bytes kept"
+    );
+    assert_eq!(kind, "string");
+}
+
+/// A type's tables of handles share one list of its names in a VM, so a table keeps no copy of
+/// them. The VM's memory limit holds less by what its handles keep for as long as it lives.
+///
+/// The type has 4 fields of 64 KiB names. Where each table copied the names, 16 tables of it kept
+/// 4 MiB outside the VM, uncounted, and its limit stayed.
+#[test]
+fn tables_of_a_type_s_handles_share_its_names() {
+    let long = |at: usize| format!("f{at}{}", "x".repeat(1 << 16));
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let mut world = World::default();
+    let fields = (0..4).map(|at| number(long(at))).collect();
+    world
+        .declare("Long", "A test's.", fields)
+        .expect("declared");
+    let mut host = Host::new(None).expect("Luau starts");
+    let limit = |host: &Host| {
+        let limit = host.lua.set_memory_limit(1 << 30).expect("a limit");
+        host.lua.set_memory_limit(limit).expect("a limit");
+        limit
+    };
+    let made_with = limit(&host);
+    let first = called::<()>(&mut host, &mut world, "first = gg.component(\"Long\")", ());
+    first.expect("reached");
+    let lowered = made_with - limit(&host);
+    assert!(lowered >= 4 << 16, "lowered by {lowered} bytes");
+    let used = host.lua.used_memory();
+    let text = "kept = {}\nfor i = 1, 16 do kept[i] = gg.component(\"Long\") end";
+    let (bytes, ran) = crate::allocations::bytes(|| called::<()>(&mut host, &mut world, text, ()));
+    ran.expect("reached");
+    let grown = host.lua.used_memory().saturating_sub(used) as u64;
+    assert!(
+        bytes.saturating_sub(grown) < 64 << 10,
+        "{bytes} bytes allocated, {grown} of them the VM's"
+    );
+    assert_eq!(limit(&host), made_with - lowered, "no handle made");
+    let named = host.shared.named.borrow();
+    assert_eq!(named.len(), 1);
+    assert_eq!(Rc::strong_count(&named[0]), 18, "one list, 17 tables'");
 }
 
 /// A script's component's table reads a hook not yet assigned as nil, and a field it lacks as an

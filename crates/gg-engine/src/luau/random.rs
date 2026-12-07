@@ -114,7 +114,7 @@ fn fail(message: String) -> mlua::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::called;
+    use super::super::tests::{called, code_of};
     use super::super::{Held, Host};
     use super::*;
     use crate::grant::Grant;
@@ -191,9 +191,12 @@ mod tests {
             "math.random(nil, 3)",
         ];
         for text in refusals {
-            let error = called::<()>(&mut host, &mut world, text, ()).expect_err("refused");
-            let code = error.downcast_ref::<Error>().map(Error::code);
-            assert_eq!(code, Some("script.bad_argument"), "{text}: {error}");
+            let refused = called::<()>(&mut host, &mut world, text, ());
+            assert_eq!(
+                code_of(&refused),
+                Some("script.bad_argument"),
+                "{text}: {refused:?}"
+            );
         }
         let wide: f64 = called(
             &mut host,

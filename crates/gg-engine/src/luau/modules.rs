@@ -45,7 +45,7 @@ pub(super) struct Module {
 /// Installs `require` in a game's VM. A mod's VM goes without.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     lua.globals()
-        .raw_set("require", lua.create_function(require)?)
+        .raw_set("require", super::hooks::function(lua, require)?)
 }
 
 /// The path from the project's root of the module that `spec` names, required by the file at

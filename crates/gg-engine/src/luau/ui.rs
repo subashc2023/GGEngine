@@ -63,19 +63,19 @@ impl Read {
 /// Adds `gg.ui` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     let ui = lua.create_table()?;
-    ui.raw_set("set_text", lua.create_function(set_text)?)?;
-    ui.raw_set("set_visible", lua.create_function(set_visible)?)?;
-    ui.raw_set("set_disabled", lua.create_function(set_disabled)?)?;
-    ui.raw_set("set_value", lua.create_function(set_value)?)?;
-    ui.raw_set("set_offset", lua.create_function(set_offset)?)?;
-    ui.raw_set("set_fill", lua.create_function(set_fill)?)?;
-    ui.raw_set("set_reveal", lua.create_function(set_reveal)?)?;
-    ui.raw_set("set_color", lua.create_function(set_color)?)?;
-    ui.raw_set("set_image", lua.create_function(set_image)?)?;
-    ui.raw_set("set_focus", lua.create_function(set_focus)?)?;
-    ui.raw_set("pressed", lua.create_function(pressed)?)?;
-    ui.raw_set("changed", lua.create_function(changed)?)?;
-    ui.raw_set("of", lua.create_function(of)?)?;
+    ui.raw_set("set_text", super::hooks::function(lua, set_text)?)?;
+    ui.raw_set("set_visible", super::hooks::function(lua, set_visible)?)?;
+    ui.raw_set("set_disabled", super::hooks::function(lua, set_disabled)?)?;
+    ui.raw_set("set_value", super::hooks::function(lua, set_value)?)?;
+    ui.raw_set("set_offset", super::hooks::function(lua, set_offset)?)?;
+    ui.raw_set("set_fill", super::hooks::function(lua, set_fill)?)?;
+    ui.raw_set("set_reveal", super::hooks::function(lua, set_reveal)?)?;
+    ui.raw_set("set_color", super::hooks::function(lua, set_color)?)?;
+    ui.raw_set("set_image", super::hooks::function(lua, set_image)?)?;
+    ui.raw_set("set_focus", super::hooks::function(lua, set_focus)?)?;
+    ui.raw_set("pressed", super::hooks::function(lua, pressed)?)?;
+    ui.raw_set("changed", super::hooks::function(lua, changed)?)?;
+    ui.raw_set("of", super::hooks::function(lua, of)?)?;
     ui.set_readonly(true);
     gg.raw_set("ui", ui)
 }
@@ -122,7 +122,7 @@ fn bound<A: FromLuaMulti + 'static>(
     player: u8,
     set: fn(&Lua, A) -> mlua::Result<()>,
 ) -> mlua::Result<Function> {
-    lua.create_function(move |lua, args: A| {
+    super::hooks::function(lua, move |lua, args: A| {
         shared(|shared| {
             shared.ui_player.set(Some(player));
             Ok(())

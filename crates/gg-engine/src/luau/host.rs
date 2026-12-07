@@ -93,6 +93,9 @@ impl Host {
             shared: Shared {
                 world: RefCell::new(World::default()),
                 fields: RefCell::new(Vec::new()),
+                named: RefCell::new(Vec::new()),
+                limit: Cell::new(limit),
+                outside: Cell::new(0),
                 loading: RefCell::new(None),
                 budget: Cell::new(BUDGET),
                 held,
@@ -115,7 +118,6 @@ impl Host {
             scripts: Vec::new(),
             folders: Vec::new(),
             resolved: None,
-            limit,
             goal: 0,
             gone: Gone::default(),
         };
@@ -143,12 +145,12 @@ impl Host {
         let luau: Function = globals.raw_get("tostring")?;
         let to = luau.clone();
         let print = move |lua: &Lua, values: Variadic<Lua_>| print(lua, &to, &values);
-        globals.raw_set("print", lua.create_function(print)?)?;
+        globals.raw_set("print", hooks::function(&lua, print)?)?;
         let tostring = move |lua: &Lua, value: Lua_| written(lua, &luau, value);
-        globals.raw_set("tostring", lua.create_function(tostring)?)?;
+        globals.raw_set("tostring", hooks::function(&lua, tostring)?)?;
         let math: Table = globals.raw_get("math")?;
         // Drawn from the world's stream, whose seed is the run's.
-        math.raw_set("random", lua.create_function(random::random)?)?;
+        math.raw_set("random", hooks::function(&lua, random::random)?)?;
         math.raw_remove("randomseed")?;
         type Unary = fn(f64) -> f64;
         let unary: [(&str, Unary); 11] = [
@@ -165,14 +167,14 @@ impl Host {
             ("log10", libm::log10),
         ];
         for (name, f) in unary {
-            math.raw_set(name, lua.create_function(move |_, x: f64| Ok(f(x)))?)?;
+            math.raw_set(name, hooks::function(&lua, move |_, x: f64| Ok(f(x)))?)?;
         }
-        let atan2 = lua.create_function(|_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
+        let atan2 = hooks::function(&lua, |_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
         math.raw_set("atan2", atan2)?;
-        let pow = lua.create_function(|_, (x, y): (f64, f64)| Ok(libm::pow(x, y)))?;
+        let pow = hooks::function(&lua, |_, (x, y): (f64, f64)| Ok(libm::pow(x, y)))?;
         math.raw_set("pow", pow)?;
         // Luau's `log` on libm; bases 2 and 10 use their own functions.
-        let log = lua.create_function(|_, (x, base): (f64, Option<f64>)| {
+        let log = hooks::function(&lua, |_, (x, base): (f64, Option<f64>)| {
             Ok(match base {
                 None => libm::log(x),
                 Some(2.0) => libm::log2(x),
@@ -186,67 +188,69 @@ impl Host {
         hooks::check_library(&lua)?;
 
         let entities = lua.create_table()?;
-        entities.raw_set("__index", lua.create_function(read)?)?;
-        entities.raw_set("__newindex", lua.create_function(write)?)?;
-        entities.raw_set("__tostring", lua.create_function(describe)?)?;
+        entities.raw_set("__index", hooks::function(&lua, read)?)?;
+        entities.raw_set("__newindex", hooks::function(&lua, write)?)?;
+        entities.raw_set("__tostring", hooks::function(&lua, describe)?)?;
         // Every script's entities share it. It's read-only like Luau's sandboxed libraries and
         // vectors.
         entities.set_readonly(true);
         lua.set_type_metatable::<LightUserData>(Some(entities.clone()));
 
         let gg = lua.create_table()?;
-        gg.raw_set("component", lua.create_function(component)?)?;
-        gg.raw_set("declare", lua.create_function(declare)?)?;
+        gg.raw_set("component", hooks::function(&lua, component)?)?;
+        gg.raw_set("declare", hooks::function(&lua, declare)?)?;
         gg.raw_set("entity", handle(0))?;
         let quat = lua.create_table()?;
         quat.raw_set("identity", vector_of(Quat::IDENTITY))?;
         let rotation = |rotate: fn(f32) -> Quat| {
-            lua.create_function(move |_, angle: f64| Ok(vector_of(rotate(angle as f32))))
+            hooks::function(&lua, move |_, angle: f64| {
+                Ok(vector_of(rotate(angle as f32)))
+            })
         };
         quat.raw_set("from_rotation_x", rotation(Quat::from_rotation_x)?)?;
         quat.raw_set("from_rotation_y", rotation(Quat::from_rotation_y)?)?;
         quat.raw_set("from_rotation_z", rotation(Quat::from_rotation_z)?)?;
-        let axis_angle = lua.create_function(|_, (axis, angle): (Vector, f64)| {
+        let axis_angle = hooks::function(&lua, |_, (axis, angle): (Vector, f64)| {
             let axis = unit_axis(vec3_of(axis), angle)?;
             Ok(vector_of(Quat::from_axis_angle(axis, angle as f32)))
         })?;
         quat.raw_set("from_axis_angle", axis_angle)?;
-        let mul = lua.create_function(|_, (a, b): (Vector, Vector)| {
+        let mul = hooks::function(&lua, |_, (a, b): (Vector, Vector)| {
             Ok(vector_of(quat_of(a) * quat_of(b)))
         })?;
         quat.raw_set("mul", mul)?;
-        let rotate = lua.create_function(|_, (q, v): (Vector, Vector)| {
+        let rotate = hooks::function(&lua, |_, (q, v): (Vector, Vector)| {
             Ok(vector3_of(quat_of(q) * vec3_of(v)))
         })?;
         quat.raw_set("rotate", rotate)?;
         quat.set_readonly(true);
         gg.raw_set("quat", quat)?;
-        gg.raw_set("cast_ray", lua.create_function(cast_ray)?)?;
-        gg.raw_set("cast_sphere", lua.create_function(cast_sphere)?)?;
-        gg.raw_set("cast_box", lua.create_function(cast_box)?)?;
-        gg.raw_set("cast_capsule", lua.create_function(cast_capsule)?)?;
-        gg.raw_set("find_path", lua.create_function(find_path)?)?;
-        gg.raw_set("carve", lua.create_function(carve)?)?;
-        gg.raw_set("tile", lua.create_function(tile)?)?;
-        gg.raw_set("set_tile", lua.create_function(set_tile)?)?;
-        gg.raw_set("floor", lua.create_function(floor)?)?;
-        gg.raw_set("set_floor", lua.create_function(set_floor)?)?;
-        gg.raw_set("fits", lua.create_function(fits)?)?;
-        gg.raw_set("sand", lua.create_function(sand)?)?;
-        gg.raw_set("paint_sand", lua.create_function(paint_sand)?)?;
-        gg.raw_set("tween", lua.create_function(tween)?)?;
-        gg.raw_set("play", lua.create_function(play)?)?;
-        gg.raw_set("set_param", lua.create_function(set_param)?)?;
-        gg.raw_set("play_sound", lua.create_function(play_sound)?)?;
-        gg.raw_set("play_music", lua.create_function(play_music)?)?;
-        gg.raw_set("set_volume", lua.create_function(set_volume)?)?;
-        gg.raw_set("change_scene", lua.create_function(change_scene)?)?;
-        gg.raw_set("set_time_scale", lua.create_function(set_time_scale)?)?;
-        gg.raw_set("time_scale", lua.create_function(time_scale)?)?;
-        gg.raw_set("srgb", lua.create_function(srgb)?)?;
-        gg.raw_set("hex", lua.create_function(hex)?)?;
-        gg.raw_set("strike", lua.create_function(strike)?)?;
-        gg.raw_set("nearest_swarmer", lua.create_function(nearest_swarmer)?)?;
+        gg.raw_set("cast_ray", hooks::function(&lua, cast_ray)?)?;
+        gg.raw_set("cast_sphere", hooks::function(&lua, cast_sphere)?)?;
+        gg.raw_set("cast_box", hooks::function(&lua, cast_box)?)?;
+        gg.raw_set("cast_capsule", hooks::function(&lua, cast_capsule)?)?;
+        gg.raw_set("find_path", hooks::function(&lua, find_path)?)?;
+        gg.raw_set("carve", hooks::function(&lua, carve)?)?;
+        gg.raw_set("tile", hooks::function(&lua, tile)?)?;
+        gg.raw_set("set_tile", hooks::function(&lua, set_tile)?)?;
+        gg.raw_set("floor", hooks::function(&lua, floor)?)?;
+        gg.raw_set("set_floor", hooks::function(&lua, set_floor)?)?;
+        gg.raw_set("fits", hooks::function(&lua, fits)?)?;
+        gg.raw_set("sand", hooks::function(&lua, sand)?)?;
+        gg.raw_set("paint_sand", hooks::function(&lua, paint_sand)?)?;
+        gg.raw_set("tween", hooks::function(&lua, tween)?)?;
+        gg.raw_set("play", hooks::function(&lua, play)?)?;
+        gg.raw_set("set_param", hooks::function(&lua, set_param)?)?;
+        gg.raw_set("play_sound", hooks::function(&lua, play_sound)?)?;
+        gg.raw_set("play_music", hooks::function(&lua, play_music)?)?;
+        gg.raw_set("set_volume", hooks::function(&lua, set_volume)?)?;
+        gg.raw_set("change_scene", hooks::function(&lua, change_scene)?)?;
+        gg.raw_set("set_time_scale", hooks::function(&lua, set_time_scale)?)?;
+        gg.raw_set("time_scale", hooks::function(&lua, time_scale)?)?;
+        gg.raw_set("srgb", hooks::function(&lua, srgb)?)?;
+        gg.raw_set("hex", hooks::function(&lua, hex)?)?;
+        gg.raw_set("strike", hooks::function(&lua, strike)?)?;
+        gg.raw_set("nearest_swarmer", hooks::function(&lua, nearest_swarmer)?)?;
         contacts::install(&lua, &gg)?;
         events::install(&lua, &gg)?;
         saves::install(&lua, &gg)?;
@@ -263,6 +267,7 @@ impl Host {
         if modules {
             modules::install(&lua)?;
         }
+        hooks::check_raising(&lua, &entities)?;
         lua.sandbox(true)?;
         hooks::install(&lua)?;
         // Collected only at set points ([`collect`](Self::collect)), because Luau's own pacing uses
@@ -290,16 +295,20 @@ impl Host {
         self.lua.gc_stop();
         let alive = self.lua.used_memory();
         let goal = alive + alive.max(LEAST_GARBAGE);
-        self.goal = goal.min(alive.midpoint(self.limit.max(alive)));
+        let limit = self
+            .shared
+            .limit
+            .get()
+            .saturating_sub(self.shared.outside.get());
+        self.goal = goal.min(alive.midpoint(limit.max(alive)));
     }
 
-    /// Holds the VM to `limit` bytes in place of its own limit, for a test that passes it.
+    /// Holds the VM to `limit` bytes in place of its own limit, for a test that passes it. What
+    /// the VM keeps outside its heap holds it less by as much ([`Shared::keeps`]).
     #[cfg(test)]
     pub(super) fn limit_memory(&mut self, limit: usize) {
-        self.lua
-            .set_memory_limit(limit)
-            .expect("a VM of mlua's allocator");
-        self.limit = limit;
+        self.shared.limit.set(limit);
+        self.shared.keeps(&self.lua, 0);
         self.collect(true);
     }
 
@@ -978,8 +987,9 @@ fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: 
     }
     let world = shared.world.borrow();
     let entity = world.id(entity).map(|id| id.to_string());
-    // The engine's own error code, such as for a despawned entity reached.
-    let cause = error.downcast_ref::<Error>().map(Error::code);
+    // The engine's own error code, such as for a despawned entity reached, as the script got it.
+    let text = error.to_string();
+    let cause = super::code_in(&text);
     warn!(
         code = "script.error",
         script = path,

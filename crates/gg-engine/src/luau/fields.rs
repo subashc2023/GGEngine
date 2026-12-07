@@ -94,7 +94,7 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
 /// Two fields whose hashes collide, about one pair in 2^32, take the next free bits in the order
 /// the VM made them. Only that order depends on what the VM ran.
 ///
-/// `component` is the copy of the type's name that [`kept_name`] gives: every handle of the type in
+/// `component` is the copy of the type's name that its [`Named`] holds: every handle of the type in
 /// `fields` keeps that copy, and a handle it makes keeps it too. So handles' types compare by the
 /// copy, not by names, which a script may have declared long and alike.
 pub(super) fn handle_of(
@@ -133,14 +133,102 @@ pub(super) fn handle_of(
     handle(u64::from(bits))
 }
 
-/// The copy of component type `component`'s name that its handles in `fields` share, or a new one
-/// if it has none yet.
+/// The names a component type's tables of handles name in their errors: one list a type, which
+/// its tables in a VM share ([`names`]).
 ///
-/// So a handle keeps none of the name's bytes, which a script may have declared long, and the
-/// table of handles that makes the copy pays for it ([`hooks::handled`](super::hooks::handled)).
-fn kept_name(fields: &[FieldRef], component: &str) -> Rc<str> {
-    let kept = fields.iter().find(|field| *field.component == *component);
-    kept.map_or_else(|| Rc::from(component), |field| Rc::clone(&field.component))
+/// A table keeps no copy of a name, though a script may have declared its type's long and many. The
+/// VM keeps each list it made as long as it lives, so its memory limit holds less by its bytes
+/// ([`Shared::keeps`](super::Shared::keeps)).
+pub(super) struct Named {
+    /// The type's name. Its handles keep this copy too ([`handle_of`]).
+    component: Rc<str>,
+    /// Its fields scripts reach, in the type's order.
+    reached: Vec<Ident>,
+    /// Its fields of kinds scripts don't reach, such as lists.
+    unreached: Vec<Ident>,
+    /// The bytes an error naming its fields pays for ([`super::hooks::naming`]): the type's name,
+    /// a key's first bytes, and the list of the fields scripts reach.
+    listed: u64,
+}
+
+impl Named {
+    /// Whether it lists `fields`, each a name and whether scripts reach it, in their order.
+    fn lists<'f>(&self, fields: impl Iterator<Item = (&'f Ident, bool)>) -> bool {
+        let (mut reached, mut unreached) = (self.reached.iter(), self.unreached.iter());
+        for (field, reaches) in fields {
+            let listed = match reaches {
+                true => reached.next(),
+                false => unreached.next(),
+            };
+            if listed != Some(field) {
+                return false;
+            }
+        }
+        reached.next().is_none() && unreached.next().is_none()
+    }
+}
+
+/// The list of names of type `name`, whose fields are `fields`, that its tables of handles in this
+/// VM share: the one `shared` keeps if it lists them, or a new one kept in its place.
+///
+/// A list kept before keeps living while a table holds it. The type keeps one copy of its name.
+fn names<'f>(
+    lua: &Lua,
+    shared: &Shared,
+    name: &str,
+    fields: impl Iterator<Item = (&'f Ident, bool)> + Clone,
+) -> Rc<Named> {
+    let mut kept = shared.named.borrow_mut();
+    let at = kept.iter().position(|named| *named.component == *name);
+    if let Some(at) = at
+        && kept[at].lists(fields.clone())
+    {
+        return Rc::clone(&kept[at]);
+    }
+    let (mut reached, mut unreached) = (Vec::new(), Vec::new());
+    for (field, reaches) in fields {
+        match reaches {
+            true => reached.push(field.clone()),
+            false => unreached.push(field.clone()),
+        }
+    }
+    reached.shrink_to_fit();
+    unreached.shrink_to_fit();
+    let owned = |names: &[Ident]| {
+        let bytes = names.iter().map(|name| match name {
+            Ident::Owned(name) => name.len(),
+            Ident::Borrowed(_) => 0,
+        });
+        bytes.sum::<usize>() + size_of_val(names)
+    };
+    let mut bytes = size_of::<Named>() + 2 * size_of::<usize>() + owned(&reached);
+    bytes += owned(&unreached);
+    let component = match at {
+        Some(at) => Rc::clone(&kept[at].component),
+        None => {
+            bytes += name.len();
+            Rc::from(name)
+        }
+    };
+    let listed = reached
+        .iter()
+        .map(|field| field.len() as u64 + 4)
+        .sum::<u64>();
+    let named = Rc::new(Named {
+        listed: component.len() as u64 + crate::reflect::NAME_SHOWN as u64 + listed,
+        component,
+        reached,
+        unreached,
+    });
+    let room = kept.capacity();
+    match at {
+        Some(at) => kept[at] = Rc::clone(&named),
+        None => kept.push(Rc::clone(&named)),
+    }
+    bytes += (kept.capacity() - room) * size_of::<Rc<Named>>();
+    drop(kept);
+    shared.keeps(lua, bytes);
+    named
 }
 
 /// 32-bit FNV-1a of the component's and field's names, and of `ty`. Each name is ended by a 0,
@@ -224,9 +312,11 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
 /// fields, by name. It's `None` for a script's own component's table, whose hooks not yet assigned
 /// read as nil.
 ///
-/// It pays for each handle it makes, and the names it copies, before it makes any
-/// ([`hooks::handled`](super::hooks::handled)). Its handles, and the table for its error, keep
-/// their fields' names, and share one copy of the type's ([`kept_name`]).
+/// It pays for each handle it makes, and the names it reads, before it makes any
+/// ([`hooks::handled`](super::hooks::handled)). The table for its error keeps the type's list of
+/// names, which the type's tables share ([`Named`]). Each handle it makes keeps its field's name as
+/// long as the VM lives, so the VM's memory limit holds less by it
+/// ([`Shared::keeps`](super::Shared::keeps)).
 fn handles<'f>(
     lua: &Lua,
     shared: &Shared,
@@ -240,34 +330,36 @@ fn handles<'f>(
     });
     super::charge(lua, super::hooks::handled(count, bytes))?;
     let hooks = types.is_none();
+    let reached_as = |ty: &Type| match types {
+        Some(types) => Field::of_in(ty, types),
+        None => Field::of(ty),
+    };
+    let reaches = fields
+        .clone()
+        .map(|(field, ty)| (field, reached_as(&ty).is_some()));
+    let named = names(lua, shared, name, reaches);
     let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
-    let component = kept_name(&refs, name);
-    let (mut reached, mut unreached) = (Vec::new(), Vec::new());
+    let (room, mut kept) = (refs.capacity(), 0);
     for (index, (field, ty)) in fields.enumerate() {
-        let reached_as = match types {
-            Some(types) => Field::of_in(&ty, types),
-            None => Field::of(&ty),
-        };
-        let Some(ty) = reached_as else {
-            unreached.push(field.to_string());
+        let Some(ty) = reached_as(&ty) else {
             continue;
         };
-        reached.push(field.to_string());
         let index = u32::try_from(index).expect("fewer than 2^32 fields");
-        let handle = handle_of(&mut refs, &component, id, (index, field, ty), may);
+        let before = refs.len();
+        let handle = handle_of(&mut refs, &named.component, id, (index, field, ty), may);
+        // A handle made keeps a copy of a name a script declared.
+        if let (true, Ident::Owned(field)) = (refs.len() > before, field) {
+            kept += field.len();
+        }
         table.raw_set(&**field, handle)?;
     }
-    // The bytes of the names its error lists or counts past, which it pays for: a declared type's
-    // are as many and as long as its script made them.
-    let listed = reached
-        .iter()
-        .map(|field| field.len() as u64 + 4)
-        .sum::<u64>();
-    let named = component.len() as u64 + crate::reflect::NAME_SHOWN as u64 + listed;
+    kept += (refs.capacity() - room) * size_of::<FieldRef>();
+    drop(refs);
+    shared.keeps(lua, kept);
     let no_field = move |lua: &Lua, (_, key): (Table, Lua_)| -> mlua::Result<Lua_> {
-        let component = crate::reflect::shown(&component);
+        let component = crate::reflect::shown(&named.component);
         let Lua_::String(key) = &key else {
             super::charge(lua, super::hooks::naming(component.len() as u64))?;
             let message = format!(
@@ -280,11 +372,11 @@ fn handles<'f>(
         if hooks && super::HOOKS.iter().any(|hook| hook.as_bytes() == &*key) {
             return Ok(Lua_::Nil);
         }
-        super::charge(lua, super::hooks::naming(named))?;
+        super::charge(lua, super::hooks::naming(named.listed))?;
         // A key could be as long as the VM's memory, so its first bytes name it, as a field's read
         // names it.
-        let fields = crate::reflect::list(&reached);
-        let unreachable = unreached.iter().any(|name| name.as_bytes() == &*key);
+        let fields = crate::reflect::list(&named.reached);
+        let unreachable = (named.unreached.iter()).any(|name| name.as_bytes() == &*key);
         let key = shown(&key);
         let message = if unreachable {
             format!(
@@ -298,7 +390,7 @@ fn handles<'f>(
         Err(fail("reflect.no_field", message))
     };
     let meta = lua.create_table()?;
-    meta.raw_set("__index", lua.create_function(no_field)?)?;
+    meta.raw_set("__index", super::hooks::function(lua, no_field)?)?;
     meta.set_readonly(true);
     table.set_metatable(Some(meta))?;
     Ok(table)

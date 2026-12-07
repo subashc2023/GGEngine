@@ -18,17 +18,17 @@ use crate::{Asleep, Belt, Entity, Job, Needs, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("belt_front", lua.create_function(belt_front)?)?;
-    gg.raw_set("belt_count", lua.create_function(belt_count)?)?;
-    gg.raw_set("belt_insert", lua.create_function(belt_insert)?)?;
-    gg.raw_set("belt_take", lua.create_function(belt_take)?)?;
-    gg.raw_set("sleep", lua.create_function(sleep)?)?;
-    gg.raw_set("wake", lua.create_function(wake)?)?;
-    gg.raw_set("post_job", lua.create_function(post_job)?)?;
-    gg.raw_set("cancel_job", lua.create_function(cancel_job)?)?;
-    gg.raw_set("job_at", lua.create_function(job_at)?)?;
-    gg.raw_set("need", lua.create_function(need)?)?;
-    gg.raw_set("set_need", lua.create_function(set_need)?)
+    gg.raw_set("belt_front", super::hooks::function(lua, belt_front)?)?;
+    gg.raw_set("belt_count", super::hooks::function(lua, belt_count)?)?;
+    gg.raw_set("belt_insert", super::hooks::function(lua, belt_insert)?)?;
+    gg.raw_set("belt_take", super::hooks::function(lua, belt_take)?)?;
+    gg.raw_set("sleep", super::hooks::function(lua, sleep)?)?;
+    gg.raw_set("wake", super::hooks::function(lua, wake)?)?;
+    gg.raw_set("post_job", super::hooks::function(lua, post_job)?)?;
+    gg.raw_set("cancel_job", super::hooks::function(lua, cancel_job)?)?;
+    gg.raw_set("job_at", super::hooks::function(lua, job_at)?)?;
+    gg.raw_set("need", super::hooks::function(lua, need)?)?;
+    gg.raw_set("set_need", super::hooks::function(lua, set_need)?)
 }
 
 /// The error of `code` with `message`.

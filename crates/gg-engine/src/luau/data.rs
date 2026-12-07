@@ -29,6 +29,49 @@ const MOST_VALUES: usize = 1_000_000;
 /// counted twice.
 const MOST_TEXT: usize = 64 << 20;
 
+/// The full reads of `data.raw`, each of [`MOST_VALUES`] and [`MOST_TEXT`], that one load's reads
+/// share ([`Pool`]).
+pub(super) const READS: usize = 16;
+
+#[cfg(test)]
+thread_local! {
+    /// How many values this thread's reads of `data.raw` made, for the tests that count them.
+    pub(super) static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The values a load's reads share in place of [`READS`] full reads', for the tests that
+    /// pass them at a small scale.
+    pub(super) static POOLED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// What the reads of `data.raw` after each mod may still make, together, in one load of the mods:
+/// values, and bytes of strings.
+///
+/// A read after each mod walks all the data, so a load of many mods after one that left much would
+/// read it again for each, unbounded, and so again in each rerun.
+pub(super) struct Pool {
+    values: usize,
+    text: usize,
+}
+
+impl Pool {
+    /// A load's: [`READS`] full reads.
+    pub(super) const LOAD: Self = Self {
+        values: READS * MOST_VALUES,
+        text: READS * MOST_TEXT,
+    };
+
+    /// A load's: [`LOAD`](Self::LOAD), or in a test the values `POOLED` gives.
+    pub(super) fn load() -> Self {
+        #[cfg(test)]
+        if let Some(values) = POOLED.get() {
+            return Self {
+                values,
+                ..Self::LOAD
+            };
+        }
+        Self::LOAD
+    }
+}
+
 /// A mod's part in the data stage: its name and its data scripts (path in its folder, text).
 pub(super) struct Staged<'m> {
     pub(super) name: &'m str,
@@ -42,6 +85,8 @@ pub(super) enum Short {
     Failed(Error),
     /// The load's reruns spent their interrupts, so the mod's stage can't run whole.
     Spent,
+    /// The load's reads of the data passed their [`Pool`], so the data after the mod can't be read.
+    Read,
 }
 
 /// Runs the data stage: each mod's data scripts, in `mods`' order, in one VM. Returns the data they
@@ -55,8 +100,9 @@ pub(super) enum Short {
 ///   `script.loading`, and those that need a capability fail with `mod.ungranted`.
 /// - `reruns`, in a rerun of the load, is what its reruns have left of their interrupts. Each
 ///   mod's budget is that at most, and its spending comes off it.
-/// - After each mod, what `data.raw` holds is read and checked, so a failure names the mod that
-///   made it.
+/// - After each mod with data scripts, what `data.raw` holds is read and checked, so a failure
+///   names the mod that made it. Each read makes no more than `pool` has left, and what it makes
+///   comes off it. A mod without data scripts leaves the data as it was, unread.
 /// - Each script is compiled once in `compiles`, however often the load runs it.
 ///
 /// Stops with the index of the mod it stopped at, and why:
@@ -65,10 +111,12 @@ pub(super) enum Short {
 ///   [`read`] makes, or a prototype of the engine's kinds that doesn't read ([`check`]).
 /// - The chunk's own refusal, such as `script.pow` or `script.loading`.
 /// - [`Short::Spent`]: the mod's chunks ran past what the reruns had left.
+/// - [`Short::Read`]: the read after the mod passed what `pool` had left.
 pub(super) fn stage(
     mods: &[Staged<'_>],
     compiles: &Compiles,
     mut reruns: Option<&mut u64>,
+    pool: &mut Pool,
 ) -> std::result::Result<Data, (usize, Short)> {
     let _zone = gg_core::zone!();
     let held = Held::new("data".to_owned(), Grant::default());
@@ -77,7 +125,7 @@ pub(super) fn stage(
     let made = || -> mlua::Result<Table> {
         let (data, raw) = (lua.create_table()?, lua.create_table()?);
         data.raw_set("raw", &raw)?;
-        let extend = lua.create_function(move |lua, list| extend(lua, &raw, list))?;
+        let extend = super::hooks::function(&lua, move |lua, list| extend(lua, &raw, list))?;
         data.raw_set("extend", extend)?;
         // `data.raw` stays the table `extend` fills.
         data.set_readonly(true);
@@ -88,6 +136,9 @@ pub(super) fn stage(
     let mut kinds = BTreeMap::new();
     for (index, staged) in mods.iter().enumerate() {
         let failed = |error: Error| (index, Short::Failed(error));
+        if staged.files.is_empty() {
+            continue;
+        }
         // One budget for the mod's data scripts, however many it lists.
         let budget = budget(reruns.as_deref());
         if budget == 0 {
@@ -115,7 +166,7 @@ pub(super) fn stage(
         let raw: Table = data
             .raw_get("raw")
             .map_err(|error| failed(bad("data", &error)))?;
-        kinds = read(staged.name, &raw).map_err(failed)?;
+        kinds = read(staged.name, &raw, pool).map_err(|short| (index, short))?;
         check(staged.name, &kinds).map_err(failed)?;
     }
     Ok(Data::freeze(kinds))
@@ -218,37 +269,48 @@ fn data_bad(what: String) -> Error {
     Error::new("data.bad", what)
 }
 
-/// Reads `raw`, `data.raw` after mod `name`'s scripts, as kinds of prototypes.
+/// Kinds of prototypes, each by name, as [`read`] makes them.
+type Kinds = BTreeMap<String, BTreeMap<String, Prototype>>;
+
+/// Reads `raw`, `data.raw` after mod `name`'s scripts, as kinds of prototypes, making no more than
+/// `pool` has left. What it makes comes off `pool`.
 ///
-/// Fails with `data.bad`, naming the mod and the key, where a key isn't a string, a value isn't a
-/// bool, a finite number, a string, a vector or a table of them, a table is both list and keyed,
-/// tables nest past [`DEPTH`], the values pass [`MOST_VALUES`] or their strings [`MOST_TEXT`]
-/// bytes, or a prototype's `type` or `name` isn't where it is.
-fn read(name: &str, raw: &Table) -> Result<BTreeMap<String, BTreeMap<String, Prototype>>> {
-    let bad = |what: String| data_bad(format!("mod `{name}`: {what}"));
+/// Fails with:
+///
+/// - [`Short::Failed`] of `data.bad`, naming the mod and the key, where a key isn't a string, a
+///   value isn't a bool, a finite number, a string, a vector or a table of them, a table is both
+///   list and keyed, tables nest past [`DEPTH`], the values pass [`MOST_VALUES`] or their strings
+///   [`MOST_TEXT`] bytes, or a prototype's `type` or `name` isn't where it is;
+/// - [`Short::Read`] where they pass what `pool` has left, below those.
+fn read(name: &str, raw: &Table, pool: &mut Pool) -> std::result::Result<Kinds, Short> {
     let mut reader = Reader {
         left: Left {
-            values: MOST_VALUES,
-            text: MOST_TEXT,
+            values: MOST_VALUES.min(pool.values),
+            text: MOST_TEXT.min(pool.text),
+            pooled: (pool.values < MOST_VALUES, pool.text < MOST_TEXT),
+            drained: false,
         },
         tables: BTreeMap::new(),
         kinds: BTreeMap::new(),
         nodes: Vec::new(),
     };
-    let mut kinds = BTreeMap::new();
-    for pair in raw.pairs::<Lua_, Lua_>() {
-        let (kind, prototypes) = pair.map_err(|error| bad(error.to_string()))?;
-        let kind = key_of(&kind, &At::Raw, &mut reader.left)
-            .map_err(bad)?
-            .ok_or_else(|| bad("`data.raw` has a key that isn't a string".into()))?;
-        let at = At::Key(&At::Raw, &kind);
-        let Lua_::Table(prototypes) = prototypes else {
-            return Err(bad(format!("`{at}` isn't a table of prototypes")));
-        };
-        let named = reader.prototypes(&prototypes, &kind, &at).map_err(bad)?;
-        kinds.insert(kind, named);
+    let start = (reader.left.values, reader.left.text);
+    let read = reader.read(raw);
+    let Left {
+        values,
+        text,
+        drained,
+        ..
+    } = reader.left;
+    pool.values -= start.0 - values;
+    pool.text -= start.1 - text;
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + (start.0 - values)));
+    match read {
+        Ok(kinds) => Ok(kinds),
+        Err(_) if drained => Err(Short::Read),
+        Err(what) => Err(Short::Failed(data_bad(format!("mod `{name}`: {what}")))),
     }
-    Ok(kinds)
 }
 
 /// Reads `data.raw`: walks each of its tables once, and copies a table reached again from what the
@@ -297,6 +359,23 @@ enum Item {
 }
 
 impl Reader {
+    /// The kinds of prototypes in `raw`, `data.raw`. Returns what's wrong otherwise.
+    fn read(&mut self, raw: &Table) -> std::result::Result<Kinds, String> {
+        let mut kinds = BTreeMap::new();
+        for pair in raw.pairs::<Lua_, Lua_>() {
+            let (kind, prototypes) = pair.map_err(|error| error.to_string())?;
+            let kind = key_of(&kind, &At::Raw, &mut self.left)?
+                .ok_or_else(|| "`data.raw` has a key that isn't a string".to_owned())?;
+            let at = At::Key(&At::Raw, &kind);
+            let Lua_::Table(prototypes) = prototypes else {
+                return Err(format!("`{at}` isn't a table of prototypes"));
+            };
+            let named = self.prototypes(&prototypes, &kind, &at)?;
+            kinds.insert(kind, named);
+        }
+        Ok(kinds)
+    }
+
     /// The prototypes of `kind` in `prototypes`, the table at `at`.
     ///
     /// Fails, saying what's wrong, where a key isn't a string, a prototype doesn't read
@@ -525,9 +604,14 @@ impl std::fmt::Display for At<'_> {
 ///
 /// The VM's memory limit doesn't bound the read, because tables and strings may be reached from
 /// many places. 15 tables, each holding the next 10 times, reach the first 10^14 times.
+///
+/// `pooled` says whether the load's [`Pool`] bounds the values and the text below their most, and
+/// `drained` whether the read passed such a bound.
 struct Left {
     values: usize,
     text: usize,
+    pooled: (bool, bool),
+    drained: bool,
 }
 
 impl Left {
@@ -548,20 +632,23 @@ impl Left {
     }
 
     /// Counts `values` values and `text` bytes of strings at `at`. Fails past [`MOST_VALUES`] or
-    /// [`MOST_TEXT`].
+    /// [`MOST_TEXT`], or past what the load's [`Pool`] has left.
     fn copy(&mut self, values: usize, text: usize, at: &At<'_>) -> std::result::Result<(), String> {
-        self.values = self.values.checked_sub(values).ok_or_else(|| {
-            format!(
+        let Some(values) = self.values.checked_sub(values) else {
+            self.drained |= self.pooled.0;
+            return Err(format!(
                 "`{at}` is past the most values data may hold, {MOST_VALUES}; a table reached \
                  twice counts twice"
-            )
-        })?;
-        self.text = self.text.checked_sub(text).ok_or_else(|| {
-            format!(
+            ));
+        };
+        let Some(text) = self.text.checked_sub(text) else {
+            self.drained |= self.pooled.1;
+            return Err(format!(
                 "`{at}` is past the most bytes of strings data may hold, {MOST_TEXT}, keys \
                  included; a string reached twice counts twice"
-            )
-        })?;
+            ));
+        };
+        (self.values, self.text) = (values, text);
         Ok(())
     }
 }
@@ -665,9 +752,9 @@ fn check(name: &str, kinds: &BTreeMap<String, BTreeMap<String, Prototype>>) -> R
 
 /// Installs `gg.data`, `gg.item_kind` and `gg.item_name` in `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("data", lua.create_function(data)?)?;
-    gg.raw_set("item_kind", lua.create_function(item_kind)?)?;
-    gg.raw_set("item_name", lua.create_function(item_name)?)?;
+    gg.raw_set("data", super::hooks::function(lua, data)?)?;
+    gg.raw_set("item_kind", super::hooks::function(lua, item_kind)?)?;
+    gg.raw_set("item_name", super::hooks::function(lua, item_name)?)?;
     Ok(())
 }
 
@@ -775,10 +862,25 @@ mod tests {
 
     /// Runs the data stage over `mods`, as a load's first run does.
     fn first(mods: &[Staged<'_>]) -> std::result::Result<Data, (usize, Error)> {
-        stage(mods, &Compiles::default(), None).map_err(|(at, short)| match short {
+        let mut pool = Pool::LOAD;
+        stage(mods, &Compiles::default(), None, &mut pool).map_err(|(at, short)| match short {
             Short::Failed(error) => (at, error),
             Short::Spent => unreachable!("a load's first run has no reruns' interrupts to spend"),
+            Short::Read => unreachable!("a stage of a few mods reads within the pool"),
         })
+    }
+
+    /// A data script's `pcall` gets `data.extend`'s error as a string with its code, as it gets
+    /// any engine function's.
+    ///
+    /// Where the engine raised mlua's errors, it got userdata.
+    #[test]
+    fn data_extend_raises_its_errors_as_strings() {
+        let extended = "local ok, error = pcall(data.extend, { 5 })\n\
+                        assert(not ok and type(error) == \"string\", type(error))\n\
+                        assert(string.find(error, \"[data.bad]\", 1, true), error)";
+        let staged = staged(&[extended]);
+        assert!(staged.is_ok(), "{:?}", staged.err());
     }
 
     /// Data that doesn't read fails with `data.bad`, naming the mod that left it and the key.
@@ -995,11 +1097,13 @@ mod tests {
         let compiled = || super::super::compile::COMPILED.with(std::cell::Cell::get);
         let before = compiled();
         let mut left = 2_000_000;
-        let data = stage(&mods, &compiles, Some(&mut left)).expect("within the reruns' interrupts");
+        let mut pool = Pool::LOAD;
+        let data = stage(&mods, &compiles, Some(&mut left), &mut pool);
+        let data = data.expect("within the reruns' interrupts");
         assert_eq!(data.items(), 3);
         assert!((190_000..200_000).contains(&left), "{left} left");
         let mut left = 1_000_000;
-        let stopped = stage(&mods, &compiles, Some(&mut left)).map(drop);
+        let stopped = stage(&mods, &compiles, Some(&mut left), &mut pool).map(drop);
         assert!(matches!(stopped, Err((1, Short::Spent))));
         assert_eq!((left, compiled() - before), (0, 3));
     }

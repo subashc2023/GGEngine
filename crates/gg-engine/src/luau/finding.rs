@@ -19,9 +19,9 @@ use crate::{Entity, EntityId, Name, World};
 
 /// Adds this module's functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("each", lua.create_function(each)?)?;
-    gg.raw_set("has", lua.create_function(has)?)?;
-    gg.raw_set("find", lua.create_function(find)?)?;
+    gg.raw_set("each", super::hooks::function(lua, each)?)?;
+    gg.raw_set("has", super::hooks::function(lua, has)?)?;
+    gg.raw_set("find", super::hooks::function(lua, find)?)?;
     Ok(())
 }
 

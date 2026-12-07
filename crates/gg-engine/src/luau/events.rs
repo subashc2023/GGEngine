@@ -19,7 +19,7 @@ use crate::reflect::{Ident, Value};
 
 /// Adds `gg.send` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
-    gg.raw_set("send", lua.create_function(send)?)
+    gg.raw_set("send", super::hooks::function(lua, send)?)
 }
 
 /// `gg.send(entity, name, event?, options?)`. The option `after` delays it by seconds

@@ -961,13 +961,14 @@ once its chunk has run.
       `gg.strike` and `gg.nearest_swarmer`'s swarmers, and `gg.carve`'s and `gg.paint_sand`'s
       areas, at most a map's or a grid's.
 - **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
-  as an error does. The limit counts only the VM's own memory, not what scripts put in the world.
-  - Nor does it count what an engine error keeps outside the VM until the VM collects the error,
-    whether a script keeps it or not: its message and a stack traceback
-    ([DEFECTS.md](DEFECTS.md)). The message names a script's strings, the types and fields
-    scripts declare, and the path of a file loading or past its budget by their first 64 bytes.
-    A list in it shows the names that fit in 2 KiB. A mod's errors name the mod whole, at most
-    128 bytes.
+  as an error does. The limit counts the VM's own memory, not what scripts put in the world.
+  - An engine call's error is a string in the VM, so the limit counts it. Its message names a
+    script's strings, the types and fields scripts declare, and the path of a file loading or past
+    its budget by their first 64 bytes. A list in it shows the names that fit in 2 KiB. A mod's
+    errors name the mod whole, at most 128 bytes.
+  - A VM keeps each field's handle its scripts reach as long as it lives, with its field's name if
+    a script declared it, and one list of each type's names for its tables of handles. These
+    lower the limit as they're made.
 - **The world.** What a mod's scripts put in the world fails past 1 GiB of world, as
   `script.world_full`, the way a call past the budget fails. A game's own scripts put in what they
   like, as Rust code does.
@@ -1142,14 +1143,19 @@ A load of the mods runs again after refusals at most 16 times.
   scripts. Without them, the data stays as it was, and the load goes on.
 - Those reruns spend at most 16 budgets together. A mod's stage in a rerun gets what they have
   left, if less than a budget.
-- Past either, every mod is refused with `mod.budget`, the game's own included: those the load
-  hasn't settled, and those its last run had loaded, because they read data of mods now refused.
-  The run then has no mods.
+- After each mod with data scripts, the engine reads all of `data.raw`. A load's reads, in all its
+  runs, make at most 16 full reads' values and strings together: 16 million values and 1 GiB of
+  strings. A mod without data scripts leaves the data unread.
+- Past any of these, every mod is refused with `mod.budget`, the game's own included: those the
+  load hasn't settled, and those its last run had loaded, because they read data of mods now
+  refused. The run then has no mods.
 - So mods that fail run the load's scripts 17 times at most, and spend 16 budgets more at most,
-  though they may get every mod refused. What a load does outside the budget is
-  [DEFECTS.md](DEFECTS.md)'s.
+  though they may get every mod refused.
 - Each file compiles once a load, however many times the load runs it. Its bytecode is kept by
   its mod and its path, so two mods' files never share it, and a refused mod's goes.
+- A load compiles at most 16 MiB of its mods' files together, the game's own mods' first. A mod
+  whose files would pass that is refused with `mod.budget`, and later mods that fit still load.
+  Compiling takes about a second at most, on the main thread ([DEFECTS.md](DEFECTS.md)).
 
 ### Reading data
 
@@ -1176,10 +1182,11 @@ A mod is refused with a warning, and the game runs without it, for:
 | a manifest that doesn't read, is past 1 MiB, or lists a file twice or more than 256 files | `mod.bad` |
 | a dependency not installed, refused, or depending back on it | `mod.dependency` |
 | data that doesn't read | `data.bad` |
-| files that can't be read, or scripts past 16 MiB each or 64 MiB together | `mod.unreadable` |
-| scripts past 16 MiB each or 64 MiB together, from a snapshot, a recording or another run | `mod.bad` |
+| files that can't be read, or scripts past 16 MiB together | `mod.unreadable` |
+| scripts past 16 MiB together, from a snapshot, a recording or another run | `mod.bad` |
+| files that would take the load's past 16 MiB together | `mod.budget` |
 | mods past a load's 64th, whose one warning names the first | `mod.bad` |
-| the load running again 16 times, or its reruns spending 16 budgets, before it settled the mod | `mod.budget` |
+| the load running again 16 times, its reruns spending 16 budgets, or its reads of the data passing 16 full reads, before it settled the mod | `mod.budget` |
 | a script path that isn't a `.luau` file's inside the folder | `mod.bad` |
 | a name past 128 bytes, or one another mod has | `mod.bad` |
 | a capability of the tool API's | `mod.bad` |
@@ -1302,8 +1309,13 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
 | `grant.unknown` | a manifest asks for a capability there isn't |
 
-The engine's errors that reach a script through a call keep their codes, in a `script.error`'s
-`cause`:
+A script's `pcall` gets an engine call's error as a string, `path:line: [code] message`: the
+script and line that called, the engine's code, and its message, without a traceback. mlua's
+errors reading an argument are `script.bad_argument`. A call past its budget names its line and
+no code, as an interrupt's error does. A hook that fails warns `script.error`, whose `cause` is the
+code in its error's text. A script raising such a text itself can set it.
+
+The engine's errors that reach a script through a call keep their codes:
 
 - `ecs.no_entity`, `ecs.registered_late`, `asset.no_prefab`, `mod.ungranted` and
   `script.world_full`;

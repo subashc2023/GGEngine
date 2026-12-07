@@ -408,9 +408,12 @@ the details.
     - what its scripts add to the world ([Trust](#trust)).
   - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
     compiles each file once, and keeps each mod's bytecode apart.
+  - A load compiles at most 16 MiB of files in all, the game's own mods' first. A mod whose files
+    would pass that is refused (`mod.budget`).
   - After refusals, a load runs again at most 16 times, and those reruns spend at most 16 budgets.
-    Past either, it refuses every mod, the game's own included, so the run's mods and data stay
-    what a load of them gives a joiner or a replay.
+    Its reads of the data after each mod with data scripts share 16 full reads. Past any of these,
+    it refuses every mod, the game's own included, so the run's mods and data stay what a load of
+    them gives a joiner or a replay.
   - A refused mod warns, and the game runs without it.
   - A game registers its component types before it loads mods, which may take any free name
     (`ecs.registered_late`).
@@ -1375,8 +1378,9 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
-- An allocation past its VM's memory limit fails as a script error. The limit bounds only the VM's
-  own heap.
+- An allocation past its VM's memory limit fails as a script error. The limit bounds the VM's own
+  heap, which holds the engine's errors a script gets, as strings. What the VM keeps outside its
+  heap for as long as it lives, its handles, lowers its limit as they're made.
 - What a mod's scripts add to the world fails past 1 GiB of world (`script.world_full`), declared
   defaults included. A game's own scripts add without bound, like Rust code.
   - The world is measured from its content, never from capacities or a VM's memory, so every peer

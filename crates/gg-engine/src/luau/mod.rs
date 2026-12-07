@@ -162,7 +162,8 @@ const BUDGET: u32 = 1_000_000;
 /// `gg.save`, `gg.load`, `gg.quit`, `gg.ui`'s, `gg.action`'s or `math.random`, and writes no field
 /// (`script.loading`). The reason is that a chunk runs again as a lockstep joiner loads it.
 /// Failures keep the engine's codes, such as `ecs.no_entity` for a despawned entity and
-/// `script.bad_argument` for an argument of another kind.
+/// `script.bad_argument` for an argument of another kind. A script gets each as a string,
+/// `path:line: [code] message`, which its VM's memory holds.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
@@ -237,8 +238,6 @@ struct Host {
     /// The serial of the world whose component types the handles name, and the types' revision.
     /// Another VM's reload moves the revision on by declaring its type again.
     resolved: Option<(u64, u64)>,
-    /// The VM's memory limit: a mod's, or [`GAME_MEMORY`](host::GAME_MEMORY) for a game's.
-    limit: usize,
     /// What the VM may hold before the next set point collects garbage.
     goal: usize,
     /// What left a script's component, taken from the world for its `removed`. Kept for its
@@ -339,6 +338,13 @@ struct Shared {
     world: RefCell<World>,
     /// In the order of their handles' bits.
     fields: RefCell<Vec<FieldRef>>,
+    /// The names each type's tables of handles name, one list a type ([`fields::Named`]).
+    named: RefCell<Vec<Rc<fields::Named>>>,
+    /// The VM's memory limit: a mod's, or [`GAME_MEMORY`](host::GAME_MEMORY) for a game's.
+    limit: Cell<usize>,
+    /// The bytes the VM keeps outside its heap for as long as it lives, which its memory limit
+    /// holds less by ([`Shared::keeps`]): its handles, and its types' lists of names.
+    outside: Cell<usize>,
     loading: RefCell<Option<Loading>>,
     /// The interrupts left of the running call's [`BUDGET`]. For a mod, the interrupts left of its
     /// calls this tick, or of its load's stage.
@@ -426,6 +432,17 @@ impl Shared {
             return Ok(());
         }
         Err(denied(&capability.to_string(), &what()))
+    }
+
+    /// Counts `bytes` more that the VM keeps outside its heap for as long as it lives, lowering
+    /// `lua`'s memory limit by them.
+    fn keeps(&self, lua: &Lua, bytes: usize) {
+        let outside = self.outside.get().saturating_add(bytes);
+        self.outside.set(outside);
+        // A limit of 0 would lift it.
+        let limit = self.limit.get().saturating_sub(outside).max(1);
+        // It fails only for a VM without mlua's allocator.
+        let _ = lua.set_memory_limit(limit);
     }
 
     /// Takes `interrupts` from the running call's budget, for work an engine call does on a
@@ -549,7 +566,7 @@ fn left() -> u64 {
 /// such as `data.extend`'s for each prototype.
 ///
 /// Fails as an interrupt fails the call past the budget ([`over_budget`]), naming the line of the
-/// script that called it.
+/// script that called it, so the script gets it as it is ([`script_error`]).
 fn charge(lua: &Lua, interrupts: u64) -> mlua::Result<()> {
     if spend(interrupts) {
         return Ok(());
@@ -1284,10 +1301,77 @@ fn is_script(path: &Path) -> bool {
 /// The first [`NAME_SHOWN`](crate::reflect::NAME_SHOWN) bytes of `text`, a script's string, as an
 /// engine error shows a key, a name, a path or a text it's given.
 ///
-/// A script's string could be as long as its VM's memory, and an engine error keeps its message on
-/// the Rust heap, outside that memory, until the VM collects it (docs/DEFECTS.md).
+/// A script's string could be as long as its VM's memory, and an error naming it whole would cost
+/// as much to make.
 fn shown(text: &[u8]) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(&text[..text.len().min(crate::reflect::NAME_SHOWN)])
+}
+
+/// Writes `error`, what an engine function failed with, into `text` as a script gets it: after
+/// `at`, the script and line that called (`path:line: `), the engine's code and its message,
+/// `[code] message`, as gg_core writes them ([`hooks::function`]).
+///
+/// - An engine error keeps its code. mlua's errors converting an argument or a value are
+///   `script.bad_argument`.
+/// - Another, such as a call past its budget or an error of a script the call ran, keeps its text
+///   without a code, and without the traceback mlua adds. A call past its budget names its line
+///   already ([`charge`]), so `at` isn't written again.
+fn script_error(error: &mlua::Error, at: Option<&str>, text: &mut String) {
+    use std::fmt::Write as _;
+    if let Some(engine) = error.downcast_ref::<Error>() {
+        text.extend(at);
+        let _ = write!(text, "[{}] {engine:#}", engine.code());
+        return;
+    }
+    match error {
+        mlua::Error::CallbackError { cause, .. } | mlua::Error::WithContext { cause, .. } => {
+            script_error(cause, at, text);
+        }
+        mlua::Error::BadArgument { .. } | mlua::Error::FromLuaConversionError { .. } => {
+            text.extend(at);
+            let _ = write!(text, "[script.bad_argument] {error}");
+        }
+        mlua::Error::RuntimeError(message) | mlua::Error::MemoryError(message) => {
+            let message =
+                (message.split_once("\nstack traceback:")).map_or(&**message, |cut| cut.0);
+            if !at.is_some_and(|at| message.starts_with(at)) {
+                text.extend(at);
+            }
+            text.push_str(message);
+        }
+        other => {
+            text.extend(at);
+            let _ = write!(text, "{other}");
+        }
+    }
+}
+
+/// The engine's code in `message`, a script's error as [`script_error`] writes it: the first
+/// `[code] ` on its first line, a code being a dotted name such as `ecs.no_entity`.
+///
+/// A script may raise such a text itself, so the code is a hint for diagnostics, never a check.
+fn code_in(message: &str) -> Option<&str> {
+    /// The longest code it reads, so a line of brackets costs a few bytes each.
+    const LONGEST: usize = 64;
+    let line = message.split('\n').next().unwrap_or_default();
+    let mut rest = line;
+    while let Some(at) = rest.find('[') {
+        rest = &rest[at + 1..];
+        let end = rest
+            .bytes()
+            .take(LONGEST + 1)
+            .position(|byte| !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.'));
+        let Some(end) = end else {
+            continue;
+        };
+        let code = &rest[..end];
+        let named = code.starts_with(|first: char| first.is_ascii_lowercase());
+        let dotted = code.contains('.') && code.split('.').all(|part| !part.is_empty());
+        if named && dotted && rest[end..].starts_with("] ") {
+            return Some(code);
+        }
+    }
+    None
 }
 
 /// The message that a mod isn't granted `capability`, which `what` needs.

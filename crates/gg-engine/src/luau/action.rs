@@ -22,11 +22,11 @@ use crate::Actions;
 /// Adds `gg.action` and its functions to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     let action = lua.create_table()?;
-    action.raw_set("held", lua.create_function(held)?)?;
-    action.raw_set("axis", lua.create_function(axis)?)?;
-    action.raw_set("axis2", lua.create_function(axis2)?)?;
-    action.raw_set("pressed", lua.create_function(pressed)?)?;
-    action.raw_set("released", lua.create_function(released)?)?;
+    action.raw_set("held", super::hooks::function(lua, held)?)?;
+    action.raw_set("axis", super::hooks::function(lua, axis)?)?;
+    action.raw_set("axis2", super::hooks::function(lua, axis2)?)?;
+    action.raw_set("pressed", super::hooks::function(lua, pressed)?)?;
+    action.raw_set("released", super::hooks::function(lua, released)?)?;
     action.set_readonly(true);
     gg.raw_set("action", action)
 }
