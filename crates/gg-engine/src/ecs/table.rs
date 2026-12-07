@@ -282,6 +282,21 @@ impl Components {
         Ok(declared)
     }
 
+    /// Forgets the types since there were `len`, each [declared](Self::declare) by a script, with
+    /// their descriptions. Their names are free then, and types declared later take their ids.
+    pub(super) fn forget(&mut self, len: usize) {
+        let Some(first) = self.registry.infos.get(len).map(|info| info.index) else {
+            return;
+        };
+        let registry = Arc::make_mut(&mut self.registry);
+        let described = registry.types.iter().position(|(index, _)| index == first);
+        registry.types.truncate(described.expect("described"));
+        for info in registry.infos.drain(len..) {
+            registry.by_name.remove(&info.name);
+        }
+        self.revision = super::next_serial();
+    }
+
     /// Declared type `id`'s field names and kinds, or `None` for a Rust type.
     pub fn declared(&self, id: ComponentId) -> Option<&Arc<Declared>> {
         match &self.registry.infos[id.0 as usize].new_column {

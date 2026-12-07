@@ -424,10 +424,14 @@ the details.
     is refused unread. Each byte read of an installed mod's files takes from what's left, though
     the mod is refused. So a load reads at most 16 MiB of installed scripts, and a byte more of
     each file that grows as the load reads it.
-  - After refusals, a load runs again at most 16 times, and those reruns spend at most 16 budgets.
-    Its reads of the data after each mod with data scripts share 16 full reads. Past any of these,
-    it refuses every mod, the game's own included, so the run's mods and data stay what a load of
-    them gives a joiner or a replay.
+  - A load runs again after each refusal of a mod with data scripts, without that mod. So broken
+    mods don't take working ones down.
+    - The reruns spend at most 16 budgets together, and the reads of the data after each mod with
+      data scripts share 16 full reads.
+    - Past either, the installed mods left are refused (`mod.budget`), and the game's own load again
+      without them, with whole pools.
+    - A refused mod's component types leave the world. So the run's mods and data are what a load
+      of those mods alone gives a replay.
   - A refused mod warns, and the game runs without it.
   - A game registers its component types before it loads mods, which may take any free name
     (`ecs.registered_late`).

@@ -46,6 +46,17 @@ impl World {
         self.components.mods_loaded = true;
     }
 
+    /// Forgets the types scripts declared since the world had `len` component types, such as a
+    /// refused mod's. No entity has had one, because a chunk changes no entity as it loads.
+    pub(crate) fn forget_types(&mut self, len: usize) {
+        self.components.forget(len);
+        debug_assert!(
+            (self.tables.iter().flat_map(Table::components))
+                .all(|&id| self.components.name_of(id).is_some()),
+            "no table holds a forgotten type"
+        );
+    }
+
     /// The descriptions of the component types, and of the types of their fields.
     pub fn types(&self) -> &Types {
         self.components.types()

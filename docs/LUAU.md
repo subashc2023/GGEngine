@@ -1222,20 +1222,21 @@ data.raw.recipe.plate.time = 0.4
 A mod whose data fails is refused, with the mods that depend on it, and the stage runs again
 without them. `data.bad` names the mod and the key.
 
-A load of the mods runs again after refusals at most 16 times.
+Broken mods don't take down working ones: after each refusal, the load goes on with the mods left.
 
 - A refusal runs the load again only if the refused mod, or a mod refused with it, lists data
   scripts. Without them, the data stays as it was, and the load goes on.
-- Those reruns spend at most 16 budgets together. A mod's stage in a rerun gets what they have
-  left, if less than a budget.
+- Those reruns spend at most 16 budgets together, however many they are. A mod's stage in a rerun
+  gets what they have left, if less than a budget.
 - After each mod with data scripts, the engine reads all of `data.raw`. A load's reads, in all its
   runs, make at most 16 full reads' values and strings together: 16 million values and 1 GiB of
   strings. A mod without data scripts leaves the data unread.
-- Past any of these, every mod is refused with `mod.budget`, the game's own included: those the
-  load hasn't settled, and those its last run had loaded, because they read data of mods now
-  refused. The run then has no mods.
-- So mods that fail run the load's scripts 17 times at most, and spend 16 budgets more at most,
-  though they may get every mod refused.
+- Past either, every installed mod left is refused with `mod.budget`: those the load hasn't
+  settled, and those its last run had loaded, because they read data of mods now refused.
+- The game's own mods (`GameMod`) then load again without those installed, as if none were. They're
+  refused with `mod.budget` only if that load passes either too. The run then has no mods.
+- A refused mod's component types go with it, so a later mod may declare their names, and can't ride
+  on them.
 - Each file compiles once a load, however many times the load runs it. Its bytecode is kept by
   its mod and its path, so two mods' files never share it, and a refused mod's goes.
 - A load compiles at most 16 MiB of its mods' files together, the game's own mods' first. A mod
@@ -1274,7 +1275,7 @@ A mod is refused with a warning, and the game runs without it, for:
 | scripts past 16 MiB together, from a snapshot, a recording or another run | `mod.bad` |
 | files that would take the load's past 16 MiB together | `mod.budget` |
 | mods past a load's 64th, whose one warning names the first | `mod.bad` |
-| the load running again 16 times, its reruns spending 16 budgets, or its reads of the data passing 16 full reads, before it settled the mod | `mod.budget` |
+| the load's reruns spending 16 budgets, or its reads of the data passing 16 full reads, before it settled the mod; a game's own mod, only in a load without those installed | `mod.budget` |
 | a script path that isn't a `.luau` file's inside the folder | `mod.bad` |
 | a name past 128 bytes, or one another mod has | `mod.bad` |
 | a capability of the tool API's | `mod.bad` |

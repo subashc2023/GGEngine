@@ -373,7 +373,8 @@ struct Shared {
     /// What `gg.find` and `gg.each` keep between calls, for the world they last read.
     index: RefCell<finding::Index>,
     /// The serial of the world a field's write last looked `Name`'s type up in, and that type, once
-    /// registered ([`Shared::name_type`]). A world's types keep their ids while its serial stays.
+    /// registered ([`Shared::name_type`]). A world's Rust types keep their ids while its serial
+    /// stays. Those scripts declare may not ([`World::forget_types`]).
     name_id: Cell<Option<(u64, ComponentId)>>,
     /// The UIs' nodes and the actions the scripts read, each queued once for the run to check.
     read: RefCell<ui::Read>,

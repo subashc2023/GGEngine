@@ -33,10 +33,7 @@ const MOST_MODS: usize = 64;
 /// The most files a mod's manifest lists, data scripts and scripts together.
 const MOST_FILES: usize = 256;
 
-/// The most times one load of the mods runs again after a refusal ([`Set::settle`]).
-const RERUNS: u32 = 16;
-
-/// The budgets of interrupts one load's reruns spend at most, together.
+/// The budgets of interrupts one load's reruns spend at most, together ([`Set::settle`]).
 const RERUN_BUDGETS: u64 = 16;
 
 /// A layer's mods: scripts a player installs, and those a game ships.
@@ -97,14 +94,19 @@ const RERUN_BUDGETS: u64 = 16;
 ///
 /// A mod's load takes a budget a stage: its data scripts share one, and its scripts' chunks
 /// another. A refusal runs the load again without the mod, unless it and the mods leaving with it
-/// list no data scripts, which leaves the data as it was. One load runs again at most 16 times,
-/// and those reruns spend at most 16 budgets together: a mod's stage gets what they have left, if
-/// less than a budget. The reads of the data after each mod with data scripts, in all the load's
-/// runs, make at most 16 full reads' values and strings together. Past any of these, every mod is
-/// refused (`mod.budget`), the game's own included: those the load hasn't settled, and those its
-/// last run had loaded, since they loaded beside data of mods now refused. So failing mods run the
-/// load's scripts 17 times at most, and spend 16 budgets more at most, though they may get every
-/// mod refused.
+/// list no data scripts, which leaves the data as it was. However many mods are refused, the others
+/// load, within two pools:
+///
+/// - The reruns spend at most 16 budgets together: a mod's stage gets what they have left, if less
+///   than a budget.
+/// - The reads of the data after each mod with data scripts, in all the load's runs, make at most
+///   16 full reads' values and strings together.
+///
+/// Past either, every installed mod left is refused (`mod.budget`): those the load hasn't settled,
+/// and those its last run had loaded, since they loaded beside data of mods now refused. The game's
+/// own mods then load again without those installed, with whole pools of their own. They're refused
+/// alike only if their own load passes a pool. A refused mod's component types leave the world.
+/// So what a run has is what a load of its mods alone gives a lockstep joiner or a replay.
 ///
 /// A load takes at most 64 mods, each named by at most 128 bytes and listing at most 256 files,
 /// wherever the mods come from. Each is held to installed mods' bytes: 1 MiB of manifest, and
@@ -217,9 +219,9 @@ impl Mods {
     /// - `mod.dependency`: a dependency that isn't there or was refused, or a cycle of them.
     /// - `data.bad`: its data stage failing or leaving what isn't data, naming the key.
     /// - `reflect.name_taken`: a declared component type another script declared.
-    /// - `mod.budget`: files that would take the load's past 16 MiB together; or the load ran
-    ///   again 16 times, its reruns spent their 16 budgets, or its reads of the data passed 16 full
-    ///   reads, before it settled the mod.
+    /// - `mod.budget`: files that would take the load's past 16 MiB together; or the load's reruns
+    ///   spent their 16 budgets, or its reads of the data passed 16 full reads, before it settled
+    ///   the mod. A game's own mod is refused so only if a load without those installed stops too.
     /// - A script's load failing.
     pub fn load(cx: &mut Context, limits: Grant) -> Self {
         Self::load_with(cx, limits, &[])
@@ -229,8 +231,8 @@ impl Mods {
     ///
     /// A replay runs its recording's, which hold the game's own as they were.
     pub fn load_with(cx: &mut Context, limits: Grant, own: &[GameMod<'_>]) -> Self {
-        let texts = match &cx.mods.recorded {
-            Some(recorded) => recorded.clone(),
+        let (own, installed) = match &cx.mods.recorded {
+            Some(recorded) => (Vec::new(), recorded.clone()),
             None => {
                 // The game's own mods take the load's bytes first, as `Set::check` counts them.
                 let taken: u64 = (own.iter().flat_map(|own| own.files))
@@ -242,12 +244,13 @@ impl Mods {
                         .map(|&(path, text)| (path.to_owned(), text.to_owned()))
                         .collect(),
                 });
+                let own: Vec<ModText> = own.collect();
                 let room = MOST_MODS.saturating_sub(own.len());
                 let left = MOST_LOAD.saturating_sub(taken);
                 let installed = (cx.mods.dir.as_deref())
                     .map(|dir| installed(dir, room, left))
                     .unwrap_or_default();
-                own.chain(installed).collect()
+                (own, installed)
             }
         };
         let mut set = Set {
@@ -256,7 +259,7 @@ impl Mods {
             mods: Vec::new(),
             data: cx.hosts.data.clone(),
         };
-        set.load(cx.world_mut(), texts);
+        set.load(cx.world_mut(), own, installed);
         let set = Rc::new(RefCell::new(set));
         cx.mods.sets.retain(|kept| kept.strong_count() > 0);
         cx.mods.sets.push(Rc::downgrade(&set));
@@ -286,12 +289,18 @@ impl Mods {
 }
 
 impl Set {
-    /// Loads `texts`' mods, as [`Mods::load`] says, in place of those it held.
-    fn load(&mut self, world: &mut World, texts: Vec<ModText>) {
+    /// Loads the game's `own` mods and `others`, as [`Mods::load`] says, in place of those it held.
+    ///
+    /// Where that stops at a pool, it loads `own` again without `others`. That load is afresh, its
+    /// checks and order too, because an own mod may have been refused over what one of `others`
+    /// did. A recording's mods and another run's are all `others`: they loaded together there.
+    fn load(&mut self, world: &mut World, own: Vec<ModText>, others: Vec<ModText>) {
         world.mods_loaded();
         self.mods.clear();
-        let past = texts.len().saturating_sub(MOST_MODS);
-        let mut texts = texts.into_iter();
+        let types = world.component_types().len();
+        let beside = !others.is_empty();
+        let past = (own.len() + others.len()).saturating_sub(MOST_MODS);
+        let mut texts = own.iter().cloned().chain(others);
         let mut read: Vec<(Manifest, ModText)> = Vec::new();
         for text in texts.by_ref().take(MOST_MODS) {
             let manifest = match manifest(&text.manifest) {
@@ -322,13 +331,9 @@ impl Set {
             // The mods its last run loaded read data of mods it didn't settle. What's left is a
             // load of no mods, as a lockstep joiner or a replay would load it.
             self.mods.clear();
+            world.forget_types(types);
             *self.data.borrow_mut() = Data::freeze(BTreeMap::new());
             let why = match stopped {
-                Stopped::Reruns => {
-                    format!(
-                        "the mods' load ran again after refusals {RERUNS} times, the most it does"
-                    )
-                }
                 Stopped::Spent => format!(
                     "the mods' load's runs after refusals spent their {RERUN_BUDGETS} budgets of \
                      {BUDGET} of Luau's interrupts"
@@ -339,10 +344,14 @@ impl Set {
                     data::READS
                 ),
             };
-            for (manifest, _) in order.drain(..) {
+            let again = if beside { own } else { Vec::new() };
+            for (manifest, _) in order.iter().filter(|(_, text)| !again.contains(text)) {
                 let name = &manifest.name;
                 let why = format!("{why} before it settled mod `{}`", shown(name));
                 refuse(name, &Error::new("mod.budget", why));
+            }
+            if !again.is_empty() {
+                return self.load(world, again, Vec::new());
             }
         }
         for loaded in &self.mods {
@@ -366,11 +375,17 @@ impl Set {
 
     /// Loads the mods of `order`, in it, as [`Mods`] says: the data stage, then the control stage,
     /// again after a refusal of a mod with data. Each refused mod leaves `order`, with those that
-    /// depend on it.
+    /// depend on it. So it ends: it runs again at most once for each of `order`'s [`MOST_MODS`].
+    /// The VMs a rerun starts and the bytecode it loads spend no interrupts. 64 mods of 16 MiB of
+    /// scripts, 56 of them refused one by one, loaded in 5.7 s in release.
     ///
-    /// Stops with the mods it hasn't settled left in `order` once the load has run again
-    /// [`RERUNS`] times, its reruns have spent [`RERUN_BUDGETS`] budgets, or its reads of the data
-    /// have passed their pool ([`data::Pool`]), in every run together.
+    /// The types a refused mod declared leave `world`, and so do a run's as the load runs again. A
+    /// later mod could reach them otherwise, and a joiner or a replay, which loads only the mods
+    /// that loaded, would refuse it.
+    ///
+    /// Stops with the mods it hasn't settled left in `order` once its reruns have spent
+    /// [`RERUN_BUDGETS`] budgets, or its reads of the data have passed their pool ([`data::Pool`]),
+    /// in every run together.
     fn settle(
         &mut self,
         world: &mut World,
@@ -383,16 +398,10 @@ impl Set {
         };
         // What the reads of the data have left, in every run of the load.
         let mut pool = data::Pool::load();
-        // Once the load has run again: how often, and the interrupts its reruns have left.
-        let mut reruns: Option<(u32, u64)> = None;
-        let rerun = |reruns: &mut Option<(u32, u64)>| {
-            let (count, _) = reruns.get_or_insert((0, RERUN_BUDGETS * u64::from(BUDGET)));
-            *count += 1;
-            match *count > RERUNS {
-                true => Err(Stopped::Reruns),
-                false => Ok(()),
-            }
-        };
+        // Once the load has run again: the interrupts its reruns have left.
+        let mut reruns: Option<u64> = None;
+        let pooled = RERUN_BUDGETS * u64::from(BUDGET);
+        let types = world.component_types().len();
         'load: loop {
             let staged: Vec<Staged<'_>> = (order.iter())
                 .map(|(manifest, text)| Staged {
@@ -400,8 +409,7 @@ impl Set {
                     files: &text.files[..manifest.data.len()],
                 })
                 .collect();
-            let left = reruns.as_mut().map(|(_, left)| left);
-            let data = match data::stage(&staged, &compiles, left, &mut pool) {
+            let data = match data::stage(&staged, &compiles, reruns.as_mut(), &mut pool) {
                 Ok(data) => data,
                 Err((_, Short::Spent)) => return Err(Stopped::Spent),
                 Err((_, Short::Read)) => return Err(Stopped::Read),
@@ -410,15 +418,17 @@ impl Set {
                     refuse(&name, &error);
                     without(order, &name);
                     forget(order);
-                    rerun(&mut reruns)?;
+                    reruns.get_or_insert(pooled);
                     continue;
                 }
             };
             *self.data.borrow_mut() = data;
             self.mods.clear();
+            world.forget_types(types);
             let mut at = 0;
             while let Some((manifest, text)) = order.get(at) {
-                let left = reruns.as_mut().map(|(_, left)| left);
+                let before = world.component_types().len();
+                let left = reruns.as_mut();
                 match self.load_one(world, manifest, text.clone(), &compiles, left)? {
                     Ok(loaded) => {
                         self.mods.push(loaded);
@@ -427,13 +437,14 @@ impl Set {
                     Err(error) => {
                         let name = manifest.name.clone();
                         refuse(&name, &error);
+                        world.forget_types(before);
                         // Mods that leave without data scripts leave the data as it was, so the
                         // mods loaded keep what they read: the load goes on. Else it runs again
                         // without them, data stage first, so no mod keeps what it read of theirs.
                         let data = without(order, &name);
                         forget(order);
                         if data {
-                            rerun(&mut reruns)?;
+                            reruns.get_or_insert(pooled);
                             continue 'load;
                         }
                     }
@@ -673,8 +684,6 @@ fn ordered(mut read: Vec<(Manifest, ModText)>) -> Vec<(Manifest, ModText)> {
 
 /// Why a load stopped before it settled its mods ([`Set::settle`]).
 enum Stopped {
-    /// It ran again after refusals [`RERUNS`] times.
-    Reruns,
     /// Its reruns spent their [`RERUN_BUDGETS`] budgets.
     Spent,
     /// Its reads of the data passed their pool ([`data::Pool`]).
@@ -733,7 +742,7 @@ impl RunMods {
             if set.mods.iter().map(|loaded| &loaded.text).eq(mods) {
                 continue;
             }
-            set.load(world, mods.to_vec());
+            set.load(world, Vec::new(), mods.to_vec());
         }
     }
 }
@@ -1510,15 +1519,35 @@ mod tests {
         )
     }
 
-    /// The names of the mods a fresh run loads of `applied`, as a lockstep joiner or a replay
-    /// loads its host's or its recording's, and the data they leave.
+    /// The names of the mods a fresh run loads of `applied`, as a replay loads its recording's and
+    /// a lockstep joiner its host's, and the data they leave. The two load alike.
     fn loaded_again(applied: Vec<ModText>) -> (Vec<String>, Data) {
-        let mut cx = Context::seeded(1);
-        cx.mods.game = "Modded".to_owned();
-        cx.mods.recorded = Some(applied);
-        cx.world_mut().register::<Counter>().expect("described");
-        let mods = Mods::load(&mut cx, Grant::all());
-        (names(&cx), mods.data())
+        let fresh = |recorded: Option<Vec<ModText>>| {
+            let mut cx = Context::seeded(1);
+            cx.mods.game = "Modded".to_owned();
+            cx.mods.recorded = recorded;
+            cx.world_mut().register::<Counter>().expect("described");
+            let mods = Mods::load(&mut cx, Grant::all());
+            (cx, mods)
+        };
+        let (mut joiner, joined) = fresh(None);
+        let run_mods = std::mem::take(&mut joiner.mods);
+        run_mods.take(joiner.world_mut(), &applied);
+        joiner.mods = run_mods;
+        let (replay, replayed) = fresh(Some(applied));
+        assert_eq!(names(&joiner), names(&replay));
+        assert_eq!(joined.data().digest(), replayed.data().digest());
+        (names(&replay), replayed.data())
+    }
+
+    /// Checks that a run loading the mods `cx` has gets the same mods in the same order, named
+    /// `wanted`, with the same data, of `items` items ([`loaded_again`]).
+    fn assert_loads_again(cx: &Context, mods: &Mods, wanted: &[&str], items: usize) {
+        assert_eq!(names(cx), wanted);
+        let (again, data) = loaded_again(cx.mods.applied());
+        assert_eq!(again, wanted);
+        assert_eq!(mods.data().items(), items);
+        assert_eq!(mods.data().digest(), data.digest());
     }
 
     /// A load that runs again after refusals stops once its reruns have spent 16 budgets, and
@@ -1529,6 +1558,9 @@ mod tests {
     /// Each failing mod's data spends 0.9 of a budget, and its script fails, so each refusal runs
     /// the data of the mods left again. The first run is free. The reruns' data spends 5.4, 4.5 and
     /// 3.6 budgets; the fourth rerun's runs out. Without the bound, the load spent 25 budgets.
+    ///
+    /// The game's own mods then load again without those installed, though one of them had been
+    /// refused: `a-own` declares the type that `a-good` declared before it.
     #[test]
     fn a_load_s_reruns_after_refusals_spend_at_most_16_budgets() {
         let logged = crate::testing::logged();
@@ -1541,67 +1573,111 @@ mod tests {
         }
         let (mut cx, _) = modded(&dir.0, 0);
         let mods = Mods::load(&mut cx, Grant::all());
-        assert!(names(&cx).is_empty());
         let expected = [["script.bad"; 4].as_slice(), &["mod.budget"; 4]].concat();
         assert_eq!(codes(&logged), expected);
-        let (again, data) = loaded_again(cx.mods.applied());
-        assert!(again.is_empty());
-        let digests = (mods.data().digest(), data.digest());
-        assert_eq!((mods.data().items(), digests.0), (0, digests.1));
-        // Within the bound, the good mod loads, with its data alone.
+        assert_loads_again(&cx, &mods, &[], 0);
         drop(mods);
+        // Beside the game's own mods, the last of which would load after every failing mod.
+        let (a, z) = (staged_manifest("a-own", &[]), staged_manifest("z-own", &[]));
+        let (a_data, z_data) = (adding("a-own", 0), adding("z-own", 0));
+        let z_script = counting_by("Own", "1");
+        let own = [
+            GameMod {
+                manifest: &z,
+                files: &[("data.luau", &z_data), ("z-own.luau", &z_script)],
+            },
+            GameMod {
+                manifest: &a,
+                files: &[("data.luau", &a_data), ("a-own.luau", &good)],
+            },
+        ];
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load_with(&mut cx, Grant::all(), &own);
+        // `a-own`'s refusal runs the load again too, so the reruns' data spends 6.3 and 5.4
+        // budgets, and the third rerun's runs out.
+        let expected = [
+            ["reflect.name_taken"].as_slice(),
+            &["script.bad"; 2],
+            &["mod.budget"; 6],
+        ];
+        assert_eq!(codes(&logged), expected.concat());
+        assert_loads_again(&cx, &mods, &["a-own", "z-own"], 2);
+        mods.run(cx.world_mut());
+        let counter = cx.world().get::<Counter>(counters[0]).expect("a counter");
+        assert_eq!(counter.count, 2, "both count");
+        drop(mods);
+        // Within the bound, the good mod loads, with its data alone.
         let dir = Scratch::new("mods-rerun");
         install_staged(&dir.0, "a-good", &[], &adding("a", 0), &good);
         install_staged(&dir.0, "m0", &[], &adding("m0", 900_000), "error(\"no\")");
         let (mut cx, _) = modded(&dir.0, 0);
         let mods = Mods::load(&mut cx, Grant::all());
-        assert_eq!(names(&cx), ["a-good"]);
-        let (again, data) = loaded_again(cx.mods.applied());
-        assert_eq!(again, ["a-good"]);
-        let digests = (mods.data().digest(), data.digest());
-        assert_eq!((mods.data().items(), digests.0), (1, digests.1));
+        assert_loads_again(&cx, &mods, &["a-good"], 1);
     }
 
-    /// A load runs again at most 16 times after refusals: past that, each mod it hasn't settled is
-    /// refused (`mod.budget`). A refusal of mods without data scripts leaves the data as it was, so
-    /// the load goes on without running again, however many there are.
+    /// Broken mods don't take down a working one, however many they are: a load of 64 mods refuses
+    /// 63 with data scripts, running again after each, and the good one loads. A refusal of mods
+    /// without data scripts leaves the data as it was, so the load goes on without running again.
+    ///
+    /// Where a load ran again at most 16 times, 17 broken mods got the good one refused.
     #[test]
-    fn a_load_runs_again_at_most_16_times() {
+    fn broken_mods_leave_a_working_one_loaded_however_many_they_are() {
         let logged = crate::testing::logged();
-        let dir = Scratch::new("mods-rerun-count");
-        for at in 0..17 {
-            let name = format!("f{at:02}");
-            install_staged(&dir.0, &name, &[], &adding(&name, 0), "error(\"no\")");
+        for staged in [true, false] {
+            let dir = Scratch::new("mods-broken");
+            for at in 0..MOST_MODS - 1 {
+                let name = format!("f{at:02}");
+                match staged {
+                    true => {
+                        install_staged(&dir.0, &name, &[], &adding(&name, 0), "error(\"no\")");
+                    }
+                    false => install(&dir.0, &name, "Modded", "", "error(\"no\")"),
+                }
+            }
+            let good = counting_by("Good", "1");
+            install_staged(&dir.0, "z-good", &[], &adding("z", 0), &good);
+            let (mut cx, _) = modded(&dir.0, 0);
+            let mods = Mods::load(&mut cx, Grant::all());
+            assert_eq!(codes(&logged), ["script.bad"; MOST_MODS - 1]);
+            assert_loads_again(&cx, &mods, &["z-good"], 1);
         }
-        install_staged(
-            &dir.0,
-            "z-good",
-            &[],
-            &adding("z", 0),
-            &counting_by("Good", "1"),
-        );
-        let (mut cx, _) = modded(&dir.0, 0);
-        let mods = Mods::load(&mut cx, Grant::all());
-        assert!(names(&cx).is_empty());
-        let expected = [["script.bad"; 17].as_slice(), &["mod.budget"]].concat();
-        assert_eq!(codes(&logged), expected);
-        drop(mods);
-        let dir = Scratch::new("mods-dataless");
-        for at in 0..20 {
-            install(&dir.0, &format!("f{at:02}"), "Modded", "", "error(\"no\")");
+    }
+
+    /// A refused mod's component types leave the world, so a run's mods are those a joiner or a
+    /// replay loads of them.
+    ///
+    /// `a` declares `Left`, then fails. `b`, which rides on `Left`, is refused as it would be
+    /// without `a`, and `c` declares a `Left` of its own. Where `Left` stayed, `b` loaded here and
+    /// a replay refused it, and `c` was refused for a type no mod of the run had.
+    #[test]
+    fn a_refused_mod_s_types_leave_the_world() {
+        let logged = crate::testing::logged();
+        // The load goes on after `a` without data scripts, and runs again after `a` with them.
+        for staged in [false, true] {
+            let dir = Scratch::new("mods-left-types");
+            let folder = dir.0.join("a");
+            fs::create_dir_all(&folder).expect("a directory");
+            let data = if staged { "\"data.luau\"" } else { "" };
+            let manifest = format!(
+                "(name: \"a\", version: \"1.0.0\", game: \"Modded\", capabilities: [], \
+                 data: [{data}], scripts: [\"a.luau\", \"b.luau\"])"
+            );
+            fs::write(folder.join("mod.ron"), manifest).expect("written");
+            fs::write(folder.join("data.luau"), adding("a", 0)).expect("written");
+            let left = "return gg.declare(\"Left\", { n = 1 })";
+            fs::write(folder.join("a.luau"), left).expect("written");
+            fs::write(folder.join("b.luau"), "error(\"no\")").expect("written");
+            let riding = "return gg.declare(\"Riding\", {}, { on = \"Left\" })";
+            install(&dir.0, "b", "Modded", "\"read\"", riding);
+            install(&dir.0, "c", "Modded", "", left);
+            let (mut cx, _) = modded(&dir.0, 0);
+            let mods = Mods::load(&mut cx, Grant::all());
+            assert_eq!(codes(&logged), ["script.bad"; 2]);
+            assert_loads_again(&cx, &mods, &["c"], 0);
+            let types: Vec<&str> = cx.world().component_types().collect();
+            let declared = types.iter().filter(|name| **name == "Left").count();
+            assert_eq!((declared, types.contains(&"Riding")), (1, false));
         }
-        install_staged(
-            &dir.0,
-            "z-good",
-            &[],
-            &adding("z", 0),
-            &counting_by("Good", "1"),
-        );
-        let (mut cx, _) = modded(&dir.0, 0);
-        let mods = Mods::load(&mut cx, Grant::all());
-        assert_eq!(names(&cx), ["z-good"]);
-        assert_eq!(mods.data().items(), 1);
-        assert_eq!(codes(&logged), ["script.bad"; 20]);
     }
 
     /// A load compiles each of its mods' files once, however many times its reruns run them. A
@@ -1756,8 +1832,9 @@ mod tests {
     }
 
     /// The reads of the data after each mod share a pool of 16 full reads a load. Past it, every
-    /// mod is refused (`mod.budget`), as past the reruns. A mod without data scripts leaves the data
-    /// as it was, unread.
+    /// installed mod is refused (`mod.budget`), as past the reruns' budgets, and the game's own load
+    /// again without them, from a pool of their own. Past that too, they're refused. A mod without
+    /// data scripts leaves the data as it was, unread.
     ///
     /// The pool here holds three reads of a mod's data, a small scale of the load's. Where each
     /// read had a full read's room, 64 mods after one that left a million values read 64 million.
@@ -1793,13 +1870,38 @@ mod tests {
             let counting = counting_by(&name.to_uppercase(), "1");
             install_staged(&dir.0, name, &[], "local _ = 1", &counting);
         }
-        super::super::data::POOLED.set(Some(3 * once));
-        let (mut cx, _) = modded(&dir.0, 0);
-        let mods = Mods::load(&mut cx, Grant::all());
-        super::super::data::POOLED.set(None);
-        assert!(names(&cx).is_empty());
+        let pooled = |own: &[GameMod<'_>]| {
+            let (mut cx, _) = modded(&dir.0, 0);
+            super::super::data::POOLED.set(Some(3 * once));
+            let mods = Mods::load_with(&mut cx, Grant::all(), own);
+            super::super::data::POOLED.set(None);
+            (cx, mods)
+        };
+        let (cx, mods) = pooled(&[]);
         assert_eq!(codes(&logged), ["mod.budget"; 6]);
-        assert_eq!(mods.data().items(), 0);
+        assert_loads_again(&cx, &mods, &[], 0);
+        // The game's own mod reads the data `a` left, until it loads without `a`.
+        let manifest = staged_manifest("own", &[]);
+        let script = counting_by("Own", "1");
+        let small = adding("own", 0);
+        let files = [("data.luau", &*small), ("own.luau", &*script)];
+        let own = GameMod {
+            manifest: &manifest,
+            files: &files,
+        };
+        let (cx, mods) = pooled(&[own]);
+        assert_eq!(codes(&logged), ["mod.budget"; 6]);
+        assert_loads_again(&cx, &mods, &["own"], 1);
+        // The game's own mods that pass the pool alone are refused once, after those installed.
+        let manifests = ["o0", "o1", "o2", "o3"].map(|name| staged_manifest(name, &[]));
+        let files = ["o0.luau", "o1.luau", "o2.luau", "o3.luau"]
+            .map(|path| [("data.luau", many), (path, "return {}")]);
+        let own: Vec<GameMod<'_>> = (manifests.iter().zip(&files))
+            .map(|(manifest, files)| GameMod { manifest, files })
+            .collect();
+        let (cx, mods) = pooled(&own);
+        assert_eq!(codes(&logged), ["mod.budget"; 6 + 4]);
+        assert_loads_again(&cx, &mods, &[], 0);
     }
 
     /// Each mod runs its own scripts under its own grant, though two of them name files whose
@@ -1890,19 +1992,24 @@ mod tests {
     fn install_staged(dir: &Path, name: &str, dependencies: &[&str], data: &str, script: &str) {
         let folder = dir.join(name);
         fs::create_dir_all(&folder).expect("a directory");
+        let manifest = staged_manifest(name, dependencies);
+        fs::write(folder.join("mod.ron"), manifest).expect("written");
+        fs::write(folder.join("data.luau"), data).expect("written");
+        fs::write(folder.join(format!("{name}.luau")), script).expect("written");
+    }
+
+    /// The manifest [`install_staged`] writes.
+    fn staged_manifest(name: &str, dependencies: &[&str]) -> String {
         let dependencies: Vec<String> = dependencies
             .iter()
             .map(|name| format!("{name:?}"))
             .collect();
-        let manifest = format!(
+        format!(
             "(name: \"{name}\", version: \"1.0.0\", game: \"Modded\", \
              capabilities: [\"read:Counter\", \"write:Counter\"], dependencies: [{}], \
              data: [\"data.luau\"], scripts: [\"{name}.luau\"])",
             dependencies.join(", ")
-        );
-        fs::write(folder.join("mod.ron"), manifest).expect("written");
-        fs::write(folder.join("data.luau"), data).expect("written");
-        fs::write(folder.join(format!("{name}.luau")), script).expect("written");
+        )
     }
 
     /// A script counting by `by`, an expression its chunk reads as it loads, under type `name`.
