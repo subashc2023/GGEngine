@@ -1026,7 +1026,8 @@ once its chunk has run.
   - A mod's calls in a tick share one budget. As it loads, its data scripts share one, and its
     scripts' chunks another.
   - These still cost one interrupt at any size, or less than their work, so a loop of them can
-    hang the run for minutes ([DEFECTS.md](DEFECTS.md)):
+    last far longer than its budget should ([DEFECTS.md](DEFECTS.md)). A game's can hang the run
+    for minutes. A mod's ends at its deadline (below):
     - a table's reads and writes, `next`'s find of the key it's given, and a string's making, which
       walk the keys or strings that share a slot, as many as a mod can make share one;
     - the casts, whose search tests each collider the physics world gives it along the way, so a
@@ -1049,6 +1050,21 @@ once its chunk has run.
     - a site of a tile world's `TerrainGen`, which `gg.tile`, `gg.set_tile`, `gg.fits` and
       `gg.carve` solve, at a plain tile's price, where they read a tile of it the maker hasn't
       solved: the maker keeps 1,024 solved sites, then forgets them all.
+- **Deadline.** A mod's calls in a tick take at most 1 s by the clock, or 10 s in a build with
+  debug assertions, which runs scripts about ten times slower. A mod that pays for its work never
+  nears it.
+  - Past it, the call under way fails, even inside a `pcall`, and the mod is off for the rest of the
+    run: no hook of it runs again. `mod.deadline` warns once, naming the mod and the tick.
+  - Its components, its types and its data stay as they are. Other mods run on.
+  - The clock is read at some interrupts and as some engine and library calls return, more often
+    once a tenth of the deadline has gone. So a call that takes long isn't cut short, and a mod may
+    make up to 64 calls more, or spend 1,024 interrupts, before it's off.
+  - Clocks differ between runs, so a lockstep or rollback peer leaves its session as that tick ends,
+    and plays on alone (`net.mod_deadline`). It can't host or join again until the game starts again
+    (`net.mod_off`). A server and a client play on without the mod, and the server's states correct
+    its clients.
+  - A recording notes it, and a replay stops before that tick (`replay.deadline`). A replay, a
+    `--sync-test` run and a mod's load have no deadline.
 - **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
   as an error does. The limit counts the VM's own memory, not what scripts put in the world.
   - An engine call's error is a string in the VM, so the limit counts it. Its message names a
@@ -1413,13 +1429,15 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `mod.bad`, `mod.unreadable`, `mod.held`, `mod.wrong_game`, `mod.ungranted`, `mod.dependency`, `mod.budget` | a mod's refusals, as above |
 | `data.bad` | a mod's data stage: a data script failed or declared a component, or its data doesn't read, naming the mod and key |
 | `mod.unprinted` | warn: a mod printed past 32 lines in a second of ticks |
+| `mod.deadline` | warn: a mod's calls in a tick ran past their deadline by the clock, and the mod is off for the rest of the run. Carries `mod` and `tick` |
 | `grant.unknown` | a manifest asks for a capability there isn't |
 
 A script's `pcall` gets an engine call's error as a string, `path:line: [code] message`: the
 script and line that called, the engine's code, and its message, without a traceback. mlua's
-errors reading an argument are `script.bad_argument`. A call past its budget names its line and
-no code, as an interrupt's error does. A hook that fails warns `script.error`, whose `cause` is the
-code in its error's text. A script raising such a text itself can set it.
+errors reading an argument are `script.bad_argument`. A call past its budget, or a mod's past its
+deadline, names its line and no code, as an interrupt's error does. A hook that fails warns
+`script.error`, whose `cause` is the code in its error's text. A script raising such a text itself
+can set it.
 
 The engine's errors that reach a script through a call keep their codes:
 

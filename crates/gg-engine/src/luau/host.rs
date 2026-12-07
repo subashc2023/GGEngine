@@ -533,6 +533,15 @@ impl Host {
             }
             _ => self.migrate(world),
         }
+        // A mod past its deadline in an earlier tick. Its types stay declared, another world's too.
+        // What left its components is still taken. Else a server's states would hand it to clients
+        // at each correction, whose own copy of the mod would run `removed` again for each.
+        if self.shared.off() {
+            for id in self.scripts.iter().filter_map(|script| script.id) {
+                world.take_gone(id, &mut self.gone);
+            }
+            return;
+        }
         self.warn_unanimated(world);
         if self.scripts.iter().any(|script| script.heard.any()) {
             world.listen();
@@ -546,8 +555,11 @@ impl Host {
             gone,
             ..
         } = self;
-        // A mod's calls this tick share one budget.
+        // A mod's calls this tick share one budget, and one deadline.
         shared.refill();
+        if let Some(held) = &shared.held {
+            held.starts();
+        }
         shared.room.start();
         shared.fresh.borrow_mut().clear();
         // Events tell of every entity sent one, with values of any type, so a mod receives them
@@ -555,7 +567,11 @@ impl Host {
         let receives =
             (shared.held.as_ref()).is_none_or(|held| held.grant.has(&Capability::Read(None)));
         lent(shared, world, || {
-            for script in scripts.iter_mut() {
+            // Past its deadline, no other hook of a mod runs.
+            'pass: for script in scripts.iter_mut() {
+                if shared.off() {
+                    break;
+                }
                 let Some(id) = script.id else {
                     continue;
                 };
@@ -620,6 +636,9 @@ impl Host {
                     // left, because a mod's asking allocates.
                     let mut placed = None;
                     for (entity, then, slots, position) in gone.iter() {
+                        if shared.off() {
+                            break 'pass;
+                        }
                         let placed = *placed.get_or_insert_with(|| shared.may("Transform").0);
                         let position = placed.then_some(position);
                         // The call pays for its table from its budget, as it's made.
@@ -652,6 +671,9 @@ impl Host {
                 if let Some(received) = received.as_ref().filter(|_| receives) {
                     let mut at = 0;
                     loop {
+                        if shared.off() {
+                            break 'pass;
+                        }
                         let entity = {
                             let world = shared.world.borrow();
                             let Some((entity, ..)) = world.received_event(at) else {
@@ -696,6 +718,9 @@ impl Host {
                 if hears {
                     let mut at = 0;
                     loop {
+                        if shared.off() {
+                            break 'pass;
+                        }
                         let Some(happening) = shared.world.borrow().happening(at) else {
                             break;
                         };
@@ -729,6 +754,9 @@ impl Host {
                 }
                 shared.world.borrow().list_with(id, &mut list);
                 for &entity in &list {
+                    if shared.off() {
+                        break 'pass;
+                    }
                     // Skips an entity gone or stripped of the component since the list was made, or
                     // given it as the scripts ran (see `entities`).
                     if !shared.world.borrow().has(entity, id) || entities::fresh(shared, entity, id)
@@ -748,6 +776,7 @@ impl Host {
         });
         world.keep_list(list);
         if let Some(held) = &self.shared.held {
+            held.ends(world.now());
             held.ticked();
         }
         self.collect(false);
@@ -1001,7 +1030,8 @@ pub(super) fn environment(lua: &Lua) -> mlua::Result<Table> {
 }
 
 /// Starts `entity`'s component `id` for its script, running `added` if the script hasn't come to
-/// it before. Returns whether the entity still has the component.
+/// it before. Returns whether the entity still has the component, and the scripts aren't a mod's
+/// that `added` ran past its deadline.
 fn start(
     shared: &Shared,
     path: &str,
@@ -1016,7 +1046,7 @@ fn start(
         calling(shared);
         let ran = added.call::<()>(handle(entity.to_bits()));
         failing(shared, path, failed, Some(entity), ran);
-        return shared.world.borrow().has(entity, id);
+        return !shared.off() && shared.world.borrow().has(entity, id);
     }
     true
 }
@@ -1053,12 +1083,16 @@ fn failing(
     // The engine's own error code, such as for a despawned entity reached, as the script got it.
     let text = error.to_string();
     let cause = super::code_in(&text);
+    let then = match shared.off() {
+        true => "the mod is off for the rest of the run",
+        false => "it runs on, for this entity and others, as it does",
+    };
     warn!(
         code = "script.error",
         script = path,
         entity,
         cause,
-        "{error}; it runs on, for this entity and others, as it does"
+        "{error}; {then}"
     );
 }
 

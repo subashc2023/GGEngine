@@ -5,7 +5,7 @@
 //! A recording is text, a line at a time:
 //!
 //! ```text
-//! gg-recording 10
+//! gg-recording 13
 //! app Sandbox
 //! engine 0.1.0 debug
 //! layers Sandbox PerfPanel Inspector
@@ -39,6 +39,10 @@
 //!
 //! A `patch` line names the library of a patch to the run's code, applied between ticks through
 //! the tool API. It precedes the tick after the patch. A replay can't apply it and stops there.
+//!
+//! A `deadline` line in a tick names a mod whose calls in it ran past their deadline by the run's
+//! clock, which turned the mod off. A replay can't cut the calls short where the clock did, and
+//! stops before the tick.
 //!
 //! A `cell` line in a tick, `cell 3_0_-2 9c1e5a07b2d84f36`, gives a cell and its file's digest.
 //! The cell is in a world of [cells](crate::Cells), and its file came in as the tick started. A
@@ -74,7 +78,10 @@ use crate::{App, BUILD, Context, Tick, World, perf};
 use text::Text;
 
 /// A recording's first line. A change to its lines or to its values' text raises the version.
-const FORMAT: &str = "gg-recording 12";
+const FORMAT: &str = "gg-recording 13";
+
+/// The format before `deadline` lines, and read too.
+const BEFORE_DEADLINES: &str = "gg-recording 12";
 
 /// The format before the `saves` line, and read too, as runs without saves.
 const BEFORE_SAVES: &str = "gg-recording 11";
@@ -303,6 +310,16 @@ impl Recorder {
         self.flush();
     }
 
+    /// Writes that `name`'s mod was turned off in the tick, its calls past their deadline by the
+    /// clock. The line belongs to that tick, and a replay stops before it.
+    pub(crate) fn deadline(&mut self, name: &str) {
+        self.line.clear();
+        self.line.push_str("deadline ");
+        text::write_string(&mut self.line, name);
+        self.line.push('\n');
+        self.flush();
+    }
+
     pub(crate) fn ticked(&mut self, tick: Tick, world: &World) {
         self.names(world);
         self.line.clear();
@@ -375,6 +392,8 @@ struct Recording {
 struct Ticked {
     /// The library of the first patch applied before it, and its line. A replay stops there.
     patch: Option<(String, usize)>,
+    /// The first mod turned off in it by its deadline, and its line. A replay stops before it.
+    deadline: Option<(String, usize)>,
     /// The edits applied before it, each a value and its line.
     edits: Vec<(Text, usize)>,
     /// The cells whose files came in as it started: cell, file digest and line.
@@ -437,9 +456,9 @@ impl Recording {
         match lines.next() {
             Some((
                 _,
-                FORMAT | BEFORE_SAVES | BEFORE_REFUSED | BEFORE_ACTIONS | BEFORE_UI_INPUT
-                | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES | BEFORE_MODS
-                | BEFORE_NAMES | BEFORE_EDITS,
+                FORMAT | BEFORE_DEADLINES | BEFORE_SAVES | BEFORE_REFUSED | BEFORE_ACTIONS
+                | BEFORE_UI_INPUT | BEFORE_FORCE | BEFORE_CELLS | BEFORE_GESTURES | BEFORE_PATCHES
+                | BEFORE_MODS | BEFORE_NAMES | BEFORE_EDITS,
             )) => {}
             Some((_, line)) if line.starts_with("gg-recording ") => {
                 return Err(format_error(format!(
@@ -528,6 +547,10 @@ impl Recording {
                 let library = text::read_string(library, "patch ".len() + 1);
                 let library = library.ok_or_else(|| syntax(number, "a patch's is its library"))?;
                 ticked.patch.get_or_insert((library, number));
+            } else if let Some(name) = line.strip_prefix("deadline ") {
+                let name = text::read_string(name, "deadline ".len() + 1);
+                let name = name.ok_or_else(|| syntax(number, "a deadline's is its mod's name"))?;
+                ticked.deadline.get_or_insert((name, number));
             } else if let Some(came) = line.strip_prefix("cell ") {
                 let came = came.split_once(' ').and_then(|(cell, digest)| {
                     Some((Cell::of_file(&format!("{cell}.ron"))?, hex16(digest)?))
@@ -553,8 +576,8 @@ impl Recording {
                         format!(
                             "expected a command, `> <layer> <value>`, an edit, `@ <value>`, a tick's hash, \
                              `<tick> <content> <layout>`, a texture's name, `named <value>`, a \
-                             patch, `patch <library>`, a cell's file, `cell <cell> <digest>`, or \
-                             `end`; found `{line}`"
+                             patch, `patch <library>`, a mod past its deadline, `deadline <name>`, \
+                             a cell's file, `cell <cell> <digest>`, or `end`; found `{line}`"
                         ),
                     ));
                 };
@@ -698,6 +721,8 @@ impl Replay {
     /// - `replay.bad_command`: a command for a layer that queues none, or that its layer refuses.
     /// - `replay.patched`, running nothing: the run's code was patched before this tick, and the
     ///   replay runs its own.
+    /// - `replay.deadline`, running nothing: the run's clock turned a mod off in this tick, partway
+    ///   through its calls.
     /// - `replay.cell_file`: a cell came in from a file other than the run's. See
     ///   [`check_cells`](Self::check_cells).
     /// - `replay.diverged`: the hash differs. It says which part (content, layout or both), gives
@@ -758,6 +783,16 @@ impl Replay {
                 tick.number
             );
             return Err(Error::new("replay.patched", message));
+        }
+        if let Some((name, line)) = &ticked.deadline {
+            let message = format!(
+                "line {line}: mod `{}`'s calls in tick {} ran past their deadline by the run's \
+                 clock, which a replay can't cut short where it did: it follows the run only to \
+                 there",
+                crate::reflect::shown(name),
+                tick.number
+            );
+            return Err(Error::new("replay.deadline", message));
         }
         self.ran += 1;
         // Edits are refused where the run refused them, and the hash checks that. Each edit is read
@@ -1985,11 +2020,9 @@ mod tests {
         }
     }
 
-    /// A run's mods go whole into its recording. A replay runs them where they aren't installed, to
-    /// the recorded hashes.
-    #[test]
-    fn a_recording_replays_its_mods_where_they_aren_t_installed() {
-        let dir = Scratch::new("recording-mods");
+    /// Installs mod `mover` in `dir`, which moves each transform by 2 a tick, and returns a context
+    /// that reads it.
+    fn moved(dir: &Scratch) -> Context {
         let folder = dir.0.join("mover");
         fs::create_dir_all(&folder).expect("a directory");
         let manifest = "(name: \"mover\", version: \"1.0.0\", game: \"Modded\", \
@@ -2003,11 +2036,19 @@ mod tests {
             end\n\
             return Mover\n";
         fs::write(folder.join("mover.luau"), script).expect("written");
-        let app = || App::new("Modded").layer(Modded(None));
         let mut cx = Context::new(None);
         cx.mods.game = "Modded".to_owned();
         cx.mods.dir = Some(dir.0.clone());
-        let (text, ticks, ended) = recorded_in(app(), cx, &[Tick::DT; 4], |_, _, _| {});
+        cx
+    }
+
+    /// A run's mods go whole into its recording. A replay runs them where they aren't installed, to
+    /// the recorded hashes.
+    #[test]
+    fn a_recording_replays_its_mods_where_they_aren_t_installed() {
+        let dir = Scratch::new("recording-mods");
+        let app = || App::new("Modded").layer(Modded(None));
+        let (text, ticks, ended) = recorded_in(app(), moved(&dir), &[Tick::DT; 4], |_, _, _| {});
         assert!(
             text.lines()
                 .nth(5)
@@ -2019,8 +2060,54 @@ mod tests {
             .next()
             .map(|at| at.translation.x);
         assert_eq!(x, Some(2.0 * ticks as f64));
-        fs::remove_dir_all(&folder).expect("removed");
+        fs::remove_dir_all(dir.0.join("mover")).expect("removed");
         let replayed = replay_all(app(), &text).map_err(|(_, error)| error.to_string());
+        assert_eq!(replayed, Ok((ticks, ended.hash())));
+    }
+
+    /// A run whose clock turns a mod off plays on, and its recording goes on. A replay follows it
+    /// to the tick before, then stops with `replay.deadline`, naming line, tick and mod.
+    ///
+    /// The replay's own mods have no deadline, so a slow machine replays what a fast one recorded.
+    /// A recording of the format before, which has no such line, replays too.
+    #[test]
+    fn a_replay_stops_before_the_tick_whose_clock_turned_a_mod_off() {
+        let dir = Scratch::new("recording-deadline");
+        let app = || App::new("Modded").layer(Modded(None));
+        let frames = [Tick::DT; 8];
+        let (text, ticks, ended) = recorded_in(app(), moved(&dir), &frames, |_, cx, ticks| {
+            if ticks >= 4 {
+                cx.mods.limit_deadline(Some(Duration::ZERO));
+            }
+        });
+        let at = (text.lines()).position(|line| line.starts_with("deadline "));
+        let at = at.expect("a deadline");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[at], "deadline String(\"mover\")", "{text}");
+        let (tick, _) = lines[at + 1].split_once(' ').expect("its tick's hash");
+        let tick: u64 = tick.parse().expect("a number");
+        assert!(0 < tick && tick + 1 < ticks, "{tick} of {ticks}");
+        let once = lines.iter().filter(|line| line.starts_with("deadline "));
+        assert_eq!(once.count(), 1, "{text}");
+        let x = ended
+            .query::<&Transform>()
+            .next()
+            .map(|at| at.translation.x);
+        assert_eq!(x, Some(2.0 * tick as f64), "off from that tick on");
+
+        let (ran, error) = replay_all(app(), &text).expect_err("stopped");
+        assert_eq!((ran, error.code()), (tick, "replay.deadline"), "{error}");
+        let message = error.to_string();
+        let says = format!("line {}: mod `mover`'s calls in tick {tick}", at + 1);
+        assert!(message.starts_with(&says), "{message}");
+
+        let replay = Replay::new(app(), &text).unwrap_or_else(|error| panic!("{error}"));
+        assert!(replay.cx.mods.untimed());
+        drop(replay);
+
+        let (text, ticks, ended) = recorded_in(app(), moved(&dir), &frames, |_, _, _| {});
+        let older = changed(&text, 0, "gg-recording 12");
+        let replayed = replay_all(app(), &older).map_err(|(_, error)| error.to_string());
         assert_eq!(replayed, Ok((ticks, ended.hash())));
     }
 
@@ -2117,7 +2204,7 @@ mod tests {
         let after_end = format!("{text}0 {hash}\n");
         let named = |line: &str| changed(&text, 4, &format!("{}\n{line}", lines[4]));
         let cases = [
-            (changed(&text, 0, "gg-recording 13"), "replay.format", None),
+            (changed(&text, 0, "gg-recording 14"), "replay.format", None),
             (changed(&text, 0, "(entities: {})"), "replay.format", None),
             (
                 lines[..3].iter().map(|line| format!("{line}\n")).collect(),

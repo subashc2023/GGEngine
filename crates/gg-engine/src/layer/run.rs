@@ -430,6 +430,8 @@ impl Context {
     /// - names no relay (`net.no_relay`);
     /// - is recorded (`net.recorded`), because a recording holds a lone run or a session from its
     ///   start;
+    /// - has a mod that its deadline turned off (`net.mod_off`; [`Mods`](crate::Mods)), because the
+    ///   other run would run the mod, and their worlds would part;
     /// - can't read its build (`net.build`) or make the code (`net.start`).
     ///
     /// It reads the run's executable to name its build, like a session does as it starts. That
@@ -474,6 +476,11 @@ impl Context {
             let why = "the run is recorded, and a recording holds a run alone, or a session from \
                        its start";
             return Err(Error::new("net.recorded", why));
+        }
+        if self.mods.any_off() {
+            let why = "a mod of the run is off, its calls in a tick past their deadline, and the \
+                       other run would run it: start the game again to play together";
+            return Err(Error::new("net.mod_off", why));
         }
         self.own.relay.clone().ok_or_else(|| {
             let why = "the run names no relay, which `--relay` or its project's manifest gives, \

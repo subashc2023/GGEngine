@@ -2330,6 +2330,50 @@ mod tests {
         assert_eq!(unsaved.count(), 1, "the client's, once: {codes:?}");
     }
 
+    /// A server whose clock turns a mod off plays on without it, and so does a client. Neither
+    /// leaves its session. The server's states correct a client that runs a mod its server doesn't,
+    /// or the other way round, so its count stays near the server's.
+    #[test]
+    fn a_server_or_client_past_a_mod_s_deadline_plays_on_in_its_session() {
+        use super::super::tests::{installed_tally, modded, tallied};
+
+        let _real_time = crate::testing::real_time();
+        let installed = installed_tally("net-served-deadline");
+        for served in [true, false] {
+            let logged = crate::testing::logged();
+            let (cx, game) = modded(&installed, 1);
+            let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
+            let mut server = Node::of(&serve, cx, game);
+            let address = server.server().listening.expect("listening").to_string();
+            let connect = Net::Connect(crate::args::Endpoint::Address(address));
+            let (cx, game) = modded(&installed, 2);
+            let mut clients = [Node::of(&connect, cx, game)];
+            until(&mut server, &mut clients, |_, clients| clients[0].joined());
+            let late = match served {
+                true => &server,
+                false => &clients[0],
+            };
+            late.cx.mods.limit_deadline(Some(Duration::ZERO));
+            let at = server.stepper.ticks;
+            until(&mut server, &mut clients, |server, _| {
+                server.stepper.ticks > at + 150
+            });
+            let off = [&server, &clients[0]].map(|run| run.cx.mods.any_off());
+            assert_eq!(off, [served, !served]);
+            // Panics if the client left its session.
+            clients[0].client();
+            let (ours, theirs) = (tallied(&server.cx), tallied(&clients[0].cx));
+            let apart = (ours - theirs).abs();
+            assert!(apart < 75.0, "{ours} and {theirs}, after 150 ticks");
+            let codes: Vec<String> = logged.codes.try_iter().collect();
+            let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();
+            assert_eq!(count("mod.deadline"), 1, "{codes:?}");
+            for code in ["net.mod_deadline", "net.desync", "net.lost"] {
+                assert_eq!(count(code), 0, "{codes:?}");
+            }
+        }
+    }
+
     /// A client runs its own scripts, never its server's text, which a stranger may have written.
     /// It warns `net.scripts_differ` where they differ.
     #[test]

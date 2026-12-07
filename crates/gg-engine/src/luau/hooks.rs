@@ -1,8 +1,9 @@
 //! Luau's hooks, reached only through mlua's raw API.
 //!
-//! - The interrupt holds each call into a script to its budget. In development builds, it also
-//!   stops the call on a pause. The engine's patch of Luau, in `vendor/luau0-src`, passes it the
-//!   cost of work at a safepoint, and charges work inside an operation to [`charge`].
+//! - The interrupt holds each call into a script to its budget, and a mod's calls in a tick to
+//!   their deadline. In development builds, it also stops the call on a pause. The engine's patch
+//!   of Luau, in `vendor/luau0-src`, passes it the cost of work at a safepoint, and charges work
+//!   inside an operation to [`charge`].
 //! - In development builds: breakpoints, steps and the stack a stop reads.
 //!
 //! [`super`] decides what to do at each.
@@ -1404,6 +1405,9 @@ fn raised(lua: &Lua, function: Function) -> mlua::Result<Function> {
 /// The string is `path:line: [code] message`, as gg_core writes `[code] message`: the script and
 /// line that called, and the engine's code. It holds no traceback. Its upvalue is mlua's function's
 /// own, which mlua's C function reads, so that runs in this frame like in its own.
+///
+/// A mod's call past its deadline fails as it returns, if it's due a look at the clock
+/// ([`super::late`]). One that failed on its own raises its own error, and looks at no clock.
 unsafe extern "C-unwind" fn raising(state: *mut ffi::lua_State) -> c_int {
     // SAFETY: Luau calls the closure `raised` made, or `charging` calls it in its own frame, with
     // mlua's upvalue first. mlua's function reads only that upvalue and its arguments. Nothing of
@@ -1417,6 +1421,11 @@ unsafe extern "C-unwind" fn raising(state: *mut ffi::lua_State) -> c_int {
         guarded(|| FAILED.with_borrow_mut(Option::take));
         let returned = callback(state);
         let Some(error) = guarded(|| FAILED.with_borrow_mut(Option::take)) else {
+            // mlua's function has returned, its borrows of the world with it, so an error may leave
+            // this frame, as one does below.
+            if super::looks() && guarded(super::late) {
+                over(state)
+            }
             return returned;
         };
         let (script, line) = position(state);
@@ -1819,8 +1828,12 @@ unsafe fn learn(state: *mut ffi::lua_State, library: Option<&CStr>, name: &CStr)
 /// A [`CHECKED`] function's replacement.
 ///
 /// It fails on an integer argument that wouldn't cast alike everywhere, and past the budget, as an
-/// interrupt does, once it has paid for the function's work. Else it calls the function. Its
-/// upvalues are the function and its index in `CHECKED`, and the function's kept closure, if any.
+/// interrupt does, once it has paid for the function's work. Else it calls the function. A mod's
+/// call past its deadline fails as the function returns, if it's due a look at the clock
+/// ([`super::late`]).
+///
+/// Its upvalues are the function and its index in `CHECKED`, and the function's kept closure, if
+/// any.
 unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
     // SAFETY: Luau calls the closure `check_library` made, with its upvalues. The second upvalue
     // is an index in `CHECKED`. The function the closure calls is a library's, or the engine's in
@@ -1869,12 +1882,17 @@ unsafe extern "C-unwind" fn refusing(state: *mut ffi::lua_State) -> c_int {
             // `check_library` made the closure of a C function.
             process::abort()
         };
-        function(state)
+        let returned = function(state);
+        // The function has returned, and none listed yields, so an error may leave this frame.
+        if super::looks() && guarded(super::late) {
+            over(state)
+        }
+        returned
     }
 }
 
-/// Fails the running call past its budget, as an interrupt does, naming the line of the script
-/// it's at.
+/// Fails the running call past its budget, or a mod's past its deadline, as an interrupt does,
+/// naming the line of the script it's at.
 ///
 /// # Safety
 ///
@@ -3799,10 +3817,10 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
 /// Luau's interrupt, at each call, return and loop turn.
 ///
 /// It counts against the budget of the call into a script it comes in, and fails the call past the
-/// budget. It stops there if a pause is asked ([`super::interrupted`]). A safepoint passes -1, or
-/// -1 - n where it pays for n interrupts more: a callee's code, a loop's body, or values given as
-/// `...` (the vendored Luau's ggcharge.h). The GC's interrupts, during collection, count for
-/// nothing.
+/// budget, or a mod's past its deadline. It stops there if a pause is asked
+/// ([`super::interrupted`]). A safepoint passes -1, or -1 - n where it pays for n interrupts more:
+/// a callee's code, a loop's body, or values given as `...` (the vendored Luau's ggcharge.h). The
+/// GC's interrupts, during collection, count for nothing.
 unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     if gc >= 0 {
         return;

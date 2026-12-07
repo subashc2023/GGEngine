@@ -418,6 +418,7 @@ the details.
     - the capabilities the mod asks for, which the game must grant;
     - a memory limit;
     - an interrupt budget per tick, and one for each stage of its load;
+    - a deadline by the clock for its calls in a tick;
     - a print rate;
     - what its scripts add to the world ([Trust](#trust)).
   - A load takes at most 64 mods, each listing at most 256 files, wherever they come from. It
@@ -436,6 +437,15 @@ the details.
     - A refused mod's component types leave the world. So the run's mods and data are what a load
       of those mods alone gives a replay.
   - A refused mod warns, and the game runs without it.
+  - A mod past its deadline is off for the run (`mod.deadline`): its calls end there, and its hooks
+    run no more.
+    - Its texts, types, components and data stay. So nothing is torn out of the world, and other
+      runs' checks of the run's mods and data still pass.
+    - The deadline ends what the budget misses. The budget stays, because it alone fails a script
+      alike on every peer.
+    - A load has no deadline, because a joiner must load the mods its host did. The watchdog guards
+      loads ([Trust](#trust)).
+    - Replays and SyncTests have none, because their ticks must go as they went.
   - A game registers its component types before it loads mods, which may take any free name
     (`ecs.registered_late`).
   - Mods go whole into snapshots and recordings. So a lockstep joiner runs its host's mods, and a
@@ -1054,6 +1064,9 @@ The world lives in our own ECS, built for what the tools, hot reload and multipl
     - A new release rewrites the hashes.
   - A recording hashes the world after every tick. So its replay finds the first tick that goes
     another way.
+  - One thing goes by the clock: a mod's deadline ([Game code](#game-code)'s Mods). A peer whose mod
+    passes it leaves its session before it sends that tick's hash. A recording notes it, and a
+    replay stops before that tick (`replay.deadline`).
 - **Ticks run again:** `--sync-test` runs each tick again on a copy of the world as it started. It
   ends where the two part (`sync_test.diverged`).
   - This checks, as a game runs, what rollback needs: that a tick goes only by the world, its
@@ -1230,6 +1243,8 @@ A game can also host and join sessions from its own UI, so its players need no f
   - Predicting answered in 31 ms.
 - A recorded run starts no session. A recording holds either a run outside any session or a session
   from its start.
+- A run with a mod off, past its deadline, starts no session either (`net.mod_off`), because the
+  other run would run that mod.
 
 ### Peers
 
@@ -1434,7 +1449,7 @@ A run takes each party that reaches it as trusted, as a friend, or as a stranger
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
 | A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
-| A mod | A stranger | It's held to its grant, budget, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
+| A mod | A stranger | It's held to its grant, budget, deadline, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |
 
@@ -2823,10 +2838,11 @@ The engine vendors Luau's C++, luau0-src, in
 - Luau interrupts only at calls, returns and loops. The patch charges Luau's own work between them
   to a script's budget by its size: walks of a table's room and rehashes, copies, comparisons,
   conversions and joins of long strings, `...` given again, straight-line code, `__index` chains,
-  and caught errors by the calls they unwind. So a mod can't hang the run with them
-  ([Trust](#trust)), except through a rehash of a large hash part, which pays less than it costs,
-  and `table.move`'s growth of its destination, which pays nothing ([DEFECTS.md](docs/DEFECTS.md)'s
-  Scripts).
+  and caught errors by the calls they unwind. So a mod's call fails alike on every peer, in a
+  session that goes on.
+- A mod's deadline can't replace the patch, because Luau reads no clock between interrupts. It ends
+  what the patch undercharges, such as `table.move`'s growth of its destination
+  ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
 - The root manifest names it under `[patch.crates-io]`, and so does a game of its own
   ([Game code](#game-code)). gg-engine's build refuses crates.io's luau0-src (`build.unpatched`).
   A game's source digest reads its C++ and its build script, so builds whose Luau differs don't

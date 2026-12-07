@@ -814,19 +814,27 @@ impl Stack {
 
     /// What the edit or patch offered with `ticket` did, and the tick it applied before.
     ///
-    /// It's given once, after the edit or patch has applied.
+    /// It's given once, after the edit or patch has applied. Once the run has left the session it
+    /// was offered in, it's `net.ended`, as the session took what it did with it.
     #[cfg(feature = "dev")]
     pub(crate) fn offered(&mut self, ticket: Ticket) -> Option<(u64, Result<Done>)> {
         match &mut self.net {
             Some(Session::Peer(net)) => net.done(ticket),
-            _ => None,
+            _ => {
+                let why = "the run left its session before it said what the edit did: read the \
+                           world to see whether it applied, and send it again if it didn't";
+                Some((0, Err(Error::new("net.ended", why))))
+            }
         }
     }
 
-    /// Whether the edit or the patch offered with `ticket` has applied, or been refused.
+    /// Whether [`offered`](Self::offered) says what the edit or the patch offered with `ticket` did.
     #[cfg(feature = "dev")]
     pub(crate) fn offered_is_done(&self, ticket: Ticket) -> bool {
-        matches!(&self.net, Some(Session::Peer(net)) if net.is_done(ticket))
+        match &self.net {
+            Some(Session::Peer(net)) => net.is_done(ticket),
+            _ => true,
+        }
     }
 
     /// Fails once the run's recording has stopped ([`Recorder::check`]).
@@ -1177,6 +1185,7 @@ impl Stack {
     /// If a layer spawned an entity, or changed the world's rows otherwise, as it loaded. A
     /// restored run, whose world comes from a snapshot, would spawn it again.
     fn load(&mut self, cx: &mut Context) -> Result<()> {
+        cx.mods.sync_tested = self.sync_test.is_some();
         let before = cx.world.version();
         for (layer, name) in self.layers.iter_mut().zip(&self.names) {
             layer.load(cx)?;
@@ -1310,9 +1319,33 @@ impl Stack {
             net.start_tick(tick.number, queues.chain([input_queue]), &cx.world);
             cx.player_input = player_input;
         }
-        Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
+        let off = Self::run(layers, names, recorder, net.as_mut(), sync_test, cx, tick);
+        self.part(cx, &off);
         self.unstepped.look(&cx.world, tick);
         true
+    }
+
+    /// Leaves a lockstep or rollback session where the tick's run turned mods `off`, past their
+    /// deadline by this run's clock ([`Mods`](crate::Mods)). Logs `net.mod_deadline`.
+    ///
+    /// The other peer's clock turned nothing off, so the worlds have parted, and would again after
+    /// each world the host sends. The run plays on alone from its world, and its layers are told at
+    /// the next frame, as after [`Context::leave`].
+    fn part(&mut self, cx: &mut Context, off: &[String]) {
+        if off.is_empty() || !matches!(self.net, Some(Session::Peer(_))) {
+            return;
+        }
+        if let Some(net) = self.net.take() {
+            net.ended();
+        }
+        let mods = crate::reflect::list(off);
+        error!(
+            code = "net.mod_deadline",
+            "mod" = mods,
+            "Left the session and plays on alone: {mods}'s calls in a tick ran past their deadline \
+             by this run's clock, so its world and the other peer's have parted"
+        );
+        cx.asked = Some(Asked::Leave);
     }
 
     /// Runs tick `tick`.
@@ -1351,6 +1384,11 @@ impl Stack {
     /// A SyncTest copies the world once the edits apply, keeps each layer's commands as its tick
     /// applies them, and reruns the tick ([`run_again`](Self::run_again)). A failure ends the run
     /// and the SyncTest with its error, like [`Context::fail`].
+    ///
+    /// Returns the names of the mods the tick turned off, past their deadline by this run's clock
+    /// ([`Mods`](crate::Mods)). The recording notes them in the tick. A lockstep or rollback
+    /// session isn't told of this tick or of a later one, whose world the clock chose, so no hash
+    /// of it goes out. The caller leaves the session ([`part`](Self::part)).
     fn run(
         layers: &mut [Box<dyn Layer>],
         names: &[&'static str],
@@ -1359,7 +1397,7 @@ impl Stack {
         sync_test: &mut Option<SyncTest>,
         cx: &mut Context,
         tick: Tick,
-    ) {
+    ) -> Vec<String> {
         let _region = hang::region(Region::Tick);
         // A client's ticks may all run again, as may a rollback peer's ticks on predicted inputs.
         // The world before such a tick is no more final than after it.
@@ -1490,12 +1528,19 @@ impl Stack {
         }
         // A rollback session's tick isn't recorded, because `--rollback` takes no `--record`.
         // Nor is a client's, because `--connect` takes none.
+        let off = cx.mods.take_off();
         if let Some(recorder) = recorder {
+            for name in &off {
+                recorder.deadline(name);
+            }
             recorder.ticked(tick, &cx.world);
         }
-        if let Some(net) = net {
-            net.ran(tick.number, &mut cx.world);
+        match net {
+            Some(Session::Peer(_)) if cx.mods.any_off() => {}
+            Some(net) => net.ran(tick.number, &mut cx.world),
+            None => {}
         }
+        off
     }
 
     /// Takes the world back to where tick `from` started ([`Session::start_of`]), and reruns from
@@ -1508,6 +1553,10 @@ impl Stack {
     /// It's the very world ([`World::rewind`]), so what's kept of it holds, and the layers are told
     /// nothing. Each layer's queue holds what it queued since the last tick, and is restored after.
     /// Later frames draw on from where the last started.
+    ///
+    /// Where a rerun turns a mod off by its deadline, the ticks after it still run, up to `next`,
+    /// because the run's ticks go on from there. Then the peer leaves its session
+    /// ([`part`](Self::part)).
     fn roll_back(&mut self, cx: &mut Context, from: u64, next: u64) {
         let _zone = gg_core::zone!();
         let Self {
@@ -1527,12 +1576,13 @@ impl Stack {
             })
             .collect();
         let player_input = mem::take(&mut cx.player_input);
+        let mut off = Vec::new();
         for number in from..next {
             if number + 1 == next {
                 cx.capture(true);
             }
             let tick = Tick { number };
-            Self::run(
+            off.extend(Self::run(
                 layers,
                 names,
                 recorder,
@@ -1540,7 +1590,7 @@ impl Stack {
                 sync_test,
                 cx,
                 tick,
-            );
+            ));
         }
         for (index, values) in queued {
             let queue = layers[index].commands().expect("it queued them");
@@ -1552,6 +1602,7 @@ impl Stack {
         }
         cx.player_input = player_input;
         net.rolled_back(from, next);
+        self.part(cx, &off);
     }
 
     /// Runs a replay's tick, like [`tick`](Self::tick) but never waiting.

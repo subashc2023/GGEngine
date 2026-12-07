@@ -4762,37 +4762,52 @@ fn a_script_added_to_the_host_s_folder_loads_on_both_peers() {
     assert_eq!(joiner.cx.hosts.applied(), applied);
 }
 
-/// A joiner without its host's mod runs the host's mod, which comes with the host's world.
-#[test]
-fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
-    use std::fs;
-
-    use crate::dirs::tests::Scratch;
-
-    let _real_time = crate::testing::real_time();
-    let installed = Scratch::new("net-mods-host");
+/// Installs mod `tally` for [`Game`] in a scratch folder named `name`, and returns the folder. The
+/// mod counts each tick in its own component, riding on the score.
+pub(super) fn installed_tally(name: &str) -> crate::dirs::tests::Scratch {
+    let installed = crate::dirs::tests::Scratch::new(name);
     let folder = installed.0.join("tally");
-    fs::create_dir_all(&folder).expect("a directory");
+    std::fs::create_dir_all(&folder).expect("a directory");
     let manifest = "(name: \"tally\", version: \"1.0.0\", game: \"Tested\", \
             capabilities: [\"read:Score\"], scripts: [\"tally.luau\"])";
-    fs::write(folder.join("mod.ron"), manifest).expect("written");
+    std::fs::write(folder.join("mod.ron"), manifest).expect("written");
     let script = "local Tally = gg.declare(\"Tally\", { count = 0 }, { on = \"Score\" })\n\
             function Tally.tick(entity, dt)\n\
                 entity[Tally.count] = entity[Tally.count] + 1\n\
             end\n\
             return Tally\n";
-    fs::write(folder.join("tally.luau"), script).expect("written");
-    let none = Scratch::new("net-mods-joiner");
-    let modded = |dir: &Scratch, seed| {
-        let mut cx = Context::seeded(seed);
-        cx.mods.game = "Tested".to_owned();
-        cx.mods.dir = Some(dir.0.clone());
-        let game = Game {
-            modded: true,
-            ..Game::default()
-        };
-        (cx, game)
+    std::fs::write(folder.join("tally.luau"), script).expect("written");
+    installed
+}
+
+/// A context of `seed` whose installed mods are those in `dir`, and a game that loads them.
+pub(super) fn modded(dir: &crate::dirs::tests::Scratch, seed: u64) -> (Context, Game) {
+    let mut cx = Context::seeded(seed);
+    cx.mods.game = "Tested".to_owned();
+    cx.mods.dir = Some(dir.0.clone());
+    let game = Game {
+        modded: true,
+        ..Game::default()
     };
+    (cx, game)
+}
+
+/// What mod `tally` has counted in `cx`'s world.
+pub(super) fn tallied(cx: &Context) -> f64 {
+    let world = cx.world();
+    let tallied = world.entities(Some("Tally")).expect("a type").next();
+    match world.get_field(tallied.expect("one"), "Tally", "count") {
+        Ok(Value::F64(count)) => count,
+        other => panic!("a count: {other:?}"),
+    }
+}
+
+/// A joiner without its host's mod runs the host's mod, which comes with the host's world.
+#[test]
+fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
+    let _real_time = crate::testing::real_time();
+    let installed = installed_tally("net-mods-host");
+    let none = crate::dirs::tests::Scratch::new("net-mods-joiner");
     let (cx, game) = modded(&installed, 1);
     let mut host = Peer::host(cx, game, 10);
     let address = host.net().listening.expect("listening").to_string();
@@ -4809,13 +4824,144 @@ fn a_joiner_without_its_host_s_mod_runs_the_host_s() {
     let at = host.next.max(joiner.next) + 5;
     meet(&mut host, &mut joiner, at);
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
-    let world = joiner.cx.world();
-    let tallied = world.entities(Some("Tally")).expect("a type").next();
-    let count = world.get_field(tallied.expect("one"), "Tally", "count");
-    assert_eq!(
-        count.expect("its field"),
-        crate::reflect::Value::F64(at as f64)
-    );
+    assert_eq!(tallied(&joiner.cx), at as f64);
+}
+
+/// Peers of [`modded`] games with mod `tally`, joined.
+fn tallying(name: &str, rollback: bool) -> (crate::dirs::tests::Scratch, Peer, Peer) {
+    let installed = installed_tally(name);
+    let game = |seed| {
+        let (cx, game) = modded(&installed, seed);
+        (cx, Game { rollback, ..game })
+    };
+    let (cx, ours) = game(1);
+    let mut host = Peer::host(cx, ours, 10);
+    let address = host.net().listening.expect("listening").to_string();
+    let (cx, ours) = game(2);
+    let joining = Net::Join(crate::args::Endpoint::Address(address));
+    let mut joiner = Peer::new(&joining, cx, ours);
+    join(&mut host, &mut joiner);
+    (installed, host, joiner)
+}
+
+/// Checks that `late`, whose clock just turned mod `tally` off in a tick, has left its session and
+/// plays on alone, and that the `other` peer loses it without a desync.
+fn left_for_its_deadline(late: &mut Peer, other: &mut Peer, logged: &crate::testing::Logged) {
+    assert!(late.stack.session_mut().is_none(), "left as the tick ended");
+    late.turn();
+    assert!(!late.cx.networked() && late.cx.player().is_none());
+    let (next, count) = (late.next, tallied(&late.cx));
+    for _ in 0..5 {
+        late.turn();
+    }
+    assert_eq!(late.next, next + 5, "it plays on alone");
+    assert_eq!(tallied(&late.cx), count, "without the mod, its count kept");
+    late.cx.own.relay = Some("127.0.0.1:1".to_owned());
+    let refused = [late.cx.host(), late.cx.join("7KQ2-9XMB-4TZD-P0WH")];
+    for refused in refused {
+        assert_eq!(refused.expect_err("a rejoin").code(), "net.mod_off");
+    }
+    // The other takes all that was sent before the link closed.
+    let start = Instant::now();
+    while other.net().link.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(10), "never lost it");
+        other.turn();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let count = |code: &str| codes.iter().filter(|logged| *logged == code).count();
+    assert_eq!(count("mod.deadline"), 1, "{codes:?}");
+    assert_eq!(count("net.mod_deadline"), 1, "{codes:?}");
+    assert_eq!(count("net.lost"), 1, "{codes:?}");
+    assert_eq!(count("net.desync"), 0, "{codes:?}");
+    assert!(!other.cx.mods.any_off());
+}
+
+/// A lockstep peer whose clock turns a mod off leaves its session as that tick ends, host or
+/// joiner. It sends no hash of the tick, so the other logs no desync.
+///
+/// An edit it had offered gets an answer, though the session took its result along: else the tool
+/// that sent it would wait for good.
+#[test]
+fn a_lockstep_peer_past_a_mod_s_deadline_plays_on_alone() {
+    let _real_time = crate::testing::real_time();
+    for hosts in [true, false] {
+        let logged = crate::testing::logged();
+        let (_installed, mut host, mut joiner) = tallying("net-mods-deadline", false);
+        let at = host.next.max(joiner.next) + 5;
+        meet(&mut host, &mut joiner, at);
+        assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
+        let (late, other) = match hosts {
+            true => (&mut host, &mut joiner),
+            false => (&mut joiner, &mut host),
+        };
+        #[cfg(feature = "dev")]
+        let ticket = late.net().offer(Edit::Apply {
+            author: "agent".to_owned(),
+            operations: Vec::new(),
+        });
+        late.cx.mods.limit_deadline(Some(Duration::ZERO));
+        let start = Instant::now();
+        while !late.cx.mods.any_off() {
+            assert!(start.elapsed() < Duration::from_secs(10), "never late");
+            late.turn();
+            other.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        left_for_its_deadline(late, other, &logged);
+        #[cfg(feature = "dev")]
+        {
+            assert!(late.stack.offered_is_done(ticket));
+            let (_, done) = late.stack.offered(ticket).expect("an answer");
+            assert_eq!(done.map_err(|error| error.code()).err(), Some("net.ended"));
+        }
+    }
+}
+
+/// A rollback peer whose clock turns a mod off as a rollback reruns several ticks finishes them,
+/// then leaves its session. It sends no hash of any of them, though both peers' inputs have come
+/// for them, and the other has run them on both.
+#[test]
+fn a_rollback_past_a_mod_s_deadline_finishes_its_reruns_and_plays_on_alone() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (_installed, mut late, mut other) = tallying("net-mods-deadline-rollback", true);
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never late");
+        // Ticks on the other's inputs predicted, while each of those holds something, which no
+        // prediction does.
+        for _ in 0..5 {
+            let tick = Tick { number: late.next };
+            if late.stack.tick(&mut late.cx, tick) {
+                late.next += 1;
+            }
+        }
+        for _ in 0..6 {
+            other.stack_commands(Command::Add {
+                player: 1,
+                points: 1,
+            });
+            other.turn();
+            thread::sleep(Duration::from_millis(1));
+        }
+        let predicted = &late.net().predicted;
+        let first = predicted.first_key_value().map(|(&first, _)| first);
+        let ran = |first: u64| other.next > first + 2 && other.net().whole > first + 2;
+        let ready = predicted.len() >= 3 && first.is_some_and(ran);
+        if ready {
+            late.cx.mods.limit_deadline(Some(Duration::ZERO));
+        }
+        let next = late.next;
+        late.wait();
+        if late.cx.mods.any_off() {
+            assert_eq!(late.next, next);
+            assert_eq!(late.cx.world().now(), next - 1, "each tick ran again");
+            break;
+        }
+        late.cx.mods.limit_deadline(Some(Duration::from_secs(60)));
+    }
+    left_for_its_deadline(&mut late, &mut other, &logged);
 }
 
 /// What a run kept of its scripts' saves before it joined: a file that isn't the host's.

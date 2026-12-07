@@ -1,12 +1,14 @@
 //! The mods probe: what a data stage of many recipes costs, and what a hook costs at factory scale.
+//! The deadline probe: what a mod's deadline costs its calls.
 //!
-//! Run it in release, where its numbers mean something:
+//! Run them in release, where their numbers mean something:
 //!
 //! ```sh
 //! cargo test --release -p gg-engine --lib mods_probe -- --ignored --nocapture
+//! cargo test --release -p gg-engine --lib deadline_probe -- --ignored --nocapture
 //! ```
 //!
-//! It reports:
+//! The mods probe reports:
 //!
 //! - mods' load, data stage included, of 1,000 and 4,000 recipes written out as a mod writes them;
 //! - a tick of machines crafting a recipe of one tick's time, so each machine crafts each tick, for
@@ -188,6 +190,64 @@ fn mods_probe() {
             ms(most),
             per_tick(stepped + hooked) / 8.0 * 100.0,
             hooked.as_nanos() as f64 / (machines * MEASURED) as f64
+        );
+    }
+}
+
+/// Prints what a mod's tick of cheap calls costs with its deadline, beside one without it, whose
+/// calls read no clock. Each loop is most of a budget. The two take turns, and each time is the
+/// least of many, because others' work on the machine only slows a run.
+#[test]
+#[ignore = "a measurement, run in release: see the module's docs"]
+fn deadline_probe() {
+    const RUNS: usize = 100;
+    println!("a tick's calls, least of {RUNS}; times in ms");
+    println!(
+        "{:>24} {:>8} {:>8} {:>7}",
+        "calls", "without", "with", "more"
+    );
+    for (name, turns, call) in [
+        ("none, an empty loop", 900_000, ""),
+        ("a field read and written", 200_000, "entity[Busy.n] += 1"),
+        ("gg.alive", 200_000, "local a = gg.alive(entity)"),
+        ("math.sin", 200_000, "local x = math.sin(1)"),
+        ("bit32.band", 100_000, "local x = bit32.band(i, 7)"),
+        ("string.byte", 100_000, "local b = string.byte(\"a\")"),
+    ] {
+        let manifest = "(name: \"busy\", version: \"1.0.0\", game: \"Probe\", \
+                        capabilities: [], scripts: [\"busy.luau\"])";
+        let script = format!(
+            "local Busy = gg.declare(\"Busy\", {{ n = 0 }})\n\
+             function Busy.tick(entity, dt)\n\
+             for i = 1, {turns} do {call} end\n\
+             end\n\
+             return Busy\n"
+        );
+        let mut runs = [None, Some(super::DEADLINE)].map(|deadline| {
+            let mut cx = context();
+            let own = GameMod {
+                manifest,
+                files: &[("busy.luau", &script)],
+            };
+            let mods = Mods::load_with(&mut cx, Grant::all(), &[own]);
+            cx.mods.limit_deadline(deadline);
+            let busy = cx.world_mut().spawn(());
+            (cx.world_mut().add_default(busy, "Busy")).expect("added");
+            (cx, mods, f64::MAX)
+        });
+        let logged = crate::testing::logged();
+        for _ in 0..RUNS {
+            for (cx, mods, least) in &mut runs {
+                let start = Instant::now();
+                mods.run(cx.world_mut());
+                *least = least.min(ms(start.elapsed()));
+            }
+        }
+        assert_eq!(logged.codes.try_iter().count(), 0, "{name}: each tick ends");
+        let [without, with] = runs.map(|(_, _, least)| least);
+        println!(
+            "{name:>24} {without:>8.3} {with:>8.3} {:>6.1}%",
+            (with / without - 1.0) * 100.0
         );
     }
 }

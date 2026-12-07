@@ -396,4 +396,37 @@ mod tests {
         let spawned = cx.world().query::<&Transform>().count();
         assert_eq!(spawned, 1, "applied to the world");
     }
+
+    /// A SyncTest's mods have no deadline by the clock, which could cut a tick's calls short and
+    /// not its rerun's, or the other way round. Another run's have one.
+    #[test]
+    fn a_sync_test_s_mods_have_no_deadline() {
+        struct Modded(Option<crate::Mods>);
+
+        impl Layer for Modded {
+            fn load(&mut self, cx: &mut Context) -> Result<()> {
+                cx.mods.game = "Tested".to_owned();
+                let own = crate::GameMod {
+                    manifest: "(name: \"count\", version: \"1.0.0\", game: \"Tested\", \
+                               capabilities: [], scripts: [\"count.luau\"])",
+                    files: &[("count.luau", "return gg.declare(\"Count\", {})")],
+                };
+                let grant = crate::Grant::all();
+                self.0 = Some(crate::Mods::load_with(cx, grant, &[own]));
+                Ok(())
+            }
+        }
+
+        for tested in [true, false] {
+            let mut stack = Stack::default();
+            stack.push_layer(Modded(None));
+            if tested {
+                stack.sync_test();
+            }
+            let mut cx = Context::new(None);
+            stack.attach(&mut cx).expect("loaded");
+            assert_eq!(cx.mods.applied().len(), 1);
+            assert_eq!(cx.mods.untimed(), tested);
+        }
+    }
 }

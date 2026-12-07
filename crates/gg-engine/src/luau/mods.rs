@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 
 use gg_core::{Error, Result};
 use serde::Deserialize;
@@ -12,7 +13,7 @@ use tracing::{info, warn};
 
 use super::compile::Compiles;
 use super::data::{self, Short, Staged};
-use super::{BUDGET, Held, Host, SharedData};
+use super::{BUDGET, DEADLINE, Held, Host, SharedData};
 use crate::grant::Grant;
 use crate::hang::{self, Region};
 use crate::mods_in_play::Record;
@@ -90,9 +91,21 @@ const RERUN_BUDGETS: u64 = 16;
 ///
 /// Each mod's VM holds at most 64 MiB. It fails at the same allocation on every platform, for runs
 /// that went alike. A mod's calls in a tick share one budget of a million Luau interrupts. Past
-/// that budget, they fail until the next tick. What a mod's calls add to the world fails past 1 GiB
+/// that budget, they fail until the next tick. Calls that run past a deadline by the clock turn the
+/// mod off for the rest of the run, as below. What a mod's calls add to the world fails past 1 GiB
 /// of world (`script.world_full`), as docs/LUAU.md's sandbox says. A mod prints at most 32 lines a
 /// second of ticks, and `mod.unprinted` warns of the rest. The data stage's VM is held alike.
+///
+/// A mod's calls in a tick take at most 1 s by the clock, or 10 s in a build with debug assertions.
+/// It's a backstop for work that takes far longer than it pays for. Past it, the call under way
+/// fails, the mod's hooks run no more in the run, and `mod.deadline` warns, naming the tick. The
+/// mod's components, types and data stay, and other mods run on.
+///
+/// - Clocks differ, so a lockstep or rollback peer leaves its session as the tick ends and plays on
+///   alone (`net.mod_deadline`). It starts and joins no other ([`Context::host`]).
+/// - A server plays on without the mod, and so does a client. The server's states correct clients.
+/// - A recording notes it, and a replay stops before that tick (`replay.deadline`).
+/// - A load, a replay and a SyncTest have no deadline.
 ///
 /// A mod's load takes a budget a stage: its data scripts share one, and its scripts' chunks
 /// another. A refusal runs the load again without the mod, unless it and the mods leaving with it
@@ -180,6 +193,8 @@ struct Set {
     mods: Vec<Loaded>,
     /// The context's, which its hosts read.
     data: SharedData,
+    /// How long each mod's calls in a tick may take, if they have a deadline ([`Held::deadline`]).
+    deadline: Option<Duration>,
 }
 
 struct Loaded {
@@ -203,6 +218,8 @@ pub(crate) struct RunMods {
     pub(crate) recorded: Option<Vec<ModText>>,
     /// The record of installed mods in play, in a run that keeps one.
     pub(crate) record: Option<Rc<Record>>,
+    /// Whether a SyncTest runs each tick again, so its mods have no deadline by the clock.
+    pub(crate) sync_tested: bool,
     sets: Vec<Weak<RefCell<Set>>>,
 }
 
@@ -269,11 +286,15 @@ impl Mods {
                 (own, installed)
             }
         };
+        // A replay's ticks and a SyncTest's reruns must go as the ticks went, however long they
+        // take here.
+        let timed = cx.mods.recorded.is_none() && !cx.mods.sync_tested;
         let mut set = Set {
             game: cx.mods.game.clone(),
             limits,
             mods: Vec::new(),
             data: cx.hosts.data.clone(),
+            deadline: timed.then_some(DEADLINE),
         };
         set.load(cx.world_mut(), own, others);
         let set = Rc::new(RefCell::new(set));
@@ -580,8 +601,9 @@ impl Set {
     ) -> std::result::Result<Result<Loaded>, Stopped> {
         let name = &manifest.name;
         let host = Grant::parse(&manifest.capabilities).and_then(|grant| {
-            let held = Some((Held::new(name.clone(), grant), MEMORY));
-            Host::new(held)
+            let held = Held::new(name.clone(), grant);
+            held.deadline.set(self.deadline);
+            Host::new(Some((held, MEMORY)))
         });
         let mut host = match host {
             Ok(host) => host,
@@ -745,6 +767,52 @@ impl RunMods {
             }
         }
         applied
+    }
+
+    /// What holds each of the run's loaded mods.
+    fn each_held(&self, mut f: impl FnMut(&Held)) {
+        for set in self.sets.iter().filter_map(Weak::upgrade) {
+            for loaded in &set.borrow().mods {
+                f((loaded.host.shared.held.as_ref()).expect("a mod's host holds it"));
+            }
+        }
+    }
+
+    /// Whether a mod of the run is off, its calls in a tick past their deadline ([`Held::late`]).
+    pub(crate) fn any_off(&self) -> bool {
+        let mut off = false;
+        self.each_held(|held| off |= held.off.get());
+        off
+    }
+
+    /// The names of the mods turned off since this was last called. It allocates nothing without
+    /// any.
+    pub(crate) fn take_off(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        self.each_held(|held| {
+            if held.off.get() && !held.told.replace(true) {
+                names.push(held.name.clone());
+            }
+        });
+        names
+    }
+
+    /// Gives the calls of each mod loaded `deadline` in a tick in place of [`DEADLINE`], or none,
+    /// for a test. Past one of zero, the first look at the clock is late.
+    #[cfg(test)]
+    pub(crate) fn limit_deadline(&self, deadline: Option<Duration>) {
+        self.each_held(|held| held.deadline.set(deadline));
+    }
+
+    /// Whether the run has mods, and none has a deadline.
+    #[cfg(test)]
+    pub(crate) fn untimed(&self) -> bool {
+        let (mut mods, mut timed) = (0, 0);
+        self.each_held(|held| {
+            mods += 1;
+            timed += u32::from(held.deadline.get().is_some());
+        });
+        mods > 0 && timed == 0
     }
 
     /// Has each of the run's [`Mods`] run `mods` in place of those it loaded, unless they're the
@@ -2429,5 +2497,194 @@ mod tests {
             let refused = listing("s/x.luau", alias).err().map(|error| error.code());
             assert_eq!(refused, Some("mod.bad"), "{alias}");
         }
+    }
+
+    /// A mod whose calls in a tick run past their deadline is off for the rest of the run, and
+    /// `mod.deadline` warns once.
+    ///
+    /// - The call under way fails, though it catches the failure, and no other hook runs.
+    /// - Its components, its texts and the data stay, and the other mods run on.
+    /// - Neither later ticks nor the same mods taken again, as a joiner takes its host's, run it.
+    /// - Until then its ticks run whole, and its load has no deadline.
+    #[test]
+    fn a_mod_past_its_deadline_is_off_for_the_run() {
+        let dir = Scratch::new("mods-deadline");
+        let caught = "local Counter = gg.component(\"Counter\")\n\
+            for i = 1, 5000 do local x = math.sin(i) end\n\
+            local Caught = gg.declare(\"Caught\", { ran = 0 }, { on = \"Counter\" })\n\
+            function Caught.tick(entity, dt)\n\
+                for _ = 1, 3 do pcall(function() for i = 1, 5000 do end end) end\n\
+                entity[Caught.ran] = entity[Caught.ran] + 1\n\
+                entity[Counter.mark] = entity[Counter.mark] + 1\n\
+            end\n\
+            return Caught\n";
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "a-caught", "Modded", both, caught);
+        install(&dir.0, "b-counting", "Modded", both, COUNTING);
+        let (mut cx, counters) = modded(&dir.0, 2);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        let counted = |cx: &Context| {
+            let counted = counters.iter().map(|&counter| {
+                let counter = cx.world().get::<Counter>(counter).expect("a counter");
+                (counter.count, counter.mark)
+            });
+            counted.collect::<Vec<_>>()
+        };
+        mods.run(cx.world_mut());
+        assert_eq!(counted(&cx), [(1, 1), (1, 1)]);
+        assert!(!cx.mods.any_off() && cx.mods.take_off().is_empty());
+
+        let texts = cx.mods.applied();
+        let digest = mods.data().digest();
+        {
+            let set = mods.set.borrow();
+            let held = set.mods[0].host.shared.held.as_ref().expect("a mod's");
+            held.deadline.set(Some(Duration::ZERO));
+        }
+        let logged = crate::testing::logged();
+        cx.world_mut().set_now(7);
+        mods.run(cx.world_mut());
+        assert_eq!(counted(&cx), [(2, 1), (2, 1)], "only the other mod ran");
+        assert_eq!(codes(&logged), ["script.error", "mod.deadline"]);
+        assert!(cx.mods.any_off());
+        assert_eq!(cx.mods.take_off(), ["a-caught"]);
+        assert!(cx.mods.take_off().is_empty(), "told once");
+
+        let run_mods = std::mem::take(&mut cx.mods);
+        run_mods.take(cx.world_mut(), &texts);
+        cx.mods = run_mods;
+        mods.run(cx.world_mut());
+        assert_eq!(counted(&cx), [(3, 1), (3, 1)], "off for the run");
+        assert_eq!(codes(&logged), [""; 0]);
+        assert_eq!(cx.mods.applied(), texts);
+        assert_eq!(mods.data().digest(), digest);
+        let ran = cx.world().get_field(counters[0], "Caught", "ran");
+        assert_eq!(ran.expect("its component stays"), Value::F64(1.0));
+    }
+
+    /// A call that runs past the deadline fails as it returns, and whichever hook it's in, no other
+    /// hook of the mod runs after it, in that tick or later.
+    ///
+    /// Each hook here writes its number once, a call without an interrupt. The first hook of the
+    /// pass writes its own, and the rest write nothing.
+    #[test]
+    fn no_hook_of_a_mod_runs_past_its_deadline() {
+        let script = "local Counter = gg.component(\"Counter\")\n\
+            local H = gg.declare(\"H\", {})\n\
+            function H.removed(entity) entity[Counter.mark] = 1 end\n\
+            function H.added(entity) entity[Counter.mark] = 2 end\n\
+            function H.received(entity) entity[Counter.mark] = 3 end\n\
+            function H.crafted(entity) entity[Counter.mark] = 4 end\n\
+            function H.tick(entity) entity[Counter.mark] = 5 end\n\
+            return H\n";
+        let dir = Scratch::new("mods-deadline-hooks");
+        install(&dir.0, "hooks", "Modded", "\"read\", \"write\"", script);
+        // Two counters are each due every hook from `first` on, in the order a pass runs them.
+        for first in 1..=5 {
+            let (mut cx, counters) = modded(&dir.0, 2);
+            let mut mods = Mods::load(&mut cx, Grant::all());
+            let world = cx.world_mut();
+            for &counter in &counters {
+                world.add_default(counter, "H").expect("added");
+            }
+            world.listen();
+            // `added` runs in the pass only for a component the script hasn't come to.
+            if first != 2 {
+                mods.run(world);
+            }
+            for &counter in &counters {
+                world.get_mut::<Counter>(counter).expect("a counter").mark = 0;
+                if first <= 3 {
+                    world
+                        .send_value(counter, "e", Value::Struct(Vec::new()))
+                        .expect("sent");
+                }
+                if first <= 4 {
+                    world.happened(crate::happenings::Happening::Crafted { machine: counter });
+                }
+            }
+            world.turn_events();
+            world.turn_happenings();
+            if first == 1 {
+                world.remove_named(counters[0], "H").expect("had it");
+            }
+            cx.mods.limit_deadline(Some(Duration::ZERO));
+            for _ in 0..3 {
+                mods.run(cx.world_mut());
+            }
+            let marked = [counters[0], counters[1]].map(|counter| {
+                let counter = cx.world().get::<Counter>(counter).expect("a counter");
+                counter.mark
+            });
+            assert_eq!(marked, [first, 0], "from hook {first}");
+        }
+    }
+
+    /// What leaves the components of a mod that's off doesn't pile up in the world. A server's
+    /// states would carry it to clients, whose own copy of the mod would run `removed` for it again
+    /// at each correction.
+    #[test]
+    fn what_leaves_an_off_mod_s_components_doesn_t_pile_up() {
+        let script = "local H = gg.declare(\"H\", {})\n\
+            function H.tick(entity) end\n\
+            return H\n";
+        let dir = Scratch::new("mods-deadline-gone");
+        install(&dir.0, "hooks", "Modded", "\"read\", \"write\"", script);
+        let (mut cx, counters) = modded(&dir.0, 2);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        for &counter in &counters {
+            cx.world_mut().add_default(counter, "H").expect("added");
+        }
+        mods.run(cx.world_mut());
+        cx.mods.limit_deadline(Some(Duration::ZERO));
+        mods.run(cx.world_mut());
+        assert!(cx.mods.any_off());
+        let gone = |cx: &Context| {
+            let gone = cx.world().resource::<crate::ecs::Gone>();
+            gone.map_or(0, crate::ecs::Gone::bytes)
+        };
+        let before = gone(&cx);
+        cx.world_mut().despawn(counters[0]).expect("alive");
+        assert!(gone(&cx) > before, "what left waits for the mod's pass");
+        mods.run(cx.world_mut());
+        assert_eq!(gone(&cx), before);
+    }
+
+    /// Work that takes far longer than it pays for ends at its mod's deadline, not at its budget:
+    /// here nils written to new keys of a full table, each of which rehashes it (docs/DEFECTS.md).
+    /// The deadline is a tenth of what their budget lasts, so fewer than half the turns run.
+    #[test]
+    fn a_mod_s_slow_work_ends_at_its_deadline() {
+        let slow = "local Counter = gg.component(\"Counter\")\n\
+            local Slow = gg.declare(\"Slow\", {}, { on = \"Counter\" })\n\
+            function Slow.tick(entity, dt)\n\
+                local t = {}\n\
+                for i = 1, 4095 do t[\"k\" .. i] = true end\n\
+                for i = 1, 1e6 do\n\
+                    t[-i] = nil\n\
+                    if i % 8 == 0 then entity[Counter.count] = i end\n\
+                end\n\
+            end\n\
+            return Slow\n";
+        let dir = Scratch::new("mods-deadline-slow");
+        install(&dir.0, "slow", "Modded", "\"read\", \"write\"", slow);
+        let turns = |deadline: Option<Duration>| {
+            let (mut cx, counters) = modded(&dir.0, 1);
+            let mut mods = Mods::load(&mut cx, Grant::all());
+            cx.mods.limit_deadline(deadline);
+            let start = std::time::Instant::now();
+            mods.run(cx.world_mut());
+            assert_eq!(cx.mods.any_off(), deadline.is_some());
+            let turns = cx.world().get::<Counter>(counters[0]).expect("one").count;
+            (turns, start.elapsed())
+        };
+        // The least of three, because others' work on the machine only slows a run.
+        let (whole, took) = [(); 3]
+            .map(|()| turns(None))
+            .into_iter()
+            .min_by_key(|&(_, took)| took)
+            .expect("three");
+        let (cut, _) = turns(Some(took / 10));
+        assert!(cut < whole / 2, "{cut} of {whole} in {took:?}");
     }
 }

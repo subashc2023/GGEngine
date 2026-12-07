@@ -10,6 +10,7 @@ use std::ffi::c_int;
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{io, ptr};
 
 #[cfg(feature = "dev")]
@@ -97,6 +98,30 @@ const BUDGET: u32 = 1_000_000;
 /// largest save: a million values at 32 interrupts each, and 64 MiB of strings at one for 16 bytes,
 /// are about 36 million. All of it lasts about 130 ms in a release build.
 const GAME_BUDGET: u32 = 64 * BUDGET;
+
+/// How long a mod's calls in a tick may take by the clock. Past it, the mod is off for the run
+/// ([`Held::late`]).
+///
+/// It ends what the budget misses: calls that take far longer than they pay for. A whole budget
+/// lasts milliseconds, so a mod that pays for its work never nears it. A build with debug
+/// assertions gives ten times as long, because it runs scripts about ten times slower.
+const DEADLINE: Duration = Duration::from_secs(if cfg!(debug_assertions) { 10 } else { 1 });
+
+/// The most interrupts a mod's budget counts between its interrupts' reads of the clock.
+const LOOK: u32 = 1024;
+
+/// The calls a mod makes of the engine's and the checked library functions between their reads of
+/// the clock. A read after each made cheap calls up to a quarter slower.
+const CALLS: u32 = 64;
+
+thread_local! {
+    /// The calls left until one looks at the clock as it returns ([`looks`]). A game's calls count
+    /// it down too, round from 0, and read no clock.
+    ///
+    /// It isn't in [`Held`], because finding that through `SHARED` at each call made cheap ones a
+    /// tenth slower.
+    static CALLS_LEFT: Cell<u32> = const { Cell::new(0) };
+}
 
 /// A layer's Luau scripts, loaded from files in the layer's `load`.
 ///
@@ -269,6 +294,19 @@ struct Held {
     prints: Cell<u32>,
     unprinted: Cell<u32>,
     ticks: Cell<u32>,
+    /// How long its calls in a tick may take: [`DEADLINE`], or `None` in a replay and a SyncTest,
+    /// whose ticks must go as they went, whatever this machine's clock says.
+    deadline: Cell<Option<Duration>>,
+    /// When its calls in the tick under way are past their deadline. `None` outside a tick's pass,
+    /// so a load has no deadline: a joiner must load the mods its host did.
+    until: Cell<Option<Instant>>,
+    /// What's left of the budget as an interrupt next reads the clock ([`LOOK`]).
+    look: Cell<u32>,
+    /// Whether its calls ran past their deadline. Its hooks then run no more. Its types, its
+    /// components, its data and its texts stay, so no other run's check of them fails.
+    off: Cell<bool>,
+    /// Whether the stack has heard that it's off ([`RunMods::take_off`]).
+    told: Cell<bool>,
 }
 
 /// The most lines a mod prints a second of ticks.
@@ -286,6 +324,77 @@ impl Held {
             prints: Cell::new(PRINTS),
             unprinted: Cell::new(0),
             ticks: Cell::new(0),
+            deadline: Cell::new(Some(DEADLINE)),
+            until: Cell::new(None),
+            look: Cell::new(0),
+            off: Cell::new(false),
+            told: Cell::new(false),
+        }
+    }
+
+    /// Starts the deadline of a tick's calls, if they have one. Their first call and interrupt look
+    /// at the clock.
+    fn starts(&self) {
+        let deadline = self.deadline.get();
+        self.until
+            .set(deadline.map(|deadline| Instant::now() + deadline));
+        self.look.set(BUDGET);
+        CALLS_LEFT.set(0);
+    }
+
+    /// Whether its calls this tick have run past their deadline, by the clock read now, with
+    /// `budget` interrupts left. Once past it, the mod is off, and this stays true.
+    ///
+    /// Says when the clock is next read, so work that pays for little of its time ends soon after
+    /// the deadline, and a mod that pays for its work reads it rarely:
+    ///
+    /// - by an interrupt once as many are spent again as the tick has spent, at most [`LOOK`];
+    /// - by a call [`CALLS`] on;
+    /// - by every interrupt and call once a look has found a tenth of the deadline gone.
+    ///
+    /// So after a long call, the mod may make [`CALLS`] more, or spend [`LOOK`] interrupts, before
+    /// it fails.
+    ///
+    /// The clock differs between runs, so what it decides may reach the world only of a run that no
+    /// other run or replay must follow. `Stack::run` sees to that.
+    fn late(&self, budget: u32) -> bool {
+        if self.off.get() {
+            CALLS_LEFT.set(0);
+            return true;
+        }
+        let (look, calls) = match (self.until.get(), self.deadline.get()) {
+            (Some(until), Some(deadline)) => {
+                let left = until.saturating_duration_since(Instant::now());
+                self.off.set(left.is_zero());
+                match left <= deadline - deadline / 10 {
+                    true => (budget, 0),
+                    false => {
+                        let spent = BUDGET.saturating_sub(budget);
+                        (budget.saturating_sub(spent.clamp(1, LOOK)), CALLS)
+                    }
+                }
+            }
+            _ => (0, u32::MAX),
+        };
+        self.look.set(look);
+        CALLS_LEFT.set(calls);
+        self.off.get()
+    }
+
+    /// Ends a tick's calls: reads the clock once more, for the work no check came after. Warns
+    /// `mod.deadline` if the mod is off, which it is from `tick` on.
+    fn ends(&self, tick: u64) {
+        let late = self.late(0);
+        self.until.set(None);
+        if late {
+            let deadline = self.deadline.get().unwrap_or(DEADLINE);
+            warn!(
+                code = "mod.deadline",
+                "mod" = self.name,
+                tick,
+                "The mod's calls in tick {tick} ran past their deadline of {deadline:?}: the mod \
+                 is off for the rest of the run, and its components and data stay as they are"
+            );
         }
     }
 
@@ -501,6 +610,11 @@ impl Shared {
         let _ = lua.set_memory_limit(limit);
     }
 
+    /// Whether the scripts are a mod's that is off, past its deadline ([`Held::late`]).
+    fn off(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.off.get())
+    }
+
     /// Gives a game's call, or a mod's calls in a tick, their whole budget.
     fn refill(&self) {
         self.budget.set(self.whole);
@@ -535,7 +649,7 @@ impl Shared {
 
 enum Interrupt {
     Go,
-    /// Fails the call, which ran past its budget.
+    /// Fails the call, which ran past its budget, or a mod's past its deadline.
     Over,
     #[cfg(feature = "dev")]
     Pause,
@@ -545,7 +659,8 @@ enum Interrupt {
 /// it pays for, such as a callee's code ([`hooks`]).
 ///
 /// The call fails past its budget, which it leaves empty. So does a game's call past its
-/// [`turns`](Shared::turns). In a development build, it stops there if a pause is asked. Script code
+/// [`turns`](Shared::turns), and a mod's past its deadline, if the clock is due a look
+/// ([`Held::late`]). In a development build, it stops there if a pause is asked. Script code
 /// outside any call into a script has no budget, so it fails at once.
 fn interrupted(interrupts: u32) -> Interrupt {
     if !SHARED.is_set() {
@@ -553,13 +668,13 @@ fn interrupted(interrupts: u32) -> Interrupt {
     }
     SHARED.with(|shared| {
         let after = shared.budget.get().checked_sub(interrupts);
-        let within = after.filter(|_| match &shared.held {
+        let within = after.filter(|&after| match &shared.held {
             None => {
                 let turns = shared.turns.get();
                 shared.turns.set(turns.saturating_sub(1));
                 turns > 0
             }
-            Some(_) => true,
+            Some(held) => after > held.look.get() || !held.late(after),
         });
         shared.budget.set(within.unwrap_or(0));
         if within.is_none() {
@@ -570,6 +685,33 @@ fn interrupted(interrupts: u32) -> Interrupt {
             return Interrupt::Pause;
         }
         Interrupt::Go
+    })
+}
+
+/// Counts a call of an engine's or a checked library's function as it returns ([`hooks`]), and says
+/// whether [`late`] is due a look at the clock, as it is at one in [`CALLS`].
+///
+/// So calls that take far longer than they pay for fail soon, not [`LOOK`] interrupts later, and so
+/// do those that a library function makes of them without an interrupt, as a sort's comparisons.
+#[inline]
+fn looks() -> bool {
+    CALLS_LEFT.with(|calls| {
+        let left = calls.get();
+        calls.set(left.wrapping_sub(1));
+        left == 0
+    })
+}
+
+/// Whether the running calls are a mod's past their deadline, by the clock read now
+/// ([`Held::late`]). A game's own calls, and those outside any call into a script, have none.
+#[cold]
+fn late() -> bool {
+    if !SHARED.is_set() {
+        return false;
+    }
+    SHARED.with(|shared| match &shared.held {
+        Some(held) => held.late(shared.budget.get()),
+        None => false,
     })
 }
 
@@ -677,7 +819,8 @@ fn caller(lua: &Lua) -> (String, u32) {
     (String::new(), 0)
 }
 
-/// The error of a call that ran past its budget at `line` of `script`.
+/// The error of a call that ran past its budget, or a mod's past its deadline, at `line` of
+/// `script`.
 ///
 /// A mod's call runs past its mod's budget for the tick, or for its load's stage. A game's call
 /// runs past its budget, or past its safepoints ([`Shared::turns`]). The error also covers script
@@ -694,11 +837,17 @@ fn over_budget(script: &str, line: u32) -> String {
              budget of Luau's interrupts"
         );
     }
-    let (held, loading, whole, turns) = SHARED.with(|shared| {
+    let (held, loading, whole, turns, off) = SHARED.with(|shared| {
         let loading = (shared.loading.try_borrow()).is_ok_and(|loading| loading.is_some());
         let held = shared.held.is_some();
-        (held, loading, shared.whole, shared.turns.get())
+        let (whole, turns) = (shared.whole, shared.turns.get());
+        (held, loading, whole, turns, shared.off())
     });
+    if off {
+        return format!(
+            "{script}:{line}: the mod's calls this tick ran past their deadline by the clock"
+        );
+    }
     let what = match (held, loading) {
         (true, true) => "the mod's load ran past its budget",
         (true, false) => "the mod's calls this tick ran past their budget",
