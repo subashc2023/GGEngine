@@ -26,6 +26,11 @@
 //! - `src/` except files starting `.`, then `build.rs` and `Cargo.toml`, of the game's package and
 //!   of each package it reaches by a normal or build path dependency, on any target, as
 //!   `cargo metadata --no-deps` lists them;
+//! - the same of each package that the `[patch]` tables of the game's workspace's `Cargo.toml` and
+//!   `.cargo/config.toml` name by path, and its C and C++ sources and headers anywhere but under
+//!   names starting `.` and its `target/`, because a patched crate's code may lie outside its
+//!   `src/`: Luau's C++, as the engine patches it in gg-engine's `vendor/luau0-src`, does. Its
+//!   path dependencies are read as the game's are;
 //! - the game's workspace's `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` and
 //!   `.cargo/config.toml`, where present, and each outside workspace's `Cargo.toml`, which its
 //!   packages inherit;
@@ -39,18 +44,22 @@
 //!
 //! - Files outside `src/` only render, like shaders, or are the package's assets. The hello names
 //!   the assets separately.
-//! - A crate whose simulation code comes from outside its `src/` would have to be read too.
-//! - A git dependency is read through `Cargo.lock`'s commit. A `[patch]` to a path isn't read,
-//!   because `cargo metadata --no-deps` lists no patches.
+//! - A path dependency whose simulation code comes from outside its `src/` would have to be read
+//!   too.
+//! - A git dependency is read through `Cargo.lock`'s commit, and so is a `[patch]` to one. A
+//!   `[patch]` that cargo takes from elsewhere, such as the user's own `.cargo/config.toml` or
+//!   `--config`, isn't read: `cargo metadata --no-deps` lists no patches, so the digest reads
+//!   them from the workspace's files.
 //!
 //! For gg-engine's build script, [`check_cxx_contract`] refuses C++ flags that would let Luau's
-//! scripts give different bits on one platform than on another.
+//! scripts give different bits on one platform than on another, and [`check_luau_patched`] a Luau
+//! without the engine's patch.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
@@ -235,6 +244,32 @@ pub fn check_cxx_contract(
     Ok(())
 }
 
+/// For gg-engine's build script: checks that Luau's C++ is the engine's patch of it, which
+/// `patched` says, as luau0-src's `Build::GG_PATCHED` does. `engine` is gg-engine's directory.
+///
+/// The patch charges Luau's own work, such as `next`'s walk of empty slots, to a script's budget,
+/// so a mod can't hang the run with it. Cargo takes a `[patch]` only from the root manifest of the
+/// workspace it builds, so a game in a workspace of its own names it there.
+///
+/// # Errors
+///
+/// - `build.unpatched`: Luau's C++ is crates.io's. The message gives the line to add.
+pub fn check_luau_patched(patched: bool, engine: &Path) -> Result<(), Failure> {
+    if patched {
+        return Ok(());
+    }
+    let vendored = engine.join("vendor").join("luau0-src");
+    let vendored = vendored.to_string_lossy().replace('\\', "/");
+    let message = format!(
+        "Luau's C++ is crates.io's luau0-src, without the engine's patch, which charges Luau's own \
+         work to a script's budget, so that a mod's loop can't hang the run: add \
+         `[patch.crates-io]` with `luau0-src = {{ path = \"{vendored}\" }}` to the root \
+         Cargo.toml of the workspace that builds the game, or `luau0-src = {{ git = \"<URL>\", \
+         rev = \"<REVISION>\" }}` for an engine named by git, as `gg new` writes it."
+    );
+    Err(Failure::new("build.unpatched", message))
+}
+
 /// What cargo tells a build script, for the digest.
 struct Given {
     cargo: OsString,
@@ -288,13 +323,18 @@ fn source(given: &Given) -> Result<Source, Failure> {
         let message = format!("`cargo metadata` lists no package `{}`", given.package);
         return Err(Failure::new("build.metadata", message));
     };
-    // Each package to read, by its workspace's place in `workspaces` and its own place in that
-    // workspace.
-    let mut packages = vec![(0, game)];
-    while let Some((at, index)) = packages.pop() {
+    // Each package to read, by its workspace's place in `workspaces`, its own place in that
+    // workspace, and whether to read its C and C++ wherever they are, as for a patch.
+    let mut packages = vec![(0, game, false)];
+    let by = "the workspace's `[patch]` names";
+    for dir in patched(&workspaces[0].workspace_root)? {
+        let (at, index) = located(&given.cargo, &mut workspaces, &dir, by)?;
+        packages.push((at, index, true));
+    }
+    while let Some((at, index, native)) = packages.pop() {
         let workspace = &workspaces[at];
         let (root, package) = (&workspace.workspace_root, &workspace.packages[index]);
-        if !seen.insert(package.manifest_path.clone()) {
+        if !seen.insert((package.manifest_path.clone(), native)) {
             continue;
         }
         let prefix = prefix(at);
@@ -307,27 +347,19 @@ fn source(given: &Given) -> Result<Source, Failure> {
                 watched.push(file);
             }
         }
-        let name = package.name.clone();
+        if native {
+            // A patched crate's C or C++ may lie outside its `src/`, as Luau's does.
+            read_native(root, &prefix, dir, true, &mut files)?;
+            watched.push(dir.to_owned());
+        }
+        let by = format!("`{}` depends on", package.name);
         let paths: Vec<PathBuf> = (package.dependencies.iter())
             .filter(|dependency| dependency.kind.as_deref() != Some("dev"))
             .filter_map(|dependency| dependency.path.clone())
             .collect();
         for path in paths {
-            let found = match find(&workspaces, &path) {
-                Some(found) => found,
-                None => {
-                    workspaces.push(metadata(&given.cargo, &path)?);
-                    find(&workspaces, &path).ok_or_else(|| {
-                        let message = format!(
-                            "`{name}` depends on the package at {}, which `cargo metadata` there \
-                             doesn't list",
-                            path.display()
-                        );
-                        Failure::new("build.metadata", message)
-                    })?
-                }
-            };
-            packages.push(found);
+            let (at, index) = located(&given.cargo, &mut workspaces, &path, &by)?;
+            packages.push((at, index, false));
         }
     }
     for (at, workspace) in workspaces.iter().enumerate() {
@@ -351,6 +383,9 @@ fn source(given: &Given) -> Result<Source, Failure> {
             }
         }
     }
+    // A package that is its own workspace's root, as a patch may be, names its manifest twice.
+    watched.sort();
+    watched.dedup();
 
     let mut digest = Fnv::new();
     for (name, path) in &files {
@@ -386,6 +421,82 @@ fn digested_flags(rustflags: &str) -> String {
         }
     }
     kept.join("\x1f")
+}
+
+/// The places of the package in `dir`, as [`find`] gives them, after adding its workspace to
+/// `workspaces` if they lack it. `by` says what names the package, for the error.
+fn located(
+    cargo: &OsStr,
+    workspaces: &mut Vec<Metadata>,
+    dir: &Path,
+    by: &str,
+) -> Result<(usize, usize), Failure> {
+    if let Some(found) = find(workspaces, dir) {
+        return Ok(found);
+    }
+    workspaces.push(metadata(cargo, dir)?);
+    find(workspaces, dir).ok_or_else(|| {
+        let message = format!(
+            "{by} the package at {}, which `cargo metadata` there doesn't list",
+            dir.display()
+        );
+        Failure::new("build.metadata", message)
+    })
+}
+
+/// The directories of the packages that `root`'s `Cargo.toml` and `.cargo/config.toml` patch by
+/// path, in their `[patch]` tables, in the order the files list them.
+///
+/// Cargo reads a path there from `root`, the directory that holds the manifest and `.cargo`.
+fn patched(root: &Path) -> Result<Vec<PathBuf>, Failure> {
+    let mut dirs = Vec::new();
+    for name in ["Cargo.toml", ".cargo/config.toml"] {
+        let file = root.join(name);
+        if !file.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&file).map_err(|error| unreadable(&file, &error))?;
+        let document: toml_edit::DocumentMut = text.parse().map_err(|error| {
+            let message = format!("can't read {} as TOML: {error}", file.display());
+            Failure::new("build.metadata", message)
+        })?;
+        let Some(registries) = document
+            .get("patch")
+            .and_then(toml_edit::Item::as_table_like)
+        else {
+            continue;
+        };
+        for (_, registry) in registries.iter() {
+            let Some(patches) = registry.as_table_like() else {
+                continue;
+            };
+            for (_, patch) in patches.iter() {
+                let path = (patch.as_table_like())
+                    .and_then(|patch| patch.get("path"))
+                    .and_then(toml_edit::Item::as_str);
+                if let Some(path) = path {
+                    dirs.push(normalized(&root.join(path)));
+                }
+            }
+        }
+    }
+    Ok(dirs)
+}
+
+/// `path` without its `.` and `..` parts, as cargo reads a path it's given, so that it matches the
+/// paths `cargo metadata` lists.
+fn normalized(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            part => normal.push(part),
+        }
+    }
+    normal
 }
 
 /// The places of the package whose directory is `dir`: its workspace's among `workspaces`, and its
@@ -464,6 +575,42 @@ fn read_dir(
     Ok(())
 }
 
+/// The extensions of the C and C++ sources and headers a build script may compile.
+const NATIVE: [&str; 9] = ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", "hxx", "inl"];
+
+/// Adds each C or C++ source or header under `dir` to `files` ([`NATIVE`]), except those under a
+/// name starting `.`, and, where `top`, under `target` in `dir`, where cargo builds.
+///
+/// Each file is named by `prefix` and [`relative`]. Other files, such as an editor's backups or
+/// docs, aren't read, so they can't make two builds of one commit name themselves differently.
+fn read_native(
+    root: &Path,
+    prefix: &str,
+    dir: &Path,
+    top: bool,
+    files: &mut BTreeMap<String, PathBuf>,
+) -> Result<(), Failure> {
+    let entries = fs::read_dir(dir).map_err(|error| unreadable(dir, &error))?;
+    for entry in entries {
+        let path = entry.map_err(|error| unreadable(dir, &error))?.path();
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if name.as_encoded_bytes().starts_with(b".") || (top && name == "target") {
+            continue;
+        }
+        if path.is_dir() {
+            read_native(root, prefix, &path, false, files)?;
+        } else if path
+            .extension()
+            .is_some_and(|extension| NATIVE.iter().any(|native| extension == *native))
+        {
+            files.insert(format!("{prefix}{}", relative(root, &path)?), path);
+        }
+    }
+    Ok(())
+}
+
 /// `path`'s path from `root`, `/` between its parts, the same on every OS.
 fn relative(root: &Path, path: &Path) -> Result<String, Failure> {
     let relative = path.strip_prefix(root).map_err(|_| {
@@ -527,10 +674,15 @@ impl Fnv {
 mod tests {
     use super::*;
 
+    /// The engine's root manifest in [`workspace`], before the test changes it.
+    const ENGINE: &str = "[workspace]\nmembers = [\"front\", \"core\"]\n\
+                          exclude = [\"vendor/luau0-src\"]\nresolver = \"3\"\n";
+
     /// A workspace at `root`, where `game` is built by a script.
     ///
     /// `game` depends by path on `lib` and on `../engine`'s `front`, and only in its tests on
-    /// `tested`. `front` depends on `core`.
+    /// `tested`. `front` depends on `core`. The workspace's manifest patches `luau0-src` with
+    /// `../engine`'s, outside that workspace, as a game's own names the engine's patch of Luau.
     fn workspace(root: &Path) {
         let manifest = |name: &str, more: &str| {
             format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n{more}")
@@ -538,10 +690,7 @@ mod tests {
         let engine = root.parent().unwrap().join("engine");
         let _ = fs::remove_dir_all(&engine);
         for (path, text) in [
-            (
-                "Cargo.toml",
-                "[workspace]\nmembers = [\"front\", \"core\"]\nresolver = \"3\"\n".to_owned(),
-            ),
+            ("Cargo.toml", ENGINE.to_owned()),
             ("Cargo.lock", "version = 4\n".to_owned()),
             ("README.md", "An engine.\n".to_owned()),
             (
@@ -551,6 +700,13 @@ mod tests {
             ("front/src/lib.rs", "\n".to_owned()),
             ("core/Cargo.toml", manifest("core", "")),
             ("core/src/lib.rs", "\n".to_owned()),
+            ("vendor/luau0-src/Cargo.toml", manifest("luau0-src", "")),
+            ("vendor/luau0-src/.gitignore", "Cargo.lock\n".to_owned()),
+            ("vendor/luau0-src/src/lib.rs", "\n".to_owned()),
+            (
+                "vendor/luau0-src/luau/VM/src/ggcharge.h",
+                "#define GG_CODE_INTERRUPTS 3\n".to_owned(),
+            ),
         ] {
             let path = engine.join(path);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -559,7 +715,8 @@ mod tests {
         let files = [
             (
                 "Cargo.toml",
-                "[workspace]\nmembers = [\"game\", \"lib\", \"tested\"]\nresolver = \"3\"\n"
+                "[workspace]\nmembers = [\"game\", \"lib\", \"tested\"]\nresolver = \"3\"\n\n\
+                 [patch.crates-io]\nluau0-src = { path = \"../engine/vendor/luau0-src\" }\n"
                     .to_owned(),
             ),
             ("Cargo.lock", "version = 4\n".to_owned()),
@@ -644,6 +801,9 @@ mod tests {
             "../engine/core/src",
             "../engine/front/Cargo.toml",
             "../engine/front/src",
+            "../engine/vendor/luau0-src",
+            "../engine/vendor/luau0-src/Cargo.toml",
+            "../engine/vendor/luau0-src/src",
             "Cargo.lock",
             "Cargo.toml",
             "game/Cargo.toml",
@@ -666,12 +826,33 @@ mod tests {
                 "../engine/Cargo.lock",
                 "version = 4\n\n[[package]]\nname = \"core\"\nversion = \"0.1.0\"\n",
             ),
+            // What builds of the patch on its own write.
+            ("../engine/vendor/luau0-src/Cargo.lock", "version = 4\n"),
+            ("../engine/vendor/luau0-src/target/debug/built", "built\n"),
+            (
+                "../engine/vendor/luau0-src/target/debug/build/luau/VM/src/lvm.h",
+                "// copied\n",
+            ),
+            (
+                "../engine/vendor/luau0-src/.gitignore",
+                "Cargo.lock\ntarget\n",
+            ),
+            // What the patch's build doesn't read: its docs, and an editor's backups.
+            ("../engine/vendor/luau0-src/README.md", "Edits.\n"),
+            (
+                "../engine/vendor/luau0-src/luau/VM/src/ggcharge.h~",
+                "#define GG_CODE_INTERRUPTS 2\n",
+            ),
+            ("../engine/vendor/luau0-src/luau/VM/src/lvm.cpp.orig", "\n"),
         ] {
-            fs::write(there.join(path), text).unwrap();
-            assert_eq!(ours.digest, digest(&there), "{path}");
+            let path = there.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            assert_eq!(ours.digest, digest(&there), "{}", path.display());
         }
         // What it is compiled from.
         let mut seen = vec![ours.digest];
+        let inherited = format!("{ENGINE}\n[workspace.package]\nversion = \"0.1.0\"\n");
         for (path, text) in [
             ("lib/src/deep/more.rs", "pub fn more() {}\n"),
             (
@@ -680,9 +861,17 @@ mod tests {
             ),
             ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.99.1\"\n"),
             ("../engine/core/src/lib.rs", "pub const MORE: u8 = 1;\n"),
+            ("../engine/Cargo.toml", &*inherited),
+            // The patch's C++, outside its `src/`, which two engines alike but for it would
+            // simulate scripts differently with, and its build script's code.
             (
-                "../engine/Cargo.toml",
-                "[workspace]\nmembers = [\"front\", \"core\"]\nresolver = \"3\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+                "../engine/vendor/luau0-src/luau/VM/src/ggcharge.h",
+                "#define GG_CODE_INTERRUPTS 4\n",
+            ),
+            ("../engine/vendor/luau0-src/luau/VM/src/lvm.cpp", "\n"),
+            (
+                "../engine/vendor/luau0-src/src/lib.rs",
+                "pub struct Build;\n",
             ),
         ] {
             fs::write(there.join(path), text).unwrap();
@@ -693,6 +882,33 @@ mod tests {
         let featured = source(&given(&there, &["DEV", "TRACY"])).expect("digested");
         assert!(!seen.contains(&featured.digest), "features");
         fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The digest finds a workspace's patches by path in either form TOML writes a table, in its
+    /// manifest and in its cargo config, and leaves those by git to `Cargo.lock`.
+    #[test]
+    fn the_digest_finds_the_patches_cargo_takes_from_the_workspace() {
+        let root = env::temp_dir().join(format!("gg-api-patched-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".cargo")).unwrap();
+        let manifest = "[workspace]\nmembers = []\n\n\
+                        [patch.crates-io]\nluau0-src = { path = \"../engine/vendor/luau0-src\" }\n\
+                        cc = { git = \"https://example.com/cc.git\", rev = \"1\" }\n\n\
+                        [patch.crates-io.mlua]\npath = \"./forks/x/../mlua\"\n\n\
+                        [patch.\"https://example.com/repo.git\"]\nfork = { path = \"fork\" }\n";
+        fs::write(root.join("Cargo.toml"), manifest).unwrap();
+        let config = "[patch.crates-io]\nlibm = { path = \"libm\" }\n";
+        fs::write(root.join(".cargo/config.toml"), config).unwrap();
+        let found = patched(&root).expect("read");
+        let engine = root.parent().unwrap().join("engine");
+        let expected = [
+            engine.join("vendor").join("luau0-src"),
+            root.join("forks").join("mlua"),
+            root.join("fork"),
+            root.join("libm"),
+        ];
+        assert_eq!(found, expected);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A PNG's signature and header, of `width` by `height` pixels: all an icon check reads.
@@ -765,5 +981,18 @@ mod tests {
         let dotted = "thumbv8m.main-none-eabi";
         let its = "CXXFLAGS_thumbv8m_main_none_eabi";
         assert!(check(dotted, dotted, &[luau, (its, fast)]).is_err());
+    }
+
+    /// A build of crates.io's luau0-src fails, giving the patch line that names the engine's.
+    #[test]
+    fn luau_without_the_engine_s_patch_is_refused_with_the_line_to_add() {
+        let engine = Path::new("/work/engine/crates/gg-engine");
+        assert_eq!(check_luau_patched(true, engine), Ok(()));
+        let failure = check_luau_patched(false, engine).expect_err("unpatched");
+        assert_eq!(failure.code, "build.unpatched");
+        let line = "luau0-src = { path = \"/work/engine/crates/gg-engine/vendor/luau0-src\" }";
+        for part in ["`[patch.crates-io]`", line] {
+            assert!(failure.message.contains(part), "{}", failure.message);
+        }
     }
 }

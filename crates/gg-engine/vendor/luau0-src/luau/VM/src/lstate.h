@@ -238,6 +238,8 @@ typedef struct global_State
 
     lua_Callbacks cb;
 
+    void (*ggcharge)(lua_State* L, int interrupts); // GG: what Luau's work inside an operation costs (lua_setcharge, ggcharge.h)
+
     lua_ExecutionCallbacks ecb;
 
     alignas(16) uint8_t ecbdata[LUA_EXECUTION_CALLBACK_STORAGE];
@@ -290,6 +292,7 @@ struct lua_State
 
     bool isactive;   // thread is currently executing, stack may be mutated without barriers
     bool singlestep; // call debugstep hook after each instruction
+    bool ggowed;     // GG: work was owed since the VM's operation began (ggcharge.h); fills padding
 
     StkId top;                                        // first free slot in the stack
     StkId base;                                       // base of current function

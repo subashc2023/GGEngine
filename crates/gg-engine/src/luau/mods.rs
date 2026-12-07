@@ -1079,7 +1079,9 @@ mod tests {
     /// - Allocations past its memory fail, and the next tick goes on.
     ///
     /// The memory its VM holds after loading a script that allocates is alike on every platform.
-    /// Its megabytes are joined strings, because `string.rep`'s bytes cost interrupts.
+    /// Its megabytes are buffers, whose zeros cost an interrupt for 256 bytes: a string's bytes
+    /// cost one for 16, made by `string.rep` or by `..`, so 64 MiB of them would run past the
+    /// budget.
     #[test]
     fn a_mod_is_held_to_its_budget_its_prints_and_its_memory() {
         let dir = Scratch::new("mods-limits");
@@ -1092,8 +1094,7 @@ mod tests {
                 for i = 1, entity[Busy.turns] do end\n\
                 for i = 1, 40 do print(i) end\n\
                 local held = {}\n\
-                local megabyte = entity[Busy.megabytes] > 0 and string.rep(\"x\", 1048576)\n\
-                for i = 1, entity[Busy.megabytes] do held[i] = megabyte .. i end\n\
+                for i = 1, entity[Busy.megabytes] do held[i] = buffer.create(1048576) end\n\
                 entity[Counter.count] = entity[Counter.count] + 1\n\
                 local _ = kept\n\
             end\n\
@@ -1120,7 +1121,7 @@ mod tests {
         // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
-            576_264,
+            559_920,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {

@@ -83,8 +83,9 @@ scoped_tls::scoped_thread_local! {
 
 /// The most Luau interrupts a call into a script takes before it fails, as [`Scripts`] says.
 ///
-/// Luau interrupts once per call and loop turn. The budget is far above a tick's work, yet a loop
-/// that never ends fails soon, even in a debug build.
+/// Luau interrupts once per call and loop turn, and the engine's patch of it charges more for its
+/// own work by its size ([`hooks`]). The budget is far above a tick's work, yet a loop that never
+/// ends fails soon, even in a debug build.
 const BUDGET: u32 = 1_000_000;
 
 /// A layer's Luau scripts, loaded from files in the layer's `load`.
@@ -208,10 +209,10 @@ const BUDGET: u32 = 1_000_000;
 ///   hold alike everywhere.
 ///
 /// Each call into a script takes at most a million of Luau's interrupts, alike on every platform.
-/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game. A
-/// library call pays from the budget for its work, and an engine call for its arguments, by their
-/// sizes, as docs/LUAU.md's sandbox lists. No script code runs outside such a call: the engine
-/// checks what a chunk returns and keeps without calling its metamethods.
+/// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game.
+/// Luau's own work and a library call pay from the budget for their work, and an engine call for
+/// its arguments, by their sizes, as docs/LUAU.md's sandbox lists. No script code runs outside such
+/// a call: the engine checks what a chunk returns and keeps without calling its metamethods.
 ///
 /// The VM holds at most 1 GiB (`GAME_MEMORY`). An allocation past it fails the call as an error,
 /// so a script allocating without end doesn't end the process.
@@ -478,20 +479,22 @@ enum Interrupt {
     Pause,
 }
 
-/// Counts an interrupt against the running call's budget.
+/// Counts `interrupts` against the running call's budget: a safepoint's own, and those of the work
+/// it pays for, such as a callee's code ([`hooks`]).
 ///
-/// The call fails past its budget. In a development build, it stops there if a pause is asked.
-/// Script code outside any call into a script has no budget, so it fails at once.
-fn interrupted() -> Interrupt {
+/// The call fails past its budget, which it leaves empty. In a development build, it stops there if
+/// a pause is asked. Script code outside any call into a script has no budget, so it fails at once.
+fn interrupted(interrupts: u32) -> Interrupt {
     if !SHARED.is_set() {
         return Interrupt::Over;
     }
     SHARED.with(|shared| {
         let left = shared.budget.get();
-        if left == 0 {
+        let Some(after) = left.checked_sub(interrupts) else {
+            shared.budget.set(0);
             return Interrupt::Over;
-        }
-        shared.budget.set(left - 1);
+        };
+        shared.budget.set(after);
         #[cfg(feature = "dev")]
         if shared.hooked.pausing() {
             return Interrupt::Pause;
@@ -525,8 +528,9 @@ fn spend(interrupts: u64) -> bool {
 }
 
 /// Takes up to `interrupts` from the running call's budget, all it holds if less, for work whose
-/// cost a library function learns only once it has run ([`hooks`]). Returns what it took, of which
-/// [`refund`] gives back what the work didn't cost.
+/// cost a library function learns only once it has run, or that Luau owes where it may raise no
+/// error ([`hooks`]). Returns what it took, of which [`refund`] gives back what the work didn't
+/// cost.
 ///
 /// So work that fails pays what was taken, and a call that took more than its budget held has none
 /// left. Outside any call into a script it takes nothing, as [`spend`] pays any.
@@ -552,6 +556,12 @@ fn refund(interrupts: u64) {
                 .set(shared.budget.get().saturating_add(refund));
         });
     }
+}
+
+/// Whether the running call has spent its budget, as owed work may ([`take`]): its next interrupt
+/// fails it. Outside any call into a script, false, as [`take`] takes nothing there.
+fn spent() -> bool {
+    SHARED.is_set() && SHARED.with(|shared| shared.budget.get() == 0)
 }
 
 /// The interrupts left of the running call's budget: none outside a call into a script.
@@ -622,8 +632,8 @@ fn over_budget(script: &str, line: u32) -> String {
     };
     format!(
         "{script}:{line}: {what} of {BUDGET} of Luau's interrupts, as a loop that never ends \
-         would; interrupts come at each call and each turn of a loop, and library and engine calls \
-         take them for their work by its size"
+         would; interrupts come at each call and each turn of a loop, and Luau's own work, library \
+         calls and engine calls take them for their work by its size"
     )
 }
 

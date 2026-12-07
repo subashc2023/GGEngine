@@ -15,7 +15,8 @@ crates/
   gg-core/        math, logging, profiling, errors
   gg-gpu/         Vulkan through ash, and the render graph: the only crate that touches Vulkan
   gg-renderer/    passes and materials; gets plain render data, never the scene
-  gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API
+  gg-engine/      what games use: main loop, window, input, scene, assets, hot reload, tool API;
+                  vendor/luau0-src, Luau's C++ as the engine patches it
   gg-macros/      the derives gg-engine re-exports
   gg-api/         the tool API's protocol, a game's shared view, manifests, asset ID files
   gg-sha256/      SHA-256 and HMAC-SHA-256, optimized in development builds

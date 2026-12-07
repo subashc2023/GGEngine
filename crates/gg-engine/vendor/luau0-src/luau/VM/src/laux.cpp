@@ -8,6 +8,7 @@
 #include "lapi.h"
 #include "lgc.h"
 #include "lnumutils.h"
+#include "ggcharge.h" // GG: charges for arguments converted to numbers
 
 #include <string.h>
 
@@ -195,6 +196,7 @@ const char* luaL_optlstring(lua_State* L, int narg, const char* def, size_t* len
 
 double luaL_checknumber(lua_State* L, int narg)
 {
+    gg_charge(L, GG_COST(gg_stringat(L, narg), CONVERTED)); // GG: a string pays for its conversion
     int isnum;
     double d = lua_tonumberx(L, narg, &isnum);
     if (!isnum)
@@ -225,6 +227,7 @@ int luaL_optboolean(lua_State* L, int narg, int def)
 
 int luaL_checkinteger(lua_State* L, int narg)
 {
+    gg_charge(L, GG_COST(gg_stringat(L, narg), CONVERTED)); // GG: a string pays for its conversion
     int isnum;
     int d = lua_tointegerx(L, narg, &isnum);
     if (!isnum)
@@ -251,6 +254,7 @@ int64_t luaL_optinteger64(lua_State* L, int narg, int64_t def)
 
 unsigned luaL_checkunsigned(lua_State* L, int narg)
 {
+    gg_charge(L, GG_COST(gg_stringat(L, narg), CONVERTED)); // GG: a string pays for its conversion
     int isnum;
     unsigned d = lua_tounsignedx(L, narg, &isnum);
     if (!isnum)

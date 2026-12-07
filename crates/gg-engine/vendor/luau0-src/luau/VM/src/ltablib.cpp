@@ -10,6 +10,7 @@
 #include "lgc.h"
 #include "ldebug.h"
 #include "lvm.h"
+#include "ggcharge.h" // GG: charges for foreach, maxn, clear and clone, and what moves' inserts owe
 
 LUAU_DYNAMIC_FASTFLAGVARIABLE(LuauTableMoveTimeoutFix, false)
 
@@ -37,8 +38,9 @@ static int foreach (lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_checktype(L, 2, LUA_TFUNCTION);
     lua_pushnil(L); // first key
-    while (lua_next(L, 1))
+    while (luaA_ggnext(L, 1)) // GG: lua_next, paying for the slots it walks
     {
+        gg_charge(L, GG_FOREACH_INTERRUPTS); // GG: and each pair for its call
         lua_pushvalue(L, 2);  // function
         lua_pushvalue(L, -3); // key
         lua_pushvalue(L, -3); // value
@@ -56,6 +58,8 @@ static int maxn(lua_State* L)
     luaL_checktype(L, 1, LUA_TTABLE);
 
     LuaTable* t = hvalue(L->base);
+
+    gg_charge(L, GG_COST(gg_room(t), SCANNED)); // GG: the scan pays for the table's room
 
     for (int i = 0; i < t->sizearray; i++)
     {
@@ -197,12 +201,17 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
     }
     else
     {
+        // GG: each insert settles what it owed for a rehash, which a new key in a full hash part
+        // brings. A move of nils into new keys rehashes at most of them, and the call reaches no
+        // safepoint.
         if (t > e || t <= f || dst != src)
         {
             for (int i = 0; i < n; ++i)
             {
                 lua_rawgeti(L, srct, f + i);
+                L->ggowed = false; // GG
                 lua_rawseti(L, dstt, t + i);
+                gg_settle(L); // GG
             }
         }
         else
@@ -210,7 +219,9 @@ static void moveelements(lua_State* L, int srct, int dstt, int f, int e, int t, 
             for (int i = n - 1; i >= 0; i--)
             {
                 lua_rawgeti(L, srct, f + i);
+                L->ggowed = false; // GG
                 lua_rawseti(L, dstt, t + i);
+                gg_settle(L); // GG
             }
         }
     }
@@ -632,6 +643,8 @@ static int tclear(lua_State* L)
     if (tt->readonly)
         luaG_readonlyerror(L);
 
+    gg_charge(L, GG_COST(gg_room(tt), CLEARED)); // GG: the clear pays for the table's room
+
     luaH_clear(tt);
     return 0;
 }
@@ -660,6 +673,8 @@ static int tclone(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
     luaL_argcheck(L, !luaL_getmetafield(L, 1, "__metatable"), 1, "table has a protected metatable");
+
+    gg_charge(L, GG_COST(gg_room(hvalue(L->base)), CLONED)); // GG: the copy pays for the table's room
 
     LuaTable* tt = luaH_clone(L, hvalue(L->base));
 

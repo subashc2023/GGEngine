@@ -16,8 +16,9 @@ members = [
     "games/topdown",
     "games/tps",
 ]
-# Python that runs inside Blender, GPL-3.0-or-later: no crate (ARCHITECTURE.md's Art).
-exclude = ["tools/blender"]
+# Python that runs inside Blender, GPL-3.0-or-later: no crate (ARCHITECTURE.md's Art). Luau's C++ as
+# the engine patches it, a crate of its own that `[patch.crates-io]` names.
+exclude = ["tools/blender", "crates/gg-engine/vendor/luau0-src"]
 
 [workspace.package]
 version = "0.1.0"
@@ -139,8 +140,8 @@ meshopt = "0.7.0"
 mlua = { version = "=0.12.2", features = ["luau", "luau-vector4"] }
 # Pinned beneath mlua, as ARCHITECTURE.md's Determinism says, gg-engine naming them for that alone:
 # mlua's bindings, whose build script builds Luau with the vector size and C stack its features
-# give, and Luau's C++, 0.22.0 holding Luau 740. Without their defaults, so that naming them turns
-# nothing on.
+# give, and Luau's C++, 0.22.0 holding Luau 740, which `[patch.crates-io]` below replaces with the
+# engine's patch of it. Without their defaults, so that naming them turns nothing on.
 mlua-sys = { version = "=0.13.0", default-features = false }
 luau0-src = { version = "=0.22.0", default-features = false }
 nu-ansi-term = "0.50.3"
@@ -233,7 +234,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 # serde_derive's version, so that the two build once.
 syn = "3.0.9"
 # Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's,
-# and writes it, as `gg new` adds a game to the root manifest's members: cargo's own parser.
+# and writes it, as `gg new` adds a game to the root manifest's members: cargo's own parser. gg-api
+# reads a game's `[patch]` tables with it, for the source digest.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # Without its default `attributes`, the `#[instrument]` macro, which nothing uses.
 # release_max_level_debug, so that optimized builds, those that ship among them, compile trace
@@ -271,6 +273,13 @@ winit = "0.30.13"
 zstd = "0.14.3"
 # JPEGs, as textures and models' images may be: a decoder in Rust alone, the image crate's.
 zune-jpeg = "0.5.15"
+
+# Luau's C++ as the engine patches it, so that Luau's own work pays from a script's budget
+# (crates/gg-engine/vendor/luau0-src/README.md). Cargo takes a patch only from the root manifest, so
+# a game in a workspace of its own names it too, as `gg new` writes it; gg-engine's build refuses a
+# build without it.
+[patch.crates-io]
+luau0-src = { path = "crates/gg-engine/vendor/luau0-src" }
 
 [workspace.lints.rust]
 # A crate or one of its modules opts in to unsafe code with a stated reason, as AGENTS.md says.

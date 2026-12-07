@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lstate.h"
+#include "ggcharge.h" // GG: math.noise's conversions
 
 #include <limits>
 #include <math.h>
@@ -368,6 +369,8 @@ static float perlin(float x, float y, float z)
 
 static int math_noise(lua_State* L)
 {
+    for (int ggarg = 1; ggarg <= 3; ++ggarg) // GG: a string pays for its conversion
+        gg_charge(L, GG_COST(gg_stringat(L, ggarg), CONVERTED));
     int nx, ny, nz;
     double x = lua_tonumberx(L, 1, &nx);
     double y = lua_tonumberx(L, 2, &ny);

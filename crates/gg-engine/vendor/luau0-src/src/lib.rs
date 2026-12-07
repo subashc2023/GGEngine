@@ -24,6 +24,13 @@ pub struct Artifacts {
     cpp_stdlib: Option<String>,
 }
 
+// GG: marks GGEngine's patch of Luau's C++ (README.md). gg-engine's build script refuses a
+// luau0-src without it.
+impl Build {
+    /// Luau's C++ is GGEngine's patch, which charges Luau's own work to a script's budget.
+    pub const GG_PATCHED: bool = true;
+}
+
 impl Default for Build {
     fn default() -> Self {
         Build {
@@ -136,6 +143,8 @@ impl Build {
         // settings.
         println!("cargo:rerun-if-env-changed=LUAU_CXXFLAGS");
         println!("cargo:rerun-if-env-changed=LUAU_INCLUDE_DIRS");
+        // GG: an edit to the C++, which this crate's own build doesn't see, builds Luau again.
+        println!("cargo:rerun-if-changed={}", luau_source_dir.display());
         if let Ok(flags) = env::var("LUAU_CXXFLAGS") {
             for flag in flags.split_whitespace() {
                 config.flag(flag);

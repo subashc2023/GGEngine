@@ -43,7 +43,8 @@ dev = ["gg-engine/dev"]
 workspace = true
 "#;
 
-/// The workspace [`MANIFEST`] inherits from; `{engine}` is [`Source::dependencies`].
+/// The workspace [`MANIFEST`] inherits from; `{engine}` is [`Source::dependencies`] and `{patch}`
+/// [`Source::patch`].
 const WORKSPACE: &str = r#"# The game's own workspace. The crates its members use, the engine's among them, are declared once
 # here. Each member names them with `workspace = true`, as in the engine's workspace.
 [workspace]
@@ -57,6 +58,12 @@ publish = false
 [workspace.dependencies]
 # The engine the game builds against, as `gg new --engine` named it.
 {engine}
+
+# Luau's C++ as the engine patches it, so that Luau's own work pays from a script's budget. Cargo
+# takes a patch only from the root manifest of the workspace it builds, so the game names the
+# engine's here; the engine's build refuses Luau without it.
+[patch.crates-io]
+{patch}
 
 [workspace.lints.rust]
 # A crate or one of its modules opts in to unsafe code with a stated reason, as the engine's
@@ -580,6 +587,7 @@ impl Engine {
                 );
                 Ok(Source {
                     dependencies: format!("gg-engine = {git}\ngg-api = {git}"),
+                    patch: format!("luau0-src = {git}"),
                     engine: format!("the engine's repository, `{url}`, at revision `{rev}`"),
                     docs: format!(
                         "the engine's repository at revision `{rev}`. Cargo keeps a copy of it \
@@ -640,6 +648,10 @@ fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
             path("gg-engine"),
             path("gg-api")
         ),
+        patch: format!(
+            "luau0-src = {{ path = {} }}",
+            path("gg-engine/vendor/luau0-src")
+        ),
         engine: format!("the engine's checkout at `{at}`"),
         docs: format!("the engine's checkout, `{at}`"),
         install: format!("cargo install --locked --path \"{at}/tools/gg\""),
@@ -649,6 +661,9 @@ fn checkout(given: &Path, here: &Path) -> Result<Source, Failure> {
 struct Source {
     /// `[workspace.dependencies]` lines for gg-engine and gg-api.
     dependencies: String,
+    /// The `[patch.crates-io]` line for luau0-src: the engine's patch of Luau, in gg-engine's
+    /// `vendor/`.
+    patch: String,
     /// Where AGENTS.md says the engine is.
     engine: String,
     /// Where AGENTS.md says the engine's docs are, ending its sentence.
@@ -830,7 +845,8 @@ fn files(name: &str) -> Vec<(&'static str, String)> {
 /// Its manifest names no license, because the game's is its own to choose; `gg ship` asks for one.
 /// It also has `.mcp.json`, which registers the installed `gg mcp`.
 fn files_outside(name: &str, source: &Source) -> Vec<(&'static str, String)> {
-    let workspace = WORKSPACE.replace("{engine}", &source.dependencies);
+    let workspace =
+        (WORKSPACE.replace("{engine}", &source.dependencies)).replace("{patch}", &source.patch);
     let mut files: Vec<(&str, String)> = (files(name).into_iter())
         .map(|(file, text)| match file {
             "Cargo.toml" => (file, workspace.clone() + &manifest(name, "")),
@@ -1093,6 +1109,14 @@ mod tests {
             )),
             "{manifest}"
         );
+        // Luau as the engine patches it, which only the root manifest can name.
+        assert!(
+            manifest.contains(concat!(
+                "[patch.crates-io]\n",
+                "luau0-src = { path = \"../engine/crates/gg-engine/vendor/luau0-src\" }\n"
+            )),
+            "{manifest}"
+        );
         // The engine's lints, which members take with `workspace = true`.
         for header in ["[workspace.lints.rust]", "[workspace.lints.clippy]"] {
             let engines = engine("Cargo.toml");
@@ -1193,6 +1217,10 @@ mod tests {
                 "gg-engine = { git = \"https://example.com/engine.git\", rev = \"4f2a91c\" }\n",
                 "gg-api = { git = \"https://example.com/engine.git\", rev = \"4f2a91c\" }"
             )
+        );
+        assert_eq!(
+            source.patch,
+            "luau0-src = { git = \"https://example.com/engine.git\", rev = \"4f2a91c\" }"
         );
         assert_eq!(
             source.install,

@@ -11,6 +11,7 @@
 #include "lgc.h"
 #include "ldo.h"
 #include "lnumutils.h"
+#include "ggcharge.h" // GG: charges for comparisons, conversions, metamethods' calls and chains
 
 #include <string.h>
 
@@ -89,6 +90,8 @@ static LUAU_FORCEINLINE void callTMluau(lua_State* L, StkId top, Closure* ccl, i
 
     if (p->exectarget != 0 && p->execdata)
         ci->flags |= LUA_CALLINFO_NATIVE;
+
+    gg_charge(L, GG_COST(p->sizecode, CODE)); // GG: the function's code, as luau_precall pays
 
     luau_execute(L);
 
@@ -284,6 +287,8 @@ void luaV_gettable(lua_State* L, const TValue* t, TValue* key, StkId val)
             callTMres(L, val, tm, t, key);
             return;
         }
+        if (loop > 0) // GG: a table past the first metatable's owes its step, as lua_gettable comes here
+            gg_owe(L, GG_CHAINED_INTERRUPTS);
         t = tm; // else repeat with `tm'
     }
     luaG_runerror(L, "'__index' chain too long; possible loop");
@@ -342,6 +347,8 @@ void luaV_settable(lua_State* L, const TValue* t, TValue* key, StkId val)
             callTM(L, tm, t, key, val);
             return;
         }
+        if (loop > 0) // GG: a table past the first metatable's owes its step, as lua_settable comes here
+            gg_owe(L, GG_CHAINED_INTERRUPTS);
         // else repeat with `tm'
         setobj(L, &temp, tm); // avoid pointing inside table (may rehash)
         t = &temp;
@@ -416,6 +423,40 @@ int luaV_strcmp(const TString* ls, const TString* rs)
     int res = memcmp(l, r, lmin);
     if (res != 0)
         return res;
+
+    return ll == lr ? 0 : ll < lr ? -1 : 1;
+}
+
+// GG: luaV_strcmp for the VM's `<` and `<=`, paying for the bytes it compares: in chunks that double
+// from GG_COMPARED_FIRST bytes to GG_COMPARED_MOST, each paid for before it's compared but the first
+// (ggcharge.h). luaV_strcmp stays free for lua_lessthan, which embedders call.
+int luaV_ggstrcmp(lua_State* L, const TString* ls, const TString* rs)
+{
+    if (ls == rs)
+        return 0;
+
+    const char* l = getstr(ls);
+    const char* r = getstr(rs);
+
+    // always safe to read one character because even empty strings are nul terminated
+    if (*l != *r)
+        return uint8_t(*l) - uint8_t(*r);
+
+    size_t ll = ls->len;
+    size_t lr = rs->len;
+    size_t lmin = ll < lr ? ll : lr;
+
+    size_t chunk = GG_COMPARED_FIRST;
+    for (size_t at = 0; at < lmin; at += chunk, chunk = chunk < GG_COMPARED_MOST ? chunk * 2 : chunk)
+    {
+        size_t n = lmin - at < chunk ? lmin - at : chunk;
+        if (at != 0)
+            gg_charge(L, GG_COST(n, COMPARED));
+
+        int res = memcmp(l + at, r + at, n);
+        if (res != 0)
+            return res;
+    }
 
     return ll == lr ? 0 : ll < lr ? -1 : 1;
 }
@@ -565,6 +606,10 @@ void luaV_doarithimpl(lua_State* L, StkId ra, const TValue* rb, const TValue* rc
 {
     TValue tempb, tempc;
     const TValue *b, *c;
+
+    // GG: a string operand pays for its conversion. Only the VM calls this, with savedpc set.
+    gg_chargeconversion(L, rb);
+    gg_chargeconversion(L, rc);
 
     // vector operations that we support:
     // v+v  v-v  -v    (add/sub/neg)
@@ -759,6 +804,11 @@ void luaV_dolen(lua_State* L, StkId ra, const TValue* rb)
 
 LUAU_NOINLINE void luaV_prepareFORN(lua_State* L, StkId plimit, StkId pstep, StkId pinit)
 {
+    // GG: a string bound or step pays for its conversion. Only FORNPREP calls this, with savedpc set.
+    gg_chargeconversion(L, pinit);
+    gg_chargeconversion(L, plimit);
+    gg_chargeconversion(L, pstep);
+
     if (!ttisnumber(pinit) && !luaV_tonumber(pinit, pinit))
         luaG_forerror(L, pinit, "initial value");
     if (!ttisnumber(plimit) && !luaV_tonumber(plimit, plimit))

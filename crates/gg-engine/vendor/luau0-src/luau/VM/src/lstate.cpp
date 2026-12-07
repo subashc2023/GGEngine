@@ -102,6 +102,7 @@ static void preinit_state(lua_State* L, global_State* g)
     L->namecall = NULL;
     L->cachedslot = 0;
     L->singlestep = false;
+    L->ggowed = false; // GG
     L->isactive = false;
     L->activememcat = 0;
     L->finalizers = NULL;
@@ -361,6 +362,8 @@ lua_State* lua_newstate(lua_Alloc allocator, void* ud)
         g->memcatbytes[0] = sizeof(LG);
 
         g->cb = lua_Callbacks();
+
+        g->ggcharge = NULL; // GG: no charge until lua_setcharge
 
         g->ecb = lua_ExecutionCallbacks();
 

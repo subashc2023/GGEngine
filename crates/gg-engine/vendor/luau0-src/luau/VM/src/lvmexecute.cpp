@@ -15,6 +15,7 @@
 #include "lbuiltins.h"
 #include "lnumutils.h"
 #include "lbytecode.h"
+#include "ggcharge.h" // GG: charges at safepoints and inside operations
 
 #include <string.h>
 
@@ -103,6 +104,46 @@ LUAU_FASTFLAGVARIABLE(LuauFastpcallInterrupt)
                 L->ci->savedpc--; \
                 goto exit; \
             } \
+        } \
+    }
+
+// GG: VM_INTERRUPT at a safepoint that pays for `extra` interrupts more of work, passed as -1 - extra
+// (ggcharge.h). `extra` is read only when the interrupt is set.
+#define VM_INTERRUPT_GG(extra) \
+    { \
+        void (*interrupt)(lua_State*, int) = L->global->cb.interrupt; \
+        if (LUAU_UNLIKELY(!!interrupt)) \
+        { /* the interrupt hook is called right before we advance pc */ \
+            int ggsafepoint = gg_safepoint(extra); \
+            VM_PROTECT(L->ci->savedpc++; interrupt(L, ggsafepoint)); \
+            if (L->status != 0) \
+            { \
+                L->ci->savedpc--; \
+                goto exit; \
+            } \
+        } \
+    }
+
+// GG: VM_PROTECT for a read or write of a table, which may owe for a rehash or an `__index` or
+// `__newindex` chain: once it's done, it fails the call if what it owed spent the budget
+// (gg_settle), as straight-line code reaches no safepoint.
+#define VM_PROTECT_OWING(x) \
+    { \
+        L->ggowed = false; \
+        VM_PROTECT(x); \
+        gg_settle(L); \
+    }
+
+// GG: FORGLOOP's walk of a table pays for the 16-slot boundaries it crosses from slot `from` to slot
+// `to`, as `next` does, before it writes. `ipairs`' walk stops at the first empty slot, so it skips
+// none and pays nothing more.
+#define VM_CHARGE_WALK(from, to) \
+    if (int(aux) >= 0) \
+    { \
+        if (uint64_t ggcrossed = gg_crossed(from, to)) \
+        { \
+            VM_PROTECT_PC(); \
+            gg_charge(L, ggcrossed); \
         } \
     }
 
@@ -214,6 +255,35 @@ LUAU_NOINLINE void luau_callhook(lua_State* L, lua_Hook hook, void* userdata)
         L->status = LUA_BREAK;
         L->base = restorestack(L, base);
     }
+}
+
+// GG: what a CALL or CALLFB at `pc` pays at its safepoint besides its interrupt: its callee's code,
+// if a Lua function, and its arguments, if given as `...` or another call's results.
+static LUAU_FORCEINLINE uint64_t gg_callwork(lua_State* L, StkId base, const Instruction* pc)
+{
+    Instruction insn = *pc;
+    StkId ra = &base[LUAU_INSN_A(insn)];
+    uint64_t work = 0;
+    if (ttisfunction(ra) && !clvalue(ra)->isC)
+        work += GG_COST(clvalue(ra)->l.p->sizecode, CODE);
+    if (LUAU_INSN_B(insn) == 0) // LUA_MULTRET
+        work += GG_COST(L->top - ra - 1, VALUES);
+    return work;
+}
+
+// GG: what a RETURN at `pc` pays at its safepoint besides its interrupt: its values, if given as `...`
+// or a call's results.
+static LUAU_FORCEINLINE uint64_t gg_returnwork(lua_State* L, StkId base, const Instruction* pc)
+{
+    Instruction insn = *pc;
+    return LUAU_INSN_B(insn) == 0 ? GG_COST(L->top - &base[LUAU_INSN_A(insn)], VALUES) : 0;
+}
+
+// GG: what a jump of `offset` instructions pays at its safepoint besides its interrupt: the code it
+// jumps back over, if it jumps back, a loop's body, which runs again.
+static LUAU_FORCEINLINE uint64_t gg_backwork(int offset)
+{
+    return offset < 0 ? GG_COST(-int64_t(offset), CODE) : 0;
 }
 
 inline bool luau_skipstep(uint8_t op)
@@ -414,7 +484,7 @@ reentry:
                     TValue g;
                     sethvalue(L, &g, h);
                     L->cachedslot = slot;
-                    VM_PROTECT(luaV_gettable(L, &g, kv, ra));
+                    VM_PROTECT_OWING(luaV_gettable(L, &g, kv, ra)); // GG: settles what it owed
                     // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                     VM_PATCH_C(pc - 2, L->cachedslot);
                     VM_NEXT();
@@ -446,7 +516,7 @@ reentry:
                     TValue g;
                     sethvalue(L, &g, h);
                     L->cachedslot = slot;
-                    VM_PROTECT(luaV_settable(L, &g, kv, ra));
+                    VM_PROTECT_OWING(luaV_settable(L, &g, kv, ra)); // GG: settles what it owed
                     // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                     VM_PATCH_C(pc - 2, L->cachedslot);
                     VM_NEXT();
@@ -503,7 +573,7 @@ reentry:
                 {
                     uint32_t aux = *pc++;
 
-                    VM_PROTECT(luaV_getimport(L, cl->env, k, ra, aux, /* propagatenil= */ false));
+                    VM_PROTECT_OWING(luaV_getimport(L, cl->env, k, ra, aux, /* propagatenil= */ false)); // GG: settles what it owed
                     VM_NEXT();
                 }
             }
@@ -550,7 +620,7 @@ reentry:
                     {
                         // slow-path, may invoke Lua calls via __index metamethod
                         L->cachedslot = slot;
-                        VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                        VM_PROTECT_OWING(luaV_gettable(L, rb, kv, ra)); // GG: settles what it owed
                         // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                         VM_PATCH_C(pc - 2, L->cachedslot);
                         VM_NEXT();
@@ -681,7 +751,7 @@ reentry:
                 }
 
                 // slow-path, may invoke Lua calls via __index metamethod
-                VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                VM_PROTECT_OWING(luaV_gettable(L, rb, kv, ra)); // GG: settles what it owed
                 VM_NEXT();
             }
 
@@ -713,19 +783,21 @@ reentry:
                     {
                         VM_PROTECT_PC(); // set may fail
 
+                        L->ggowed = false; // GG: the insert may owe for a rehash, settled once done
                         TValue* res = luaH_setstr(L, h, tsvalue(kv));
                         int cachedslot = gval2slot(h, res);
                         // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                         VM_PATCH_C(pc - 2, cachedslot);
                         setobj2t(L, res, ra);
                         luaC_barriert(L, h, ra);
+                        gg_settle(L); // GG
                         VM_NEXT();
                     }
                     else
                     {
                         // slow-path, may invoke Lua calls via __newindex metamethod
                         L->cachedslot = slot;
-                        VM_PROTECT(luaV_settable(L, rb, kv, ra));
+                        VM_PROTECT_OWING(luaV_settable(L, rb, kv, ra)); // GG: settles what it owed
                         // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                         VM_PATCH_C(pc - 2, L->cachedslot);
                         VM_NEXT();
@@ -755,7 +827,7 @@ reentry:
                     else
                     {
                         // slow-path, may invoke Lua calls via __newindex metamethod
-                        VM_PROTECT(luaV_settable(L, rb, kv, ra));
+                        VM_PROTECT_OWING(luaV_settable(L, rb, kv, ra)); // GG: settles what it owed
                         VM_NEXT();
                     }
                 }
@@ -787,7 +859,7 @@ reentry:
                 }
 
                 // slow-path: handles out of bounds array lookups, non-integer numeric keys, non-array table lookup, __index MT calls
-                VM_PROTECT(luaV_gettable(L, rb, rc, ra));
+                VM_PROTECT_OWING(luaV_gettable(L, rb, rc, ra)); // GG: settles what it owed
                 VM_NEXT();
             }
 
@@ -818,7 +890,7 @@ reentry:
                 }
 
                 // slow-path: handles out of bounds array assignments, non-integer numeric keys, non-array table access, __newindex MT calls
-                VM_PROTECT(luaV_settable(L, rb, rc, ra));
+                VM_PROTECT_OWING(luaV_settable(L, rb, rc, ra)); // GG: settles what it owed
                 VM_NEXT();
             }
 
@@ -846,7 +918,7 @@ reentry:
                 // slow-path: handles out of bounds array lookups
                 TValue n;
                 setnvalue(&n, c + 1);
-                VM_PROTECT(luaV_gettable(L, rb, &n, ra));
+                VM_PROTECT_OWING(luaV_gettable(L, rb, &n, ra)); // GG: settles what it owed
                 VM_NEXT();
             }
 
@@ -875,7 +947,7 @@ reentry:
                 // slow-path: handles out of bounds array lookups
                 TValue n;
                 setnvalue(&n, c + 1);
-                VM_PROTECT(luaV_settable(L, rb, &n, ra));
+                VM_PROTECT_OWING(luaV_settable(L, rb, &n, ra)); // GG: settles what it owed
                 VM_NEXT();
             }
 
@@ -962,7 +1034,7 @@ reentry:
                         // slow-path: handles full table lookup
                         setobj2s(L, ra + 1, rb);
                         L->cachedslot = LUAU_INSN_C(insn);
-                        VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                        VM_PROTECT_OWING(luaV_gettable(L, rb, kv, ra)); // GG: settles what it owed
                         // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                         VM_PATCH_C(pc - 2, L->cachedslot);
                         // recompute ra since stack might have been reallocated
@@ -1003,7 +1075,7 @@ reentry:
                             // slow-path: handles slot mismatch
                             setobj2s(L, ra + 1, rb);
                             L->cachedslot = slot;
-                            VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                            VM_PROTECT_OWING(luaV_gettable(L, rb, kv, ra)); // GG: settles what it owed
                             // save cachedslot to accelerate future lookups; patches currently executing instruction since pc-2 rolls back two pc++
                             VM_PATCH_C(pc - 2, L->cachedslot);
                             // recompute ra since stack might have been reallocated
@@ -1038,7 +1110,7 @@ reentry:
                     {
                         // slow-path: handles non-table __index
                         setobj2s(L, ra + 1, rb);
-                        VM_PROTECT(luaV_gettable(L, rb, kv, ra));
+                        VM_PROTECT_OWING(luaV_gettable(L, rb, kv, ra)); // GG: settles what it owed
                         // recompute ra since stack might have been reallocated
                         ra = VM_REG(LUAU_INSN_A(insn));
                         if (ttisnil(ra))
@@ -1059,7 +1131,7 @@ reentry:
 
             VM_CASE(LOP_CALL)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_callwork(L, base, pc)); // GG: and the callee's code and `...`
                 VM_CASE_INSTRUCTION insn = *pc++;
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
 
@@ -1076,6 +1148,9 @@ reentry:
 
                     luaV_tryfuncTM(L, ra);
                     argtop++; // __call adds an extra self
+
+                    if (!clvalue(ra)->isC) // GG: a Lua __call pays for its code
+                        gg_charge(L, GG_COST(clvalue(ra)->l.p->sizecode, CODE));
                 }
 
                 Closure* ccl = clvalue(ra);
@@ -1158,7 +1233,7 @@ reentry:
 
             VM_CASE(LOP_CALLFB)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_callwork(L, base, pc)); // GG: and the callee's code and `...`
                 VM_CASE_INSTRUCTION insn = *pc++;
                 Instruction feedback_slot = *pc++;
                 VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn));
@@ -1179,6 +1254,9 @@ reentry:
 
                     luaV_tryfuncTM(L, ra);
                     argtop++; // __call adds an extra self
+
+                    if (!clvalue(ra)->isC) // GG: a Lua __call pays for its code
+                        gg_charge(L, GG_COST(clvalue(ra)->l.p->sizecode, CODE));
                 }
 
                 Closure* ccl = clvalue(ra);
@@ -1270,7 +1348,7 @@ reentry:
 
             VM_CASE(LOP_RETURN)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_returnwork(L, base, pc)); // GG: and `...`
                 VM_CASE_INSTRUCTION insn = *pc++;
                 VM_CASE_STKID ra = &base[LUAU_INSN_A(insn)]; // note: this can point to L->top if b == LUA_MULTRET making VM_REG unsafe to use
                 int b = LUAU_INSN_B(insn) - 1;
@@ -1643,7 +1721,8 @@ reentry:
                 // fast-path: string
                 else if (ttisstring(ra) && ttisstring(rb))
                 {
-                    pc += luaV_strcmp(tsvalue(ra), tsvalue(rb)) <= 0 ? LUAU_INSN_D(insn) : 1;
+                    VM_PROTECT_PC(); // GG: the comparison pays for its bytes, and may fail past the budget
+                    pc += luaV_ggstrcmp(L, tsvalue(ra), tsvalue(rb)) <= 0 ? LUAU_INSN_D(insn) : 1;
                     VM_ASSERT_PC(pc);
                     VM_NEXT();
                 }
@@ -1676,7 +1755,8 @@ reentry:
                 // fast-path: string
                 else if (ttisstring(ra) && ttisstring(rb))
                 {
-                    pc += !(luaV_strcmp(tsvalue(ra), tsvalue(rb)) <= 0) ? LUAU_INSN_D(insn) : 1;
+                    VM_PROTECT_PC(); // GG: the comparison pays for its bytes, and may fail past the budget
+                    pc += !(luaV_ggstrcmp(L, tsvalue(ra), tsvalue(rb)) <= 0) ? LUAU_INSN_D(insn) : 1;
                     VM_ASSERT_PC(pc);
                     VM_NEXT();
                 }
@@ -1709,7 +1789,8 @@ reentry:
                 // fast-path: string
                 else if (ttisstring(ra) && ttisstring(rb))
                 {
-                    pc += luaV_strcmp(tsvalue(ra), tsvalue(rb)) < 0 ? LUAU_INSN_D(insn) : 1;
+                    VM_PROTECT_PC(); // GG: the comparison pays for its bytes, and may fail past the budget
+                    pc += luaV_ggstrcmp(L, tsvalue(ra), tsvalue(rb)) < 0 ? LUAU_INSN_D(insn) : 1;
                     VM_ASSERT_PC(pc);
                     VM_NEXT();
                 }
@@ -1742,7 +1823,8 @@ reentry:
                 // fast-path: string
                 else if (ttisstring(ra) && ttisstring(rb))
                 {
-                    pc += !(luaV_strcmp(tsvalue(ra), tsvalue(rb)) < 0) ? LUAU_INSN_D(insn) : 1;
+                    VM_PROTECT_PC(); // GG: the comparison pays for its bytes, and may fail past the budget
+                    pc += !(luaV_ggstrcmp(L, tsvalue(ra), tsvalue(rb)) < 0) ? LUAU_INSN_D(insn) : 1;
                     VM_ASSERT_PC(pc);
                     VM_NEXT();
                 }
@@ -2356,6 +2438,14 @@ reentry:
                 int b = LUAU_INSN_B(insn);
                 int c = LUAU_INSN_C(insn);
 
+                // GG: the strings joined pay for their bytes, what `..` makes, before it copies them
+                uint64_t ggjoined = 0;
+                for (StkId o = base + b; o <= base + c; ++o)
+                    if (ttisstring(o))
+                        ggjoined += tsvalue(o)->len;
+                VM_PROTECT_PC();
+                gg_charge(L, GG_COST(ggjoined, JOINED));
+
                 // This call may realloc the stack! So we need to query args further down
                 VM_PROTECT(luaV_concat(L, c - b + 1, c));
 
@@ -2496,6 +2586,12 @@ reentry:
                 if (c == LUA_MULTRET)
                 {
                     c = int(L->top - rb);
+
+                    // GG: values given as `...` or a call's results pay again as the table copies
+                    // them, besides what GETVARARGS or the call's code paid to give them
+                    VM_PROTECT_PC();
+                    gg_charge(L, GG_COST(c, VALUES));
+
                     L->top = L->ci->top;
                 }
 
@@ -2548,7 +2644,7 @@ reentry:
 
             VM_CASE(LOP_FORNLOOP)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_backwork(LUAU_INSN_D(*pc))); // GG: and the loop's body
                 if (FFlag::LuauBackedgeHeapCheck)
                     VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
@@ -2699,7 +2795,7 @@ reentry:
 
             VM_CASE(LOP_FORGLOOP)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_backwork(LUAU_INSN_D(*pc))); // GG: and the loop's body
                 if (FFlag::LuauBackedgeHeapCheck)
                     VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
@@ -2713,6 +2809,7 @@ reentry:
                 {
                     LuaTable* h = hvalue(ra + 1);
                     int index = int(reinterpret_cast<uintptr_t>(pvalue(ra + 2)));
+                    int ggfrom = index; // GG: where the step starts, for VM_CHARGE_WALK
 
                     int sizearray = h->sizearray;
 
@@ -2736,6 +2833,7 @@ reentry:
 
                         if (!ttisnil(e))
                         {
+                            VM_CHARGE_WALK(ggfrom, index + 1); // GG
                             setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(index + 1)), LU_TAG_ITERATOR);
                             setnvalue(ra + 3, double(index + 1));
                             setobj2s(L, ra + 4, e);
@@ -2757,6 +2855,7 @@ reentry:
 
                         if (!ttisnil(gval(n)))
                         {
+                            VM_CHARGE_WALK(ggfrom, index + 1); // GG
                             setpvalue(ra + 2, reinterpret_cast<void*>(uintptr_t(index + 1)), LU_TAG_ITERATOR);
                             getnodekey(L, ra + 3, n);
                             setobj2s(L, ra + 4, gval(n));
@@ -2768,6 +2867,8 @@ reentry:
 
                         index++;
                     }
+
+                    VM_CHARGE_WALK(ggfrom, index); // GG: to the table's end
 
                     // fallthrough to exit
                     pc++;
@@ -2883,6 +2984,9 @@ reentry:
 
                 if (b == LUA_MULTRET)
                 {
+                    VM_PROTECT_PC(); // GG: the copy pays for its values
+                    gg_charge(L, GG_COST(n, VALUES));
+
                     VM_PROTECT(luaD_checkstack(L, n));
                     VM_CASE_STKID ra = VM_REG(LUAU_INSN_A(insn)); // previous call may change the stack
 
@@ -2993,7 +3097,7 @@ reentry:
             }
             VM_CASE(LOP_JUMPBACK)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_backwork(LUAU_INSN_D(*pc))); // GG: and the loop's body
                 if (FFlag::LuauBackedgeHeapCheck)
                     VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
@@ -3016,7 +3120,7 @@ reentry:
 
             VM_CASE(LOP_JUMPX)
             {
-                VM_INTERRUPT();
+                VM_INTERRUPT_GG(gg_backwork(LUAU_INSN_E(*pc))); // GG: and the loop's body, if it jumps back
                 if (FFlag::LuauBackedgeHeapCheck)
                     VM_CHECK_GC(L);
                 VM_CASE_INSTRUCTION insn = *pc++;
@@ -3049,6 +3153,9 @@ reentry:
                 if (cl->env->safeenv)
                 {
                     VM_PROTECT_PC(); // f may fail due to OOM
+
+                    if (LUAU_INSN_B(call) == 0) // GG: arguments given as `...` pay for their values, which f may loop over
+                        gg_charge(L, GG_COST(nparams, VALUES));
 
                     int n = f(L, ra, ra + 1, nresults, ra + 2, nparams);
 
@@ -3884,6 +3991,10 @@ int luau_precall(lua_State* L, StkId func, int nresults)
         L->top = p->is_vararg ? argi : ci->top;
 
         ci->savedpc = p->code;
+
+        // GG: a Lua function entered from C, a metamethod or a coroutine's start pays for its code
+        // here, as a CALL pays at its safepoint. Its frame is set, so an error names its first line.
+        gg_charge(L, GG_COST(p->sizecode, CODE));
 
 #if VM_HAS_NATIVE
         if (p->exectarget != 0 && p->execdata)

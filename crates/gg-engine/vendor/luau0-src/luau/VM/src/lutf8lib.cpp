@@ -3,6 +3,7 @@
 #include "lualib.h"
 
 #include "lcommon.h"
+#include "ggcharge.h" // GG: the codes iterator's conversion
 
 #define MAXUNICODE 0x10FFFF
 
@@ -241,6 +242,7 @@ static int iter_aux(lua_State* L)
 {
     size_t len;
     const char* s = luaL_checklstring(L, 1, &len);
+    gg_charge(L, GG_COST(gg_stringat(L, 2), CONVERTED)); // GG: a string control pays for its conversion
     int n = lua_tointeger(L, 2) - 1;
     if (n < 0) // first iteration?
         n = 0; // start from here

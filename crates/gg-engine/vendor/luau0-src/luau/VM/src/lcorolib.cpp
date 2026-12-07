@@ -7,6 +7,7 @@
 #include "lgc.h"
 #include "lstate.h"
 #include "lvm.h"
+#include "ggcharge.h" // GG: charges for caught errors
 
 LUAU_FASTFLAG(DebugLuauCoroutineFinally)
 
@@ -40,6 +41,7 @@ static int auxresumefinisherror(lua_State* L, lua_State* co)
     {
         if (lua_isstring(L, -1))
         {                     // error object is a string?
+            gg_charge(L, GG_COST(lua_objlen(L, -1), JOINED)); // GG: its copy pays for its bytes
             luaL_where(L, 1); // add extra info
             lua_insert(L, -2);
             lua_concat(L, 2);
@@ -108,6 +110,7 @@ static LUAU_FORCEINLINE int auxresumefinish(lua_State* L, lua_State* co, int sta
     if (status == LUA_OK)
         return auxresumefinishsuccess<Wrap>(L, co);
 
+    gg_charge(L, GG_CAUGHT_INTERRUPTS); // GG: an error caught pays for its throw
     lua_xmove(co, L, 1);
     return auxresumefinisherror<Wrap>(L, co);
 }
@@ -171,6 +174,7 @@ static int auxresume(lua_State* L, lua_State* co, int narg)
         }
         else
         {
+            gg_charge(L, GG_CAUGHT_INTERRUPTS); // GG: an error caught pays for its throw
             lua_xmove(co, L, 1); // move error message
             return CO_STATUS_ERROR;
         }
@@ -191,6 +195,7 @@ static int auxresumecont(lua_State* L, lua_State* co)
     }
     else
     {
+        gg_charge(L, GG_CAUGHT_INTERRUPTS); // GG: an error caught pays for its throw
         lua_rawcheckstack(L, 2);
         lua_xmove(co, L, 1); // move error message
         return CO_STATUS_ERROR;
@@ -280,6 +285,7 @@ static int auxwrapfinish(lua_State* L, int r)
     {
         if (lua_isstring(L, -1))
         {                     // error object is a string?
+            gg_charge(L, GG_COST(lua_objlen(L, -1), JOINED)); // GG: its copy pays for its bytes
             luaL_where(L, 1); // add extra info
             lua_insert(L, -2);
             lua_concat(L, 2);

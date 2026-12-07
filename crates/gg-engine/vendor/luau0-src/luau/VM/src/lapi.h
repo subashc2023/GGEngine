@@ -6,5 +6,6 @@
 
 LUAI_FUNC const TValue* luaA_toobject(lua_State* L, int idx);
 LUAI_FUNC void luaA_pushvalue(lua_State* L, const TValue* o);
+LUAI_FUNC int luaA_ggnext(lua_State* L, int idx); // GG: lua_next, paying for its walk (lapi.cpp)
 LUAI_FUNC void luaA_pushclass(lua_State* L, LuauClass* lclass);
 LuaTable* getcurrenv(lua_State* L);

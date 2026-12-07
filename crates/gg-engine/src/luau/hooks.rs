@@ -1,7 +1,8 @@
 //! Luau's hooks, reached only through mlua's raw API.
 //!
 //! - The interrupt holds each call into a script to its budget. In development builds, it also
-//!   stops the call on a pause.
+//!   stops the call on a pause. The engine's patch of Luau, in `vendor/luau0-src`, passes it the
+//!   cost of work at a safepoint, and charges work inside an operation to [`charge`].
 //! - In development builds: breakpoints, steps and the stack a stop reads.
 //!
 //! [`super`] decides what to do at each.
@@ -206,6 +207,18 @@ const SKIPPED: Rate = Rate {
     interrupts: 1,
 };
 
+/// Bytes of a string the engine converts to a number as Luau's libraries would read it: an argument
+/// the integer checks read ([`number`]), one a function's cost reads ([`integer`]), and the place a
+/// `utf8.codes` iterator is given ([`coded`]). Each pays, though the check refuses it, and the
+/// library function converts it again, paying as the vendored Luau's ggcharge.h charges its own
+/// conversions, at the same rate. A budget of the two of 64 KiB of digits as a `utf8.codes`
+/// iterator's place lasted 1 to 1.2 times a loop's, and of `string.rep`'s count refused, with the
+/// error `pcall` caught, 0.95 to 1.05.
+const NUMERALS: Rate = Rate {
+    units: 8,
+    interrupts: 3,
+};
+
 /// Steps of a pattern's match, a plain find or `string.split`, as [`patterns`] counts them as they
 /// go, and the bytes `utf8.offset` steps to and over. A budget lasted 0.7 to 1.3 times a loop's
 /// for each kind of step: a plain find of a byte and of a needle with a period, a find's pattern
@@ -345,6 +358,44 @@ const ENTRY: Rate = Rate {
     interrupts: 32,
 };
 
+/// Slots of a table's room that a walk of it passes, empty or not, paid for once a call before it
+/// walks: [`walked`]'s tables for each of [`WALKS`], a save's tables, and `gg.post_job`'s options
+/// ([`roomed`]). The data stage's read counts it in values ([`super::data`]). A budget of `gg.send`
+/// of an empty table lasted 0.8 to 0.9 times a loop's, and of `gg.save` of one, which walks it
+/// once, 1.2 to 1.8.
+const ROOM: Rate = Rate {
+    units: 16,
+    interrupts: 1,
+};
+
+/// The most times a call walks a table [`walked`] paid for: `gg.send` walks its event there, as it
+/// counts its bytes, and as it copies it (events.rs).
+const WALKS: u64 = 3;
+
+/// The interrupts a walk of `table`'s room costs, at [`ROOM`]'s rate: a save's and `gg.post_job`'s
+/// of its options, which pay for it before they walk, and the data stage's read, which counts it.
+///
+/// It allocates nothing: `lua_tableroom` raises no error, so it needs no protected call, which
+/// `exec_raw` would make of two new closures. mlua hides `exec_raw_lua`, which the root manifest's
+/// pin of mlua keeps.
+pub(super) fn roomed(lua: &Lua, table: &Table) -> mlua::Result<u64> {
+    lua.exec_raw_lua(|raw| {
+        let state = raw.state();
+        // SAFETY: `state` runs the Rust function that called this one. `lua_checkstack` makes room
+        // for one value, as mlua's own calls do, `push` puts the table there, `lua_tableroom` reads
+        // it, raising no error, and the pop leaves the stack as it was.
+        unsafe {
+            if ffi::lua_checkstack(state, 1) == 0 {
+                return Err(mlua::Error::StackError);
+            }
+            raw.push(table)?;
+            let room = lua_tableroom(state, -1);
+            ffi::lua_pop(state, 1);
+            Ok(ROOM.cost(units(i64::from(room))))
+        }
+    })
+}
+
 /// Values `print` is given, each made into text as `tostring` makes it ([`Pays::Printed`]). A
 /// budget of numbers printed lasted 1.1 to 1.3 times a loop's.
 const SHOWN: Rate = Rate {
@@ -384,7 +435,8 @@ const TILE: Rate = Rate {
 /// Each takes ⌈units / rate⌉ interrupts for its work before it runs, failing past the budget as the
 /// interrupt does. Units come from the arguments alone: bytes, slots, comparisons, and the
 /// arguments themselves where the function reads every one. Luau's own interrupts come only at
-/// calls, returns and loop turns, so without the charge a call of any size costs one.
+/// calls, returns and loop turns, and the engine's patch of Luau charges only Luau's own work
+/// beside them, so without the charge a library call of any size costs one.
 ///
 /// Those whose work their arguments don't tell run as the engine's, which pay as they go, failing
 /// where the budget runs out: `string.find`, `string.match`, `string.gmatch`, `string.gsub` and
@@ -394,8 +446,8 @@ const TILE: Rate = Rate {
 ///
 /// The compiler calls none as a builtin, because a builtin's fast path would skip the check and
 /// the charge. The exceptions are `table.insert` and `tonumber`: their fast paths take only calls
-/// that cast nothing. `table.insert`'s appends; `tonumber`'s also converts a string, uncharged, as
-/// Luau's arithmetic does (docs/DEFECTS.md).
+/// that cast nothing. `table.insert`'s appends; `tonumber`'s also converts a string, which the
+/// engine's patch of Luau charges by its length, as it charges arithmetic on one.
 static CHECKED: [Checked; 76] = [
     Checked {
         builtin: true,
@@ -749,7 +801,8 @@ static CALLS: &[(&str, Pays)] = &[
             levels: 1,
         },
     ),
-    // Its table's walk pays nothing more here: it pays as it goes, in saves.rs's `Reader`.
+    // Its table's walk pays nothing more here: it pays as it goes, its tables' room among it, in
+    // saves.rs's `Reader`.
     ("save", Pays::Texts(&[1])),
     ("load", Pays::Texts(&[1])),
     ("quit", Pays::Nothing),
@@ -803,7 +856,8 @@ static CALLS: &[(&str, Pays)] = &[
     ("belt_take", Pays::Nothing),
     ("sleep", Pays::Nothing),
     ("wake", Pays::Nothing),
-    // Its options stop at the first it doesn't know, and it reads their names in place.
+    // Its options stop at the first it doesn't know, and it reads their names in place. It pays for
+    // their room before it walks them ([`roomed`]).
     ("post_job", Pays::Nothing),
     ("cancel_job", Pays::Nothing),
     ("job_at", Pays::Nothing),
@@ -1227,11 +1281,12 @@ unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
 /// The most bytes of a string `print` reads: a printed line's, and one to tell it's cut.
 const PRINTED_BYTES: u64 = super::api::PRINTED as u64 + 1;
 
-/// Pays for the table at `index`, if it's one: each key and value, at [`ENTRY`]'s rate, their
-/// strings' bytes at [`TEXT`]'s, and the tables among its values the same way, `levels` deep in
-/// all. It pays as it walks, in batches, failing past the budget as an interrupt does.
+/// Pays for the table at `index`, if it's one: its room, for each of the call's walks of it
+/// ([`WALKS`]), each key and value, at [`ENTRY`]'s rate, their strings' bytes at [`TEXT`]'s, and
+/// the tables among its values the same way, `levels` deep in all. It pays for the room first, then
+/// as it walks, in batches, failing past the budget as an interrupt does.
 ///
-/// It walks with `lua_next`, which calls no metamethod, so no script runs as it walks. A table
+/// It walks with `lua_rawiter`, which calls no metamethod, so no script runs as it walks. A table
 /// keyed by tables or functions goes in address order, which can differ between peers. So a batch
 /// pays for whole interrupts of bytes and carries the rest: what a table pays is the same in any
 /// order, and a call past the budget fails on every peer.
@@ -1241,17 +1296,26 @@ const PRINTED_BYTES: u64 = super::api::PRINTED as u64 + 1;
 /// `state` runs a C function, and `index` is a value on its stack: one of its arguments, or a
 /// table this walk pushed. Nothing of Rust's that needs dropping is left in the caller's frame.
 unsafe fn walked(state: *mut ffi::lua_State, index: c_int, levels: u8) {
-    // SAFETY: the caller promises it. Each level pushes a key and a value, within the room
-    // `lua_rawcheckstack` makes, and pops both before it returns.
+    // SAFETY: the caller promises it. `lua_tableroom` reads a table, raising no error. Each level
+    // pushes a key and a value, within the room `lua_rawcheckstack` makes, and pops both before it
+    // walks on.
     unsafe {
         if levels == 0 || ffi::lua_type(state, index) != ffi::LUA_TTABLE {
             return;
         }
         ffi::lua_rawcheckstack(state, 2);
         let table = ffi::lua_absindex(state, index);
+        let room = units(i64::from(lua_tableroom(state, table)));
+        if !super::spend(ROOM.cost(room.saturating_mul(WALKS))) {
+            over(state)
+        }
         let (mut entries, mut bytes) = (0u64, 0u64);
-        ffi::lua_pushnil(state);
-        while ffi::lua_next(state, table) != 0 {
+        let mut next = 0;
+        loop {
+            next = ffi::lua_rawiter(state, table, next);
+            if next < 0 {
+                break;
+            }
             entries += 2;
             for at in [-2, -1] {
                 if ffi::lua_type(state, at) == ffi::LUA_TSTRING {
@@ -1261,7 +1325,7 @@ unsafe fn walked(state: *mut ffi::lua_State, index: c_int, levels: u8) {
             if ffi::lua_type(state, -1) == ffi::LUA_TTABLE {
                 walked(state, -1, levels - 1);
             }
-            ffi::lua_pop(state, 1);
+            ffi::lua_pop(state, 2);
             if entries >= patterns::BATCH {
                 let whole = bytes - bytes % TEXT.units;
                 bytes -= whole;
@@ -1470,17 +1534,20 @@ unsafe fn length(state: *mut ffi::lua_State, arg: c_int) -> u64 {
 /// Argument `arg` as the integer Luau's libraries read it as, cut toward zero: `default` if it's
 /// none or nil. Another kind reads as `default` too, because the function refuses it.
 ///
-/// The integer checks have refused a number past an `int`'s range, for each argument read here.
+/// The integer checks have refused a number past an `int`'s range, for each argument read here. A
+/// string pays for its bytes at [`NUMERALS`]' rate before it's converted, failing past the budget
+/// as an interrupt does.
 ///
 /// # Safety
 ///
-/// `state` runs a C function.
+/// `state` runs a C function, as [`over`] says.
 unsafe fn integer(state: *mut ffi::lua_State, arg: c_int, default: i64) -> i64 {
     // SAFETY: the caller promises it. `lua_tonumberx` converts nothing on the stack.
     unsafe {
         if ffi::lua_isnoneornil(state, arg) != 0 {
             return default;
         }
+        numerals(state, arg);
         let mut is = 0;
         let n = ffi::lua_tonumberx(state, arg, &mut is);
         if is == 0 { default } else { n as i64 }
@@ -2994,7 +3061,8 @@ unsafe extern "C-unwind" fn coded(state: *mut ffi::lua_State) -> c_int {
             process::abort()
         };
         if let Some(s) = text(state, 1) {
-            // Luau's iterator steps past the byte at `at`, and the continuation bytes after it.
+            // Luau's iterator steps past the byte at `at`, and the continuation bytes after it. A
+            // place given as a string pays for its conversion here, and again in Luau's iterator.
             let at = integer(state, 2, 0).saturating_sub(1);
             let rest = usize::try_from(at)
                 .ok()
@@ -3050,9 +3118,12 @@ unsafe fn args(
 
 /// Argument `arg` as the number a library reads it as under `cast`, if it is one.
 ///
+/// A string pays for its bytes at [`NUMERALS`]' rate before it's converted, failing past the budget
+/// as an interrupt does, though the check then refuses it.
+///
 /// # Safety
 ///
-/// `state` runs a C function.
+/// `state` runs a C function, as [`over`] says.
 unsafe fn number(state: *mut ffi::lua_State, arg: c_int, cast: Cast) -> Option<f64> {
     // SAFETY: the caller promises it. `arg` is one of the function's arguments, and
     // `lua_tonumberx` converts nothing on the stack.
@@ -3062,9 +3133,32 @@ unsafe fn number(state: *mut ffi::lua_State, arg: c_int, cast: Cast) -> Option<f
         {
             return None;
         }
+        numerals(state, arg);
         let mut is = 0;
         let n = ffi::lua_tonumberx(state, arg, &mut is);
         (is != 0).then_some(n)
+    }
+}
+
+/// Pays for converting the string at `arg` to a number, by its bytes, at [`NUMERALS`]' rate, if
+/// it's a string. Fails past the budget as an interrupt does.
+///
+/// It rounds down, as ggcharge.h does, so a short string such as `select`'s `"#"` rides on its
+/// call's interrupt.
+///
+/// # Safety
+///
+/// `state` runs a C function, as [`over`] says.
+unsafe fn numerals(state: *mut ffi::lua_State, arg: c_int) {
+    // SAFETY: the caller promises it. `lua_objlen` reads a string's length without converting it.
+    unsafe {
+        if ffi::lua_type(state, arg) == ffi::LUA_TSTRING {
+            let digits = units(i64::from(ffi::lua_objlen_(state, arg)));
+            let cost = digits.saturating_mul(NUMERALS.interrupts) / NUMERALS.units;
+            if !super::spend(cost) {
+                over(state)
+            }
+        }
     }
 }
 
@@ -3133,6 +3227,10 @@ unsafe fn formatted(state: *mut ffi::lua_State) -> Option<(c_int, String)> {
             }
             let &conversion = format.get(i)?;
             i += 1;
+            // Only these read a number, converting a string, which `number` pays for first.
+            if !b"cdiouxXeEfgG".contains(&conversion) {
+                continue;
+            }
             let Some(n) = number(state, arg, Cast::Long) else {
                 continue;
             };
@@ -3212,11 +3310,24 @@ unsafe fn named(state: *mut ffi::lua_State, arg: c_int) {
     }
 }
 
+// The engine's patch of Luau's C++, in crates/gg-engine/vendor/luau0-src, which its README lists.
+// gg-engine's build script refuses a Luau without it, which would leave these unlinked.
+unsafe extern "C-unwind" {
+    /// Sets what Luau's work inside an operation is charged to: [`charge`].
+    fn lua_setcharge(
+        state: *mut ffi::lua_State,
+        charge: Option<unsafe extern "C-unwind" fn(*mut ffi::lua_State, c_int)>,
+    );
+    /// The slots of the table at `index`, its array part's and its hash part's, in constant time.
+    /// It raises no error.
+    fn lua_tableroom(state: *mut ffi::lua_State, index: c_int) -> c_int;
+}
+
 /// Installs the hooks in `lua`'s VM.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // SAFETY: `exec_raw` runs the closure on a state of `lua`'s VM. Every state of the VM shares
-    // its callbacks. mlua sets only the interrupt, through `Lua::set_interrupt`, and the engine
-    // never calls that.
+    // its callbacks and its charge. mlua sets only the interrupt, through `Lua::set_interrupt`, and
+    // the engine never calls that.
     unsafe {
         lua.exec_raw::<()>((), |state| {
             let callbacks = ffi::lua_callbacks(state);
@@ -3226,26 +3337,59 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
                 (*callbacks).debugbreak = Some(debugbreak);
                 (*callbacks).debugstep = Some(debugstep);
             }
+            lua_setcharge(state, Some(charge));
         })
     }
 }
 
-/// Luau's interrupt, at each call and each loop turn.
+/// Luau's interrupt, at each call, return and loop turn.
 ///
 /// It counts against the budget of the call into a script it comes in, and fails the call past the
-/// budget. It stops there if a pause is asked ([`super::interrupted`]). The GC's interrupts, during
-/// collection, count for nothing.
+/// budget. It stops there if a pause is asked ([`super::interrupted`]). A safepoint passes -1, or
+/// -1 - n where it pays for n interrupts more: a callee's code, a loop's body, or values given as
+/// `...` (the vendored Luau's ggcharge.h). The GC's interrupts, during collection, count for
+/// nothing.
 unsafe extern "C-unwind" fn interrupt(state: *mut ffi::lua_State, gc: c_int) {
     if gc >= 0 {
         return;
     }
-    match guarded(super::interrupted) {
+    match guarded(|| super::interrupted(gc.unsigned_abs())) {
         Interrupt::Go => {}
         #[cfg(feature = "dev")]
         // SAFETY: Luau calls the interrupt with the state that runs, between its instructions.
         Interrupt::Pause => unsafe { stop(state, StopReason::Pause) },
         // SAFETY: as above. Nothing of Rust's that needs dropping is left in this frame.
         Interrupt::Over => unsafe { over(state) },
+    }
+}
+
+/// Luau's charge, for its own work inside an operation, such as `next`'s walk of empty slots, a
+/// comparison of long strings or a caught error's throw, by the interrupts it costs (the vendored
+/// Luau's ggcharge.h).
+///
+/// It takes them from the running call's budget, failing the call past it as the interrupt does.
+/// Negative `interrupts` are owed, for work that an API function an embedder calls may reach, such
+/// as a rehash or an `__index` chain: it takes them, all the budget holds if less, and raises no
+/// error ([`super::take`]). 0 settles what was owed, as the VM's read or write of a table that owed
+/// is done: it fails the call if the budget is spent, as the next safepoint's interrupt would. It
+/// never stops for a pause: Luau calls it in the middle of an operation, where only an error may
+/// leave. Outside any call into a script it takes nothing, as [`super::spend`] says.
+unsafe extern "C-unwind" fn charge(state: *mut ffi::lua_State, interrupts: c_int) {
+    if interrupts < 0 {
+        guarded(|| super::take(u64::from(interrupts.unsigned_abs())));
+        return;
+    }
+    if interrupts == 0 {
+        if guarded(super::spent) {
+            // SAFETY: as below. Luau settles with the running function's savedpc set.
+            unsafe { over(state) }
+        }
+        return;
+    }
+    if !guarded(|| super::spend(u64::from(interrupts.unsigned_abs()))) {
+        // SAFETY: Luau calls the charge with the state that runs, its function's savedpc set, where
+        // it may raise an error. Nothing of Rust's that needs dropping is left in this frame.
+        unsafe { over(state) }
     }
 }
 

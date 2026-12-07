@@ -12,7 +12,7 @@ use mlua::{Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
-use super::{Shared, room, shared, ungranted};
+use super::{Shared, hooks, room, shared, ungranted};
 use crate::ecs::ENTITY_BYTES;
 use crate::{Asleep, Belt, Entity, Job, Needs, World};
 
@@ -157,7 +157,10 @@ fn wake(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
 /// `gg.post_job(column, row, kind, options)`: spawns a [`Job`] at tile `column`, `row` of `kind`,
 /// and returns it. `options` may hold `priority`, `work`, `touch`, `repeat` and `grid`. Needs
 /// `write:Job`.
-fn post_job(_: &Lua, (column, row, kind, options): (Lua_, Lua_, Lua_, Lua_)) -> mlua::Result<Lua_> {
+fn post_job(
+    lua: &Lua,
+    (column, row, kind, options): (Lua_, Lua_, Lua_, Lua_),
+) -> mlua::Result<Lua_> {
     shared(|shared| {
         ticking(shared, "posts a job")?;
         let tile = |what: &str, value: &Lua_| match *value {
@@ -178,6 +181,10 @@ fn post_job(_: &Lua, (column, row, kind, options): (Lua_, Lua_, Lua_, Lua_)) -> 
         match options {
             Lua_::Nil => {}
             Lua_::Table(options) => {
+                // The walk passes each slot of the table's room, though it stops at the first
+                // option it doesn't know.
+                let room = usize::try_from(hooks::roomed(lua, &options)?).unwrap_or(usize::MAX);
+                shared.spend(room, || "`gg.post_job` walks its options' room".to_owned())?;
                 for pair in options.pairs::<LuaString, Lua_>() {
                     let (key, value) = pair?;
                     match (&*key.as_bytes(), value) {

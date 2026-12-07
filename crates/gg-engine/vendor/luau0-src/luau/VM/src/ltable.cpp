@@ -31,6 +31,7 @@
 #include "lmem.h"
 #include "lnumutils.h"
 #include "ltm.h"
+#include "ggcharge.h" // GG: luaH_next's charge, and what a rehash owes
 
 #include <string.h>
 
@@ -376,13 +377,20 @@ static int findindex(lua_State* L, LuaTable* t, StkId key)
     }
 }
 
-int luaH_next(lua_State* L, LuaTable* t, StkId key)
+// GG: `charged` pays for the 16-slot boundaries the step crosses, from the slot after `key`'s to the
+// slot after the pair it finds, or to the table's end, before it writes the pair (ggcharge.h). Only
+// scripts' `next` and `table.foreach` ask, through luaA_ggnext: lua_next, which embedders call,
+// raises no error for it.
+int luaH_next(lua_State* L, LuaTable* t, StkId key, bool charged)
 {
     int i = findindex(L, t, key); // find original element
+    int ggfrom = i + 1; // GG: where the step starts
     for (i++; i < t->sizearray; i++)
     { // try first array part
         if (!ttisnil(&t->array[i]))
         { // a non-nil value?
+            if (charged) // GG
+                gg_charge(L, gg_crossed(ggfrom, i + 1));
             setnvalue(key, cast_num(i + 1));
             setobj2s(L, key + 1, &t->array[i]);
             return 1;
@@ -392,11 +400,15 @@ int luaH_next(lua_State* L, LuaTable* t, StkId key)
     { // then hash part
         if (!ttisnil(gval(gnode(t, i))))
         { // a non-nil value?
+            if (charged) // GG
+                gg_charge(L, gg_crossed(ggfrom, t->sizearray + i + 1));
             getnodekey(L, key, gnode(t, i));
             setobj2s(L, key + 1, gval(gnode(t, i)));
             return 1;
         }
     }
+    if (charged) // GG
+        gg_charge(L, gg_crossed(ggfrom, t->sizearray + sizenode(t)));
     return 0; // no more elements
 }
 
@@ -850,6 +862,8 @@ void luaH_resizehash(lua_State* L, LuaTable* t, int nhsize)
 
 static void rehash_DEPRECATED(lua_State* L, LuaTable* t, const TValue* ek)
 {
+    gg_owe(L, GG_COST(gg_room(t), REHASHED)); // GG: the scans below pay for the table's room
+
     int nums[MAXBITS + 1]; // nums[i] = number of keys between 2^(i-1) and 2^i
     for (int i = 0; i <= MAXBITS; i++)
         nums[i] = 0;                          // reset counts
@@ -896,6 +910,7 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
     // this can mean that such key insert will not cause the sparse array/node rebalance, but this is actually less surprising
     if (!IsIntKey)
     {
+        gg_owe(L, GG_COST(gg_room(t) - t->sizearray, REHASHED)); // GG: the scan pays for the hash part
         int nh = hashslotsused(t) + 1;
         resize(L, t, t->sizearray, nh);
         return;
@@ -908,6 +923,8 @@ static void rehash(lua_State* L, LuaTable* t, int newintkey)
 
     int nasize = 0;
     int totaluse = 0;
+
+    gg_owe(L, GG_COST(gg_room(t), REHASHED)); // GG: the scans below pay for the table's room
 
     if (t->sizearray != 0)
     {

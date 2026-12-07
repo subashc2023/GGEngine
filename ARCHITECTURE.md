@@ -101,7 +101,8 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
   - Of the `gg-*` crates, `gg-api` uses only `gg-sha256`. So tools build without the engine.
   - `gg-engine`'s code uses `gg-api` only in development builds. So only development builds read a
     manifest or an ID file. Shipping builds start from cooked data.
-  - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags.
+  - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags and that
+    Luau is the engine's patch of it ([Technology](#technology)).
 - **`gg-sha256`:** SHA-256 and HMAC-SHA-256, for `gg`'s downloads and `hello`'s proofs.
   - It's a crate of its own so that development builds can optimize the hash without optimizing
     its users.
@@ -238,8 +239,15 @@ own.
   - It depends on the engine by a checkout's path, or by git at a revision its `Cargo.lock` names.
     Either way, the engine's commit reaches the digest that the game's sessions name its build by
     ([Networking](#networking)).
-  - A `[patch]` would reach the build but not the digest, because `cargo metadata --no-deps` lists
-    no patches. So a game is developed against a checkout, by its path.
+  - Its root manifest names the engine's patch of Luau under `[patch.crates-io]`, by the same path
+    or revision as the engine, as `gg new` writes it: cargo takes a patch only from the root
+    manifest. gg-engine's build refuses Luau without it (`build.unpatched`,
+    [Technology](#technology)).
+  - The digest reads a package that the workspace's `[patch]` names by path as it reads a path
+    dependency, and its C and C++ sources and headers wherever they are, because Luau's C++ lies
+    outside its crate's `src/` ([build.rs](crates/gg-api/src/build.rs)). A patch by git reaches it
+    through `Cargo.lock`'s commit. A patch cargo takes from outside the workspace's files, such as
+    the user's own cargo config, doesn't reach it.
   - `gg new` copies the engine's settings: `.cargo/config.toml` except its alias, `clippy.toml`,
     `rust-toolchain.toml`, `about.toml`, `.gitattributes`, and `Cargo.lock`. The copied
     `Cargo.lock` makes the crates beneath the engine resolve as the engine's tests ran them.
@@ -380,9 +388,11 @@ the details.
       instead of by the clock. Every build has the same bytecode, with Luau's full debug
       information.
     - A budget of interrupts per call fails a loop that never ends, alike on every peer. Otherwise
-      the loop would hang the game, which `gg run` would restart into. A library call pays from it
-      for its work as the work grows, and an engine call for its arguments, by their sizes. So a
-      loop of calls on long strings or tables fails alike, and a call that does little fits.
+      the loop would hang the game, which `gg run` would restart into. Luau's own work and a
+      library call pay from it for their work as the work grows, and an engine call for its
+      arguments, by their sizes ([Technology](#technology)), except where
+      [DEFECTS.md](docs/DEFECTS.md)'s Scripts says. So a loop of calls on long strings or tables
+      fails alike, and a call that does little fits.
     - A memory limit per VM fails an allocation past it as an error: 1 GiB for a game's, 64 MiB
       for a mod's. Otherwise a script allocating without end would end the process.
     - Ticks don't allocate, except for a string or table Rust gives a script, such as a text
@@ -2765,6 +2775,21 @@ Pipelines are made on their own threads, `gg-pipelines`, which start and end wit
 
 The root [Cargo.toml](Cargo.toml) lists the crates used, with the reasons for their features and
 pins.
+
+The engine vendors Luau's C++, luau0-src, in
+[crates/gg-engine/vendor/luau0-src](crates/gg-engine/vendor/luau0-src/README.md), and patches it.
+
+- Luau interrupts only at calls, returns and loops. The patch charges Luau's own work between them
+  to a script's budget by its size: walks of a table's room and rehashes, copies, comparisons,
+  conversions and joins of long strings, `...` given again, straight-line code, `__index` chains,
+  and caught errors by the calls they unwind. So a mod can't hang the run with them
+  ([Trust](#trust)), except through a rehash of a large hash part, which pays less than it costs,
+  and `table.move`'s growth of its destination, which pays nothing ([DEFECTS.md](docs/DEFECTS.md)'s
+  Scripts).
+- The root manifest names it under `[patch.crates-io]`, and so does a game of its own
+  ([Game code](#game-code)). gg-engine's build refuses crates.io's luau0-src (`build.unpatched`).
+  A game's source digest reads its C++ and its build script, so builds whose Luau differs don't
+  join.
 
 | Area | Choice |
 |---|---|

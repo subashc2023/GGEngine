@@ -687,7 +687,7 @@ fn a_pause_stops_the_next_line_a_script_runs() {
     // Asked again, an interrupt in a running call finds it.
     debugger.act(DebugAction::Pause).expect("asked");
     let shared = &host.host.borrow().shared;
-    let interrupt = lent(shared, cx.world_mut(), interrupted);
+    let interrupt = lent(shared, cx.world_mut(), || interrupted(1));
     assert!(matches!(interrupt, Interrupt::Pause));
 }
 
@@ -1229,7 +1229,7 @@ const CHARGED: [(&str, &str); 54] = [
     ),
     (
         "plain byte",
-        "local s = string.rep(\"a\", 1048576) for i = 1, 4 do s ..= s end\n\
+        "local s = string.rep(\"a\", 4194304)\n\
              for i = 1, 64 do local found = s:find(\"b\", 1, true) end",
     ),
     (
@@ -1313,7 +1313,7 @@ const CHARGED: [(&str, &str); 54] = [
     ),
     (
         "offset",
-        "local s = \"a\" .. string.rep(\"\\x80\", 8388608)\nlocal at = utf8.offset(s, 2)",
+        "local s = \"a\" .. string.rep(\"\\x80\", 4194304)\nlocal at = utf8.offset(s, 2)",
     ),
     (
         "codes",
@@ -1576,9 +1576,9 @@ fn searches_that_go_on_from_their_last_match_pay_for_each_byte_about_once() {
 /// - a split of 64 KB by a separator of 1 KB;
 /// - `gg.fits` of sides past the 64 tiles a footprint covers, which pays for those 64;
 /// - `table.sort` of strings, as Luau's sort ran each in a fraction of a budget: 1,000 short names
-///   and one 64 KiB string; 2,000, 5,000 and 8,000 descriptions of 64 to 4,096 bytes, which differ
-///   early; 2,000 drawn from 10 texts of 4 KiB, most alike; and three sorts of 2,000 strings of 400
-///   bytes, which share all but their last few;
+///   and one 64 KiB string; 2,000 and 5,000 descriptions of 64 to 4,096 bytes, and 8,000 of 32 to
+///   2,048, which differ early; 2,000 drawn from 10 texts of 4 KiB, most alike; and three sorts of
+///   2,000 strings of 400 bytes, which share all but their last few;
 /// - a sort of a list that mixes strings, all alike, with a number, which fails in its first pass.
 ///
 /// Where these paid their worst first, or a replacement at each place tried, each ran past its
@@ -1705,11 +1705,16 @@ fn calls_that_do_little_fit_a_budget_whatever_they_re_given() {
             8.0,
         ),
     ];
-    // Descriptions of 2,000, 5,000 and 8,000 numbers, each with 64 to 4,096 bytes after it.
-    let described =
-        [("Described", 2000), ("Listed", 5000), ("Catalogued", 8000)].map(|(name, n)| {
-            let body = format!(
-                "local pieces, len = {{}}, 64\n\
+    // Descriptions of 2,000 and 5,000 numbers, each with 64 to 4,096 bytes after it, and of 8,000
+    // with 32 to 2,048: making 9 MB of descriptions would spend most of a budget on their bytes.
+    let described = [
+        ("Described", 2000, 64),
+        ("Listed", 5000, 64),
+        ("Catalogued", 8000, 32),
+    ]
+    .map(|(name, n, least)| {
+        let body = format!(
+            "local pieces, len = {{}}, {least}\n\
              for k = 1, 7 do pieces[k] = string.rep(\"x\", len) len *= 2 end\n\
              local t = {{}}\n\
              for i = 1, {n} do\n\
@@ -1718,9 +1723,9 @@ fn calls_that_do_little_fit_a_budget_whatever_they_re_given() {
              table.sort(t)\n\
              local n = 0\n\
              for i = 2, #t do if t[i - 1] < t[i] then n += 1 end end"
-            );
-            (name, body, f64::from(n - 1))
-        });
+        );
+        (name, body, f64::from(n - 1))
+    });
     let fair = (fair
         .iter()
         .map(|&(name, body, n)| (name, body.to_owned(), n)))
@@ -1793,7 +1798,7 @@ fn engine_calls_pay_for_their_arguments() {
         ),
         (
             "add",
-            "local s = string.rep(\"n\", 1048576) for i = 1, 4 do s ..= s end\n\
+            "local s = string.rep(\"n\", 8388608)\n\
              for i = 1, 2 do pcall(gg.add, gg.entity, \"Name\", s) end",
         ),
         (
@@ -1833,10 +1838,11 @@ fn engine_calls_pay_for_their_arguments() {
     );
 }
 
-/// What a table's walk pays doesn't hang on the order `lua_next` gives its entries, which a table
-/// keyed by tables goes through by address: its bytes pay in whole interrupts as the walk goes,
-/// the rest carried. So `gg.send` of 2,000 fields of varied names pays 32 interrupts an entry, and
-/// one for each 8 bytes of all the names, rounded up once.
+/// What a table's walk pays doesn't hang on the order `lua_rawiter` gives its entries, which a
+/// table keyed by tables goes through by address: its bytes pay in whole interrupts as the walk
+/// goes, the rest carried. So `gg.send` of 2,000 fields of varied names pays 32 interrupts an
+/// entry, and one for each 8 bytes of all the names, rounded up once, beside an empty table of the
+/// same room, 2,048 slots, which pays for its room alike.
 ///
 /// Where each batch of 1,024 entries rounded its bytes up, the walk paid more, by an amount that
 /// hung on the order.
@@ -1846,14 +1852,14 @@ fn a_table_s_walk_pays_for_its_bytes_rounded_once() {
     let mut host = Host::new(None).expect("Luau starts");
     let mut spent = |sent: &str| {
         let text = format!(
-            "local t = {{}}\n\
+            "local t, empty = {{}}, table.create(2048)\n\
              for i = 1, 2000 do t[\"k\" .. i] = true end\n\
              pcall(gg.send, gg.entity, \"e\", {sent})"
         );
         let _ = called::<()>(&mut host, &mut world, &text, ());
         u64::from(BUDGET - host.shared.budget.get())
     };
-    let walked = spent("t") - spent("{}");
+    let walked = spent("t") - spent("empty");
     let bytes: u64 = (1..=2000u64).map(|i| 1 + i.to_string().len() as u64).sum();
     assert_eq!(walked, 32 * 4000 + bytes.div_ceil(8));
 }
@@ -3317,9 +3323,20 @@ pub(super) fn called<R: mlua::FromLuaMulti>(
     text: &str,
     args: impl mlua::IntoLuaMulti,
 ) -> mlua::Result<R> {
+    called_within(host, world, text, args, BUDGET)
+}
+
+/// Runs `text` as [`called`] does, within `budget` interrupts.
+fn called_within<R: mlua::FromLuaMulti>(
+    host: &mut Host,
+    world: &mut World,
+    text: &str,
+    args: impl mlua::IntoLuaMulti,
+    budget: u32,
+) -> mlua::Result<R> {
     let Host { lua, shared, .. } = host;
     super::host::lent(shared, world, || {
-        shared.budget.set(BUDGET);
+        shared.budget.set(budget);
         shared.room.start();
         lua.load(text).call(args)
     })
@@ -3552,7 +3569,9 @@ fn every_engine_function_raises_its_errors_as_strings() {
         let globals = host.lua.globals();
         globals.raw_set("mover", mover).expect("a global");
         globals.raw_set("ui_of", ui).expect("a global");
-        let ran = called::<(u32, u32, String)>(&mut host, &mut world, text, ());
+        // Each error the sweep catches costs 1,400 interrupts, and more for the C calls it unwinds
+        // (ggcharge.h's `GG_CAUGHT_INTERRUPTS`), so its hundreds pass one call's budget.
+        let ran = called_within::<(u32, u32, String)>(&mut host, &mut world, text, (), 16 * BUDGET);
         let (tried, failed, escaped) = ran.unwrap_or_else(|error| panic!("{whose}: {error}"));
         assert!(
             escaped.is_empty(),
@@ -5141,6 +5160,341 @@ fn a_game_s_script_past_its_vm_s_memory_fails_and_the_next_tick_goes_on() {
     assert_eq!(ticks(&world), Value::F64(2.0), "the ticks after went on");
 }
 
+/// Runs a tick of an entity, as `charges_last_about_a_loop_s_budget`'s `ticked` does. The tick
+/// runs `setup`, then gives `args` to a function whose loop does `work` once a turn, up to `turns`,
+/// counting each turn in the entity's field `n` as it starts.
+///
+/// Returns the turns counted, what the tick left of its budget, and the codes it logged.
+fn ran_out(setup: &str, args: &str, work: &str, turns: u32) -> (f64, u32, Vec<String>) {
+    let text = format!(
+        "local Measured = gg.declare(\"Measured\", {{ n = 0 }})\n\
+         function Measured.tick(entity, dt)\n\
+         {setup}\n\
+         local function turns(...)\n\
+         for _ = 1, {turns} do\n\
+         entity[Measured.n] += 1\n\
+         {work}\n\
+         end\n\
+         end\n\
+         turns({args})\n\
+         end\n\
+         return Measured"
+    );
+    let logged = crate::testing::logged();
+    let mut host = Host::new(None).expect("Luau starts");
+    let mut world = World::default();
+    host.load(&mut world, "measured.luau", text).expect("loads");
+    let entity = world.spawn(());
+    world.add_default(entity, "Measured").expect("added");
+    host.run(&mut world);
+    let n = match world.get_field(entity, "Measured", "n") {
+        Ok(Value::F64(n)) => n,
+        other => panic!("`n` is a number: {other:?}"),
+    };
+    let codes = logged.codes.try_iter().collect();
+    (n, host.shared.budget.get(), codes)
+}
+
+/// Luau's own work pays from the budget by its size, so a loop of it fails past the budget soon, as
+/// one that never ends does: walks of a table's room, a copy of one, comparisons, conversions and
+/// joins of long strings, `...` given again, straight-line code, caught errors and the calls they
+/// unwind, rehashes, `__index` and `__newindex` chains, and a `utf8.codes` iterator's place given
+/// as digits. So do the engine's walks of a table's room.
+///
+/// Each case's tick fails past its budget within a quarter of its turns. Where Luau's work cost an
+/// interrupt or two at any size, and the engine's walks paid only for their pairs, each tick ran
+/// all its turns with most of its budget left. Rehashes and chains in straight-line code, and
+/// rehashes in one call of `table.move`, fail within a quarter of their lines or values.
+#[test]
+fn luau_s_own_work_pays_by_its_size() {
+    let room = "local t = table.create(65536)";
+    let alike = "local a = string.rep(\"x\", 1048576) .. \"a\"\n\
+                 local b = string.rep(\"x\", 1048576) .. \"b\"";
+    let digits = "local s = string.rep(\"1\", 65536)";
+    let values = "local t = table.create(16384, 1)\nlocal function g(...) end";
+    let statements = format!("local x = 0\n{}", "x += 1\n".repeat(8000));
+    let big = format!("local function big()\n{statements}\nend");
+    let empty = "local t = table.create(2000000)";
+    let cases = [
+        (
+            "pairs' loop over a table's room",
+            room,
+            "",
+            "for _ in pairs(t) do end",
+            4000,
+        ),
+        (
+            "`next` over a table's room",
+            room,
+            "",
+            "local k = next(t)",
+            4000,
+        ),
+        ("table.clear", room, "", "table.clear(t)", 4000),
+        ("table.maxn", room, "", "local m = table.maxn(t)", 4000),
+        (
+            "table.clone",
+            "local t = table.create(8192)",
+            "",
+            "local c = table.clone(t)",
+            4000,
+        ),
+        // `rawequal` returns a boolean, which ends the walk at the first pair, here the last slot.
+        (
+            "table.foreach over a table's room",
+            "local t = table.create(65536)\nt[65536] = true",
+            "",
+            "table.foreach(t, rawequal)",
+            4000,
+        ),
+        // Each call of `none` interrupts at its return alone.
+        (
+            "table.foreach's calls",
+            "local t = table.create(128, 0)\nlocal function none() end",
+            "",
+            "table.foreach(t, none)",
+            6000,
+        ),
+        (
+            "`<` of 1 MiB strings alike but last",
+            alike,
+            "",
+            "local c = a < b",
+            4000,
+        ),
+        ("tonumber", digits, "", "local x = tonumber(s)", 4000),
+        (
+            "arithmetic on a string",
+            digits,
+            "",
+            "local x = s + 1",
+            4000,
+        ),
+        (
+            "`..` of long strings",
+            "local s = string.rep(\"x\", 65536)",
+            "",
+            "local c = s .. s",
+            4000,
+        ),
+        ("g(...)", values, "unpack(t)", "g(...)", 4000),
+        (
+            "math.max(...)",
+            values,
+            "unpack(t)",
+            "local m = math.max(...)",
+            4000,
+        ),
+        (
+            "a loop's body of 8,000 statements",
+            "",
+            "",
+            &statements,
+            4000,
+        ),
+        ("a call of 8,000 statements", &big, "", "big()", 4000),
+        ("pcall(error)", "", "", "pcall(error, \"x\")", 4000),
+        // Each `__index` is a function, so each level is a C call the error unwinds past.
+        (
+            "an error caught 100 calls deep",
+            "local t = setmetatable({}, { __index = function() error(\"x\") end })\n\
+             for _ = 1, 99 do\n\
+             local inner = t\n\
+             t = setmetatable({}, { __index = function(_, k) return inner[k] end })\n\
+             end\n\
+             local function read() return t.x end",
+            "",
+            "pcall(read)",
+            400,
+        ),
+        // Each turn's key finds no free slot in the hash part, so most rehash the table, which
+        // scans its array part.
+        (
+            "a rehash of a table's room",
+            "local t = table.create(65536, true)\nt.a, t.b, t.c = 1, 2, 3\nlocal k = 1000000",
+            "",
+            "t[k] = true t[k] = nil k += 1",
+            4000,
+        ),
+        (
+            "an `__index` chain of 99 tables",
+            "local t = {}\nfor _ = 1, 99 do t = setmetatable({}, { __index = t }) end",
+            "",
+            "local v = t.missing",
+            40000,
+        ),
+        (
+            "a `__newindex` chain of 99 tables",
+            "local t = {}\nfor _ = 1, 99 do t = setmetatable({}, { __newindex = t }) end",
+            "",
+            "t.x = 1",
+            40000,
+        ),
+        (
+            "utf8.codes' place given as digits",
+            "local f, s = utf8.codes(\"\"), \"0.\" .. string.rep(\"1\", 65534)",
+            "",
+            "f(\"\", s)",
+            4000,
+        ),
+        // The engine's check of a library function's integer converts digits before the function
+        // runs, and refuses those of a number no platform casts alike.
+        (
+            "string.rep's count given as digits",
+            digits,
+            "",
+            "pcall(string.rep, \"x\", s)",
+            400,
+        ),
+        (
+            "tonumber's base given as digits",
+            digits,
+            "",
+            "pcall(tonumber, \"1\", s)",
+            400,
+        ),
+        (
+            "select's place given as digits",
+            digits,
+            "",
+            "pcall(select, s)",
+            400,
+        ),
+        (
+            "string.format's %d given digits",
+            digits,
+            "",
+            "pcall(string.format, \"%d\", s)",
+            400,
+        ),
+        ("gg.send", empty, "", "gg.send(entity, \"e\", t)", 100),
+        ("gg.save", empty, "", "gg.save(\"k\", t)", 100),
+        ("gg.spawn", empty, "", "pcall(gg.spawn, { Big = t })", 100),
+        (
+            "gg.post_job",
+            empty,
+            "",
+            "pcall(gg.post_job, 0, 0, 1, t)",
+            100,
+        ),
+    ];
+    let mut unpaid = Vec::new();
+    for (name, setup, args, work, turns) in cases {
+        let (n, left, codes) = ran_out(setup, args, work, turns);
+        let past = codes == ["script.error"] && left == 0;
+        if !past || n >= f64::from(turns / 4) {
+            unpaid.push(format!(
+                "{name}: {n} of {turns} turns, {left} left, {codes:?}"
+            ));
+        }
+    }
+    // Straight-line code, a line an operation, reaches no call, return or loop turn until its
+    // chunk returns. So a read or write that owed for a rehash or a chain fails past the budget
+    // itself, within a quarter of the lines. Where only a safepoint failed, each ran every line.
+    let straight = [
+        (
+            "rehashes in straight-line code",
+            "local t = table.create(65536, true)\nt.a, t.b, t.c = 1, 2, 3\nlocal k = 1000000",
+            "t[k] = true t[k] = nil k += 1",
+            4000,
+        ),
+        (
+            "an `__index` chain of 99 tables in straight-line code",
+            "local t = {}\nfor _ = 1, 99 do t = setmetatable({}, { __index = t }) end\nlocal v",
+            "v = t.missing",
+            40000,
+        ),
+    ];
+    for (name, setup, line, lines) in straight {
+        let first = setup.lines().count() + 1;
+        let body = format!("{line}\n").repeat(lines);
+        let text = format!("{setup}\n{body}return gg.declare(\"Measured\", {{}})");
+        let mut host = Host::new(None).expect("Luau starts");
+        let loaded = host.load(&mut World::default(), "straight.luau", text);
+        let error = loaded.expect_err(name).to_string();
+        // The line it failed at, as the error names it.
+        let at = error
+            .match_indices("straight.luau:")
+            .find_map(|(at, found)| {
+                let rest = &error[at + found.len()..];
+                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+                rest[..digits].parse::<usize>().ok()
+            });
+        match at {
+            Some(at) if error.contains("ran past its budget") && at - first < lines / 4 => {}
+            _ => unpaid.push(format!("{name}: {lines} lines from line {first}: {error}")),
+        }
+    }
+    // A library call that moves values inserts each, and reaches no call, return or loop turn
+    // until it returns. Here most of its inserts put a nil in a new key of a full hash part, which
+    // rehashes the table. So the move fails past the budget itself, before the value a quarter in
+    // lands. Where only a safepoint failed, the call moved every value. Forward into another
+    // table, and backward within one.
+    let made = "local t = table.create(65536, true)\nt.a, t.b, t.c = 1, 2, 3\nreturn t";
+    let moves = [
+        (
+            "table.move of nils into another table",
+            "local t = ...\nlocal s = {}\ns[2000] = \"landed\"\ntable.move(s, 1, 8000, 1e8, t)",
+            1e8 + 1999.0,
+        ),
+        (
+            "table.move of nils within a table",
+            "local t = ...\nt[1e8 + 6000] = \"landed\"\ntable.move(t, 1e8, 1e8 + 7999, 1e8 + 1)",
+            1e8 + 6001.0,
+        ),
+    ];
+    for (name, moving, quarter) in moves {
+        let mut host = Host::new(None).expect("Luau starts");
+        let mut world = World::default();
+        let t: mlua::Table = called(&mut host, &mut world, made, ()).expect(name);
+        let moved = called::<()>(&mut host, &mut world, moving, t.clone());
+        let landed = t.raw_get::<Option<String>>(quarter).expect("a value");
+        match moved {
+            Err(error) if error.to_string().contains("ran past its budget") && landed.is_none() => {
+            }
+            moved => unpaid.push(format!("{name}: {moved:?}, a quarter in {landed:?}")),
+        }
+    }
+    assert!(unpaid.is_empty(), "{unpaid:#?}");
+}
+
+/// What a tick of `work` once spends past one of `other`, each as [`ran_out`] runs it.
+fn paid_beside(setup: &str, args: &str, work: &str, other: &str) -> i64 {
+    let left = |work: &str| {
+        let (_, left, codes) = ran_out(setup, args, work, 1);
+        assert!(codes.is_empty(), "{work}: {codes:?}");
+        i64::from(left)
+    };
+    left(other) - left(work)
+}
+
+/// A library function's integer given as a string pays for each time it's converted, by its
+/// bytes: by the engine's check of the integer, by the function's cost, and by Luau's function
+/// itself, each 3 interrupts for 8 bytes. Where the engine's conversions were free, it paid once.
+#[test]
+fn digits_given_as_an_integer_pay_for_each_conversion() {
+    let setup = "local digits, one = string.rep(\"0\", 65535) .. \"1\", 1";
+    let paid = paid_beside(
+        setup,
+        "",
+        "local s = string.sub(\"x\", digits)",
+        "local s = string.sub(\"x\", one)",
+    );
+    assert_eq!(paid, 3 * (65_536 * 3 / 8));
+}
+
+/// A table made of values given again, as `{...}` or `{f()}` makes it, pays for them twice, as a
+/// call given `...` does: as `...` gives them, and as the table copies them, each 3 interrupts for
+/// 16 values. Where the table's copy was free, it paid once.
+#[test]
+fn a_table_of_values_given_again_pays_for_its_copy() {
+    let setup = "local t = table.create(16384, 1)";
+    let paid = paid_beside(setup, "unpack(t)", "local c = {...}", "local c = {}");
+    // The two bodies' code differs by three instructions, which their call and turn pay for.
+    let copies = 2 * (16_384 * 3 / 16);
+    assert!((copies..=copies + 4).contains(&paid), "{paid}");
+}
+
 /// Prints how long a budget of each kind of library and engine work lasts, beside one of
 /// `while true do end`. The rates in [`hooks`] are set from it, in release:
 /// `cargo test -p gg-engine --release --lib charges_last -- --ignored --nocapture`.
@@ -5197,6 +5551,7 @@ fn charges_last_about_a_loop_s_budget() {
     let shuffled = "local x = 1\n";
     let next = "x = (x * 1103515245 + 12345) % 2147483648";
     let lines = "local s = string.rep(string.rep(\"x\", 79) .. \"\\n\", 820)\n";
+    let assignments = format!("local x = 0\n{}", "x += 1\n".repeat(4000));
     let cases = [
         ("while true do end", "while true do end".to_owned()),
         (
@@ -5473,8 +5828,123 @@ fn charges_last_about_a_loop_s_budget() {
                 .to_owned(),
         ),
         (
-            "an error caught",
+            "CAUGHT: an error caught",
             "while true do pcall(error, \"x\") end".to_owned(),
+        ),
+        (
+            "CODE: calls of 4,000 assignments",
+            format!("local function f()\n{assignments}\nend\nwhile true do f() end"),
+        ),
+        (
+            "CODE: a loop of 4,000 assignments",
+            format!("while true do\n{assignments}\nend"),
+        ),
+        (
+            "SLOT: next over an empty table",
+            "local t = table.create(65536) while true do local k = next(t) end".to_owned(),
+        ),
+        (
+            "SLOT: pairs' loop over an empty table",
+            "local t = table.create(65536) while true do for k in pairs(t) do end end".to_owned(),
+        ),
+        (
+            "SCANNED: table.maxn",
+            "local t = table.create(65536) while true do local n = table.maxn(t) end".to_owned(),
+        ),
+        (
+            "CLEARED: table.clear",
+            "local t = table.create(65536) while true do table.clear(t) end".to_owned(),
+        ),
+        (
+            "CLONED: table.clone",
+            "local t = table.create(4096) while true do local c = table.clone(t) end".to_owned(),
+        ),
+        (
+            "FOREACH: table.foreach's calls",
+            "local t, none = table.create(4096, true), function() end\n\
+             while true do table.foreach(t, none) end"
+                .to_owned(),
+        ),
+        (
+            "UNWOUND: an error caught 100 calls deep",
+            "local t = setmetatable({}, { __index = function() error(\"x\") end })\n\
+             for _ = 1, 99 do\n\
+             local inner = t\n\
+             t = setmetatable({}, { __index = function(_, k) return inner[k] end })\n\
+             end\n\
+             local function read() return t.x end\n\
+             while true do pcall(read) end"
+                .to_owned(),
+        ),
+        (
+            "REHASHED: a table of 65,536 slots",
+            "local t = table.create(65536, true)\nt.a, t.b, t.c = 1, 2, 3\nlocal k = 1000000\n\
+             while true do t[k] = true t[k] = nil k += 1 end"
+                .to_owned(),
+        ),
+        (
+            "CHAINED: `__index` through 99 tables",
+            "local t = {}\nfor _ = 1, 99 do t = setmetatable({}, { __index = t }) end\n\
+             while true do local v = t.missing end"
+                .to_owned(),
+        ),
+        (
+            "CHAINED: `__newindex` through 99",
+            "local t = {}\nfor _ = 1, 99 do t = setmetatable({}, { __newindex = t }) end\n\
+             while true do t.x = 1 end"
+                .to_owned(),
+        ),
+        (
+            "NUMERALS: utf8.codes' place",
+            "local f, s = utf8.codes(\"\"), \"0.\" .. string.rep(\"1\", 65534)\n\
+             while true do f(\"\", s) end"
+                .to_owned(),
+        ),
+        (
+            "NUMERALS: string.rep's count refused",
+            "local s = string.rep(\"1\", 65536) while true do pcall(string.rep, \"x\", s) end"
+                .to_owned(),
+        ),
+        (
+            "CAUGHT: an engine error caught",
+            "while true do pcall(gg.hex, \"#\") end".to_owned(),
+        ),
+        (
+            "COMPARED: `<` of 1 MiB strings",
+            "local a = string.rep(\"x\", 1048576) .. \"a\"\n\
+             local b = string.rep(\"x\", 1048576) .. \"b\"\n\
+             while true do local c = a < b end"
+                .to_owned(),
+        ),
+        (
+            "CONVERTED: tonumber",
+            "local s = string.rep(\"1\", 65536) while true do local n = tonumber(s) end".to_owned(),
+        ),
+        (
+            "CONVERTED: arithmetic",
+            "local s = string.rep(\"1\", 65536) while true do local n = s + 0 end".to_owned(),
+        ),
+        (
+            "JOINED: `..`",
+            "local s = string.rep(\"x\", 65536) while true do local c = s .. s end".to_owned(),
+        ),
+        (
+            "VALUES: g(...)",
+            "local t = table.create(100000, 1)\nlocal function g(...) end\n\
+             local function f(...) while true do g(...) end end\nf(unpack(t))"
+                .to_owned(),
+        ),
+        (
+            "VALUES: math.max(...)",
+            "local t = table.create(100000, 1)\n\
+             local function f(...) while true do local m = math.max(...) end end\nf(unpack(t))"
+                .to_owned(),
+        ),
+        (
+            "VALUES: {...}",
+            "local t = table.create(100000, 1)\n\
+             local function f(...) while true do local c = {...} end end\nf(unpack(t))"
+                .to_owned(),
         ),
         (
             "DIGIT: %f of 1e300",
@@ -5531,6 +6001,14 @@ fn charges_last_about_a_loop_s_budget() {
             "local t = {} for i = 1, 256 do t[\"k\" .. i] = i end\n\
              while true do pcall(gg.spawn, { Big = t }) end"
                 .to_owned(),
+        ),
+        (
+            "ROOM: gg.send of an empty table",
+            "local t = table.create(65536)\nwhile true do gg.send(entity, \"e\", t) end".to_owned(),
+        ),
+        (
+            "ROOM: gg.save of an empty table",
+            "local t = table.create(65536)\nwhile true do gg.save(\"k\", t) end".to_owned(),
         ),
         (
             "TILE: gg.fits on a tile world",

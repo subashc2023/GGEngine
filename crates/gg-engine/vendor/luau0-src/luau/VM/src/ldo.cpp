@@ -8,6 +8,7 @@
 #include "lmem.h"
 #include "ltable.h"
 #include "lvm.h"
+#include "ggcharge.h" // GG: what an error's unwinding owes
 
 #if LUA_USE_LONGJMP
 #include <setjmp.h>
@@ -30,6 +31,10 @@ LUAU_FASTFLAG(LuauFastpcall)
 */
 
 #if LUA_USE_LONGJMP
+// GG: only the C++ exceptions' luaD_rawrunprotected below owes for an error's unwinding, and mlua
+// builds Luau with them
+#error "GGEngine's patch of Luau charges an error's unwinding only with C++ exceptions"
+
 struct lua_jmpbuf
 {
     lua_jmpbuf* volatile prev;
@@ -123,6 +128,7 @@ private:
 int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
 {
     int status = 0;
+    int ggcalls = L->nCcalls; // GG: the C calls an error unwinds past are those above this
 
     try
     {
@@ -154,6 +160,12 @@ int luaD_rawrunprotected(lua_State* L, Pfunc f, void* ud)
             status = LUA_ERRMEM;
         }
     }
+
+    // GG: the error's unwinding owes for each C call it left, each a nesting of the VM; owed, not
+    // charged, as lua_pcall and lua_resume, which embedders call, come here too. nCcalls isn't
+    // restored on the way, so it still counts them.
+    if (L->nCcalls > ggcalls)
+        gg_owe(L, uint64_t(L->nCcalls - ggcalls) * GG_UNWOUND_INTERRUPTS);
 
     return status;
 }

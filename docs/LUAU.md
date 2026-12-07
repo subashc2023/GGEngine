@@ -656,8 +656,8 @@ save: a table under a name.
     save it replaces. So saves from before the limits load and save again. One save alone still
     holds no more than the limits, and fails where its read runs past the call's budget.
   - Reading a table to save costs the call about an interrupt a value ([budget](#the-sandbox)):
-    one for each table and each of its pairs, and one for each value of a table held again. A save
-    refused has paid for what it read.
+    one for each table and each of its pairs, one for each 16 slots of its room, and one for each
+    value of a table held again. A save refused has paid for what it read.
   - A save reads each of a table's keys before any of its values, and its values in their keys'
     order. So what a refused save pays doesn't follow `pairs`' order, which follows tables'
     addresses for keys that are tables, and is alike on every peer.
@@ -854,10 +854,37 @@ once its chunk has run.
   - Past 32 lines a second of ticks, a mod's lines go unprinted and `mod.unprinted` warns.
 - **Budget.** A call into a script takes at most 1,000,000 of Luau's interrupts.
   - A call is one entity's tick, or a chunk as it loads.
-  - Interrupts come at each call and each turn of a loop.
-  - A library call pays for its work too, by its arguments' sizes. Each kind of work is priced so
-    that a budget of it lasts about as long as a budget of an empty loop: some 2 ms in a release
-    build.
+  - Interrupts come at each call, return and turn of a loop.
+  - Luau's own work pays too, by its size, as the engine's patch of Luau charges it. Each kind of
+    work is priced so that a budget of it lasts about as long as a budget of an empty loop: some
+    2 ms in a release build. A rehash of a large hash part lasts far longer
+    ([DEFECTS.md](DEFECTS.md)).
+
+    | Work | Costs |
+    | :- | :- |
+    | a Lua function's code, as a call enters it, and a loop's body, at each turn | 3 interrupts for 8 instructions |
+    | `pairs`' loop and `next`, which pass a table's empty slots | an interrupt for 16 slots passed |
+    | `table.maxn`, `table.clear`, `table.clone` | the table's room: 3 interrupts for 16 slots, 3 for 32, and one for 4 |
+    | `table.foreach` | 8 interrupts a pair, and its walk as `next`'s |
+    | `<`, `<=`, `>` and `>=` of strings | 3 interrupts for 256 bytes compared past their first 64, paid in chunks before they're compared |
+    | a string made a number: arithmetic on it, `tonumber`, a numeric `for`'s bounds, and a number a library function reads, such as a `utf8.codes` iterator's place, as often as the engine's checks and the function convert it | 3 interrupts for 8 bytes |
+    | `..`, and the message `error`, `assert` or a wrapped coroutine adds where it was raised to | an interrupt for 16 bytes |
+    | `...` given again, and values given or returned as another call's results, or copied so into a table, as `{...}` does | 3 interrupts for 16 values |
+    | an error `pcall`, `xpcall` or a coroutine's resume catches | 1,400 interrupts |
+    | each C call an error unwinds past as it's caught: a metamethod's, a library function's call of a Lua function | 400 interrupts, owed |
+    | a rehash, as a write finds no free slot in a table's hash part: the slots it scans, the table's room for an integer key, the hash part's for another | an interrupt for 16 slots, owed |
+    | each table an `__index` or `__newindex` chain passes through past its first metatable's | 2 interrupts, owed |
+
+    - Work that the engine's own reads and writes of a table may also reach is owed: it's taken
+      from the budget without failing there. A script's read or write of a table that owed fails
+      past the budget once it's done, as does each value's move by `table.move`, `table.insert`
+      or `table.remove`. So does the next call, return or loop turn.
+    - A call pays for its callee's whole code as it enters, however little of it runs. So the
+      calls of a mod's tick, which share one budget, spend it at their entries: 3,000 calls of a
+      function of 1,000 instructions cost about 1.1 million interrupts, past the budget. A chunk of
+      more than about 2.7 million instructions can't load, as its entry alone costs the budget
+      ([DEFECTS.md](DEFECTS.md)).
+  - A library call pays for its work too, by its arguments' sizes, priced alike.
 
     | Work | Costs |
     | :- | :- |
@@ -870,7 +897,7 @@ once its chunk has run.
     | `string.find`, `string.match`, `string.gmatch`, `string.gsub`, `string.split`, `utf8.offset` | an interrupt for 4 steps, counted as they go (below) |
     | `table.unpack`, `string.byte`, `utf8.codepoint`, `select` | an interrupt a value |
     | `string.char`, `utf8.char`, `bit32.band`, `bor`, `bxor` and `btest`, `string.pack`'s values, `table.pack` | 2 interrupts a value given; `utf8.char` 3 |
-    | `table.move`, `table.insert`, `table.remove`, `table.concat`, `table.find` | 2 interrupts a value moved, joined or passed; `table.concat` 16 more a number |
+    | `table.move`, `table.insert`, `table.remove`, `table.concat`, `table.find` | 2 interrupts a value moved, joined or passed; `table.concat` 16 more a number; `table.move`'s growth of its destination's array nothing more ([DEFECTS.md](DEFECTS.md)) |
     | `table.create` | an interrupt for 2 slots, or for 4 without a value |
     | `table.foreachi` | 8 interrupts a value |
     | `table.sort` of n values, with a comparator or of no strings | 2 interrupts for each of n·⌈log2 n⌉ comparisons; without a comparator, an interrupt a value read first; strings as below |
@@ -919,6 +946,8 @@ once its chunk has run.
     | the strings `gg`'s functions read, copy or name in an error: names, texts, paths | an interrupt for 8 bytes |
     | a string an entity's field is set to, which the world copies | an interrupt for 32 bytes |
     | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add` and `gg.declare` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
+    | the room of those tables, their slots empty or not, paid before they're walked | 3 interrupts for 16 slots |
+    | the room of a save's tables and `gg.post_job`'s options | an interrupt for 16 slots |
     | a newtype's value `gg.add` is given bare, and a side `gg.fits` is given as a string: their bytes, as names | an interrupt for 8 bytes |
     | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
     | each tile of `gg.fits`' footprint, at most 64 a side | 2 interrupts |
@@ -933,15 +962,8 @@ once its chunk has run.
     scripts' chunks another.
   - These still cost one interrupt at any size, or less than their work, so a loop of them can
     hang the run for minutes ([DEFECTS.md](DEFECTS.md)):
-    - `next`, `pairs`' loop, `table.clear`, `table.maxn` and `table.foreach`, which walk a
-      table's room;
-    - `table.clone`, which copies a whole table, though a call's copies stop at the VM's memory;
-    - comparing strings, converting them to numbers and arithmetic on them, as `<` and `tonumber`
-      do;
-    - a function's straight-line code, which interrupts only at its calls and loops;
-    - `...` given again to a call, which copies each value, and `math.max`, `math.min`,
-      `vector.min` and `vector.max` of it, builtins that loop over what they're given;
-    - an error a script catches, which Luau throws and catches as a C++ exception, of any call;
+    - a table's reads and writes, `next`'s find of the key it's given, and a string's making, which
+      walk the keys or strings that share a slot, as many as a mod can make share one;
     - the engine's calls that scan, copy, escape or convert their arguments, or strings and lists
       the world holds, beyond what the tables above charge. Those found:
       - `gg.component` and `gg.declare`, which find each handle by a scan of the VM's handles, and
@@ -953,6 +975,8 @@ once its chunk has run.
         sender paid once, and a `removed` hook's table of the component's last values, which
         copies its strings;
       - `gg.fits` given a side as digits, which it converts to a number twice;
+      - the engine's `math` functions, `math.random` among them, given a number as a string,
+        which they convert to a number;
       - `gg.load`, which makes tables of a save, as large as the save;
       - errors that list or scan the world's types or a type's fields, past those charged above,
         such as an unknown type's, which seeks a field of its name in each type;
@@ -1112,8 +1136,9 @@ data.raw.recipe.plate.time = 0.4
 - **Values.** A prototype's values are booleans, finite numbers, strings, vectors, and tables of
   those, nested at most 16 deep. A table is a list (keys 1 to its length) or keyed by strings.
 - **Size.** The data holds at most a million values, tables and prototypes included, and 64 MiB of
-  strings, keys included. A table or string held in two places counts twice. The mod whose data
-  passes either fails with `data.bad`.
+  strings, keys included. A table or string held in two places counts twice. A table's room, its
+  slots empty or not, counts a value for each 16 slots once a read, as the read passes each. The
+  mod whose data passes either fails with `data.bad`.
 - **The engine's kinds.** These keys are checked; other keys are the game's.
 
   | Kind | Key | Holds |

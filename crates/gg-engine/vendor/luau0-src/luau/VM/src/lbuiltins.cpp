@@ -10,6 +10,7 @@
 #include "ldo.h"
 #include "lbuffer.h"
 #include "lvector.h"
+#include "ggcharge.h" // GG: tonumber's charge, and what inserts owe
 
 #include <math.h>
 #include <string.h>
@@ -1004,8 +1005,10 @@ static int luauF_rawset(lua_State* L, StkId res, TValue* arg0, int nresults, Stk
             return -1;
 
         setobj2s(L, res, arg0);
+        L->ggowed = false; // GG: the insert may owe for a rehash, settled once done; FASTCALL set savedpc
         setobj2t(L, luaH_set(L, t, args), args + 1);
         luaC_barriert(L, t, args + 1);
+        gg_settle(L); // GG
         return 1;
     }
 
@@ -1021,8 +1024,10 @@ static int luauF_tinsert(lua_State* L, StkId res, TValue* arg0, int nresults, St
             return -1;
 
         int pos = luaH_getn(t) + 1;
+        L->ggowed = false; // GG: the insert may owe for a rehash, settled once done; FASTCALL set savedpc
         setobj2t(L, luaH_setnum(L, t, pos), args);
         luaC_barriert(L, t, args);
+        gg_settle(L); // GG
         return 0;
     }
 
@@ -1273,7 +1278,10 @@ static int luauF_tonumber(lua_State* L, StkId res, TValue* arg0, int nresults, S
             setnvalue(res, nvalue(arg0));
             return 1;
         }
-        else if (ttisstring(arg0) && luaO_str2d(svalue(arg0), &num))
+
+        gg_chargeconversion(L, arg0); // GG: a string pays for its conversion; FASTCALL1 set savedpc
+
+        if (ttisstring(arg0) && luaO_str2d(svalue(arg0), &num))
         {
             setnvalue(res, num);
             return 1;

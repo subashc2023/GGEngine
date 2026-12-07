@@ -55,11 +55,12 @@ safe_arch.workspace = true
 simba.workspace = true
 wide.workspace = true
 
-# Refuses C++ flags that would let Luau's scripts give other bits on one platform than on another.
+# Refuses C++ flags that would let Luau's scripts give other bits on one platform than on another,
+# and a Luau without the engine's patch.
 [build-dependencies]
 gg-api.workspace = true
-# Unused: named so that the root Cargo.toml's pin of Luau's C++, which mlua-sys's build script
-# builds, holds.
+# Named so that the root Cargo.toml's pin of Luau's C++, which mlua-sys's build script builds,
+# holds, and so that the build script can tell the patch in `vendor/` from crates.io's crate.
 luau0-src.workspace = true
 
 # Hot reload's tests wait for the warnings its thread logs.

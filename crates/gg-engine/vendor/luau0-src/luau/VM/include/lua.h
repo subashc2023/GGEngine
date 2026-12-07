@@ -362,6 +362,9 @@ LUA_API l_noret lua_error(lua_State* L);
 
 LUA_API int lua_next(lua_State* L, int idx);
 LUA_API int lua_rawiter(lua_State* L, int idx, int iter);
+// GG: the slots of the table at idx, its array part's and its hash part's, which a walk passes
+// whether they hold a pair or not. Constant time, and it raises no error.
+LUA_API int lua_tableroom(lua_State* L, int idx);
 
 LUA_API void lua_concat(lua_State* L, int n);
 
@@ -638,6 +641,15 @@ struct lua_Callbacks
 typedef struct lua_Callbacks lua_Callbacks;
 
 LUA_API lua_Callbacks* lua_callbacks(lua_State* L);
+
+// GG: sets the function that Luau's work inside an operation is charged to, such as `next`'s walk
+// of empty slots or `..`'s copy, by the interrupts it costs (src/ggcharge.h). Given n > 0, it's
+// called only where the VM may raise an error, which it may raise past a budget. Given -n, the work
+// is owed, as an API function an embedder calls may reach it: it must raise no error. Given 0, the
+// VM's read or write of a table that owed is done, where it may raise an error if what was owed
+// spent the budget. It must never pause or yield. NULL charges nothing. The interrupt is also passed
+// -1 - n at a safepoint that pays for n more.
+LUA_API void lua_setcharge(lua_State* L, void (*charge)(lua_State* L, int interrupts));
 
 // Must be called after lua_newstate and before the state creates any buffers
 // The VM makes no assumptions about the layout or structure of the caged heap

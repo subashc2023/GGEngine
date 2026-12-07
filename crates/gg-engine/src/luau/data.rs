@@ -166,7 +166,7 @@ pub(super) fn stage(
         let raw: Table = data
             .raw_get("raw")
             .map_err(|error| failed(bad("data", &error)))?;
-        kinds = read(staged.name, &raw, pool).map_err(|short| (index, short))?;
+        kinds = read(&lua, staged.name, &raw, pool).map_err(|short| (index, short))?;
         check(staged.name, &kinds).map_err(failed)?;
     }
     Ok(Data::freeze(kinds))
@@ -272,7 +272,7 @@ fn data_bad(what: String) -> Error {
 /// Kinds of prototypes, each by name, as [`read`] makes them.
 type Kinds = BTreeMap<String, BTreeMap<String, Prototype>>;
 
-/// Reads `raw`, `data.raw` after mod `name`'s scripts, as kinds of prototypes, making no more than
+/// Reads `raw`, `data.raw` in `lua` after mod `name`'s scripts, as kinds of prototypes, making no more than
 /// `pool` has left. What it makes comes off `pool`.
 ///
 /// Fails with:
@@ -282,14 +282,16 @@ type Kinds = BTreeMap<String, BTreeMap<String, Prototype>>;
 ///   list and keyed, tables nest past [`DEPTH`], the values pass [`MOST_VALUES`] or their strings
 ///   [`MOST_TEXT`] bytes, or a prototype's `type` or `name` isn't where it is;
 /// - [`Short::Read`] where they pass what `pool` has left, below those.
-fn read(name: &str, raw: &Table, pool: &mut Pool) -> std::result::Result<Kinds, Short> {
+fn read(lua: &Lua, name: &str, raw: &Table, pool: &mut Pool) -> std::result::Result<Kinds, Short> {
     let mut reader = Reader {
+        lua: lua.clone(),
         left: Left {
             values: MOST_VALUES.min(pool.values),
             text: MOST_TEXT.min(pool.text),
             pooled: (pool.values < MOST_VALUES, pool.text < MOST_TEXT),
             drained: false,
         },
+        roomed: 0,
         tables: BTreeMap::new(),
         kinds: BTreeMap::new(),
         nodes: Vec::new(),
@@ -317,13 +319,19 @@ fn read(name: &str, raw: &Table, pool: &mut Pool) -> std::result::Result<Kinds, 
 /// walk made.
 ///
 /// - A table's walk costs its capacity, which its values don't show. So walking it once for each
-///   place that holds it could hang the load.
+///   place that holds it could hang the load. Each walk counts the table's room in `left` first
+///   ([`Reader::room`]).
 /// - A node holds the tables in it by place, not as copies. Keeping a copy of each table would
 ///   cost up to [`DEPTH`] times what `left` counts.
 /// - A pointer names one table for a whole read, because every table read is reachable from
 ///   `data.raw` and no Luau runs while reading.
 struct Reader {
+    /// The data stage's VM, which holds the tables.
+    lua: Lua,
     left: Left,
+    /// The values `left` counted for tables' room so far ([`Reader::room`]), which a node's copy
+    /// doesn't count.
+    roomed: usize,
     /// Each table walked as data, by its pointer, as its place in `nodes`.
     tables: BTreeMap<*const c_void, usize>,
     /// Each table of prototypes walked, by its pointer: its prototypes' names and places in `nodes`.
@@ -362,6 +370,7 @@ impl Reader {
     /// The kinds of prototypes in `raw`, `data.raw`. Returns what's wrong otherwise.
     fn read(&mut self, raw: &Table) -> std::result::Result<Kinds, String> {
         let mut kinds = BTreeMap::new();
+        self.room(raw, &At::Raw)?;
         for pair in raw.pairs::<Lua_, Lua_>() {
             let (kind, prototypes) = pair.map_err(|error| error.to_string())?;
             let kind = key_of(&kind, &At::Raw, &mut self.left)?
@@ -374,6 +383,17 @@ impl Reader {
             kinds.insert(kind, named);
         }
         Ok(kinds)
+    }
+
+    /// Counts the room of `table`, at `at`, in `left` before it's walked: a value for each 16
+    /// slots, empty or not, as an engine call's walk pays an interrupt for them
+    /// ([`hooks::roomed`](super::hooks::roomed)). Fails past [`MOST_VALUES`].
+    fn room(&mut self, table: &Table, at: &At<'_>) -> std::result::Result<(), String> {
+        let room = super::hooks::roomed(&self.lua, table).map_err(|error| error.to_string())?;
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        self.left.copy(room, 0, at)?;
+        self.roomed += room;
+        Ok(())
     }
 
     /// The prototypes of `kind` in `prototypes`, the table at `at`.
@@ -400,6 +420,7 @@ impl Reader {
             return Ok(named);
         }
         let mut walked = Vec::new();
+        self.room(prototypes, at)?;
         for pair in prototypes.pairs::<Lua_, Lua_>() {
             let (key, prototype) = pair.map_err(|error| error.to_string())?;
             let key = key_of(&key, at, &mut self.left)?
@@ -494,13 +515,14 @@ impl Reader {
                 return Ok(node);
             }
         }
-        let before = (self.left.values, self.left.text);
+        let (before, roomed) = ((self.left.values, self.left.text), self.roomed);
         self.left.value(at)?;
         if depth >= DEPTH {
             return Err(format!(
                 "`{at}` nests tables more than {DEPTH} deep, or holds itself"
             ));
         }
+        self.room(table, at)?;
         let len = table.raw_len();
         let mut keyed = Vec::new();
         let (mut count, mut below) = (0, 0);
@@ -542,7 +564,8 @@ impl Reader {
         };
         self.nodes.push(Node {
             held,
-            values: before.0 - self.left.values,
+            // A copy walks nothing, so it counts no room.
+            values: before.0 - self.left.values - (self.roomed - roomed),
             text: before.1 - self.left.text,
             height: 1 + below,
         });
@@ -931,7 +954,8 @@ mod tests {
     }
 
     /// Data is counted each time it's reached, so what many places hold can't make more than the
-    /// most values or bytes of strings. Past them, the mod fails with `data.bad`.
+    /// most values or bytes of strings. Past them, the mod fails with `data.bad`. A table's walk
+    /// also counts its room.
     ///
     /// Within the most, shared data reads as copies do, and a long key above many values costs
     /// its length once.
@@ -968,11 +992,19 @@ mod tests {
             assert_eq!((at, error.code()), (0, "data.bad"), "{script}: {message}");
             assert!(message.contains(says), "{script}: {message}");
         }
-        // The prototype, its `type`, `name` and `v`, and `v`'s numbers: a million values at most.
+        // The prototype, its `type`, `name` and `v`, and `v`'s numbers, with each table's room: a
+        // value for each 16 slots of `data.raw`'s, the kind's and the prototype's, 1, 1 and 4
+        // slots, and of `v`'s, as many as its numbers. A million values at most: 941,169 numbers
+        // count 941,169 + 7 + 58,824. Where the room counted nothing, 999,996 fit.
         let listing = |count: usize| format!("local v = table.create({count}, 0){extend}");
-        assert!(staged(&[listing(999_996).as_str()]).is_ok());
-        let (_, error) = staged(&[listing(999_997).as_str()]).expect_err("past the most");
-        assert!(error.to_string().contains("most values"), "{error}");
+        assert!(staged(&[listing(941_169).as_str()]).is_ok());
+        for count in [941_170, 999_996] {
+            let (_, error) = staged(&[listing(count).as_str()]).expect_err("past the most");
+            assert!(
+                error.to_string().contains("most values"),
+                "{count}: {error}"
+            );
+        }
         // Recipes holding `inputs` as given, one with a key of 1 MiB above 100,000 numbers.
         let recipes = |a: &str, b: &str| {
             let long = "{ [string.rep(\"k\", 1048576)] = table.create(100000, 1) }";

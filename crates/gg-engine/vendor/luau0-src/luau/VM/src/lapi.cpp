@@ -16,6 +16,7 @@
 #include "lnumutils.h"
 #include "lbuffer.h"
 #include "lvector.h"
+#include "ggcharge.h" // GG: lua_tableroom's room
 
 #include <string.h>
 
@@ -1567,6 +1568,25 @@ int lua_next(lua_State* L, int idx)
     return more;
 }
 
+// GG: lua_next for scripts' `next` and `table.foreach`, paying for the slots it walks (luaH_next's
+// `charged`). Only Luau's library calls it, where an error may be raised.
+int luaA_ggnext(lua_State* L, int idx)
+{
+    api_checknelems(L, 1);
+    luaC_threadbarrier(L);
+    ensure_stack(L, 1);
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    int more = luaH_next(L, hvalue(t), L->top - 1, /* charged= */ true);
+    if (more)
+    {
+        api_incr_top(L);
+    }
+    else             // no more elements
+        L->top -= 1; // remove key
+    return more;
+}
+
 int lua_rawiter(lua_State* L, int idx, int iter)
 {
     luaC_threadbarrier(L);
@@ -1612,6 +1632,14 @@ int lua_rawiter(lua_State* L, int idx, int iter)
 
     // traversal finished
     return -1;
+}
+
+// GG: lua.h says what it gives.
+int lua_tableroom(lua_State* L, int idx)
+{
+    StkId t = index2addr(L, idx);
+    api_check(L, ttistable(t));
+    return gg_room(hvalue(t));
 }
 
 void lua_concat(lua_State* L, int n)
@@ -2163,6 +2191,12 @@ void lua_clonetable(lua_State* L, int idx)
 lua_Callbacks* lua_callbacks(lua_State* L)
 {
     return &L->global->cb;
+}
+
+// GG: lua.h says what it sets.
+void lua_setcharge(lua_State* L, void (*charge)(lua_State* L, int interrupts))
+{
+    L->global->ggcharge = charge;
 }
 
 void lua_setmemcat(lua_State* L, int category)

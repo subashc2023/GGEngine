@@ -7,6 +7,7 @@
 #include "ldo.h"
 #include "lgc.h"
 #include "ludata.h"
+#include "ggcharge.h" // GG: charges for next, tonumber, error, assert and caught errors
 
 #include <ctype.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@ static int luaB_print(lua_State* L)
 static int luaB_tonumber(lua_State* L)
 {
     int base = luaL_optinteger(L, 2, 10);
+    gg_charge(L, GG_COST(gg_stringat(L, 1), CONVERTED)); // GG: a string pays for its conversion
     if (base == 10)
     { // standard conversion
         int isnum = 0;
@@ -78,6 +80,7 @@ static int luaB_error(lua_State* L)
     lua_settop(L, 1);
     if (lua_isstring(L, 1) && level > 0)
     { // add extra information?
+        gg_charge(L, GG_COST(gg_stringat(L, 1), JOINED)); // GG: the message's copy pays for its bytes
         luaL_where(L, level);
         lua_pushvalue(L, 1);
         lua_concat(L, 2);
@@ -217,7 +220,7 @@ int luaB_next(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTABLE);
     lua_settop(L, 2); // create a 2nd argument if there isn't one
-    if (lua_next(L, 1))
+    if (luaA_ggnext(L, 1)) // GG: lua_next, paying for the slots it walks
         return 2;
     else
     {
@@ -258,7 +261,10 @@ static int luaB_assert(lua_State* L)
 {
     luaL_checkany(L, 1);
     if (!lua_toboolean(L, 1))
+    {
+        gg_charge(L, GG_COST(gg_stringat(L, 2), JOINED)); // GG: the message's copy pays for its bytes
         luaL_error(L, "%s", luaL_optstring(L, 2, "assertion failed!"));
+    }
     return lua_gettop(L);
 }
 
@@ -291,6 +297,9 @@ static int luaB_pcally(lua_State* L)
 
 static int luaB_pcallcont(lua_State* L, int status)
 {
+    if (status != 0) // GG: an error caught pays for its throw
+        gg_charge(L, GG_CAUGHT_INTERRUPTS);
+
     if (FFlag::LuauPcallOptimize)
     {
         luaD_checkstack(L, 1);
@@ -357,6 +366,9 @@ static int luaB_xpcally(lua_State* L)
 
 static int luaB_xpcallcont(lua_State* L, int status)
 {
+    if (status != 0) // GG: an error caught pays for its throw
+        gg_charge(L, GG_CAUGHT_INTERRUPTS);
+
     if (status == 0)
     {
         if (FFlag::LuauPcallOptimize)

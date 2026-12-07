@@ -17,7 +17,7 @@ use tracing::warn;
 
 use super::entities::{self, argument};
 use super::events::lua_of;
-use super::{Shared, room, shared};
+use super::{Shared, hooks, room, shared};
 use crate::World;
 use crate::ecs::{FIELD_BYTES, Saved, VALUE_BYTES};
 use crate::grant::Capability;
@@ -237,7 +237,7 @@ fn name_of(call: &str, name: &Lua_) -> mlua::Result<String> {
 /// world's room ([`room::adds`]), and only then is it copied.
 ///
 /// A mod needs `write` of the whole world, because the game's own scripts read the saves.
-fn save(_: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
+fn save(lua: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "saves")?;
         let name = name_of("gg.save", &name)?;
@@ -248,7 +248,7 @@ fn save(_: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
         let Lua_::Table(table) = table else {
             return Err(argument("`gg.save`'s save", "a table", &table));
         };
-        let mut reader = Reader::new(shared, &name);
+        let mut reader = Reader::new(lua, shared, &name);
         let root = reader.table(&table, 0)?;
         let size = reader.size;
         let mut world = shared.world.borrow_mut();
@@ -337,8 +337,9 @@ fn quit(_: &Lua, (): ()) -> mlua::Result<()> {
 ///   place that holds it could hang the call, and copying it for each could take the process's
 ///   memory: tables 8 deep, each holding the next 20 times, copy over a billion values.
 /// - The walk pays the call's budget as it goes: one of Luau's interrupts for each table walked,
-///   each pair of it, and each value of a table held again. So each value costs about one, and a
-///   walk refused, by its count or by the budget, has paid for what it walked.
+///   its room before its walk passes each slot ([`hooks::roomed`]), each pair of it, and each value
+///   of a table held again. So each value costs about one, and a walk refused, by its count or by
+///   the budget, has paid for what it walked.
 /// - A node holds the tables in it by place, not as copies.
 /// - A pointer names one table for a whole read, because every table read is reachable from the
 ///   save and no Luau runs while reading.
@@ -347,6 +348,7 @@ fn quit(_: &Lua, (): ()) -> mlua::Result<()> {
 ///   its values in their keys' order. What it pays, and where it fails, is then alike on every
 ///   peer, and errors name the save, not the place.
 struct Reader<'s> {
+    lua: &'s Lua,
     /// What holds the call's budget.
     shared: &'s Shared,
     /// The save's name.
@@ -383,8 +385,9 @@ enum Item {
 }
 
 impl<'s> Reader<'s> {
-    fn new(shared: &'s Shared, name: &'s str) -> Self {
+    fn new(lua: &'s Lua, shared: &'s Shared, name: &'s str) -> Self {
         Self {
+            lua,
             shared,
             name,
             size: Size {
@@ -420,6 +423,8 @@ impl<'s> Reader<'s> {
         let before = self.size;
         self.count(Size { values: 1, text: 0 })?;
         self.spend(1)?;
+        let room = hooks::roomed(self.lua, table)?;
+        self.spend(usize::try_from(room).unwrap_or(usize::MAX))?;
         let length = table.raw_len();
         let (mut count, mut numbered, mut below) = (0, false, 0);
         // Every key is read before any value, and values in their keys' order. So what the walk
@@ -851,7 +856,8 @@ mod tests {
             })
             .collect();
         assert!(spent.iter().all(|&paid| paid == spent[0]), "{spent:?}");
-        assert!(spent[0] < 1000, "no value read: {spent:?}");
+        // Far below the 64,000 values, though the error `pcall` catches costs some 2,000.
+        assert!(spent[0] < 4000, "no value read: {spent:?}");
     }
 
     /// A save refused pays the budget for what it walked, number keys included. So a mod's loop of

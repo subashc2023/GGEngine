@@ -39,3 +39,7 @@ path = "src/lib.rs"
 [dependencies.cc]
 version = "1.2"
 features = ["parallel"]
+
+# GG: a workspace of its own, so that cargo run on this crate takes it as its root, as gg-api's
+# source digest runs `cargo metadata` on it, even inside another workspace that doesn't exclude it.
+[workspace]
