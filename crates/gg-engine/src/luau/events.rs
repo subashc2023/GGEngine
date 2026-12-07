@@ -7,7 +7,7 @@
 //! world's room before it's made ([`room`]).
 
 use gg_core::math::Vec3;
-use mlua::{LightUserData, Lua, Table, Value as Lua_};
+use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{self, argument};
 use super::fields::{bits, handle, named, vector_of, vector3_of};
@@ -180,13 +180,50 @@ fn entity_in(data: LightUserData) -> mlua::Result<Entity> {
     })
 }
 
-/// The table `received` gets for `event`, a struct's value: its fields by name, each as [`lua_of`]
-/// makes it.
-pub(super) fn table_of(lua: &Lua, event: &Value) -> mlua::Result<Table> {
+/// What `received` gets for `event` named `name`, a struct's value: the name, and a table of its
+/// fields by name, each as [`lua_of`] makes it.
+///
+/// It pays first from the call's budget for what it makes: each value and table, and the bytes of
+/// the name, the fields' names and strings ([`hooks::made_values`](super::hooks::made_values)).
+/// Its sender paid once, but each type that receives it makes it again.
+pub(super) fn delivered(lua: &Lua, name: &str, event: &Value) -> mlua::Result<(LuaString, Table)> {
+    let (values, bytes) = made_of(event);
+    let made = super::hooks::made_values(values, bytes.saturating_add(name.len() as u64));
+    super::charge(lua, made)?;
     let Value::Struct(fields) = event else {
         unreachable!("an event is a struct's value");
     };
-    fields_table(lua, fields)
+    Ok((lua.create_string(name)?, fields_table(lua, fields)?))
+}
+
+/// The values [`lua_of`] makes of `value`, tables included, and the bytes of their strings, fields'
+/// names included.
+fn made_of(value: &Value) -> (u64, u64) {
+    let fields = |fields: &[(Ident, Value)]| {
+        (fields.iter()).fold((1u64, 0u64), |(values, bytes), (name, value)| {
+            let (more, text) = made_of(value);
+            let bytes = bytes.saturating_add(text).saturating_add(name.len() as u64);
+            (values.saturating_add(more), bytes)
+        })
+    };
+    match value {
+        Value::String(text) => (1, text.len() as u64),
+        Value::Option(Some(held)) => made_of(held),
+        Value::List(values) => (values.iter()).fold((1, 0), |(count, bytes), value| {
+            let (more, text) = made_of(value);
+            (count.saturating_add(more), bytes.saturating_add(text))
+        }),
+        Value::Struct(own) => fields(own),
+        Value::Variant(name, own) if own.is_empty() => (1, name.len() as u64),
+        Value::Variant(name, own) => {
+            let (values, bytes) = fields(own);
+            (
+                values.saturating_add(1),
+                bytes.saturating_add(name.len() as u64),
+            )
+        }
+        _ => (1, 0),
+    }
 }
 
 fn fields_table(lua: &Lua, fields: &[(Ident, Value)]) -> mlua::Result<Table> {

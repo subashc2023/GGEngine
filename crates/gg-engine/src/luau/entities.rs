@@ -31,7 +31,7 @@ use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::fields::{bits, handle, named, text_in, value_of};
-use super::{Field, Shared, room, shared, shown, ungranted};
+use super::{Field, Shared, finding, hooks, room, shared, shown, ungranted};
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
@@ -68,7 +68,7 @@ pub(super) fn rides(shared: &Shared, entity: Entity, on: ComponentId, rider: Com
 /// With a `prefab`, the components given replace the prefab's, and `Transform` is the identity if
 /// not given. A mod needs `write` of some type and of each type it gives. With no components, a
 /// `parent` or a `prefab`, it needs `write` of the whole world.
-fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
+fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
     shared(|shared| {
         ticking(shared, "spawns")?;
         let components = table_arg("`gg.spawn`'s components", components)?;
@@ -121,6 +121,9 @@ fn spawn(_: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                     ungranted(&format!("write:{name}"), &what),
                 ));
             }
+        }
+        for (name, _) in &given {
+            pay_made(lua, &shared.world.borrow(), name)?;
         }
         let linked = prefab.is_some();
         let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
@@ -209,7 +212,7 @@ fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
 }
 
 /// `gg.add(entity, component, fields)`. Fields not in `fields` take their defaults.
-fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
+fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         ticking(shared, "gives components")?;
         let entity = entity_arg("`gg.add`'s entity", entity)?;
@@ -222,6 +225,7 @@ fn add(_: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Result
             other => return Err(argument("`gg.add`'s fields", "a table or nil", &other)),
         };
         writes(shared, &component, "giving an entity")?;
+        pay_made(lua, &shared.world.borrow(), &component)?;
         // The table the entity moves to counts too, where none holds its types yet.
         let table = Cell::new(0);
         let counted = room::adds(shared, &shared.world.borrow(), |world, kept| {
@@ -268,12 +272,12 @@ fn given_bytes(
         return 0;
     };
     let at_default = world.component_bytes(kept, id);
-    let described = world.fields_of(id);
+    let described = Described::of(world.fields_of(id));
     let texts = fields.iter().filter_map(|(name, value)| {
         let Lua_::String(text) = value else {
             return None;
         };
-        let index = described.iter().position(|field| field.name == *name)?;
+        let index = described.place(name)?;
         let index = u32::try_from(index).ok()?;
         Some(world.given_text_bytes(kept, id, index, &text.as_bytes()))
     });
@@ -281,7 +285,7 @@ fn given_bytes(
 }
 
 /// `gg.remove(entity, component)`.
-fn remove(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
+fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
     shared(|shared| {
         ticking(shared, "takes components away")?;
         let entity = entity_arg("`gg.remove`'s entity", entity)?;
@@ -294,6 +298,9 @@ fn remove(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
             id.map_or(0, |id| world.table_bytes_losing(entity, id))
         })?;
         let mut world = shared.world.borrow_mut();
+        if world.component_named(&component).is_none() {
+            finding::pay_unknown(lua, &world, &component)?;
+        }
         world.remove_named(entity, &component).map_err(|error| {
             let entity = named(&world, entity);
             let component = shown(component.as_bytes());
@@ -486,9 +493,14 @@ fn fields_in(component: &str, fields: Option<Table>) -> mlua::Result<Fields> {
 ///   ([`value_of`]);
 /// - `reflect.no_default` for a field not given that has no default;
 /// - what `default_of` fails with, otherwise.
+///
+/// It finds each field given by its name once, by a search where the type's fields are sorted by
+/// name, as a script's declared type's are, and puts it by its place ([`Described`]). What it costs
+/// is paid first ([`pay_made`]).
 fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Value> {
     let id = world.unlinked_type(component)?;
     let described = world.fields_of(id);
+    let found = Described::of(described);
     // Its errors name the type and its fields by their first bytes, as a script may have declared
     // them long, and list the fields as `list` does.
     let shown_type = crate::reflect::shown(component);
@@ -496,7 +508,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     let mut given = Vec::with_capacity(fields.len());
     for (name, value) in fields {
         let shown_field = crate::reflect::shown(name);
-        let Some(field) = described.iter().find(|field| field.name == *name) else {
+        let Some(at) = found.place(name) else {
             return Err(Error::new(
                 "reflect.no_field",
                 format!(
@@ -505,6 +517,7 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                 ),
             ));
         };
+        let field = &described[at];
         let converted = if field.ty == Type::String {
             let text = text_in(value, "a string").map(Value::String);
             text.map_err(|error| {
@@ -527,16 +540,19 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
                 error.with_message(message)
             })?
         };
-        given.push((&field.name, converted));
+        given.push((at, converted));
     }
     let mut value = match world.default_of(component) {
         Ok(value) => value,
         // A field has no default. The fields given may give it.
         Err(error) if error.code() == "reflect.no_default" && !described.is_empty() => {
             let mut own = Vec::with_capacity(described.len());
-            for field in described {
-                let value = match given.iter().find(|(name, _)| **name == field.name) {
-                    Some((_, value)) => value.clone(),
+            let mut given = given
+                .into_iter()
+                .collect::<std::collections::BTreeMap<_, _>>();
+            for (at, field) in described.iter().enumerate() {
+                let value = match given.remove(&at) {
+                    Some(value) => value,
                     None => world.types().field_default(field).map_err(|error| {
                         let message = format!(
                             "`{shown_type}.{}` has no default, so a script gives it: {error:#}",
@@ -557,13 +573,56 @@ fn made(world: &World, component: &str, fields: &[(String, Lua_)]) -> Result<Val
     let Value::Struct(own) = &mut value else {
         unreachable!("a type of named fields, which the fields given are, has a struct's default");
     };
-    for (name, converted) in given {
-        let (_, slot) = (own.iter_mut())
-            .find(|(field, _)| field == name)
-            .expect("a default has each of its fields");
+    for (at, converted) in given {
+        // A default holds the type's fields in their order.
+        let (name, slot) = own.get_mut(at).expect("a default has each of its fields");
+        debug_assert!(
+            *name == described[at].name,
+            "a default's fields in their order"
+        );
         *slot = converted;
     }
     Ok(value)
+}
+
+/// A type's fields, found by name: by a search where they're sorted by name, as a script's
+/// declared type's are, else by a scan of a Rust type's, which its game wrote.
+struct Described<'a> {
+    fields: &'a [crate::reflect::Field],
+    sorted: bool,
+}
+
+impl<'a> Described<'a> {
+    /// `fields`, a type's, which it checks are sorted by name.
+    fn of(fields: &'a [crate::reflect::Field]) -> Self {
+        let sorted = fields.is_sorted_by(|a, b| a.name < b.name);
+        Self { fields, sorted }
+    }
+
+    /// The place of field `name`, if the type has it.
+    fn place(&self, name: &str) -> Option<usize> {
+        match self.sorted {
+            true => (self.fields)
+                .binary_search_by(|field| (*field.name).cmp(name))
+                .ok(),
+            false => self.fields.iter().position(|field| field.name == name),
+        }
+    }
+}
+
+/// Pays for [`made`] of `component` before it's made ([`hooks::made_values`]): each of the type's
+/// fields, whose value its default makes, and their names, which the default copies. So a type of
+/// thousands of fields costs what it makes, whatever a script gives. A type the world lacks pays
+/// for its error's walk instead ([`finding::pay_unknown`]).
+fn pay_made(lua: &Lua, world: &World, component: &str) -> mlua::Result<()> {
+    let Some(id) = world.component_named(component) else {
+        return finding::pay_unknown(lua, world, component);
+    };
+    let described = world.fields_of(id);
+    let names = (described.iter())
+        .map(|field| field.name.len() as u64)
+        .sum::<u64>();
+    super::charge(lua, hooks::made_values(described.len() as u64, names))
 }
 
 #[cfg(test)]

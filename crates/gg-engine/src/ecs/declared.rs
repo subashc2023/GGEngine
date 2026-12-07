@@ -461,6 +461,28 @@ mod tests {
         words.expect("declared");
     }
 
+    /// A declaration finds a field named twice among its names sorted, so a type of 10,000 fields
+    /// compares names about n·log2 n times, and still names the first field that repeats one.
+    ///
+    /// Where it compared each name with every earlier one, it made 50 million comparisons.
+    #[test]
+    fn a_declaration_finds_a_name_given_twice_in_n_log_n_comparisons() {
+        use super::super::table::COMPARED;
+
+        let mut world = World::default();
+        let fields = (0..10_000).map(|i| number(&format!("f{i}"), 0.0)).collect();
+        COMPARED.set(0);
+        world.declare("Wide", "", fields).expect("declared");
+        let compared = COMPARED.get();
+        assert!(compared <= 10_000 * 16, "{compared} comparisons");
+        let twice = ["b", "a", "c", "a", "b"]
+            .map(|name| number(name, 0.0))
+            .to_vec();
+        let error = world.declare("Twice", "", twice).expect_err("refused");
+        assert_eq!(error.code(), "reflect.bad_name");
+        assert!(error.to_string().contains("named `a`"), "{error}");
+    }
+
     #[test]
     fn a_declared_type_s_rows_keep_their_values_as_entities_come_and_go() {
         let mut world = World::default();

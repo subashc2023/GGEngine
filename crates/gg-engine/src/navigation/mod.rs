@@ -1132,7 +1132,26 @@ impl World {
     ///
     /// Gives nothing for a world without a volume, an end farther off the navmesh, or no path.
     pub fn find_path(&mut self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
-        refresh(self);
+        self.find_path_within(from, to, true, None).0
+    }
+
+    /// [`find_path`](Self::find_path) for a script, which pays for its search: it brings the
+    /// navmesh up to date only with `refresh`, else plans on the navmesh as it is, and stops a
+    /// search past `most` steps, giving no path.
+    ///
+    /// Returns the corners and the search's steps, past `most` where it stopped: cells looked at
+    /// for its ends, polygons closed, portals tried and gates passed. The same navmesh and ends
+    /// take the same steps on every peer, whatever the searches before.
+    pub(crate) fn find_path_within(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        refresh: bool,
+        most: Option<u64>,
+    ) -> (Option<Vec<Vec3>>, u64) {
+        if refresh {
+            self::refresh(self);
+        }
         let found = self.resource_scope(|_, navigation: &mut Navigation| {
             let mesh = Arc::clone(navigation.mesh.as_ref()?);
             let mut corners = Vec::new();
@@ -1142,17 +1161,21 @@ impl World {
             } else {
                 (from, to)
             };
-            if !mesh.find_path(search, ends, &mut corners, usize::MAX) {
-                return None;
+            search.most = most;
+            let found = mesh.find_path(search, ends, &mut corners, usize::MAX);
+            search.most = None;
+            let steps = search.steps;
+            if !found {
+                return Some((None, steps));
             }
             if navigation.flat {
                 corners
                     .iter_mut()
                     .for_each(|corner| *corner = to_world(*corner));
             }
-            Some(corners)
+            Some((Some(corners), steps))
         });
-        found.flatten()
+        found.flatten().unwrap_or((None, 0))
     }
 }
 

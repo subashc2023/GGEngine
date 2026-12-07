@@ -87,9 +87,16 @@ fn belt_count(_: &Lua, line: Lua_) -> mlua::Result<usize> {
     })
 }
 
+/// Pays for the items `line`'s [`Belt`] holds, which a call that puts or takes an item walks to its
+/// place and shifts behind it ([`hooks::belted`]).
+fn pay_items(lua: &Lua, world: &World, line: Entity) -> mlua::Result<()> {
+    let items = world.get::<Belt>(line).map_or(0, Belt::len);
+    super::charge(lua, super::hooks::belted(items as u64))
+}
+
 /// `gg.belt_insert(line, at, kind)`: puts an item of `kind` `at` steps from `line`'s start, as
 /// [`Belt::insert`] does. Returns whether it went on. Needs `write:Belt`.
-fn belt_insert(_: &Lua, (line, at, kind): (Lua_, Lua_, Lua_)) -> mlua::Result<bool> {
+fn belt_insert(lua: &Lua, (line, at, kind): (Lua_, Lua_, Lua_)) -> mlua::Result<bool> {
     shared(|shared| {
         ticking(shared, "puts an item on a line")?;
         let line = entity_arg("`gg.belt_insert`'s line", line)?;
@@ -97,6 +104,7 @@ fn belt_insert(_: &Lua, (line, at, kind): (Lua_, Lua_, Lua_)) -> mlua::Result<bo
         let kind = whole("`gg.belt_insert`'s kind", &kind, f64::from(u32::MAX))? as u32;
         may(shared, "Belt", true, "putting an item on a line")?;
         let mut world = shared.world.borrow_mut();
+        pay_items(lua, &world, line)?;
         // An item measures two words, as the world's measure counts a line's.
         room::adds(shared, &world, |_, _| 16)?;
         Ok(on_belt(&mut world, line, false, |belt| {
@@ -107,7 +115,7 @@ fn belt_insert(_: &Lua, (line, at, kind): (Lua_, Lua_, Lua_)) -> mlua::Result<bo
 
 /// `gg.belt_take(line, at, reach)`: takes the item nearest `at` steps from `line`'s start within
 /// `reach` steps, as [`Belt::take`] does, and returns its kind, or nil. Needs `write:Belt`.
-fn belt_take(_: &Lua, (line, at, reach): (Lua_, Lua_, Lua_)) -> mlua::Result<Option<u32>> {
+fn belt_take(lua: &Lua, (line, at, reach): (Lua_, Lua_, Lua_)) -> mlua::Result<Option<u32>> {
     shared(|shared| {
         ticking(shared, "takes an item off a line")?;
         let line = entity_arg("`gg.belt_take`'s line", line)?;
@@ -115,6 +123,7 @@ fn belt_take(_: &Lua, (line, at, reach): (Lua_, Lua_, Lua_)) -> mlua::Result<Opt
         let reach = whole("`gg.belt_take`'s reach", &reach, f64::from(u32::MAX))? as u32;
         may(shared, "Belt", true, "taking an item off a line")?;
         let mut world = shared.world.borrow_mut();
+        pay_items(lua, &world, line)?;
         Ok(on_belt(&mut world, line, None, |belt| belt.take(at, reach)))
     })
 }
@@ -283,16 +292,27 @@ fn job_at(_: &Lua, job: Lua_) -> mlua::Result<(Option<i64>, Option<i64>)> {
     })
 }
 
+/// Pays for the needs `entity`'s [`Needs`] holds, which a call looks among for one of `name`'s
+/// bytes, comparing up to that many of each ([`hooks::made_fields`]).
+fn pay_needs(lua: &Lua, world: &World, entity: Entity, name: &[u8]) -> mlua::Result<()> {
+    let needs = world
+        .get::<Needs>(entity)
+        .map_or(0, |needs| needs.needs.len()) as u64;
+    let compared = needs.saturating_mul(name.len() as u64);
+    super::charge(lua, super::hooks::made_fields(needs, compared))
+}
+
 /// `gg.need(entity, name)`: the level of `entity`'s need `name` at this tick, or nil. Needs
 /// `read:Needs`.
-fn need(_: &Lua, (entity, name): (Lua_, LuaString)) -> mlua::Result<Option<u32>> {
+fn need(lua: &Lua, (entity, name): (Lua_, LuaString)) -> mlua::Result<Option<u32>> {
     shared(|shared| {
         let entity = entity_arg("`gg.need`'s entity", entity)?;
         may(shared, "Needs", false, "reading needs")?;
         let world = shared.world.borrow();
         let now = world.now();
-        let needs = world.get::<Needs>(entity);
         let name = name.as_bytes();
+        pay_needs(lua, &world, entity, &name)?;
+        let needs = world.get::<Needs>(entity);
         let need = needs.and_then(|needs| {
             needs
                 .needs
@@ -305,7 +325,7 @@ fn need(_: &Lua, (entity, name): (Lua_, LuaString)) -> mlua::Result<Option<u32>>
 
 /// `gg.set_need(entity, name, level)`: sets `entity`'s need `name` to `level`, at most its `full`,
 /// from this tick. Returns whether it has the need. Needs `write:Needs`.
-fn set_need(_: &Lua, (entity, name, level): (Lua_, LuaString, Lua_)) -> mlua::Result<bool> {
+fn set_need(lua: &Lua, (entity, name, level): (Lua_, LuaString, Lua_)) -> mlua::Result<bool> {
     shared(|shared| {
         ticking(shared, "sets a need")?;
         let entity = entity_arg("`gg.set_need`'s entity", entity)?;
@@ -314,6 +334,7 @@ fn set_need(_: &Lua, (entity, name, level): (Lua_, LuaString, Lua_)) -> mlua::Re
         let mut world = shared.world.borrow_mut();
         let now = world.now();
         let name = name.as_bytes();
+        pay_needs(lua, &world, entity, &name)?;
         let needs = world.get_mut::<Needs>(entity);
         let need = needs.and_then(|needs| {
             needs

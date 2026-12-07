@@ -884,20 +884,31 @@ pub fn pick<'v, const N: usize>(
     Ok(found.map(|value| value.expect("every field is found")))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The names [`pick_into`] compared, for tests of what a build costs.
+    pub(crate) static PICKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// [`pick`] into `found`. On success, every place of `found` is filled.
 ///
 /// A field given at its own place among `names` is found there at once. So fields given in their
-/// type's order, as a load gives them, take time that grows with their count, not its square.
+/// type's order, as a load gives them and a script's `gg.add` and `gg.spawn` give a declared type's,
+/// take time that grows with their count, not its square: a script's type may have thousands.
 pub(crate) fn pick_into<'v, N: AsRef<str>>(
     given: &'v [(Ident, Value)],
     names: &[N],
     found: &mut [Option<&'v Value>],
 ) -> Result<()> {
     for (at, (name, value)) in given.iter().enumerate() {
-        let in_place = names.get(at).filter(|known| known.as_ref() == name);
+        let named = |known: &N| {
+            #[cfg(test)]
+            PICKED.with(|picked| picked.set(picked.get() + 1));
+            known.as_ref() == name
+        };
+        let in_place = names.get(at).filter(|known| named(known));
         let place = in_place.map(|_| at);
-        let Some(i) = place.or_else(|| names.iter().position(|known| known.as_ref() == name))
-        else {
+        let Some(i) = place.or_else(|| names.iter().position(named)) else {
             let names = names.iter().map(AsRef::as_ref);
             return Err(Error::new(
                 "reflect.no_field",
@@ -1167,9 +1178,14 @@ pub(crate) fn check(types: &Types, ty: &Type, meta: &Meta, value: &Value) -> Res
     }
 }
 
+/// Checks each of `given` against the field of its name among `fields`.
+///
+/// A field given at its own place is found there, so a value given in the type's order, as a
+/// default is, costs a comparison a field, not a scan of them: a script's type may have thousands.
 fn check_fields(types: &Types, fields: &[Field], given: &[(Ident, Value)]) -> Result<()> {
-    for (name, value) in given {
-        if let Some(field) = fields.iter().find(|field| field.name == *name) {
+    for (at, (name, value)) in given.iter().enumerate() {
+        let placed = fields.get(at).filter(|field| field.name == *name);
+        if let Some(field) = placed.or_else(|| fields.iter().find(|field| field.name == *name)) {
             check(types, &field.ty, &field.meta, value).map_err(|error| within(error, name))?;
         }
     }

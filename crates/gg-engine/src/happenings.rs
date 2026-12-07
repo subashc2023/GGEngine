@@ -87,6 +87,13 @@ impl World {
         self.resource::<Happenings>()?.now().get(at).copied()
     }
 
+    /// How many happenings of the tick before scripts hear in this one, which a type that hears
+    /// them walks.
+    pub(crate) fn happenings(&self) -> usize {
+        self.resource::<Happenings>()
+            .map_or(0, |happenings| happenings.now().len())
+    }
+
     /// Turns this tick's happenings into the tick before's, as a tick begins.
     pub(crate) fn turn_happenings(&mut self) {
         if let Some(happenings) = self.resource_mut::<Happenings>() {

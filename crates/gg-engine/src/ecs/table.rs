@@ -347,6 +347,18 @@ impl Components {
         self.registry.infos.iter().map(|info| &*info.name)
     }
 
+    /// Every component type's name and fields, in registration order: no fields for a type that
+    /// isn't a struct. Each is found by its place, not by its name.
+    pub(super) fn shapes(&self) -> impl Iterator<Item = (&str, &[reflect::Field])> {
+        self.registry.infos.iter().map(|info| {
+            let fields = match &self.registry.types.info(info.index).shape {
+                Shape::Struct { fields, .. } => &fields[..],
+                _ => &[],
+            };
+            (&*info.name, fields)
+        })
+    }
+
     pub(super) fn exclusive(&self, id: ComponentId) -> Option<&'static str> {
         self.registry.infos[id.0 as usize].exclusive
     }
@@ -416,6 +428,18 @@ impl Components {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The comparisons of fields' names [`described`] made, for tests of what a declaration costs.
+    pub(crate) static COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a comparison of fields' names, in tests: `COMPARED`.
+fn compared() {
+    #[cfg(test)]
+    COMPARED.with(|compared| compared.set(compared.get() + 1));
+}
+
 /// The fields and description of the type [`Components::declare`] declares as `name`.
 ///
 /// Fails like `declare`, except for a name another type has.
@@ -435,17 +459,28 @@ fn described(
             ),
         ));
     }
-    for (i, (field, ..)) in fields.iter().enumerate() {
-        if fields[..i].iter().any(|(other, ..)| other == field) {
-            return Err(Error::new(
-                "reflect.bad_name",
-                format!(
-                    "`{}` has two fields named `{}`, but each field's is its own",
-                    reflect::shown(name),
-                    reflect::shown(field)
-                ),
-            ));
-        }
+    // The first field that repeats an earlier one's name, found among the names sorted, so a
+    // script's thousands of fields cost n·log n comparisons, not n².
+    let mut sorted: Vec<(&str, usize)> = (fields.iter().enumerate())
+        .map(|(i, (field, ..))| (&**field, i))
+        .collect();
+    sorted.sort_unstable_by(|a, b| {
+        compared();
+        a.cmp(b)
+    });
+    let repeated = sorted.windows(2).filter(|pair| {
+        compared();
+        pair[0].0 == pair[1].0
+    });
+    if let Some(i) = repeated.map(|pair| pair[1].1).min() {
+        return Err(Error::new(
+            "reflect.bad_name",
+            format!(
+                "`{}` has two fields named `{}`, but each field's is its own",
+                reflect::shown(name),
+                reflect::shown(&fields[i].0)
+            ),
+        ));
     }
     let mut defaults = Vec::with_capacity(fields.len());
     for (field, kind, default) in &fields {

@@ -295,7 +295,10 @@ fn fits(name: &str, held: Size, old: Size, size: Size) -> mlua::Result<()> {
 
 /// `gg.load(name)`: a new table of save `name`, as the last `gg.save` of it left it, or nil.
 ///
-/// A mod needs `read` of the whole world, because the game's own scripts save.
+/// A mod needs `read` of the whole world, because the game's own scripts save. It pays first for
+/// what it makes, by what the save holds, as `gg.data` pays for its values
+/// ([`hooks::made_values`]). So a save larger than a call's budget
+/// doesn't load.
 fn load(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
     shared(|shared| {
         entities::ticking(shared, "loads saves")?;
@@ -308,7 +311,12 @@ fn load(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
         let saved = world
             .resource::<Saves>()
             .and_then(|saves| saves.saved.get(&name));
-        saved.map_or(Ok(Lua_::Nil), |kept| lua_of(lua, &kept.value))
+        let Some(kept) = saved else {
+            return Ok(Lua_::Nil);
+        };
+        let Size { values, text } = kept.size;
+        super::charge(lua, super::hooks::made_values(values as u64, text as u64))?;
+        lua_of(lua, &kept.value)
     })
 }
 

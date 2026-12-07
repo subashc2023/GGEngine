@@ -4,6 +4,7 @@
 //! run finds alike, at any tables the entities moved between. A mod needs `read` of the component
 //! it asks about, and `read:Name` to find by name.
 
+use std::cmp::Ordering;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use mlua::{Lua, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::argument;
 use super::fields::{bits, handle};
-use super::{Shared, shared, shown, ungranted};
+use super::{Shared, hooks, shared, shown, ungranted};
 use crate::ecs::ComponentId;
 use crate::{Entity, EntityId, Name, World};
 
@@ -29,32 +30,74 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
 ///
 /// Only how fast they answer depends on it. Each answers as a scan of the whole world would, so
 /// every peer, replay and restored run finds alike. It holds no Luau value.
+///
+/// What they pay can't hang on it, because a joiner's VM, a restored run and a rollback's rerun
+/// keep other lists. So they pay as if it were made afresh at each pass ([`Pass`]). It keeps at
+/// least what that would, so the work is never more than they pay.
+///
+/// A sort's comparisons of names cost the bytes the names share at their start, and a name may be
+/// as long as a script likes. So `gg.find` pays for those bytes too, from the names the world
+/// holds: a sort by name compares at most ⌈log2 n⌉ times the n names' bytes ([`Named::make`]),
+/// and a search the name it seeks once a halving and once more.
 #[derive(Default)]
 pub(super) struct Index {
     named: Named,
     /// `gg.each`'s lists, each kept until the world's rows change.
     lists: Vec<Listed>,
-    /// The next of `lists` to make room in, once it holds [`LISTS`].
-    next: usize,
+    /// How many lists `gg.each` has read, to stamp each with its last read. The least lately read
+    /// makes room, once `lists` holds [`LISTS`].
+    reads: u64,
+    pass: Pass,
 }
 
 /// The most component types whose lists `gg.each` keeps.
 const LISTS: usize = 16;
 
-/// The entities with component `id`, sorted by ID, as world `serial` was at `version`.
+/// The entities with component `id`, sorted by ID, as world `serial` was at `version`, and when
+/// `gg.each` last read them ([`Index`]'s `reads`).
 struct Listed {
     serial: u64,
     version: u64,
     id: ComponentId,
     entities: Vec<Entity>,
+    read: u64,
+}
+
+/// What the pass's calls of `gg.find` and `gg.each` made or checked, as they pay for it: what an
+/// index made afresh at the pass's start would hold.
+///
+/// It holds only what the pass's own calls did, alike on every peer. The world's version changes
+/// with the same calls everywhere within a pass, though its count may differ between peers.
+#[derive(Default)]
+struct Pass {
+    /// The world's serial and version at the pass's last `gg.find` that paid for the named
+    /// entities, while no script has written a name since.
+    found: Option<(u64, u64)>,
+    /// The last [`LISTS`] types `gg.each` listed in the pass, the latest last, each with the
+    /// world's serial and version then.
+    listed: Vec<(ComponentId, (u64, u64))>,
+}
+
+impl Index {
+    /// Starts a pass ([`Pass`]).
+    pub(super) fn pass(&mut self) {
+        self.pass.found = None;
+        self.pass.listed.clear();
+    }
+
+    /// Notes that a script wrote an entity's name, so the pass's next `gg.find` pays for the named
+    /// entities again.
+    pub(super) fn named(&mut self) {
+        self.pass.found = None;
+    }
 }
 
 /// The entities with a [`Name`] as a world was, sorted by name and then ID, for `gg.find`.
 ///
 /// It's made again once its world's tables of named entities hold other rows. A write of a name
 /// marks its column with the world's change tick. So once a name was written at or after the change
-/// tick it was made at, it's made again at a later tick. Within the same tick, `gg.find` scans
-/// instead, because the tick doesn't tell a write before it was made from one after.
+/// tick it was made at, it's made again at each find that checks it. Within a pass, a find after
+/// one that checked it reads it as it is while the world's rows and names stay ([`Pass`]).
 #[derive(Default)]
 struct Named {
     /// The world's serial, its `Name` type, and the change tick it was made at. `None` until
@@ -69,18 +112,23 @@ struct Named {
     rows: Vec<Entity>,
     /// Each named entity's ID, table and row, sorted by name and then ID.
     sorted: Vec<(EntityId, u32, u32)>,
+    /// The merge sort's room, kept so a sort allocates nothing once it has held as many.
+    scratch: Vec<(EntityId, u32, u32)>,
 }
 
 impl Named {
     /// The living entity named `name` with the least ID, if any. `id` is `Name`'s type.
-    fn find(&mut self, world: &World, id: ComponentId, name: &str) -> Option<Entity> {
-        if !self.current(world, id) {
-            let made_now = self.made.is_some_and(|(serial, of, tick)| {
-                (serial, of, tick) == (world.serial(), id, world.change_tick())
-            });
-            if made_now {
-                return scan(world, name);
-            }
+    ///
+    /// With `checked`, the pass's last find checked it, and no name or row changed since, so it
+    /// reads it as it is.
+    fn find(
+        &mut self,
+        world: &World,
+        id: ComponentId,
+        name: &str,
+        checked: bool,
+    ) -> Option<Entity> {
+        if !checked && !self.current(world, id) {
             self.make(world, id);
         }
         let tables = world.tables();
@@ -130,6 +178,11 @@ impl Named {
     }
 
     /// Makes it again from `world`, whose `Name` type is `id`.
+    ///
+    /// Its sort is a merge sort ([`hooks::merge_sorted`]): each of its ⌈log2 n⌉ levels places each
+    /// entity once, by at most one comparison, which compares at most the bytes of the name it
+    /// places. So it compares at most ⌈log2 n⌉ times the names' bytes ([`name_bytes`]), whatever
+    /// their order.
     fn make(&mut self, world: &World, id: ComponentId) {
         let _zone = gg_core::zone!();
         let tables = world.tables();
@@ -154,14 +207,30 @@ impl Named {
             &names.expect("a table holding names")[row as usize].0
         };
         // IDs are unique, so no two compare equal.
-        self.sorted
-            .sort_unstable_by(|a, b| name_at(a).cmp(name_at(b)).then(a.0.cmp(&b.0)));
+        let less = |a: &(EntityId, u32, u32), b: &(EntityId, u32, u32)| {
+            name_at(a).cmp(name_at(b)).then(a.0.cmp(&b.0)) == Ordering::Less
+        };
+        hooks::merge_sorted(&mut self.sorted, &mut self.scratch, less);
         self.made = Some((world.serial(), id, world.change_tick()));
         (self.version, self.tables) = (world.version().1, tables.len());
     }
 }
 
-/// The living entity named `name` with the least ID, found by looking at every named entity.
+/// The bytes of every living entity's [`Name`], `id` in `world`: content, alike in every world that
+/// holds the same entities, which a sort of them by name pays for ([`Named::make`]).
+///
+/// It reads each named entity's name once: a caller pays for the named entities first.
+fn name_bytes(world: &World, id: ComponentId) -> u64 {
+    let tables = world.tables().iter().filter(|table| table.has(id));
+    let names = tables.flat_map(|table| table.column::<Name>(id).unwrap_or_default());
+    names.fold(0u64, |bytes, name| {
+        bytes.saturating_add(name.0.len() as u64)
+    })
+}
+
+/// The living entity named `name` with the least ID, found by looking at every named entity: what
+/// [`Named::find`] answers.
+#[cfg(test)]
 fn scan(world: &World, name: &str) -> Option<Entity> {
     let named = world.entities(Some("Name")).expect("registered");
     named
@@ -174,13 +243,47 @@ fn scan(world: &World, name: &str) -> Option<Entity> {
 }
 
 impl Index {
+    /// What `gg.each` of component `id` pays, in interrupts, before it lists
+    /// ([`hooks::each_listed`]): a sort of the type's entities, unless the pass listed them as they
+    /// are, and setting each in its array.
+    ///
+    /// A list the pass has, the index has too, sorted: the index makes room by the least lately
+    /// read, and the pass keeps the latest [`LISTS`] it read. So its length is the type's rows.
+    fn listing(&self, world: &World, id: ComponentId) -> u64 {
+        let version = world.version();
+        let sorted = self.pass.listed.contains(&(id, version));
+        let rows = match sorted {
+            true => self.lists.iter().find(|listed| listed.id == id),
+            false => None,
+        };
+        let rows = rows.map_or_else(|| world.rows_of(id), |kept| kept.entities.len() as u64);
+        // A check of every table, in tests only: a debug build's calls would walk them too.
+        #[cfg(test)]
+        assert_eq!(
+            rows,
+            world.rows_of(id),
+            "a list the pass has is the type's rows"
+        );
+        hooks::each_listed(rows, !sorted)
+    }
+
     /// The living entities with component `id`, sorted by ID: kept from the last call while the
-    /// world's rows stay.
+    /// world's rows stay. The pass notes it as the latest it listed.
     fn listed(&mut self, world: &World, id: ComponentId) -> &[Entity] {
         let (serial, version) = world.version();
+        let noted = &mut self.pass.listed;
+        if let Some(at) = noted.iter().position(|&(of, _)| of == id) {
+            noted.remove(at);
+        } else if noted.len() == LISTS {
+            noted.remove(0);
+        }
+        noted.push((id, (serial, version)));
+        self.reads += 1;
+        let read = self.reads;
         let kept = self.lists.iter().position(|listed| listed.id == id);
         let at = match kept {
             Some(at) if (self.lists[at].serial, self.lists[at].version) == (serial, version) => {
+                self.lists[at].read = read;
                 return &self.lists[at].entities;
             }
             Some(at) => at,
@@ -190,18 +293,23 @@ impl Index {
                     version,
                     id,
                     entities: Vec::new(),
+                    read,
                 });
                 self.lists.len() - 1
             }
             None => {
-                let at = self.next;
-                self.next = (self.next + 1) % LISTS;
+                let least = self
+                    .lists
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, kept)| kept.read);
+                let (at, _) = least.expect("full");
                 self.lists[at].id = id;
                 at
             }
         };
         let listed = &mut self.lists[at];
-        (listed.serial, listed.version) = (serial, version);
+        (listed.serial, listed.version, listed.read) = (serial, version, read);
         listed.entities.clear();
         let tables = world.tables().iter().filter(|table| table.has(id));
         listed
@@ -217,17 +325,22 @@ impl Index {
 
 /// `gg.each(component)`: an array of the living entities with `component`, by ID. Allocates the
 /// array. The sorted list is kept while the world's rows stay, so calls in one tick sort once.
+///
+/// It pays first for each entity it sets, and for a sort of them unless the pass listed them as
+/// they are ([`Index`]).
 fn each(lua: &Lua, component: Lua_) -> mlua::Result<Table> {
     shared(|shared| {
         let component = type_arg(shared, "`gg.each`'s component", &component)?;
         reads(shared, &component, "listing the entities with")?;
         let world = shared.world.borrow();
         let Some(id) = world.component_named(&component) else {
+            pay_unknown(lua, &world, &component)?;
             let error = world.entities(Some(&component)).err();
             let error = error.expect("no type is named so");
             return Err(unknown(&component, &error));
         };
         let mut index = shared.index.borrow_mut();
+        super::charge(lua, index.listing(&world, id))?;
         let found = index.listed(&world, id);
         let array = lua.create_table_with_capacity(found.len(), 0)?;
         for (i, &entity) in (1..).zip(found.iter()) {
@@ -239,7 +352,7 @@ fn each(lua: &Lua, component: Lua_) -> mlua::Result<Table> {
 
 /// `gg.has(entity, component)`: false for a despawned entity, `gg.entity`, nil and a field's
 /// handle, like `gg.alive` says of them. Allocates nothing once its VM has been given the name.
-fn has(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
+fn has(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
     shared(|shared| {
         let entity = match entity {
             Lua_::Nil => None,
@@ -250,6 +363,7 @@ fn has(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
         reads(shared, &component, "asking whether an entity has")?;
         let world = shared.world.borrow();
         let Some(id) = world.component_named(&component) else {
+            pay_unknown(lua, &world, &component)?;
             let error = world.entities(Some(&component)).err();
             let error = error.expect("no type is named so");
             return Err(unknown(&component, &error));
@@ -262,7 +376,11 @@ fn has(_: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<bool> {
 ///
 /// Of several, it gives the one with the least ID. Allocates nothing once its VM has been given
 /// the name.
-fn find(_: &Lua, name: Lua_) -> mlua::Result<Lua_> {
+///
+/// It pays first: for a sort of the named entities, unless the pass's last find checked them and
+/// no name or row changed since ([`Index`]); else for a search among them. A sort pays for the
+/// names' bytes it may compare, and a search for the name's.
+fn find(lua: &Lua, name: Lua_) -> mlua::Result<Lua_> {
     shared(|shared| {
         let Lua_::String(name) = name else {
             return Err(argument("`gg.find`'s name", "an entity's name", &name));
@@ -270,11 +388,33 @@ fn find(_: &Lua, name: Lua_) -> mlua::Result<Lua_> {
         let name = text_of(shared, &name)?;
         reads(shared, "Name", "finding an entity by its")?;
         let world = shared.world.borrow();
-        // `Name` is registered when an entity first has one. Unregistered, no entity has one.
-        let Some(id) = world.component::<Name>() else {
+        let mut index = shared.index.borrow_mut();
+        let version = world.version();
+        let checked = index.pass.found == Some(version);
+        // `Name` is registered when an entity first has one. Unregistered, no entity has one, and
+        // a find pays as it does where none has one, as a world that registered it may be another
+        // peer's.
+        let id = world.component::<Name>();
+        let rows = match (id, checked) {
+            (Some(_), true) => index.named.sorted.len() as u64,
+            (Some(id), false) => world.rows_of(id),
+            (None, _) => 0,
+        };
+        #[cfg(test)]
+        assert!(
+            id.is_none_or(|id| rows == world.rows_of(id)),
+            "a checked index holds every named entity"
+        );
+        super::charge(lua, hooks::name_found(rows, checked, name.len() as u64))?;
+        let Some(id) = id else {
             return Ok(Lua_::Nil);
         };
-        let found = shared.index.borrow_mut().named.find(&world, id, &name);
+        if !checked {
+            let bytes = name_bytes(&world, id);
+            super::charge(lua, hooks::names_sorted(rows, bytes))?;
+        }
+        let found = index.named.find(&world, id, &name, checked);
+        index.pass.found = Some(version);
         Ok(found.map_or(Lua_::Nil, |entity| {
             Lua_::LightUserData(handle(entity.to_bits()))
         }))
@@ -301,6 +441,21 @@ fn reads(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
     let what = format!("{what} `{component}`");
     let message = ungranted(&format!("read:{component}"), &what);
     Err(mlua::Error::external(Error::new("mod.ungranted", message)))
+}
+
+/// Pays for the error for `component`, a type `world` lacks, before it's made
+/// ([`hooks::sought`]): its walk of every type's fields for one of that name, and its list of the
+/// types' names, which it pays for whole, as `gg.component`'s does. Then it pays for the bytes it
+/// compares, of each field whose name is as long as `component`.
+pub(super) fn pay_unknown(lua: &Lua, world: &World, component: &str) -> mlua::Result<()> {
+    let (types, bytes, fields) = world.unknown_walk();
+    let named = bytes.saturating_add(types.saturating_mul(4));
+    super::charge(lua, hooks::sought(fields, named))?;
+    let alike = world.fields_as_long(component.len());
+    super::charge(
+        lua,
+        hooks::sought(0, alike.saturating_mul(component.len() as u64)),
+    )
 }
 
 /// `error`, `reflect.unknown_type`, from asking about `component`.
@@ -396,7 +551,7 @@ mod tests {
         let check = |named: &mut Named, world: &World, step: &str| {
             let id = world.component::<Name>().expect("registered");
             for name in ["Gate", "Keep", "Moat", "Tower", ""] {
-                let found = named.find(world, id, name);
+                let found = named.find(world, id, name, false);
                 assert_eq!(found, scan(world, name), "{step}: {name:?}");
             }
         };
@@ -466,6 +621,31 @@ mod tests {
         let found: Option<LightUserData> =
             called(&mut host, &mut bare, "return gg.find(\"Gate\")", ()).expect("found");
         assert_eq!(found, None);
+    }
+
+    /// A script's write of a name makes the pass's next `gg.find` look again, so it finds the name
+    /// written, and the writes look `Name`'s type up once a world, not once each.
+    ///
+    /// Where each write looked it up by its Rust type, a thousand writes looked it up a thousand
+    /// times.
+    #[test]
+    fn a_name_written_is_found_and_writes_look_its_type_up_once() {
+        use super::super::NAMES_LOOKED;
+
+        let (mut world, _, _, keep) = world();
+        let mut host = Host::new(None).expect("Luau starts");
+        let text = "local keep = ...\nlocal N, E = gg.component(\"Name\"), gg.component(\"Enemy\")\n\
+                    local before = gg.find(\"Keep\")\n\
+                    for i = 1, 1000 do keep[N[\"0\"]] = \"Tower\" .. i end\n\
+                    for _, enemy in gg.each(\"Enemy\") do\n\
+                    \x20   for i = 1, 100 do enemy[E.health] = i end\n\
+                    end\n\
+                    return before, gg.find(\"Tower1000\"), gg.find(\"Keep\")";
+        NAMES_LOOKED.set(0);
+        let found: (LightUserData, LightUserData, Option<LightUserData>) =
+            called(&mut host, &mut world, text, held(keep)).expect("found");
+        assert_eq!(found, (held(keep), held(keep), None));
+        assert_eq!(NAMES_LOOKED.get(), 1);
     }
 
     /// `gg.play_sound` queues a sound by name from an entity, a point or nowhere. It allocates

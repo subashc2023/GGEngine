@@ -417,6 +417,8 @@ thread_local! {
     /// The characters [`Lookup`]s compared on this thread, as they were made and looked in, for
     /// tests.
     static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The lookups made of legends ([`Lookup::new`]), for tests of what a call reads.
+    pub(crate) static LOOKUPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Counts `count` of a [`Lookup`]'s comparisons in a test. Nothing otherwise.
@@ -473,6 +475,8 @@ impl<'m> Lookup<'m> {
     const SCAN: usize = 32;
 
     pub(crate) fn new(legend: &'m [Tile]) -> Self {
+        #[cfg(test)]
+        LOOKUPS.with(|made| made.set(made.get() + 1));
         let mut ascii = [Self::NONE; 128];
         // Last to first, so the first for a character counts.
         for (index, tile) in legend.iter().enumerate().rev() {
@@ -605,6 +609,26 @@ impl<'m> Lookup<'m> {
     pub(crate) fn solid(&self, symbol: char) -> bool {
         self.tile(symbol).is_some_and(|tile| tile.solid)
     }
+}
+
+/// The entries of a legend of `legend` tiles that [`Lookup::new`] reads and compares, and its
+/// lookups of the 128 ASCII characters' grounds, each counted as an entry. Each tile counts once.
+/// A legend longer than [`Lookup::SCAN`] adds n·⌈log2 n⌉ for the sort of its characters.
+/// A legend too long for its table adds all of them twice more for each ASCII character, as a
+/// scan would find the character's tile and that tile's `under`.
+pub(crate) fn lookup_entries(legend: usize) -> u64 {
+    let n = legend as u64;
+    let read = match n < u64::from(Lookup::NONE) {
+        true => n,
+        false => n.saturating_mul(257),
+    };
+    // `Lookup::sort`'s comparisons: a search for each character, and past `IN_PLACE` of them a
+    // sort of all, about n·⌈log2 n⌉ either way.
+    let sorted = match legend > Lookup::SCAN {
+        true => n.saturating_mul(u64::from(u64::BITS - (n - 1).leading_zeros())),
+        false => 0,
+    };
+    read.saturating_add(sorted).saturating_add(128)
 }
 
 /// The characters of `text` from column `from` up to column `to`, as many as it has.
@@ -954,6 +978,12 @@ impl TileMap {
     pub fn carve(&mut self, at: Vec2, radius: f32, with: char) -> u32 {
         let mut hit = Vec::new();
         self.reached(at, radius, |row, was| hit.push((row, was)));
+        self.carve_hit(&hit, with)
+    }
+
+    /// Puts `with` in place of each tile of `hit`, as [`reached`](Self::reached) gives them, and
+    /// returns how many.
+    fn carve_hit(&mut self, hit: &[(usize, Range<usize>)], with: char) -> u32 {
         let mut encoded = [0; 4];
         let with = &*with.encode_utf8(&mut encoded);
         // Last to first, so each row's byte ranges still hold their tiles.
@@ -963,42 +993,87 @@ impl TileMap {
         hit.len() as u32
     }
 
-    /// The bytes [`carve`](Self::carve) would add to the map's rows: `with`'s bytes past those of
-    /// each tile it replaces.
-    pub(crate) fn carved_bytes(&self, at: Vec2, radius: f32, with: char) -> u64 {
-        let with = with.len_utf8();
-        let mut bytes = 0u64;
-        if with > 1 {
-            self.reached(at, radius, |_, was| {
-                bytes += with.saturating_sub(was.len()) as u64;
-            });
+    /// The rows [`carve`](Self::carve) at `at` within `radius` walks, as places in `tiles`, and
+    /// the first and last columns in reach: `reached`'s, from the map's size and the arguments
+    /// alone. `None` where it reaches none.
+    fn carve_span(&self, at: Vec2, radius: f32) -> Option<(Range<usize>, u64, u64)> {
+        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
+            return None;
         }
-        bytes
+        let span = |from: f32| {
+            let first = (from - radius - 0.5).ceil();
+            let last = (from + radius - 0.5).floor();
+            let first = if first > 0.0 { first as u64 } else { 0 };
+            (last >= 0.0).then_some((first, last as u64))
+        };
+        let (Some((top, bottom)), Some((left, right))) = (span(-at.y), span(at.x)) else {
+            return None;
+        };
+        if top > bottom || left > right {
+            return None;
+        }
+        let end = usize::try_from(bottom.saturating_add(1)).unwrap_or(usize::MAX);
+        let end = end.min(self.tiles.len());
+        let start = usize::try_from(top).unwrap_or(usize::MAX).min(end);
+        Some((start..end, left, right))
+    }
+
+    /// What [`carve`](Self::carve) at `at` within `radius` looks at before it steps along a row,
+    /// from the lengths of the map's rows and legend alone: the rows in reach, and, where it
+    /// reaches any, the legend's entries its lookup reads ([`lookup_entries`]).
+    pub(crate) fn carve_reach(&self, at: Vec2, radius: f32) -> (u64, u64) {
+        let rows = self
+            .carve_span(at, radius)
+            .map_or(0, |(rows, ..)| rows.len() as u64);
+        let entries = match rows {
+            0 => 0,
+            _ => lookup_entries(self.legend.len()),
+        };
+        (rows, entries)
+    }
+
+    /// The most work [`carve`](Self::carve) at `at` within `radius` does along its rows in reach:
+    /// the bytes it steps over, from each row's start to the last column in reach; the bytes it may
+    /// move, a row's for each tile in reach of it that it replaces with a character of other bytes;
+    /// and the legend's entries it may compare, all of them for each tile it looks at, more than a
+    /// lookup of a character past ASCII compares ([`Lookup`]).
+    pub(crate) fn carve_work(&self, at: Vec2, radius: f32) -> (u64, u64, u64) {
+        let Some((rows, left, right)) = self.carve_span(at, radius) else {
+            return (0, 0, 0);
+        };
+        let legend = self.legend.len() as u64;
+        let (mut stepped, mut shifted, mut compared) = (0u64, 0u64, 0u64);
+        for row in &self.tiles[rows] {
+            let bytes = row.len() as u64;
+            // A character takes up to 4 bytes.
+            stepped = stepped.saturating_add(bytes.min(right.saturating_add(1).saturating_mul(4)));
+            let tiles = (right - left).saturating_add(1).min(bytes);
+            shifted = shifted.saturating_add(tiles.saturating_mul(bytes));
+            compared = compared.saturating_add(tiles.saturating_mul(legend));
+        }
+        (stepped, shifted, compared)
     }
 
     /// Gives `each` each solid tile whose middle is within `radius` of `at`, in the entity's space:
     /// its row, and where its character's bytes lie in the row. Rows go down, and each row's tiles
     /// left to right.
+    ///
+    /// It reads the legend for its lookup only where it reaches a row ([`carve_reach`](
+    /// Self::carve_reach)).
     fn reached(&self, at: Vec2, radius: f32, mut each: impl FnMut(usize, Range<usize>)) {
-        if !(at.is_finite() && radius.is_finite() && radius >= 0.0) {
+        // The rows and columns whose middles can be within reach, clamped to the map.
+        let Some((rows, left, right)) = self.carve_span(at, radius) else {
+            return;
+        };
+        if rows.is_empty() {
             return;
         }
-        // The rows and columns whose middles can be within reach, clamped to the map.
-        let span = |from: f32| {
-            let first = (from - radius - 0.5).ceil();
-            let last = (from + radius - 0.5).floor();
-            let first = if first > 0.0 { first as usize } else { 0 };
-            (last >= 0.0).then_some(first..=last as usize)
-        };
-        let (Some(rows), Some(columns)) = (span(-at.y), span(at.x)) else {
-            return;
-        };
+        let columns = usize::try_from(left).unwrap_or(usize::MAX)
+            ..=usize::try_from(right).unwrap_or(usize::MAX);
         let reach = radius * radius;
         let lookup = Lookup::new(&self.legend);
         for row in rows {
-            let Some(text) = self.tiles.get(row) else {
-                break;
-            };
+            let text = &self.tiles[row];
             let y = -(row as f32) - 0.5 - at.y;
             let mut places = (text.char_indices()).skip(*columns.start());
             let mut column = *columns.start();
@@ -1035,34 +1110,81 @@ impl TileMap {
 /// [`TileWorld::carve`](crate::TileWorld::carve) in each world's: a map scaled by 0.25 loses four
 /// times as many columns. A scaled map's radius follows its scale across.
 pub fn carve_tiles(world: &mut World, at: Vec2, radius: f32, with: char) -> u32 {
+    let hit = carve_reached(world, at, radius);
+    carve_hit(world, at, radius, with, hit)
+}
+
+/// Each map's solid tiles [`carve_tiles`] at `at` within `radius` replaces: each map, and its
+/// tiles' rows and bytes ([`TileMap::reached`]). It reads each legend once, for its lookup.
+///
+/// It walks every map, each placed in the world, and the rows in reach: a caller pays for those
+/// first ([`carve_reach`], [`carve_work`]).
+pub(crate) fn carve_reached(world: &World, at: Vec2, radius: f32) -> Carved {
+    let mut maps = Vec::new();
+    for_each_placed(world, at, radius, |entity, map, at, radius| {
+        let mut hit = Vec::new();
+        map.reached(at, radius, |row, was| hit.push((row, was)));
+        maps.push((entity, hit));
+    });
+    maps
+}
+
+/// Each map's tiles a carve replaces, as [`carve_reached`] finds them.
+pub(crate) type Carved = Vec<(Entity, Vec<(usize, Range<usize>)>)>;
+
+/// [`carve_tiles`] of the maps' tiles `hit` ([`carve_reached`]): it carves every tile world at
+/// `at` within `radius`, and puts `with` in place of each tile of `hit`.
+pub(crate) fn carve_hit(world: &mut World, at: Vec2, radius: f32, with: char, hit: Carved) -> u32 {
     let (at_world, radius_world) = (at.as_dvec2(), f64::from(radius));
     let mut carved = crate::tile_world::carve_worlds(world, at_world, radius_world, with);
-    if world.component::<TileMap>().is_none() {
-        return carved;
-    }
-    let maps: Vec<Entity> = (world.query::<(Entity, &TileMap)>())
-        .map(|(entity, _)| entity)
-        .collect();
-    for entity in maps {
-        let placed = world.global_transform(entity).expect("alive").matrix;
-        let scale = placed.matrix3.x_axis.length();
-        let local = (placed.inverse())
-            .transform_point3(at.as_dvec2().extend(0.0))
-            .truncate()
-            .as_vec2();
+    for (entity, hit) in hit {
         let map = world.get_mut::<TileMap>(entity).expect("queried");
-        carved += map.carve(local, (f64::from(radius) / scale) as f32, with);
+        carved += map.carve_hit(&hit, with);
     }
     carved
 }
 
-/// The most bytes [`carve_tiles`] would add to the world's measure: each map's tiles grown to
-/// `with`'s bytes ([`TileMap::carved_bytes`]), and the tile worlds' edits within reach.
-pub(crate) fn carve_bytes(world: &World, at: Vec2, radius: f32, with: char) -> u64 {
-    let mut bytes = crate::tile_world::carve_bound(world, f64::from(radius));
-    // A character of one byte replaces any in place.
-    if with.len_utf8() == 1 || world.component::<TileMap>().is_none() {
-        return bytes;
+/// What [`carve_tiles`] at `at` within `radius` looks at in each map before it steps along a row,
+/// from what the world holds: the rows in reach, and the legend's entries a lookup reads
+/// ([`TileMap::carve_reach`]). Tile worlds' legends are counted with their tiles
+/// ([`carve_tiles_looked`](crate::tile_world::carve_tiles_looked)).
+///
+/// It walks every map, each placed in the world, as the carve does: a caller pays for that first.
+pub(crate) fn carve_reach(world: &World, at: Vec2, radius: f32) -> (u64, u64) {
+    let (mut rows, mut entries) = (0u64, 0u64);
+    for_each_placed(world, at, radius, |_, map, at, radius| {
+        let (reached, read) = map.carve_reach(at, radius);
+        rows = rows.saturating_add(reached);
+        entries = entries.saturating_add(read);
+    });
+    (rows, entries)
+}
+
+/// The most work [`carve_tiles`] at `at` within `radius` does along maps' rows in reach, from what
+/// the world holds: the bytes it steps over and may move, and the legend's entries it may compare
+/// ([`TileMap::carve_work`]).
+///
+/// It walks the rows in reach: a caller pays for them first ([`carve_reach`]).
+pub(crate) fn carve_work(world: &World, at: Vec2, radius: f32) -> (u64, u64, u64) {
+    let (mut stepped, mut shifted, mut compared) = (0u64, 0u64, 0u64);
+    for_each_placed(world, at, radius, |_, map, at, radius| {
+        let (steps, moves, compares) = map.carve_work(at, radius);
+        stepped = stepped.saturating_add(steps);
+        shifted = shifted.saturating_add(moves);
+        compared = compared.saturating_add(compares);
+    });
+    (stepped, shifted, compared)
+}
+
+/// Gives `each` every map, with `at` and `radius` in its space, as [`carve_tiles`] takes them.
+fn for_each_placed(
+    world: &World,
+    at: Vec2,
+    radius: f32,
+    mut each: impl FnMut(Entity, &TileMap, Vec2, f32),
+) {
+    if world.component::<TileMap>().is_none() {
+        return;
     }
     for (entity, map) in world.query::<(Entity, &TileMap)>() {
         let Ok(placed) = world.global_transform(entity) else {
@@ -1074,10 +1196,18 @@ pub(crate) fn carve_bytes(world: &World, at: Vec2, radius: f32, with: char) -> u
             .transform_point3(at.as_dvec2().extend(0.0))
             .truncate()
             .as_vec2();
-        let grown = map.carved_bytes(local, (f64::from(radius) / scale) as f32, with);
-        bytes = bytes.saturating_add(grown);
+        each(entity, map, local, (f64::from(radius) / scale) as f32);
     }
-    bytes
+}
+
+/// The most bytes [`carve_hit`] of `hit` within `radius` would add to the world's measure: each
+/// map's tiles grown to `with`'s bytes, and the tile worlds' edits within reach.
+pub(crate) fn carve_bytes(world: &World, hit: &Carved, radius: f32, with: char) -> u64 {
+    let bytes = crate::tile_world::carve_bound(world, f64::from(radius));
+    let with = with.len_utf8();
+    let tiles = hit.iter().flat_map(|(_, hit)| hit);
+    let grown = tiles.map(|(_, was)| with.saturating_sub(was.len()) as u64);
+    grown.fold(bytes, u64::saturating_add)
 }
 
 /// The map whose tile holds `at`, in the world, with that tile's column and row: of the maps whose
@@ -1109,9 +1239,19 @@ fn map_at(world: &World, at: Vec2) -> Option<(EntityId, Entity, UVec2)> {
 }
 
 /// The tile holding `at`, in the world: a map's or a tile world's.
-enum Found {
+#[derive(Clone, Copy)]
+pub(crate) enum Found {
     Map(Entity, UVec2),
     World(Entity, [i64; 2]),
+}
+
+impl Found {
+    /// The map's or tile world's entity.
+    pub(crate) fn entity(self) -> Entity {
+        match self {
+            Self::Map(entity, _) | Self::World(entity, _) => entity,
+        }
+    }
 }
 
 /// Where [`TileMap::set`] puts a character in its row.
@@ -1126,7 +1266,9 @@ enum Put {
 
 /// The tile holding `at`, in the world: of the maps whose rows reach it and the tile worlds, which
 /// reach every point, the one of the lowest entity ID.
-fn tile_found(world: &World, at: Vec2) -> Option<Found> {
+///
+/// It places every map and tile world: a script's call pays for that first.
+pub(crate) fn tile_found(world: &World, at: Vec2) -> Option<Found> {
     let map = map_at(world, at);
     let tiles = crate::tile_world::lowest_at(world, at.as_dvec2());
     match (map, tiles) {
@@ -1149,7 +1291,15 @@ fn tile_found(world: &World, at: Vec2) -> Option<Found> {
 /// a tile exactly only within 2^24 units of the origin. Farther out, call
 /// [`TileWorld::tile`](crate::TileWorld::tile) with the tile's column and row.
 pub fn world_tile(world: &World, at: Vec2) -> Option<char> {
-    match tile_found(world, at)? {
+    tile_in(world, tile_found(world, at))
+}
+
+/// The character of tile `found` ([`tile_found`]), as [`world_tile`] reads it.
+///
+/// A map's row is walked to the tile's column: a script's call pays first for the bytes
+/// [`stepped_to`] counts.
+pub(crate) fn tile_in(world: &World, found: Option<Found>) -> Option<char> {
+    match found? {
         Found::Map(entity, tile) => {
             let map = world.get::<TileMap>(entity).expect("found");
             Some(map.symbol(tile.x, tile.y).unwrap_or(' '))
@@ -1164,7 +1314,15 @@ pub fn world_tile(world: &World, at: Vec2) -> Option<char> {
 /// It's how a game digs and builds tile by tile. Physics takes the change in at its next step,
 /// rebuilding only the colliders of the chunks it changed.
 pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
-    match tile_found(world, at) {
+    set_in(world, tile_found(world, at), symbol)
+}
+
+/// Puts `symbol` at tile `found` ([`tile_found`]), as [`set_world_tile`] does.
+///
+/// A map's row is walked to the tile's column, and past its end every row is read for the widest:
+/// a script's call pays first for [`stepped_to`] and [`widest_read`].
+pub(crate) fn set_in(world: &mut World, found: Option<Found>, symbol: char) -> bool {
+    match found {
         Some(Found::Map(entity, tile)) => {
             let map = world.get_mut::<TileMap>(entity).expect("found");
             map.set(tile.x, tile.y, symbol)
@@ -1176,11 +1334,13 @@ pub fn set_world_tile(world: &mut World, at: Vec2, symbol: char) -> bool {
     }
 }
 
-/// The most bytes [`set_world_tile`] would add to the world's measure: a map's row's spaces and
+/// The most bytes [`set_in`] would add to the world's measure: a map's row's spaces and
 /// `symbol`'s bytes ([`TileMap::set_bytes`]), or a tile world's edit where its tile holds none
 /// ([`set_tile_bytes`](crate::tile_world::set_tile_bytes)).
-pub(crate) fn set_world_tile_bytes(world: &World, at: Vec2, symbol: char) -> u64 {
-    match tile_found(world, at) {
+///
+/// It walks as [`set_in`] does.
+pub(crate) fn set_in_bytes(world: &World, found: Option<Found>, symbol: char) -> u64 {
+    match found {
         Some(Found::Map(entity, tile)) => {
             let map = world.get::<TileMap>(entity).expect("found");
             map.set_bytes(tile.x, tile.y, symbol)
@@ -1190,17 +1350,116 @@ pub(crate) fn set_world_tile_bytes(world: &World, at: Vec2, symbol: char) -> u64
     }
 }
 
+/// The bytes a read or set of tile `found` steps over along its map's row to the tile's column:
+/// the row's, up to 4 a character ([`row_chars`]). None for a tile world's.
+///
+/// It reads the row's length alone.
+pub(crate) fn stepped_to(world: &World, found: Option<Found>) -> u64 {
+    let Some(Found::Map(entity, tile)) = found else {
+        return 0;
+    };
+    let map = world.get::<TileMap>(entity).expect("found");
+    row_stepped(map, tile.x, tile.y)
+}
+
+/// The bytes a walk of `map`'s `row` to `column` steps over: the row's, up to 4 a character.
+fn row_stepped(map: &TileMap, column: u32, row: u32) -> u64 {
+    let bytes = map.tiles.get(row as usize).map_or(0, String::len) as u64;
+    bytes.min((u64::from(column) + 1).saturating_mul(4))
+}
+
+/// The map whose every row a set of `symbol` at tile `found` reads, for its widest: where the tile
+/// is past its row's end, and `symbol` isn't a space, which is there already
+/// ([`TileMap::set`]).
+///
+/// It walks the tile's row to its column: a caller pays for that first ([`stepped_to`]).
+pub(crate) fn widest_read(world: &World, found: Option<Found>, symbol: char) -> Option<&TileMap> {
+    let Some(Found::Map(entity, tile)) = found else {
+        return None;
+    };
+    let map = world.get::<TileMap>(entity).expect("found");
+    let past = symbol != ' ' && map.symbol(tile.x, tile.y).is_none();
+    past.then_some(map)
+}
+
 /// Whether a [`Footprint`](crate::Footprint) of `size` fits from the tile holding `at`, its front
 /// left, on the map or tile world [`world_tile`] reads, as [`fits`](crate::fits) says. False where
 /// there's none.
 pub fn world_fits(world: &World, at: Vec2, size: [u32; 2]) -> bool {
-    match tile_found(world, at) {
+    fits_in(world, tile_found(world, at), size)
+}
+
+/// Whether a footprint of `size` fits from tile `found` ([`tile_found`]), as [`world_fits`] says.
+///
+/// It walks the children of the map or tile world, reads its legend, and walks each of the
+/// footprint's rows on a map to its columns: a script's call pays first for those
+/// ([`fits_read`]).
+pub(crate) fn fits_in(world: &World, found: Option<Found>, size: [u32; 2]) -> bool {
+    match found {
         Some(Found::Map(entity, tile)) => {
             let tile = [i64::from(tile.x), i64::from(tile.y)];
             crate::fits(world, entity, tile, size, None)
         }
         Some(Found::World(entity, tile)) => crate::fits(world, entity, tile, size, None),
         None => false,
+    }
+}
+
+/// What [`fits_in`] of `size` at tile `found` reads besides each tile's symbol and the grid's
+/// children, as if it read every tile: the entries of the legend its lookup reads
+/// ([`lookup_entries`]), and all of the legend for each tile, more than a lookup of a character
+/// past ASCII compares; and the bytes the footprint's tiles step over along a map's rows to their columns
+/// ([`row_stepped`]).
+///
+/// It reads the lengths of the footprint's rows alone, at most [`MOST_ACROSS`](crate::MOST_ACROSS)
+/// of them.
+pub(crate) fn fits_read(world: &World, found: Option<Found>, size: [u32; 2]) -> (u64, u64) {
+    let rect = |at: [i64; 2]| {
+        let [columns, rows] = size;
+        let footprint = crate::Footprint {
+            columns,
+            rows,
+            solid: true,
+        };
+        footprint.tiles(at)
+    };
+    let entries = |legend: usize, [left, top, right, bottom]: [i64; 4]| {
+        // At most `MOST_ACROSS` a side.
+        let tiles = ((right - left + 1) * (bottom - top + 1)) as u64;
+        lookup_entries(legend).saturating_add(tiles.saturating_mul(legend as u64))
+    };
+    match found {
+        Some(Found::Map(entity, tile)) => {
+            let map = world.get::<TileMap>(entity).expect("found");
+            let rect = rect([i64::from(tile.x), i64::from(tile.y)]);
+            let [left, top, right, bottom] = rect;
+            let mut stepped = 0u64;
+            for row in top.max(0)..=bottom {
+                for column in left.max(0)..=right {
+                    let (Ok(column), Ok(row)) = (u32::try_from(column), u32::try_from(row)) else {
+                        continue;
+                    };
+                    stepped = stepped.saturating_add(row_stepped(map, column, row));
+                }
+            }
+            (entries(map.legend.len(), rect), stepped)
+        }
+        Some(Found::World(entity, tile)) => {
+            let tiles = world.get::<crate::TileWorld>(entity).expect("found");
+            (entries(tiles.legend.len(), rect(tile)), 0)
+        }
+        None => (0, 0),
+    }
+}
+
+/// The words of a generator's digest a call at tile `found` reads, as it makes the maker of the
+/// tile's tile world ([`digested_of`](crate::tile_world::digested_of)). None for a map's tile.
+///
+/// It reads lengths alone: a script's call pays for them first.
+pub(crate) fn maker_digested(world: &World, found: Option<Found>) -> u64 {
+    match found {
+        Some(Found::World(entity, _)) => crate::tile_world::digested_of(world, entity),
+        _ => 0,
     }
 }
 

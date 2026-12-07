@@ -202,6 +202,16 @@ impl<'g> Generator<'g> {
         }
     }
 
+    /// The words [`world_maker`](Self::world_maker) digests to find a maker it keeps: a
+    /// [`TerrainGen`]'s ([`TerrainGen::digested`]). None for a [`TileGen`], whose maker it makes
+    /// from its numbers.
+    pub(crate) fn digested(self) -> u64 {
+        match self {
+            Self::Side(_) => 0,
+            Self::Terrain(generator) => generator.digested(),
+        }
+    }
+
     /// What makes its tiles in a world without edges: the caves of a side view's rows from
     /// `height - lava` down are lava.
     pub(crate) fn world_maker(self) -> Maker {

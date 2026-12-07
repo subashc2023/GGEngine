@@ -49,7 +49,9 @@ type Each<'a> = dyn FnMut(Contact, Option<bool>) -> mlua::Result<()> + 'a;
 /// An array of a table for each contact of `entity`'s that `list` gives, in `list`'s order.
 ///
 /// `list` finds the entity's contacts by binary search (`World::contacts_of`), so a call costs
-/// the entity's contacts, not the world's.
+/// the entity's contacts, not the world's. Each table pays as it's made, as a value the engine
+/// makes ([`hooks::made_values`](super::hooks::made_values)). The world's contacts come by entity
+/// ID, so every peer pays alike.
 fn listed(
     lua: &Lua,
     entity: LightUserData,
@@ -68,6 +70,7 @@ fn listed(
             let Some(other) = contact.other(entity) else {
                 return Ok(());
             };
+            super::charge(lua, super::hooks::made_values(1, 0))?;
             found.raw_set(count + 1, table(lua, other, contact.sensor, started)?)?;
             count += 1;
             Ok(())

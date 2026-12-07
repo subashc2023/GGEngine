@@ -3683,7 +3683,8 @@ fn tables_of_a_type_s_handles_share_its_names() {
     assert_eq!(limit(&host), made_with - lowered, "no handle made");
     let named = host.shared.named.borrow();
     assert_eq!(named.len(), 1);
-    assert_eq!(Rc::strong_count(&named[0]), 18, "one list, 17 tables'");
+    let list = named.values().next().expect("one list");
+    assert_eq!(Rc::strong_count(list), 18, "one list, 17 tables'");
 }
 
 /// A table of handles that fails for want of memory still counts the handles it made, so the
@@ -6017,6 +6018,22 @@ fn charges_last_about_a_loop_s_budget() {
                 .to_owned(),
         ),
     ];
+    // A call into a script that loops a call in a world made for it ([`worldly_cases`]).
+    let worldly = |setup: &Made, body: &str| {
+        let mut least = f64::MAX;
+        for _ in 0..3 {
+            let mut world = World::default();
+            let entity = setup(&mut world);
+            let mut host = Host::new(None).expect("Luau starts");
+            let start = Instant::now();
+            let ran = called::<()>(&mut host, &mut world, body, of(entity));
+            let took = start.elapsed().as_secs_f64();
+            assert!(over(&ran), "{body}: {ran:?}");
+            least = least.min(took);
+        }
+        least
+    };
+    let worlds = worldly_cases();
     // The first runs warm the machine up, which would make the loop's budget look long.
     budget(&cases[0].1);
     let looped = budget(&cases[0].1);
@@ -6033,4 +6050,1468 @@ fn charges_last_about_a_loop_s_budget() {
     for (name, body) in &ticks {
         show(name, ticked(body));
     }
+    for (name, setup, body) in &worlds {
+        show(name, worldly(setup, body));
+    }
+}
+
+/// A world for a measure of a call whose work grows with the world, and the entity its loop is
+/// given ([`charges_last_about_a_loop_s_budget`]).
+type Made = fn(&mut World) -> Entity;
+
+/// The cases of [`charges_last_about_a_loop_s_budget`] whose calls' work grows with the world:
+/// each its name, its world, and a call's loop, given the world's entity.
+fn worldly_cases() -> Vec<(&'static str, Made, &'static str)> {
+    use crate::{
+        Belt, BeltItem, BeltItems, BodyType, BoxCollider3D, Name, NavMeshVolume, Need, Needs,
+        RigidBody3D, Sand, SandMaterial, SandMotion, Swarmer2D, Tile, TileMap, Transform, Tween,
+        Tweens,
+    };
+    use gg_core::math::Vec4;
+
+    fn wide(world: &mut World, fields: u32) {
+        let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+        let wide = (0..fields).map(|f| number(format!("f{f}"))).collect();
+        world.declare("Wide", "", wide).expect("declared");
+    }
+    fn crowd(world: &mut World) -> Entity {
+        wide(world, 1);
+        for i in 0..10_000 {
+            let named = world.spawn(Name(format!("n{i}")));
+            world.add_default(named, "Wide").expect("added");
+        }
+        world.spawn(())
+    }
+    fn maze(world: &mut World) -> Entity {
+        let fixed = || RigidBody3D {
+            body_type: BodyType::Static,
+            ..RigidBody3D::default()
+        };
+        let slab = |x: f64, scale: Vec3| Transform {
+            translation: DVec3::new(x, -0.5, 0.0),
+            scale,
+            ..Transform::IDENTITY
+        };
+        world.spawn((
+            slab(0.0, Vec3::new(40.0, 1.0, 40.0)),
+            fixed(),
+            BoxCollider3D::default(),
+        ));
+        for x in 0..12 {
+            for z in 0..12 {
+                let (x, z) = (f64::from(x) * 3.0 - 16.5, f64::from(z) * 3.0 - 16.5);
+                let pillar = Transform::from_xyz(x, 1.0, z);
+                world.spawn((pillar, fixed(), BoxCollider3D::default()));
+            }
+        }
+        world.spawn((
+            slab(60.0, Vec3::new(4.0, 1.0, 4.0)),
+            fixed(),
+            BoxCollider3D::default(),
+        ));
+        let volume = NavMeshVolume {
+            size: Vec3::new(90.0, 4.0, 44.0),
+            ..NavMeshVolume::default()
+        };
+        world.spawn((Transform::from_xyz(20.0, 0.0, 0.0), volume));
+        let (from, to) = (Vec3::new(-19.0, 0.0, -19.0), Vec3::new(60.0, 0.0, 0.0));
+        assert_eq!(
+            world.find_path(from, to),
+            None,
+            "baked, with no path to the island"
+        );
+        world.spawn(())
+    }
+    vec![
+        (
+            "DIGITS: math.sin of digits",
+            |world| world.spawn(()),
+            "local s = string.rep(\"1\", 65536) while true do pcall(math.sin, s) end",
+        ),
+        (
+            "BELTED: a line's items",
+            |world| {
+                let items = BeltItems(vec![BeltItem { gap: 1, kind: 0 }; 100_000]);
+                let belt = Belt {
+                    length: 1 << 26,
+                    spacing: 1,
+                    items,
+                    ..Belt::default()
+                };
+                world.spawn(belt)
+            },
+            "local e = ... while true do gg.belt_insert(e, 0, 1) gg.belt_take(e, 0, 0) end",
+        ),
+        (
+            "VALUE: gg.load",
+            |world| {
+                let list = Value::List(vec![Value::F64(1.0); 10_000]);
+                world.insert_resource(super::saves::Saves::of("big", list));
+                world.spawn(())
+            },
+            "while true do local t = gg.load(\"big\") end",
+        ),
+        (
+            "SOUGHT: an unknown type's error",
+            |world| {
+                let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+                for t in 0..50 {
+                    let fields = (0..1000).map(|f| number(format!("f{f}"))).collect();
+                    world
+                        .declare(&format!("T{t}"), "", fields)
+                        .expect("declared");
+                }
+                world.spawn(())
+            },
+            "local e = ... while true do pcall(gg.has, e, \"Nope\") end",
+        ),
+        (
+            "VALUE: gg.add of 32 fields",
+            |world| {
+                wide(world, 32);
+                world.spawn(())
+            },
+            "local e = ... while true do gg.add(e, \"Wide\") gg.remove(e, \"Wide\") end",
+        ),
+        (
+            "FIELD: gg.tween among 1,000 tweens",
+            |world| {
+                wide(world, 1000);
+                let e = world.spawn(());
+                world.add_default(e, "Wide").expect("added");
+                let tweens = (1..1000).map(|f| Tween::new("Wide", &format!("f{f}"), 0.0, 1.0, 1.0));
+                world.insert(e, Tweens(tweens.collect())).expect("alive");
+                e
+            },
+            "local e, W = ..., gg.component(\"Wide\") while true do gg.tween(e, W.f0, 1, 1) end",
+        ),
+        (
+            "FIELD: gg.need among 10,000",
+            |world| {
+                let need = |n| Need {
+                    name: format!("n{n}"),
+                    ..Need::default()
+                };
+                let needs = Needs {
+                    needs: (0..10_000).map(need).collect(),
+                };
+                world.spawn(needs)
+            },
+            "local e = ... while true do local n = gg.need(e, \"n\") end",
+        ),
+        (
+            "RANKED: gg.find after a spawn",
+            crowd,
+            "while true do gg.spawn({}) local f = gg.find(\"n7\") end",
+        ),
+        (
+            "LISTED: gg.find unchanged",
+            crowd,
+            "while true do local f = gg.find(\"n7\") end",
+        ),
+        (
+            "RANKED: gg.each after a spawn",
+            crowd,
+            "while true do gg.spawn({ Wide = {} }) local l = gg.each(\"Wide\") end",
+        ),
+        (
+            "LISTED: gg.each unchanged",
+            crowd,
+            "while true do local l = gg.each(\"Wide\") end",
+        ),
+        (
+            "SEARCHED: gg.find_path",
+            maze,
+            "local from, to = vector.create(-19, 0, -19), vector.create(60, 0, 0)\n\
+             while true do local p = gg.find_path(from, to) end",
+        ),
+        (
+            "ROWS: gg.nearest_swarmer",
+            |world| {
+                for i in 0..20_000 {
+                    let at = Transform::from_xyz(f64::from(i), 0.0, 0.0);
+                    world.spawn((at, Swarmer2D::default()));
+                }
+                world.spawn(())
+            },
+            "local at = vector.create(-5, 0, 0) while true do gg.nearest_swarmer(at) end",
+        ),
+        (
+            "STEPPED_OVER: gg.carve far along its rows",
+            |world| {
+                let map = TileMap {
+                    tiles: vec!["#".repeat(4096); 64],
+                    legend: vec![Tile::new('#', 0).solid()],
+                    ..TileMap::default()
+                };
+                world.spawn((Transform::IDENTITY, map))
+            },
+            "local at = vector.create(4000.5, -0.5, 0) while true do gg.carve(at, 0.2) end",
+        ),
+        (
+            "TILE: gg.paint_sand",
+            |world| {
+                let materials = ["air", "sand", "water"]
+                    .map(|name| SandMaterial::new(name, SandMotion::Powder, 1.0, Vec4::ONE));
+                let mut grid = Sand::new(512, 512, materials.to_vec());
+                grid.make();
+                world.spawn((Transform::IDENTITY, grid))
+            },
+            "local at, n = vector.create(256, -256, 0), 0\n\
+             while true do n = 1 - n gg.paint_sand(at, 16, n == 0 and \"sand\" or \"water\") end",
+        ),
+        (
+            "PLACED: gg.carve among 1,000 empty maps",
+            empty_maps,
+            "local at = vector.create(1, -1, 0) while true do gg.carve(at, 1) end",
+        ),
+        (
+            "PLACED: gg.tile among 1,000 empty maps",
+            empty_maps,
+            "local at = vector.create(1, -1, 0) while true do local t = gg.tile(at) end",
+        ),
+        (
+            "PLACED: gg.paint_sand among 1,000 grids out of reach",
+            |world| {
+                let materials = ["air", "sand"]
+                    .map(|name| SandMaterial::new(name, SandMotion::Powder, 1.0, Vec4::ONE));
+                for _ in 0..1000 {
+                    let mut grid = Sand::new(1, 1, materials.to_vec());
+                    grid.make();
+                    world.spawn((Transform::IDENTITY, grid));
+                }
+                world.spawn(())
+            },
+            "local at = vector.create(1e6, 1e6, 0) while true do gg.paint_sand(at, 1, \"sand\") end",
+        ),
+        (
+            "LOOKED_UP: gg.carve of a tile past ASCII, a legend of 10,000",
+            |world| {
+                let tiles =
+                    (0..10_000u32).map(|n| Tile::new(char::from_u32(0x4e00 + n).unwrap_or('#'), 0));
+                let map = TileMap {
+                    tiles: vec!["é".to_owned()],
+                    legend: tiles.collect(),
+                    ..TileMap::default()
+                };
+                world.spawn((Transform::IDENTITY, map))
+            },
+            "local at = vector.create(0.5, -0.5, 0) while true do gg.carve(at, 0.2) end",
+        ),
+        (
+            "LOOKED_UP: gg.paint_sand of a grid of 256 materials",
+            |world| {
+                let materials = (0..256).map(|m| {
+                    let name = format!("m{m}");
+                    SandMaterial::new(&name, SandMotion::Powder, 1.0, Vec4::ONE)
+                });
+                let grid = Sand::new(512, 512, materials.collect());
+                let grid = world.spawn((Transform::IDENTITY, grid));
+                // A step, so a change wakes the cells round it.
+                crate::sand::step(world);
+                grid
+            },
+            "local at, n = vector.create(256, -256, 0), 0\n\
+             while true do n = 1 - n gg.paint_sand(at, 16, n == 0 and \"m1\" or \"m2\") end",
+        ),
+        (
+            "NAMES_COMPARED: gg.find, 100 1 KiB names",
+            |world| {
+                for i in 0..100 {
+                    world.spawn(Name(format!("{}{i:03}", "n".repeat(1024))));
+                }
+                world.spawn(())
+            },
+            "while true do gg.spawn({ Name = \"z\" }) local f = gg.find(\"q\") end",
+        ),
+        (
+            "HIT: gg.strike sending 500 SwarmHits",
+            |world| {
+                for i in 0..500 {
+                    let at = Transform::from_xyz(f64::from(i), 0.0, 0.0);
+                    let swarmer = Swarmer2D {
+                        events: true,
+                        ..Swarmer2D::default()
+                    };
+                    world.spawn((at, swarmer));
+                }
+                world.spawn(())
+            },
+            "while true do gg.strike(vector.zero, 1e6, 0) end",
+        ),
+        (
+            "CHILD: gg.fits on a map of 1,000 children",
+            |world| {
+                let map = TileMap {
+                    tiles: vec![" ".repeat(4); 4],
+                    ..TileMap::default()
+                };
+                let map = world.spawn((Transform::IDENTITY, map));
+                for i in 0..1000 {
+                    let at = Transform::from_xyz(-10.0 - f64::from(i), 0.0, 0.0);
+                    let footprint = crate::Footprint {
+                        columns: 1,
+                        rows: 1,
+                        solid: true,
+                    };
+                    let child = world.spawn((at, footprint));
+                    world.set_parent(child, Some(map)).expect("alive");
+                }
+                world.spawn(())
+            },
+            "local at = vector.create(1.5, -1.5, 0) while true do local f = gg.fits(at, 1, 1) end",
+        ),
+        (
+            "STEPPED_OVER: gg.tile far along é",
+            |world| {
+                let map = TileMap {
+                    tiles: vec!["é".repeat(100_000)],
+                    ..TileMap::default()
+                };
+                world.spawn((Transform::IDENTITY, map))
+            },
+            "local at = vector.create(99999.5, -0.5, 0) while true do local t = gg.tile(at) end",
+        ),
+        (
+            "ROWS_COUNTED: gg.set_tile past a row's end",
+            |world| {
+                let mut tiles = vec![String::new()];
+                tiles.extend((0..200).map(|_| "é".repeat(1000)));
+                let map = TileMap {
+                    tiles,
+                    ..TileMap::default()
+                };
+                world.spawn((Transform::IDENTITY, map))
+            },
+            "local at = vector.create(5000.5, -0.5, 0) while true do gg.set_tile(at, \"#\") end",
+        ),
+    ]
+}
+
+/// 1,000 empty maps, for the measures of calls that look among them.
+fn empty_maps(world: &mut World) -> Entity {
+    for _ in 0..1000 {
+        let map = crate::TileMap::default();
+        world.spawn((crate::Transform::IDENTITY, map));
+    }
+    world.spawn(())
+}
+
+/// Whether `ran` failed past its call's budget.
+fn over<R: std::fmt::Debug>(ran: &mlua::Result<R>) -> bool {
+    (ran.as_ref()).is_err_and(|error| error.to_string().contains("ran past its budget"))
+}
+
+/// An entity's handle, as a script holds it.
+fn of(entity: Entity) -> mlua::LightUserData {
+    handle(entity.to_bits())
+}
+
+/// A table of handles finds each handle by its field's name, and its type by its name, so a table
+/// of a type's 25 fields looks up 26 among a VM's 5,000 handles. A table of a type of a 1 KiB name,
+/// among 200 named alike but for their last bytes, looks up 2.
+///
+/// Where it scanned the VM's handles, it looked at thousands for each field: a budget of
+/// `gg.component` of a type of 5,000 fields lasted 25 loops'. Where it found its type's name by a
+/// scan of the handles, it compared each type's long name.
+#[test]
+fn a_table_of_handles_finds_each_handle_by_name() {
+    use super::fields::LOOKED;
+
+    let mut world = World::default();
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    for t in 0..200 {
+        let fields = (0..25).map(|f| number(format!("f{f}"))).collect();
+        world
+            .declare(&format!("T{t}"), "", fields)
+            .expect("declared");
+    }
+    let long = |t: u32| format!("{}{t:03}", "L".repeat(1024));
+    for t in 0..200 {
+        let fields = vec![number("f".to_owned())];
+        world.declare(&long(t), "", fields).expect("declared");
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    host.lua
+        .globals()
+        .raw_set("long", long(7))
+        .expect("a global");
+    let reached = "for t = 0, 199 do local _ = gg.component(\"T\" .. t) end\n\
+                   local L = string.rep(\"L\", 1024)\n\
+                   for t = 0, 199 do local _ = gg.component(L .. string.format(\"%03d\", t)) end";
+    called::<()>(&mut host, &mut world, reached, ()).expect("reached");
+    LOOKED.set(0);
+    let one = "local _ = gg.component(\"T1\")";
+    called::<()>(&mut host, &mut world, one, ()).expect("reached");
+    assert_eq!(LOOKED.get(), 26, "a type of 25 fields among 5,000 handles");
+    LOOKED.set(0);
+    let one = "local _ = gg.component(long)";
+    called::<()>(&mut host, &mut world, one, ()).expect("reached");
+    assert_eq!(LOOKED.get(), 2, "a type among 200 of long names alike");
+}
+
+/// `gg.belt_insert` and `gg.belt_take` pay for the items their line holds, which they walk and
+/// shift: a loop of them on a line of a million items runs past its budget, and a take from a short
+/// line goes on.
+///
+/// Where each cost one interrupt, the loop walked 400 million items.
+#[test]
+fn a_line_s_calls_pay_for_its_items() {
+    use crate::{Belt, BeltItem, BeltItems};
+
+    let mut world = World::default();
+    let items = |count| BeltItems(vec![BeltItem { gap: 1, kind: 0 }; count]);
+    let belt = Belt {
+        length: 1 << 26,
+        spacing: 1,
+        items: items(1_000_000),
+        ..Belt::default()
+    };
+    let line = world.spawn(belt);
+    let mut host = Host::new(None).expect("Luau starts");
+    let looped = "local line = ...\n\
+                  for i = 1, 200 do gg.belt_insert(line, 0, 1) gg.belt_take(line, 0, 0) end";
+    let ran = called::<()>(&mut host, &mut world, looped, of(line));
+    assert!(over(&ran), "{ran:?}");
+    world.get_mut::<Belt>(line).expect("a line").items = items(33);
+    let once = "local line = ...\ngg.belt_take(line, 0, 0)";
+    called::<()>(&mut host, &mut world, once, of(line)).expect("a take of a short line fits");
+}
+
+/// A number given as a string pays for its digits, and is converted once: a loop of calls given a
+/// MiB of them runs past its budget, whichever call reads the number, `math.random` included, and
+/// a numeric string still reads as its number. `gg.fits` pays 2 digits an interrupt, where it
+/// paid 8 digits one.
+///
+/// Where mlua converted it unpaid, the loops ran their 200 calls, converting 200 MiB, and the 4
+/// calls of `gg.fits` fit.
+#[test]
+fn a_number_given_as_digits_pays_for_them() {
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let digits = "local s = string.rep(\"1\", 1048576)\n";
+    for (call, calls) in [
+        ("pcall(gg.quat.from_rotation_x, s)", 200),
+        ("pcall(math.sin, s)", 200),
+        ("pcall(math.random, s)", 200),
+        ("pcall(gg.nearest_swarmer, vector.create(0, 0, 0), s)", 200),
+        ("pcall(gg.fits, vector.create(0, 0, 0), s, 1)", 4),
+    ] {
+        let looped = format!("{digits}for i = 1, {calls} do {call} end");
+        let ran = called::<()>(&mut host, &mut world, &looped, ());
+        assert!(over(&ran), "{call}: {ran:?}");
+    }
+    let read = "return math.atan2(\"0\", \"1\"), math.random(\"1\"), \
+                gg.quat.from_rotation_x(\"0\")";
+    let read: (f64, f64, mlua::Vector) = called(&mut host, &mut world, read, ()).expect("read");
+    assert_eq!((read.0, read.1, read.2.w()), (0.0, 1.0, 1.0));
+    let refused = called::<()>(&mut host, &mut world, "math.sin(\"one\")", ());
+    let refused = refused.expect_err("not a number").to_string();
+    assert!(refused.contains("string"), "{refused}");
+}
+
+/// The error for a type the world lacks pays first for its walk of every type's fields, which it
+/// looks among for a field of that name, and for its list of the types: a loop of such errors
+/// among 50,000 fields runs past its budget, whichever call makes it.
+///
+/// Where they paid for the name alone, each loop walked 20 million fields.
+#[test]
+fn an_unknown_type_s_error_pays_for_its_walk() {
+    let mut world = World::default();
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    for t in 0..50 {
+        let fields = (0..1000).map(|f| number(format!("f{f}"))).collect();
+        world
+            .declare(&format!("T{t}"), "", fields)
+            .expect("declared");
+    }
+    let entity = world.spawn(());
+    let mut host = Host::new(None).expect("Luau starts");
+    for call in [
+        "pcall(gg.has, e, \"Nope\")",
+        "pcall(gg.each, \"Nope\")",
+        "pcall(gg.add, e, \"Nope\")",
+        "pcall(gg.remove, e, \"Nope\")",
+        "pcall(gg.spawn, { Nope = {} })",
+    ] {
+        let looped = format!("local e = ...\nfor i = 1, 400 do {call} end");
+        let ran = called::<()>(&mut host, &mut world, &looped, of(entity));
+        assert!(over(&ran), "{call}: {ran:?}");
+    }
+    let once = called::<()>(&mut host, &mut world, "gg.has(..., \"Nope\")", of(entity));
+    assert_eq!(code_of(&once), Some("reflect.unknown_type"));
+}
+
+/// `gg.load` pays first for what it makes, as `gg.data` does: a loop of loads of a save of 900,000
+/// values runs past its budget before it makes the first, and a load of a thousand fits.
+///
+/// Where it paid for the save's name alone, the loop made 2.7 million values.
+#[test]
+fn a_load_pays_for_its_save() {
+    use super::saves::Saves;
+
+    let mut world = World::default();
+    let list = |count| Value::List(vec![Value::F64(1.0); count]);
+    world.insert_resource(Saves::of("big", list(900_000)));
+    let mut host = Host::new(None).expect("Luau starts");
+    let looped = "for i = 1, 3 do local t = gg.load(\"big\") end";
+    let ran = called::<()>(&mut host, &mut world, looped, ());
+    assert!(over(&ran), "{ran:?}");
+    world.insert_resource(Saves::of("small", list(1000)));
+    let read = "return #gg.load(\"small\")";
+    let read: usize = called(&mut host, &mut world, read, ()).expect("a small save fits");
+    assert_eq!(read, 1000);
+}
+
+/// `gg.find` and `gg.each` pay as if their index were made afresh at each pass: for a sort of
+/// what they read after the world's rows changed. A loop that spawns and then finds or lists among
+/// 10,000 entities runs past its budget, and finds and lists in a pass where nothing changed cost
+/// little.
+///
+/// Where they paid for the name alone, each loop sorted or scanned 10,000 entities 100 times.
+#[test]
+fn finding_after_a_change_pays_for_a_sort() {
+    use crate::Name;
+
+    #[derive(Clone, Component)]
+    struct Crowd;
+
+    let mut world = World::default();
+    world.register::<Crowd>().expect("described");
+    for i in 0..10_000 {
+        world.spawn((Crowd, Name(format!("n{i}"))));
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    for call in ["local e = gg.find(\"n7\")", "local l = gg.each(\"Crowd\")"] {
+        let looped = format!("for i = 1, 100 do gg.spawn({{ Crowd = {{}} }}) {call} end");
+        let ran = called::<()>(&mut host, &mut world, &looped, ());
+        assert!(over(&ran), "{call}: {ran:?}");
+    }
+    let finds = "for i = 1, 2000 do local e = gg.find(\"n7\") end";
+    called::<()>(&mut host, &mut world, finds, ()).expect("unchanged finds fit");
+    let lists = "for i = 1, 2 do local l = gg.each(\"Crowd\") end";
+    called::<()>(&mut host, &mut world, lists, ()).expect("unchanged lists fit");
+}
+
+/// `gg.find`'s sort pays for the bytes of the names it compares, which a comparison of two names
+/// alike at their start costs: a loop that spawns a named entity and then finds, among 200
+/// entities named by 16 KiB alike but for their last bytes, runs past its budget at its first find.
+/// Among short names, the same loop fits.
+///
+/// Where the sort paid for its comparisons alone, each find compared some 25 MB of names, and
+/// the loop's 50 finds 1.3 GB.
+#[test]
+fn a_find_pays_for_the_bytes_its_sort_compares() {
+    use crate::Name;
+
+    let named = |long: bool| {
+        let mut world = World::default();
+        for i in 0..200 {
+            let name = match long {
+                true => format!("{}{i:03}", "n".repeat(16 << 10)),
+                false => format!("n{i}"),
+            };
+            world.spawn(Name(name));
+        }
+        world
+    };
+    let looped = "for i = 1, 50 do gg.spawn({ Name = \"z\" }) local e = gg.find(\"q\") end";
+    let mut host = Host::new(None).expect("Luau starts");
+    let ran = called::<()>(&mut host, &mut named(true), looped, ());
+    assert!(over(&ran), "long names: {ran:?}");
+    let mut host = Host::new(None).expect("Luau starts");
+    called::<()>(&mut host, &mut named(false), looped, ()).expect("short names fit");
+}
+
+/// Whether a loop of `call`, `times` times in one call into a script, runs past its budget:
+/// `at` is (1, -1), `e` the entity given, and `host` holds what globals the call names.
+fn loops_past(host: &mut Host, world: &mut World, call: &str, times: u32, entity: Entity) -> bool {
+    let looped =
+        format!("local at, e = vector.create(1, -1, 0), ...\nfor i = 1, {times} do {call} end");
+    let ran = called::<()>(host, world, &looped, of(entity));
+    let past = over(&ran);
+    assert!(past || ran.is_ok(), "{call}: {ran:?}");
+    past
+}
+
+/// A world of 20,000 swarmers in a row, for the calls that walk them.
+fn swarm() -> World {
+    let mut world = World::default();
+    for i in 0..20_000 {
+        let at = crate::Transform::from_xyz(f64::from(i), 0.0, 0.0);
+        world.spawn((at, crate::Swarmer2D::default()));
+    }
+    world
+}
+
+/// `gg.nearest_swarmer` pays first for its walk of every swarmer: a loop of it among 20,000 runs
+/// past its budget. Where it cost one interrupt, the loop walked 4 million.
+#[test]
+fn a_search_for_the_nearest_swarmer_pays_for_the_swarmers() {
+    let mut world = swarm();
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    let call = "gg.nearest_swarmer(at)";
+    assert!(loops_past(&mut host, &mut world, call, 200, e));
+}
+
+/// `gg.strike` pays first for its three walks of every swarmer: a loop of it among 20,000 runs
+/// past its budget. Where it cost one interrupt, the loop walked 12 million.
+#[test]
+fn a_strike_pays_for_the_swarmers() {
+    let mut world = swarm();
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    assert!(loops_past(
+        &mut host,
+        &mut world,
+        "gg.strike(at, 1, 0)",
+        200,
+        e
+    ));
+}
+
+/// A strike pays for each `SwarmHit` it sends what sending one costs: one that hits 5,000
+/// swarmers with events fits its call's budget, and sends each its hit.
+///
+/// Where each hit paid as six of Luau's values, 192 interrupts, such a strike took nearly all of
+/// its budget, and a game striking 5,000 swarmers failed.
+#[test]
+fn a_strike_of_thousands_fits() {
+    use crate::{Swarmer2D, Transform};
+
+    let mut world = World::default();
+    for i in 0..5_000 {
+        let at = Transform::from_xyz(f64::from(i % 100), f64::from(i / 100), 0.0);
+        let swarmer = Swarmer2D {
+            events: true,
+            ..Swarmer2D::default()
+        };
+        world.spawn((at, swarmer));
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    let struck = "local struck = 0\n\
+                  for i = 1, 2 do struck = struck + gg.strike(vector.zero, 1e6, 0) end\n\
+                  return struck";
+    let struck: u32 = called(&mut host, &mut world, struck, ()).expect("fits");
+    assert_eq!(struck, 10_000);
+    world.turn_events();
+    let hit = world.component_named("Swarmer2D").expect("registered");
+    let sent = (0..world.received_events())
+        .filter_map(|at| world.received_event(at))
+        .filter(|&(entity, name, _)| name == "SwarmHit" && world.has(entity, hit))
+        .count();
+    assert_eq!(sent, 10_000);
+}
+
+/// `gg.carve` pays first for the bytes it steps over and moves along the rows in reach: a loop of
+/// it over a map of 512 rows of 512 solid tiles runs past its budget. Where it paid for its symbol
+/// alone, the loop stepped over and carved 50 million tiles.
+#[test]
+fn a_carve_pays_for_the_tiles_in_reach() {
+    use crate::{Tile, TileMap, Transform};
+
+    let mut world = World::default();
+    let map = TileMap {
+        tiles: vec!["#".repeat(512); 512],
+        legend: vec![Tile::new('#', 0).solid()],
+        ..TileMap::default()
+    };
+    world.spawn((Transform::IDENTITY, map));
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    assert!(loops_past(
+        &mut host,
+        &mut world,
+        "gg.carve(at, 1e9)",
+        200,
+        e
+    ));
+}
+
+/// Whether a loop of `gg.carve(at, 1e9)`, `times` times, runs past its budget in a world of `map`
+/// and the maps `more` adds.
+fn carves_past(map: crate::TileMap, more: usize, times: u32) -> bool {
+    let mut world = World::default();
+    world.spawn((crate::Transform::IDENTITY, map));
+    for _ in 0..more {
+        let map = crate::TileMap::default();
+        world.spawn((crate::Transform::IDENTITY, map));
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    loops_past(&mut host, &mut world, "gg.carve(at, 1e9)", times, e)
+}
+
+/// `gg.carve` pays first for each map it places, though it reaches none: a loop of it far from
+/// 20,000 maps runs past its budget, and one far from a single map fits. Where it paid only for
+/// what it reached of the maps, the loop placed 12 million maps.
+#[test]
+fn a_carve_pays_for_each_map_it_looks_at() {
+    let far = |maps: usize| {
+        let mut world = World::default();
+        for _ in 0..maps {
+            let map = crate::TileMap {
+                tiles: vec!["#".to_owned()],
+                ..crate::TileMap::default()
+            };
+            world.spawn((crate::Transform::IDENTITY, map));
+        }
+        let mut host = Host::new(None).expect("Luau starts");
+        let e = world.spawn(());
+        let call = "gg.carve(vector.create(-1e6, 1e6, 0), 1)";
+        loops_past(&mut host, &mut world, call, 200, e)
+    };
+    assert!(far(20_000), "20,000 maps");
+    assert!(!far(1), "one map");
+}
+
+/// `gg.carve` pays first for each row in reach, before it steps along them: a loop of it over a
+/// map of 2 million empty rows runs past its budget. Where it paid only for the rows' bytes, the
+/// loop stepped over 400 million rows.
+#[test]
+fn a_carve_pays_for_each_row_in_reach() {
+    let map = crate::TileMap {
+        tiles: vec![String::new(); 2_000_000],
+        ..crate::TileMap::default()
+    };
+    assert!(carves_past(map, 0, 200));
+}
+
+/// `gg.carve` pays first for each map's legend, which its lookup reads: a loop of it over a map of
+/// an empty row whose legend holds 70,000 tiles, too many for the lookup's table, runs past its
+/// budget. Where it didn't, the loop read 360 million of the legend's tiles.
+#[test]
+fn a_carve_pays_for_each_legend_it_reads() {
+    use crate::{Tile, TileMap};
+
+    let tiles = (0..70_000u32).map(|n| Tile::new(char::from_u32(0x4e00 + n).unwrap_or('#'), 0));
+    let map = TileMap {
+        tiles: vec![String::new(); 2],
+        legend: tiles.collect(),
+        ..TileMap::default()
+    };
+    assert!(carves_past(map, 0, 20));
+}
+
+/// Two materials, air and sand, for grids.
+fn sand_materials() -> Vec<crate::SandMaterial> {
+    use crate::{SandMaterial, SandMotion};
+
+    let materials = ["air", "sand"]
+        .map(|name| SandMaterial::new(name, SandMotion::Powder, 1.0, gg_core::math::Vec4::ONE));
+    materials.to_vec()
+}
+
+/// `gg.paint_sand` pays first for the cells in reach: a loop of it over most of a grid of 512 by
+/// 512 runs past its budget. Where it paid for its names alone, the loop looked at 50 million
+/// cells.
+#[test]
+fn a_paint_pays_for_the_cells_in_reach() {
+    use crate::{Sand, Transform};
+
+    let mut world = World::default();
+    let mut grid = Sand::new(512, 512, sand_materials());
+    grid.make();
+    world.spawn((Transform::IDENTITY, grid));
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    let call = "gg.paint_sand(at, 1e4, \"sand\")";
+    assert!(loops_past(&mut host, &mut world, call, 200, e));
+}
+
+/// Whether a loop of `gg.paint_sand` far from every grid, 200 times, runs past its budget among
+/// `count` grids of a cell of `materials`, made of `shapes`.
+fn paints_past(
+    count: usize,
+    materials: &[crate::SandMaterial],
+    shapes: &[crate::SandShape],
+) -> bool {
+    use crate::{Sand, Transform};
+
+    let mut world = World::default();
+    for _ in 0..count {
+        let mut grid = Sand::new(1, 1, materials.to_vec());
+        grid.shapes = shapes.to_vec();
+        grid.make();
+        world.spawn((Transform::IDENTITY, grid));
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    let paint = "gg.paint_sand(vector.create(1e6, 1e6, 0), 1, \"sand\")";
+    loops_past(&mut host, &mut world, paint, 200, e)
+}
+
+/// `gg.paint_sand` pays first for each grid it places, though none is in reach nor holds its
+/// material: a loop of it among 20,000 grids of a cell and no materials, far from them all, runs
+/// past its budget, and one among a few fits. Where it paid only for the names it looked up and
+/// the cells in reach, the loop placed 4 million grids.
+#[test]
+fn a_paint_pays_for_each_grid_it_looks_at() {
+    assert!(paints_past(20_000, &[], &[]), "20,000 grids");
+    assert!(!paints_past(3, &[], &[]), "a few grids");
+}
+
+/// `gg.paint_sand` pays first for the shapes it digests, to tell whether each grid it paints is
+/// made: a loop of it over a grid made of a polygon of 200,000 points runs past its budget. Where
+/// it didn't, the loop digested 640 MB of points.
+#[test]
+fn a_paint_pays_for_the_shapes_it_digests() {
+    use gg_core::math::Vec2;
+
+    use crate::{SandForm, SandShape};
+
+    let points = (0..200_000).map(|i| Vec2::new(i as f32, (i % 2) as f32));
+    let shape = SandShape {
+        material: "sand".to_owned(),
+        form: SandForm::Polygon {
+            points: points.collect(),
+        },
+        ..SandShape::default()
+    };
+    assert!(paints_past(1, &sand_materials(), &[shape]));
+}
+
+/// Whether a loop of `call`, 200 times, runs past its budget among 20,000 of what `made` makes,
+/// each placed at the origin.
+fn finds_past<C: crate::ecs::Writable>(made: impl Fn() -> C, call: &str) -> bool {
+    let mut world = World::default();
+    for _ in 0..20_000 {
+        world.spawn((crate::Transform::IDENTITY, made()));
+    }
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    loops_past(&mut host, &mut world, call, 200, e)
+}
+
+/// `gg.tile` pays first for each map it looks among for the tile: a loop of it among 20,000 runs
+/// past its budget. Where it cost an interrupt, the loop placed 4 million maps.
+#[test]
+fn reading_a_tile_pays_for_each_map() {
+    assert!(finds_past(crate::TileMap::default, "gg.tile(at)"));
+}
+
+/// `gg.fits` pays first for each map it looks among for its tile: a loop of it among 20,000 runs
+/// past its budget. Where it paid for its footprint alone, the loop placed 4 million maps.
+#[test]
+fn fitting_a_footprint_pays_for_each_map() {
+    assert!(finds_past(crate::TileMap::default, "gg.fits(at, 1, 1)"));
+}
+
+/// `gg.set_tile` pays first for each map it looks among for the tile: a loop of it among 20,000
+/// runs past its budget. Where it paid for its symbol alone, the loop placed 4 million maps.
+#[test]
+fn setting_a_tile_pays_for_each_map() {
+    assert!(finds_past(
+        crate::TileMap::default,
+        "gg.set_tile(at, \"#\")"
+    ));
+}
+
+/// `gg.floor` pays first for each tile world it looks among: a loop of it among 20,000 runs past
+/// its budget. Where it cost an interrupt, the loop placed 4 million tile worlds.
+#[test]
+fn reading_a_floor_pays_for_each_tile_world() {
+    assert!(finds_past(crate::TileWorld::default, "gg.floor(at)"));
+}
+
+/// `gg.set_floor` pays first for each tile world it looks among: a loop of it among 20,000 runs
+/// past its budget. Where it paid for its symbol alone, the loop placed 8 million tile worlds.
+#[test]
+fn laying_a_floor_pays_for_each_tile_world() {
+    assert!(finds_past(
+        crate::TileWorld::default,
+        "gg.set_floor(at, nil)"
+    ));
+}
+
+/// `gg.sand` pays first for each grid it looks among: a loop of it among 20,000 runs past its
+/// budget. Where it cost an interrupt, the loop placed 4 million grids.
+#[test]
+fn reading_sand_pays_for_each_grid() {
+    let grid = || crate::Sand::new(1, 1, sand_materials());
+    assert!(finds_past(grid, "gg.sand(at)"));
+}
+
+/// Whether a loop of `call`, `times` times, runs past its budget on a map of `tiles` at the
+/// origin, whose legend is `legend`.
+fn on_map_past(tiles: Vec<String>, legend: Vec<crate::Tile>, call: &str, times: u32) -> bool {
+    let mut world = World::default();
+    let map = crate::TileMap {
+        tiles,
+        legend,
+        ..crate::TileMap::default()
+    };
+    world.spawn((crate::Transform::IDENTITY, map));
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    loops_past(&mut host, &mut world, call, times, e)
+}
+
+/// `gg.tile`, `gg.set_tile` and `gg.fits` pay first for the bytes of a map's row they step over
+/// to their tile's column: a loop of each at the end of a row of 200,000 characters past ASCII
+/// runs past its budget. At its start, each loop fits.
+///
+/// Where they paid for the maps they looked among alone, each loop stepped over 80 MB of the row.
+#[test]
+fn a_walk_along_a_row_pays_for_its_bytes() {
+    let row = || vec!["é".repeat(200_000)];
+    for call in [
+        "local t = gg.tile(far)",
+        "gg.set_tile(far, \"é\")",
+        "local fits = gg.fits(far, 1, 1)",
+    ] {
+        let far = format!("local far = vector.create(199999.5, -0.5, 0)\n{call}");
+        assert!(on_map_past(row(), Vec::new(), &far, 200), "{call}");
+        let near = format!("local far = vector.create(0.5, -0.5, 0)\n{call}");
+        assert!(
+            !on_map_past(row(), Vec::new(), &near, 200),
+            "{call} at the start"
+        );
+    }
+}
+
+/// `gg.set_tile` past a row's end pays first for every row and its bytes, which it reads for the
+/// widest: a loop of it past the end of an empty row, on a map of 200 rows of 1,000 characters past
+/// ASCII, runs past its budget. Where it paid for the maps alone, the loop read 80 MB of rows.
+#[test]
+fn setting_a_tile_past_a_row_s_end_pays_for_every_row() {
+    let mut tiles = vec![String::new()];
+    tiles.extend((0..200).map(|_| "é".repeat(1000)));
+    let call = "gg.set_tile(vector.create(5000.5, -0.5, 0), \"#\")";
+    assert!(on_map_past(tiles, Vec::new(), call, 200));
+}
+
+/// `gg.fits` pays first for each child of the map it fits a footprint on, which it reads for a
+/// footprint that stands there: a loop of it on a map of 20,000 children runs past its budget, and
+/// a fit on a map of a few goes on. Where it didn't, the loop read 4 million children.
+#[test]
+fn fitting_a_footprint_pays_for_the_map_s_children() {
+    use crate::{Footprint, TileMap, Transform};
+
+    let fits_past = |children: usize| {
+        let mut world = World::default();
+        let map = TileMap {
+            tiles: vec![" ".repeat(4); 4],
+            ..TileMap::default()
+        };
+        let map = world.spawn((Transform::IDENTITY, map));
+        for i in 0..children {
+            let at = Transform::from_xyz(-10.0 - i as f64, 0.0, 0.0);
+            let footprint = Footprint {
+                columns: 1,
+                rows: 1,
+                solid: true,
+            };
+            let child = world.spawn((at, footprint));
+            world.set_parent(child, Some(map)).expect("alive");
+        }
+        let mut host = Host::new(None).expect("Luau starts");
+        let e = world.spawn(());
+        let call = "local fits = gg.fits(at, 1, 1)";
+        loops_past(&mut host, &mut world, call, 200, e)
+    };
+    assert!(fits_past(20_000), "20,000 children");
+    assert!(!fits_past(3), "a few children");
+}
+
+/// `gg.fits` pays first for the legend its lookup reads: a loop of it on a map whose legend holds
+/// 70,000 tiles, too many for the lookup's table, runs past its budget at its first call. Where it
+/// didn't, each call read 18 million of the legend's tiles.
+#[test]
+fn fitting_a_footprint_pays_for_the_legend() {
+    use crate::Tile;
+
+    let tiles = (0..70_000u32).map(|n| Tile::new(char::from_u32(0x4e00 + n).unwrap_or('#'), 0));
+    let call = "local fits = gg.fits(vector.create(0.5, -0.5, 0), 1, 1)";
+    assert!(on_map_past(vec![" ".to_owned()], tiles.collect(), call, 3));
+}
+
+/// A carve finds the tiles it carves once, so it reads each map's legend once for its lookup,
+/// though a mod's carve with a character past ASCII counts the bytes it adds first. Where it found
+/// them twice, it read each legend twice.
+#[test]
+fn a_carve_reads_each_legend_once() {
+    use crate::grant::Grant;
+    use crate::tile_map::LOOKUPS;
+    use crate::{Tile, TileMap, Transform};
+
+    let mut world = World::default();
+    let map = TileMap {
+        tiles: vec!["###".to_owned(); 3],
+        legend: vec![Tile::new('#', 0).solid(), Tile::new('é', 0)],
+        ..TileMap::default()
+    };
+    world.spawn((Transform::IDENTITY, map));
+    let held = Held::new(
+        "digger".to_owned(),
+        Grant::parse(["write"]).expect("a grant"),
+    );
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    LOOKUPS.set(0);
+    let carve = "return gg.carve(vector.create(1.5, -1.5, 0), 1, \"é\")";
+    let carved: u32 = called(&mut modded, &mut world, carve, ()).expect("carved");
+    assert_eq!(carved, 5);
+    assert_eq!(LOOKUPS.get(), 1);
+}
+
+/// `gg.fits` pays first for the whole legend at each tile of its footprint, more than a lookup of
+/// a character past ASCII compares: a loop of a fit of 64 by 64 tiles of `é`, on a map or a tile
+/// world whose legend holds 20,000 tiles, runs past its budget, and one whose legend holds 10
+/// fits.
+#[test]
+fn fitting_a_footprint_pays_for_the_legend_at_each_tile() {
+    use crate::{Tile, TileWorld, Transform};
+
+    let legend = |tiles: u32| -> Vec<Tile> {
+        let tiles = (0..tiles).map(|n| Tile::new(char::from_u32(0x4e00 + n).unwrap_or('#'), 0));
+        tiles.collect()
+    };
+    let call = "local fits = gg.fits(vector.create(0.5, -63.5, 0), 64, 64)";
+    let map = || vec!["é".repeat(64); 64];
+    assert!(on_map_past(map(), legend(20_000), call, 3), "a map");
+    assert!(
+        !on_map_past(map(), legend(10), call, 3),
+        "a map of a short legend"
+    );
+    let on_world_past = |tiles: u32| {
+        let mut world = World::default();
+        let mut placed = TileWorld {
+            legend: legend(tiles),
+            ..TileWorld::default()
+        };
+        for at in 0..64 * 64 {
+            placed.set(None::<&crate::TileGen>, [at % 64, at / 64], 'é');
+        }
+        world.spawn((Transform::IDENTITY, placed));
+        let mut host = Host::new(None).expect("Luau starts");
+        let e = world.spawn(());
+        loops_past(&mut host, &mut world, call, 3, e)
+    };
+    assert!(on_world_past(20_000), "a tile world");
+    assert!(!on_world_past(10), "a tile world of a short legend");
+}
+
+/// Whether a loop of `call`, 20 times, runs past its budget on a tile world at the origin made by
+/// `generator`.
+fn on_terrain_past(generator: crate::TerrainGen, call: &str) -> bool {
+    let mut world = World::default();
+    let tiles = crate::TileWorld::default();
+    world.spawn((crate::Transform::IDENTITY, tiles, generator));
+    let mut host = Host::new(None).expect("Luau starts");
+    let e = world.spawn(());
+    loops_past(&mut host, &mut world, call, 20, e)
+}
+
+/// `gg.tile`, `gg.set_tile`, `gg.fits` and `gg.carve` pay first for the digest of a tile world's
+/// `TerrainGen`, which they read to find its maker: a loop of each on a tile world whose
+/// generator holds a string of 1 MiB runs past its budget, and on one of the default generator's
+/// fits. Where they didn't, each loop digested 20 MiB, and the fit's 640 MiB.
+#[test]
+fn a_call_on_a_tile_world_pays_for_its_generator_s_digest() {
+    use crate::TerrainGen;
+
+    let long = || TerrainGen {
+        ramps_on: "x".repeat(1 << 20),
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    let short = || TerrainGen {
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    for call in [
+        "local t = gg.tile(at)",
+        "gg.set_tile(at, \"x\")",
+        "local fits = gg.fits(at, 4, 4)",
+        "gg.carve(at, 1)",
+    ] {
+        assert!(on_terrain_past(long(), call), "{call}");
+        assert!(
+            !on_terrain_past(short(), call),
+            "{call} of the default generator"
+        );
+    }
+}
+
+/// `gg.fits` on a tile world finds its generator's maker once, not twice a tile of its footprint:
+/// a fit of 4 by 4 tiles on flat ground finds it once. Where it found it for each tile's level and
+/// character, it digested the generator 32 times.
+#[test]
+fn fitting_a_footprint_on_a_tile_world_finds_its_maker_once() {
+    use crate::terrain::MAKERS;
+    use crate::{TerrainGen, TileWorld, Transform};
+
+    let mut world = World::default();
+    let generator = TerrainGen {
+        terraces: Vec::new(),
+        sites: Vec::new(),
+        ..TerrainGen::default()
+    };
+    world.spawn((Transform::IDENTITY, TileWorld::default(), generator));
+    let mut host = Host::new(None).expect("Luau starts");
+    MAKERS.set(0);
+    let fit = "return gg.fits(vector.create(0.5, -3.5, 0), 4, 4)";
+    let fits: bool = called(&mut host, &mut world, fit, ()).expect("fitted");
+    assert!(fits, "every tile is flat and open");
+    assert_eq!(MAKERS.get(), 1);
+}
+
+/// `gg.tween` pays first for the entity's tweens, which it compares the field's names with: a loop
+/// of it on an entity of 4,000 tweens of a type of a 4 KiB name runs past its budget. Where it paid
+/// for its options alone, the loop compared 3 GB of names.
+#[test]
+fn a_tween_pays_for_the_entity_s_tweens() {
+    use crate::{Tween, Tweens};
+
+    let mut world = World::default();
+    let long = format!("W{}", "x".repeat(4095));
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let wide = (0..4000).map(|f| number(format!("f{f}"))).collect();
+    world.declare(&long, "", wide).expect("declared");
+    let tweened = world.spawn(());
+    world.add_default(tweened, &long).expect("added");
+    let tweens = (1..4000).map(|f| Tween::new(&long, &format!("f{f}"), 0.0, 1.0, 1.0));
+    let tweens = Tweens(tweens.collect());
+    world.insert(tweened, tweens).expect("alive");
+    let mut host = Host::new(None).expect("Luau starts");
+    host.lua.globals().raw_set("long", long).expect("a global");
+    // The handles are made once, before the loop.
+    let looped = "local e, W = ..., gg.component(long)\n\
+                  for i = 1, 200 do gg.tween(e, W.f0, 1, 1) end";
+    let ran = called::<()>(&mut host, &mut world, looped, of(tweened));
+    assert!(over(&ran), "{ran:?}");
+}
+
+/// `gg.add` and `gg.spawn` pay first for each field of the type they make at its default, and
+/// build it finding each field at its place: an add or a spawn of a type of 4,000 fields compares
+/// a name or two a field, and a loop of adds runs past its budget.
+///
+/// Where they paid for their arguments alone, the loop made 800,000 fields. Where each build
+/// sought each field among the type's, a call compared 16 million names.
+#[test]
+fn an_add_pays_for_the_type_s_fields() {
+    use crate::reflect::PICKED;
+
+    let mut world = World::default();
+    let number = |name: String| (Ident::Owned(name), Kind::Number, Value::F64(0.0));
+    let wide = (0..4000).map(|f| number(format!("f{f}"))).collect();
+    world.declare("Wide", "", wide).expect("declared");
+    let mut host = Host::new(None).expect("Luau starts");
+    for call in [
+        "gg.add(gg.spawn({}), \"Wide\")",
+        "gg.add(gg.spawn({}), \"Wide\", { f3999 = 1 })",
+        "gg.spawn({ Wide = { f7 = 2 } })",
+    ] {
+        PICKED.set(0);
+        called::<()>(&mut host, &mut world, call, ()).expect("made");
+        let picked = PICKED.get();
+        assert!(picked <= 4 * 4000, "{call}: {picked} names compared");
+    }
+    let e = world.spawn(());
+    let call = "pcall(gg.add, gg.spawn({}), \"Wide\")";
+    assert!(loops_past(&mut host, &mut world, call, 200, e));
+}
+
+/// `gg.need` pays first for the needs it looks among: a loop of it on an entity of 20,000 needs
+/// runs past its budget. Where it paid for its name alone, the loop compared 4 million names.
+#[test]
+fn a_need_pays_for_the_needs() {
+    use crate::{Need, Needs};
+
+    let mut world = World::default();
+    let need = |n| Need {
+        name: format!("n{n}"),
+        ..Need::default()
+    };
+    let needs = Needs {
+        needs: (0..20_000).map(need).collect(),
+    };
+    let e = world.spawn(needs);
+    let mut host = Host::new(None).expect("Luau starts");
+    assert!(loops_past(
+        &mut host,
+        &mut world,
+        "gg.need(e, \"n\")",
+        200,
+        e
+    ));
+}
+
+/// A tick's scripts find a grid made, whether a frame drew it or not, so a paint pays alike: a
+/// paint of a few cells on a grid of 1,024 by 1,024 a scene loaded unmade fits its tick in a world
+/// no frame drew, as in one a frame drew. A paint after the script changed the grid's seed, in
+/// the same tick, pays for making the grid again, and runs past its budget.
+///
+/// Where the paint found the grid as the frames left it, the undrawn world's paint paid for making
+/// it, and failed its tick, so a headless peer or a replay failed where the windowed run went on.
+#[test]
+fn drawn_and_undrawn_worlds_pay_alike() {
+    use crate::{Sand, SandForm, SandShape, Transform};
+
+    let logged = crate::testing::logged();
+    let painter = "local Painter = gg.declare(\"Painter\", { reseed = false })\n\
+                   local Sand = gg.component(\"Sand\")\n\
+                   function Painter.tick(entity)\n\
+                   \x20   if entity[Painter.reseed] then gg.each(\"Sand\")[1][Sand.seed] = 7 end\n\
+                   \x20   gg.paint_sand(vector.create(1.5, -1.5, 0), 1, \"sand\")\n\
+                   end\n\
+                   return Painter\n";
+    let shapes = vec![SandShape {
+        material: "sand".to_owned(),
+        form: SandForm::Rect {
+            x: 0,
+            y: 512,
+            width: 1024,
+            height: 512,
+        },
+        ..SandShape::default()
+    }];
+    for drawn in [true, false] {
+        let dir = Scratch::new("luau-drawn-alike");
+        let (mut cx, mut scripts) = loaded(&dir, &[("scripts/painter.luau", painter)]);
+        let world = cx.world_mut();
+        // As a scene loads it: its shapes without its cells.
+        let grid = Sand {
+            shapes: shapes.clone(),
+            ..Sand::new(1024, 1024, sand_materials())
+        };
+        let grid = Sand {
+            cells: crate::SandCells::default(),
+            ..grid
+        };
+        world.spawn((Transform::IDENTITY, grid));
+        let entity = world.spawn(());
+        world.add_default(entity, "Painter").expect("added");
+        if drawn {
+            crate::sand::fill(world);
+        }
+        let _ = logged.codes.try_iter().count();
+        scripts.run(cx.world_mut());
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert!(codes.is_empty(), "drawn {drawn}: {codes:?}");
+        let set = cx
+            .world_mut()
+            .set_field(entity, "Painter", "reseed", &Value::Bool(true));
+        set.expect("set");
+        scripts.run(cx.world_mut());
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes, ["script.error"], "drawn {drawn}, reseeded");
+    }
+}
+
+/// A mod's type that hears happenings pays first for its walk of the tick's, as one that receives
+/// events does: a mod's hundred types with `crafted`, among 50,000 crafts none of them made, run
+/// past the mod's budget. Where the walks were unpaid, they compared 5 million happenings.
+#[test]
+fn a_mod_s_walk_of_happenings_pays_first() {
+    use crate::grant::Grant;
+    use crate::happenings::Happening;
+
+    let logged = crate::testing::logged();
+    let mut world = World::default();
+    let grant = Grant::parse(["read"]).expect("a grant");
+    let held = Held::new("hearer".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    for t in 0..100 {
+        let text =
+            format!("local H = gg.declare(\"H{t}\", {{}})\nfunction H.crafted() end\nreturn H");
+        let path = format!("scripts/h{t}.luau");
+        modded.load(&mut world, &path, text).expect("loads");
+    }
+    world.listen();
+    let machine = world.spawn(());
+    for _ in 0..50_000 {
+        world.happened(Happening::Crafted { machine });
+    }
+    world.turn_happenings();
+    let _ = logged.codes.try_iter().count();
+    modded.run(&mut world);
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    assert!(codes.contains(&"script.error".to_owned()), "{codes:?}");
+}
+
+/// An event's delivery pays from the call that receives it for the table it makes, before it's
+/// made, and a mod's type pays for its walk of the tick's events before it walks. A `removed`
+/// hook's table pays as it's made too.
+///
+/// - A game's type given an event of 40,000 fields fails its `received` past the budget.
+/// - A mod's hundred types that receive, among 50,000 events none of them is sent, run past the
+///   mod's budget.
+/// - A mod's type of 2,000 fields taken from 20 entities runs past the mod's budget in its
+///   `removed` hooks.
+///
+/// Where the engine made these unpaid, every hook ran.
+#[test]
+fn deliveries_pay_where_they_re_made() {
+    use crate::grant::Grant;
+
+    let logged = crate::testing::logged();
+    let codes = || logged.codes.try_iter().collect::<Vec<String>>();
+    // A game's type sent a wide event.
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let heard = "local Heard = gg.declare(\"Heard\", { heard = false })\n\
+                 function Heard.received(entity, name, event) entity[Heard.heard] = true end\n\
+                 return Heard";
+    host.load(&mut world, "scripts/heard.luau", heard.to_owned())
+        .expect("loads");
+    let listener = world.spawn(());
+    world.add_default(listener, "Heard").expect("added");
+    host.run(&mut world);
+    let wide = (0..40_000)
+        .map(|f| (Ident::Owned(format!("f{f:05}")), Value::F64(0.0)))
+        .collect();
+    world
+        .send_value(listener, "wide", Value::Struct(wide))
+        .expect("sent");
+    world.turn_events();
+    let _ = codes();
+    host.run(&mut world);
+    assert_eq!(codes(), ["script.error"], "a game's type");
+    let heard = world
+        .get_field(listener, "Heard", "heard")
+        .expect("a field");
+    assert_eq!(heard, Value::Bool(false));
+
+    // A mod's types walking events sent to none of them.
+    let mut world = World::default();
+    let grant = Grant::parse(["read"]).expect("a grant");
+    let held = Held::new("listener".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    for t in 0..100 {
+        let text =
+            format!("local R = gg.declare(\"R{t}\", {{}})\nfunction R.received() end\nreturn R");
+        let path = format!("scripts/r{t}.luau");
+        modded.load(&mut world, &path, text).expect("loads");
+    }
+    let other = world.spawn(());
+    for _ in 0..50_000 {
+        let sent = world.send_value(other, "e", Value::Struct(Vec::new()));
+        sent.expect("sent");
+    }
+    world.turn_events();
+    let _ = codes();
+    modded.run(&mut world);
+    assert!(
+        codes().contains(&"script.error".to_owned()),
+        "a mod's walks"
+    );
+
+    // A mod's wide type leaving entities.
+    let mut world = World::default();
+    let grant = Grant::parse(["read"]).expect("a grant");
+    let held = Held::new("mourner".to_owned(), grant);
+    let mut modded = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+    let mourner = "local t = {} for i = 1, 2000 do t[\"f\" .. i] = 0 end\n\
+                   local Gone = gg.declare(\"Gone\", t)\n\
+                   function Gone.removed(entity, last) end\n\
+                   return Gone";
+    let loaded = modded.load(&mut world, "scripts/gone.luau", mourner.to_owned());
+    loaded.expect("loads");
+    let mourned: Vec<Entity> = (0..20).map(|_| world.spawn(())).collect();
+    for &entity in &mourned {
+        world.add_default(entity, "Gone").expect("added");
+    }
+    modded.run(&mut world);
+    for &entity in &mourned {
+        world.remove_named(entity, "Gone").expect("taken");
+    }
+    let _ = codes();
+    modded.run(&mut world);
+    assert_eq!(codes(), ["script.error"], "a mod's removed hooks");
+}
+
+/// A `removed` hook's table, for a type a reload changed since the component was taken, pays for
+/// the bytes of the names it sorts and seeks: a mod's hooks for 10 entities, of a type reloaded
+/// with 1,000 fields of 1 KiB names alike but for their last bytes, run past the mod's budget.
+/// With as many short names, the hooks run.
+///
+/// Where each paid for its comparisons alone, the hooks' sorts compared some 100 MB of names.
+#[test]
+fn a_removed_hook_after_a_reload_pays_for_the_names_it_sorts() {
+    use crate::grant::Grant;
+
+    for (long, expected) in [(true, vec!["script.error"]), (false, Vec::new())] {
+        let logged = crate::testing::logged();
+        let mut world = World::default();
+        let held = Held::new(
+            "mourner".to_owned(),
+            Grant::parse(["read"]).expect("a grant"),
+        );
+        let mut host = Host::new(Some((held, 1 << 26))).expect("Luau starts");
+        let hook = "function Gone.removed(entity, last) end\nreturn Gone";
+        let first = format!("local Gone = gg.declare(\"Gone\", {{ a = 0 }})\n{hook}");
+        host.load(&mut world, "scripts/gone.luau", first)
+            .expect("loads");
+        let gone: Vec<Entity> = (0..10).map(|_| world.spawn(())).collect();
+        for &entity in &gone {
+            world.add_default(entity, "Gone").expect("added");
+        }
+        host.run(&mut world);
+        for &entity in &gone {
+            world.remove_named(entity, "Gone").expect("taken");
+        }
+        let name = match long {
+            true => "string.rep(\"f\", 1024) .. i",
+            false => "\"f\" .. i",
+        };
+        let second = format!(
+            "local t = {{ a = 0 }}\nfor i = 1, 1000 do t[{name}] = 0 end\n\
+             local Gone = gg.declare(\"Gone\", t)\n{hook}"
+        );
+        host.load(&mut world, "scripts/gone.luau", second)
+            .expect("reloads");
+        let _ = logged.codes.try_iter().count();
+        host.run(&mut world);
+        let codes: Vec<String> = logged.codes.try_iter().collect();
+        assert_eq!(codes, expected, "long names: {long}");
+    }
+}
+
+/// `gg.find_path` pays for its search's steps, and stops where its budget would: a loop of
+/// searches that close every polygon of a navmesh of hundreds runs past its budget, and one
+/// search fits.
+///
+/// Where a search cost one interrupt, the loop closed hundreds of thousands of polygons.
+#[test]
+fn a_path_s_search_pays_for_its_steps() {
+    use crate::{BodyType, BoxCollider3D, NavMeshVolume, RigidBody3D, Transform};
+
+    let mut world = World::default();
+    let fixed = || RigidBody3D {
+        body_type: BodyType::Static,
+        ..RigidBody3D::default()
+    };
+    let slab = |x: f64, z: f64, scale: Vec3| Transform {
+        translation: DVec3::new(x, -0.5, z),
+        scale,
+        ..Transform::IDENTITY
+    };
+    let floor = slab(0.0, 0.0, Vec3::new(40.0, 1.0, 40.0));
+    world.spawn((floor, fixed(), BoxCollider3D::default()));
+    // Pillars that cut the floor into many polygons.
+    for x in 0..12 {
+        for z in 0..12 {
+            let (x, z) = (f64::from(x) * 3.0 - 16.5, f64::from(z) * 3.0 - 16.5);
+            let pillar = Transform::from_xyz(x, 1.0, z);
+            world.spawn((pillar, fixed(), BoxCollider3D::default()));
+        }
+    }
+    // An island no path reaches, so a search to it closes every polygon of the floor.
+    let island = slab(60.0, 0.0, Vec3::new(4.0, 1.0, 4.0));
+    world.spawn((island, fixed(), BoxCollider3D::default()));
+    let volume = NavMeshVolume {
+        size: Vec3::new(90.0, 4.0, 44.0),
+        ..NavMeshVolume::default()
+    };
+    world.spawn((Transform::from_xyz(20.0, 0.0, 0.0), volume));
+    let mut host = Host::new(None).expect("Luau starts");
+    let ends = "local from, to = vector.create(-19, 0, -19), vector.create(60, 0, 0)\n";
+    let once = format!("{ends}return gg.find_path(from, to)");
+    let found: Option<mlua::Table> = called(&mut host, &mut world, &once, ()).expect("one fits");
+    assert!(found.is_none(), "no path reaches the island");
+    let looped = format!("{ends}for i = 1, 2000 do local p = gg.find_path(from, to) end");
+    let ran = called::<()>(&mut host, &mut world, &looped, ());
+    assert!(over(&ran), "{ran:?}");
 }

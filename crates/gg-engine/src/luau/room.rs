@@ -1031,9 +1031,10 @@ mod tests {
             world
                 .register_all::<(Transform, TileMap)>()
                 .expect("described");
-            // A row of 4,096 solid tiles, and 511 empty rows that a set fills out to it.
+            // A row of 4,096 solid tiles, and 63 empty rows that a set fills out to it. Each set
+            // past a row's end pays for every row's bytes, which it counts for the widest.
             let mut tiles = vec!["#".repeat(4096)];
-            tiles.extend((1..512).map(|_| String::new()));
+            tiles.extend((1..64).map(|_| String::new()));
             let map = TileMap {
                 tiles,
                 legend: vec![crate::Tile::new('#', 0).solid()],
@@ -1047,7 +1048,7 @@ mod tests {
         let before = world.measure(&mut Measured::default());
         let mut host = modded(&grant, before + (64 << 10));
         let set = "local made = 0\n\
-                   for row = 1, 511 do\n\
+                   for row = 1, 63 do\n\
                        if pcall(gg.set_tile, vector.create(4095.5, -row - 0.5, 0), \"#\") then\n\
                            made += 1\n\
                        end\n\

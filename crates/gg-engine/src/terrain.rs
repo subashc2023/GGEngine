@@ -344,6 +344,12 @@ impl Writable for TerrainGen {}
 /// The most sites a maker keeps solved, before it forgets them all.
 const MOST_SOLVED: usize = 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// The makers asked for ([`TerrainGen::maker`]), each a digest, for tests of what a call reads.
+    pub(crate) static MAKERS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The most levels: terraces past the 7th don't count.
 const MOST_LEVELS: usize = 8;
 
@@ -414,6 +420,39 @@ impl TerrainGen {
         state | 1
     }
 
+    /// The words [`digest`](Self::digest) mixes, a string's length and each of its bytes
+    /// included. It reads the lengths of the lists and strings alone: a script's call pays for the
+    /// digest so before [`maker`](Self::maker) makes it.
+    pub(crate) fn digested(&self) -> u64 {
+        let text = |text: &str| 1 + text.len() as u64;
+        let biomes = (self.biomes.iter()).fold(0u64, |words, biome| {
+            words.saturating_add(text(&biome.symbol) + 4)
+        });
+        let patches = (self.patches.iter()).fold(0u64, |words, patch| {
+            words.saturating_add(text(&patch.symbol) + text(&patch.on) + 2)
+        });
+        let sites = (self.sites.iter()).fold(0u64, |words, site| {
+            let rows =
+                (site.example.iter()).fold(0u64, |words, row| words.saturating_add(text(row)));
+            let rest = 1 + text(&site.keep) + 4 + text(&site.on) + 1;
+            words.saturating_add(rows).saturating_add(rest)
+        });
+        // The seed, size, scale, warp, ramps, rivers, caves and cave scale; the lists' lengths.
+        let words = 9 + 4 + self.terraces.len() as u64;
+        let texts = [
+            &self.ramps_on,
+            &self.river,
+            &self.river_through,
+            &self.caves_in,
+            &self.cave,
+            &self.mouth,
+        ];
+        let texts = texts.into_iter().map(|it| text(it)).sum::<u64>();
+        [biomes, patches, sites, texts]
+            .into_iter()
+            .fold(words, u64::saturating_add)
+    }
+
     /// The map's rows, top first, each `width` characters.
     pub fn generate(&self) -> Vec<String> {
         let _zone = gg_core::zone!();
@@ -436,6 +475,8 @@ impl TerrainGen {
         /// The makers kept, the last asked for last.
         static KEPT: Mutex<Vec<(u64, Arc<TerrainMaker>)>> = Mutex::new(Vec::new());
         const MOST_KEPT: usize = 8;
+        #[cfg(test)]
+        MAKERS.with(|asked| asked.set(asked.get() + 1));
         let digest = self.digest();
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(at) = kept.iter().position(|(it, _)| *it == digest) {

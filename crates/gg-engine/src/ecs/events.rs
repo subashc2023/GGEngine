@@ -151,6 +151,12 @@ impl World {
         Some((sent.to, &sent.name, &sent.event))
     }
 
+    /// How many events scripts receive in this tick ([`received_event`](Self::received_event)).
+    pub(crate) fn received_events(&self) -> usize {
+        self.resource::<Events>()
+            .map_or(0, |events| events.received.len())
+    }
+
     /// Turns the events sent since the last tick began into the ones scripts receive, as a tick
     /// begins. Allocates nothing once the world has held as many.
     pub(crate) fn turn_events(&mut self) {

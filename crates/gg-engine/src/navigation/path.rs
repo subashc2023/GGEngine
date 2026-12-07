@@ -37,6 +37,13 @@ pub(super) struct Search {
     /// The path's portals, start to end, each with the polygon it leads out of.
     chain: Vec<(u32, u32)>,
     gates: Vec<Gate>,
+    /// The steps of the last path's search: cells looked at for its ends, polygons closed,
+    /// portals tried and gates passed. The same navmesh and ends take the same steps everywhere,
+    /// so a script pays by them.
+    pub(super) steps: u64,
+    /// The most steps a search takes before it stops, finding no path, if any. A script's search
+    /// stops where its budget would.
+    pub(super) most: Option<u64>,
 }
 
 /// An open polygon: its estimated cost to the end through it.
@@ -176,15 +183,17 @@ impl NavMesh {
         most: usize,
     ) -> bool {
         corners.clear();
+        search.steps = 0;
         let (Some((start, from)), Some((goal, to))) = (
-            self.nearest(from, self.height),
-            self.nearest(to, self.height),
+            self.nearest_counted(from, self.height, &mut search.steps),
+            self.nearest_counted(to, self.height, &mut search.steps),
         ) else {
             return false;
         };
         if !self.search(search, start, from, goal, to) {
             return false;
         }
+        search.steps = search.steps.saturating_add(search.chain.len() as u64);
         self.funnel(search, (start, from), (goal, to), corners, most);
         true
     }
@@ -219,6 +228,12 @@ impl NavMesh {
                 break;
             }
             let [first, end] = self.polygons[p].portals;
+            // A polygon closed and each portal it tries are steps, past the most of which the
+            // search stops.
+            search.steps = (search.steps.saturating_add(1)).saturating_add(u64::from(end - first));
+            if search.most.is_some_and(|most| search.steps > most) {
+                break;
+            }
             for portal in first..end {
                 let next = self.portals[portal as usize].to;
                 let q = next as usize;

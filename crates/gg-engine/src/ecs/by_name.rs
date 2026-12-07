@@ -294,22 +294,38 @@ impl World {
         id.ok_or_else(|| self.unknown(name, reflect::LIST_SHOWN))
     }
 
+    /// What the error of [`named`](Self::named) walks, for a name no component type has: the
+    /// component types, their names' bytes, and their fields, which it seeks a field of the name
+    /// among. A script pays for the walk before it's made.
+    pub(crate) fn unknown_walk(&self) -> (u64, u64, u64) {
+        (self.components.shapes()).fold((0, 0, 0), |(types, bytes, held), (name, fields)| {
+            (
+                types + 1,
+                bytes + name.len() as u64,
+                held + fields.len() as u64,
+            )
+        })
+    }
+
+    /// How many of the component types' fields have names `len` bytes long, each of which the
+    /// error of [`named`](Self::named) compares with a name that long.
+    pub(crate) fn fields_as_long(&self, len: usize) -> u64 {
+        let fields = self.components.shapes().flat_map(|(_, fields)| fields);
+        fields.filter(|field| field.name.len() == len).count() as u64
+    }
+
     /// The `reflect.unknown_type` error of [`named`](Self::named) for `name`, listing the names
     /// that fit in `room` bytes ([`reflect::listed`]).
     fn unknown(&self, name: &str, room: usize) -> Error {
         let names = reflect::listed(self.component_types(), room);
         let types = self.types();
         // A field's name given for its component's name, such as `translation` for `Transform`.
-        let holding = |component: &&str| {
-            let shape = types.find(component).map(|index| &types.info(index).shape);
-            let fields = match shape {
-                Some(Shape::Struct { fields, .. }) => &fields[..],
-                _ => &[],
-            };
-            fields.iter().any(|field| field.name == name)
-        };
+        // Each type's fields are found by its place, without hashing its name.
+        let holding =
+            |(_, fields): &(&str, &[reflect::Field])| fields.iter().any(|field| field.name == name);
         let shown = reflect::shown(name);
-        let mut holders = self.component_types().filter(holding).peekable();
+        let shapes = self.components.shapes().filter(holding);
+        let mut holders = shapes.map(|(component, _)| component).peekable();
         let what = match (types.find(name), holders.peek()) {
             (Some(_), _) => format!("`{shown}` is a type of fields, not a component"),
             (None, None) => format!("there's no component type `{shown}`"),
@@ -437,6 +453,15 @@ impl World {
     /// The names and kinds of declared type `id`'s fields; `None` if it's a Rust type.
     pub(crate) fn declared(&self, id: ComponentId) -> Option<&Declared> {
         self.components.declared(id).map(|declared| &**declared)
+    }
+
+    /// How many living entities have component `id`: the rows of the tables holding it.
+    ///
+    /// It's content, alike in every world that holds the same entities, as a script's charge must
+    /// be: unlike the tables, which a world may keep empty.
+    pub(crate) fn rows_of(&self, id: ComponentId) -> u64 {
+        let tables = self.tables().iter().filter(|table| table.has(id));
+        tables.map(|table| table.entities().len() as u64).sum()
     }
 
     /// The fields of component type `id`; none if it isn't a struct. A tuple struct's fields are

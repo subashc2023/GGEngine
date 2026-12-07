@@ -177,7 +177,8 @@ local Critter = gg.declare("Critter", { speed = Tuning.speed })
 | enum | An enum field whose variants have no fields, such as a body's kind, as its variant's name: `entity[Body.kind] = "Static"`. A name the enum hasn't is `reflect.no_variant`, naming its variants. |
 
 Scripts can't reach structs, lists and enums whose variants have fields: these fields have no
-handle. A script can still give such a field when it makes a component (`gg.spawn`, `gg.add`).
+handle. A component a script makes (`gg.spawn`, `gg.add`) takes their defaults: giving one is
+`reflect.wrong_kind`.
 Script state is numbers, bools, vectors, entities and strings. A script keeps one of a few states
 as a string, by its name.
 
@@ -260,9 +261,19 @@ components they gained.
   look at every entity each call.
   - `gg.each` sorts its list again only once an entity has spawned, despawned or changed
     components since. It still fills a new array each call.
-  - `gg.find` looks up an index of the named entities, made again at most once a tick. Within a
-    tick after a named entity spawned, despawned, changed components or was renamed, a call looks
-    at every named entity instead.
+  - `gg.find` looks up an index of the named entities. It sorts them again once a named entity
+    spawned, despawned, changed components or was renamed, at the next call that checks the
+    index: a pass's first, and the next after each such change.
+  - They pay as if what their VM keeps were made afresh at each pass of its scripts, so every peer
+    pays alike: for a sort, at a call that would make it so ([budget](#the-sandbox)). So a loop
+    that spawns or renames and then finds pays for a sort each time.
+  - A sort by name pays for the bytes its comparisons may compare: at most every name's
+    ⌈log2 n⌉ times among n named entities, however alike their starts.
+  - So a call's budget holds `gg.each` of fewer than 50,000 entities, and of fewer than about
+    20,000 where it pays for a sort. It holds a `gg.find` that pays for a sort among fewer than
+    about 30,000 named entities of names a few bytes long, and 28,000 of 16-byte names. Past
+    those, each pass's first such call fails, however much the VM keeps: a game with more keeps
+    its own lists.
 
 ```lua
 local Transform = gg.component("Transform")
@@ -655,6 +666,10 @@ save: a table under a name.
   - A save past either is `script.bad_argument`, naming the save, unless it holds no more than the
     save it replaces. So saves from before the limits load and save again. One save alone still
     holds no more than the limits, and fails where its read runs past the call's budget.
+  - `gg.load` pays first for what it makes, as `gg.data` does: 32 interrupts a value, tables
+    included, and an interrupt for 16 bytes of strings ([budget](#the-sandbox)). So a save of more
+    than about 30,000 values doesn't load in one call: the load runs past the budget before it
+    makes any of it.
   - Reading a table to save costs the call about an interrupt a value ([budget](#the-sandbox)):
     one for each table and each of its pairs, one for each 16 slots of its room, and one for each
     value of a table held again. A save refused has paid for what it read.
@@ -939,7 +954,10 @@ once its chunk has run.
   - `string.unpack` pays for what it read, from where it starts to where its next read would
     start. One that fails, past the data's end or at a `z` without its zero, pays for the data
     from where it starts to its end, so a loop that catches such failures runs past its budget.
-  - The engine's own functions pay for their arguments, before they read them:
+  - The engine's own functions pay for their arguments, before they read them, and for what they
+    read of the world, from what it holds, so every peer pays alike, except for the work the list
+    of unpaid work below names: making a tile world's `TerrainGen`'s maker and solving its sites
+    are among it. The prices:
 
     | Work | Costs |
     | :- | :- |
@@ -948,51 +966,93 @@ once its chunk has run.
     | each key and value of the tables `gg.send`, `gg.spawn`, `gg.add` and `gg.declare` read, and of `gg.tween`'s and `gg.play_sound`'s options, with their strings' bytes | 32 interrupts |
     | the room of those tables, their slots empty or not, paid before they're walked | 3 interrupts for 16 slots |
     | the room of a save's tables and `gg.post_job`'s options | an interrupt for 16 slots |
-    | a newtype's value `gg.add` is given bare, and a side `gg.fits` is given as a string: their bytes, as names | an interrupt for 8 bytes |
+    | a newtype's value `gg.add` is given bare: its bytes, as names | an interrupt for 8 bytes |
+    | a string given where a call reads a number, as `gg.fits`' sides, `gg.quat`'s angles, a cast's distance, and `math.random` and the `math` functions the engine gives in place of Luau's (`sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `sinh`, `cosh`, `tanh`, `exp`, `log`, `log10`, `pow`) do: its bytes, which it converts once | an interrupt for 2 bytes |
     | each value `print` is given | 32 interrupts, and its string's bytes, a printed line's at most |
     | each tile of `gg.fits`' footprint, at most 64 a side | 2 interrupts |
     | the names a table of handles' error lists or counts, for a key it lacks: its type's and fields'; and the world's types', for a name `gg.component` lacks | an interrupt for 8 bytes |
+    | the error for a type the world lacks, of `gg.each`, `gg.has`, `gg.add`, `gg.remove` and `gg.spawn`: the world's types it lists, and every type's fields it looks among for one of that name | an interrupt for 3 fields, and for 8 bytes: of the types' names, 4 more a type, and of the name for each field whose name is as long |
     | each table of handles `gg.component` and `gg.declare` make | 384 interrupts, and 96 a handle, a field's, and its name's bytes as names |
     | a string field's read, and the name `gg.item_name` gives | an interrupt for 16 bytes made |
-    | each value `gg.data` makes | 32 interrupts, and an interrupt for 16 bytes of text |
+    | each value `gg.data` makes, and `gg.load` of a save, `received`'s event and name, `removed`'s table of a component's last fields, each table `gg.contacts` and `gg.contact_events` make, and each field of a type `gg.add` and `gg.spawn` make at its default | 32 interrupts, and an interrupt for 16 bytes of text, a field's name included |
+    | each of the entity's tweens `gg.tween` compares; each need `gg.need` and `gg.set_need` look among; each field `removed`'s table reads its handle by, and, for a type a reload changed since, each comparison of a sort of the type's fields and of a search among them for each field | an interrupt, and its names' bytes as names: of a tween, the type's and field's, compared with each |
+    | each event of the tick a mod's type with `received` passes over, and each happening one with `crafted`, `arrived` or `job_done` does, which its walk pays first | an interrupt for 4 |
+    | each item of a line `gg.belt_insert` and `gg.belt_take` reach | an interrupt for 4 items |
+    | each entity `gg.each` sets in its array | 20 interrupts |
+    | each named entity a `gg.find` checks its index against | an interrupt |
+    | a sort of them by `gg.each` or `gg.find`, of n entities | 2 interrupts for each of n·⌈log2 n⌉ comparisons |
+    | a `gg.find` the pass's last find checked, of n named entities, nothing changed since | 4 interrupts for each of ⌈log2 n⌉ halvings |
+    | the bytes of names a sort by name may compare, at most every name's ⌈log2 n⌉ times for n names: `gg.find`'s sort of the named entities, and the sort of a type's fields a `removed` hook's table makes after a reload; and those a search may compare, the name sought once for each halving and once more | an interrupt for 64 bytes |
+    | each step of `gg.find_path`'s search: a navmesh's column and cell looked at for an end, a polygon closed, a portal tried, a gate passed | 4 interrupts |
+    | each swarmer `gg.nearest_swarmer` walks, and `gg.strike` three times; each `SwarmHit` a strike sends | an interrupt; 32 interrupts |
+    | each map, tile world and grid the tile and sand calls look among, for each walk of them: one walk for `gg.tile`, `gg.set_tile`, `gg.fits`, `gg.floor` and `gg.sand`; two for `gg.set_floor`; three for `gg.paint_sand` and `gg.carve` | 6 interrupts |
+    | the bytes of a map's row `gg.tile`, `gg.set_tile` and `gg.fits` step over to a tile's column, up to 4 a character: once for `gg.tile`, three times for `gg.set_tile`, and for each tile of `gg.fits`' footprint | an interrupt for 4 bytes |
+    | past a row's end, the map's every row, twice, which `gg.set_tile` reads for the widest; and its bytes, twice | an interrupt a row; an interrupt for 64 bytes |
+    | each child of the map or tile world `gg.fits` fits a footprint on, which it reads for a footprint that stands there, counted no further than its budget pays for | 6 interrupts |
+    | `gg.carve`: each map's rows in reach; the bytes of those rows it steps over, from each row's start; the bytes it may move, a row's for each tile in reach; each tile world's tiles in reach | an interrupt; an interrupt for 4 bytes; for 64 bytes; 2 interrupts a tile |
+    | each entry of a legend or of a grid's materials a call reads: each legend `gg.carve` looks its tiles up in, a map's whose rows it reaches and every tile world's, once and 128 more, and whole for each tile it looks at; the legend `gg.fits` looks its footprint's tiles up in, once and 128 more, and whole for each tile of its footprint; each grid's materials `gg.paint_sand` looks its names up in, three times, and for each cell it changes, an entry for each 16 materials, which it looks at to wake the cells round it | an interrupt for 2 |
+    | each word of a `TerrainGen`'s digest, which a call on a tile world reads to find its generator's maker: each of its numbers, its lists' and strings' lengths, and each byte of its strings; the tile world's for `gg.tile`, `gg.set_tile` and `gg.fits`, and every tile world's for `gg.carve` | 2 interrupts |
+    | `gg.paint_sand`: each grid's shapes; the bytes of its names its grids' materials may compare, in each of its three lookups, of the shapes of the grids it paints, which it digests twice, and of the names a grid's making compares | an interrupt; an interrupt for 8 bytes |
+    | each cell of `gg.paint_sand`'s grids in reach; where the paint makes a grid's cells, each cell, and each cell of each shape's bounds, a polygon's once for each of its points | 2 interrupts |
     | each prototype `data.extend` puts in `data.raw` | 160 interrupts |
 
   - Past the budget, the call fails: a chunk with `script.bad`, a tick with `script.error`.
+    Those that pay for what they read of the world pay first, so a call past the budget changes
+    nothing. A delivery to `received` or `removed` past it doesn't call the hook. A mod's type
+    whose walk of the tick's events or happenings runs past the mod's budget hears none of them
+    that tick.
+  - A number given as a string reads as the number it is. Where a call reads a whole number, as
+    `gg.fits`' sides are, a string of a fraction, such as `"1.5"`, fails as `1.5` does. Luau's own
+    `math` functions, such as `math.floor`, pay for a string as a library function's number
+    (above).
+  - A tick's scripts find every `Sand` grid and every map a `TileGen` or `TerrainGen` generates
+    made: they're made before the scripts run, as a frame makes them, so a headless run, a replay
+    and every peer find them alike. A paint pays to make a grid only after a write of the same
+    pass changed it, such as of its seed, size or shapes.
+  - `gg.find_path`'s search stops where its budget runs out, and the call fails. A VM's first
+    search in a pass brings the navmesh up to date: later searches in the pass plan on the navmesh
+    it left, though a script moved a static collider since.
+  - `gg.find` and `gg.each` pay as if what their VM keeps were made afresh at each pass of its
+    scripts (a tick's, a chunk's): what a joiner's VM, a restored run or a rollback's rerun keep
+    differs. A find pays for a sort of the named entities, unless the pass's last find checked
+    them and no entity spawned, despawned, changed components or was renamed by a script since. A
+    list pays for a sort, unless the pass listed the type, as one of its last 16 types, since such
+    a change.
   - A mod's calls in a tick share one budget. As it loads, its data scripts share one, and its
     scripts' chunks another.
   - These still cost one interrupt at any size, or less than their work, so a loop of them can
     hang the run for minutes ([DEFECTS.md](DEFECTS.md)):
     - a table's reads and writes, `next`'s find of the key it's given, and a string's making, which
       walk the keys or strings that share a slot, as many as a mod can make share one;
-    - the engine's calls that scan, copy, escape or convert their arguments, or strings and lists
-      the world holds, beyond what the tables above charge. Those found:
-      - `gg.component` and `gg.declare`, which find each handle by a scan of the VM's handles, and
-        `gg.declare`'s check of each field's name against the others', so a type of thousands of
-        fields costs far more than its handles pay; and their search for the copy of the type's
-        name that its handles share, which compares the names of the types the VM reached;
-      - `gg.belt_insert` and `gg.belt_take`, which scan or shift a line's items;
-      - an event's delivery, which makes a table of it for each type that receives it, though its
-        sender paid once, and a `removed` hook's table of the component's last values, which
-        copies its strings;
-      - `gg.fits` given a side as digits, which it converts to a number twice;
-      - the engine's `math` functions, `math.random` among them, given a number as a string,
-        which they convert to a number;
-      - `gg.load`, which makes tables of a save, as large as the save;
-      - errors that list or scan the world's types or a type's fields, past those charged above,
-        such as an unknown type's, which seeks a field of its name in each type;
-    - `gg` calls whose work grows with the world rather than their arguments: `gg.find_path`'s
-      search, `gg.find`'s scan of named entities, `gg.each`'s list, the casts, `gg.contacts`,
-      `gg.strike` and `gg.nearest_swarmer`'s swarmers, and `gg.carve`'s and `gg.paint_sand`'s
-      areas, at most a map's or a grid's.
+    - the casts, whose search tests each collider the physics world gives it along the way, so a
+      cast through a crowd of colliders tests each;
+    - a table of handles that makes handles its VM hasn't made, each of which moves the VM's
+      handles past its bits;
+    - a mod's grant, which each call that checks it scans, so a grant of many capabilities costs
+      each such call that many;
+    - the walks of the tick's events and happenings by a game's types with `received`,
+      `crafted`, `arrived` or `job_done`, which pass over each, a mod's included: only a mod's
+      types pay for their walks;
+    - the world's tables, each of which a call walks to count a kind's entities, as the engine
+      walks them to find those entities: empty tables too, and a mod's k own types can make up to
+      2^k of them;
+    - a map, tile world or grid's parents, which the tile and sand calls walk to place it,
+      however deep it is;
+    - a tile world's generator's maker, which a call makes where the process keeps none of that
+      generator, learning each site's example: it keeps the last 8 asked for, and `gg.carve`
+      makes every tile world's;
+    - a site of a tile world's `TerrainGen`, which `gg.tile`, `gg.set_tile`, `gg.fits` and
+      `gg.carve` solve, at a plain tile's price, where they read a tile of it the maker hasn't
+      solved: the maker keeps 1,024 solved sites, then forgets them all.
 - **Memory.** A game's VM holds at most 1 GiB, and a mod's 64 MiB. Past that, an allocation fails
   as an error does. The limit counts the VM's own memory, not what scripts put in the world.
   - An engine call's error is a string in the VM, so the limit counts it. Its message names a
     script's strings, the types and fields scripts declare, and the path of a file loading or past
     its budget by their first 64 bytes. A list in it shows the names that fit in 2 KiB. A mod's
     errors name the mod whole, at most 128 bytes.
-  - A VM keeps each field's handle its scripts reach as long as it lives, with its field's name if
-    a script declared it, and one list of each type's names for its tables of handles. These
-    lower the limit as they're made.
+  - A VM keeps each field's handle its scripts reach as long as it lives, with one copy of each
+    field's name a type's handles share, and one list of each type's names for its tables of
+    handles. These lower the limit as they're made.
 - **The world.** What a mod's scripts put in the world fails past 1 GiB of world, as
   `script.world_full`, the way a call past the budget fails. A game's own scripts put in what they
   like, as Rust code does.

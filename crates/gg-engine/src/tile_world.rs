@@ -298,6 +298,12 @@ impl TileWorld {
         edited.unwrap_or_else(|| made_at(maker(generator.map(Into::into)).as_ref(), at))
     }
 
+    /// [`tile`](Self::tile), the tiles made by `maker`.
+    pub(crate) fn tile_made(&self, maker: Option<&Maker>, at: [i64; 2]) -> char {
+        let edited = chunk_of(at).and_then(|(key, place)| self.edits.get(key, place));
+        edited.unwrap_or_else(|| made_at(maker, at))
+    }
+
     /// The level of the ground at `at`, a column and row, and its slope, as `generator` makes
     /// them: level 0 and flat without one. Edits change neither.
     pub fn level<'g>(
@@ -305,7 +311,12 @@ impl TileWorld {
         generator: Option<impl Into<Generator<'g>>>,
         at: [i64; 2],
     ) -> (u8, Slope) {
-        match maker(generator.map(Into::into)) {
+        Self::level_made(maker(generator.map(Into::into)).as_ref(), at)
+    }
+
+    /// [`level`](Self::level), the ground made by `maker`.
+    pub(crate) fn level_made(maker: Option<&Maker>, at: [i64; 2]) -> (u8, Slope) {
+        match maker {
             Some(maker) => {
                 let byte = maker.byte_at(at[0], at[1]);
                 (maker.level_of(byte), maker.slope_of(byte))
@@ -448,6 +459,13 @@ pub(crate) fn lowest_at(world: &World, at: DVec2) -> Option<(EntityId, Entity, [
     found
 }
 
+/// The words a call digests as it makes the maker of `entity`'s generator, if it has one
+/// ([`Generator::digested`]). It reads lengths alone: a script's call pays for the digest so
+/// first.
+pub(crate) fn digested_of(world: &World, entity: Entity) -> u64 {
+    Generator::of(world, entity).map_or(0, Generator::digested)
+}
+
 /// The character at `tile` of `entity`'s tile world, as it is now.
 pub(crate) fn tile_of(world: &World, entity: Entity, tile: [i64; 2]) -> char {
     let tiles = world.get::<TileWorld>(entity).expect("a tile world");
@@ -522,6 +540,39 @@ pub(crate) fn carve_bound(world: &World, radius: f64) -> u64 {
         bound = bound.saturating_add(tiles + (chunks * chunks) as u64 * CHUNK_BYTES);
     }
     bound
+}
+
+/// The tiles [`carve_worlds`] within `radius` looks at, the entries of legends it reads, and the
+/// words of generators it digests: each tile world's square of tiles in reach, at most `2 r + 2`
+/// a side, as [`carve_bound`] counts it; its legend's lookup
+/// ([`lookup_entries`](crate::tile_map::lookup_entries)), and all of the legend for each tile,
+/// more than a lookup of a character past ASCII compares; and every tile world's generator's digest, as it makes its
+/// maker ([`digested_of`]).
+///
+/// It walks every tile world, each placed in the world: a caller pays for that first.
+pub(crate) fn carve_tiles_looked(world: &World, radius: f64) -> (u64, u64, u64) {
+    if world.component::<TileWorld>().is_none() {
+        return (0, 0, 0);
+    }
+    let (mut looked, mut entries, mut digested) = (0u64, 0u64, 0u64);
+    for (entity, tiles) in world.query::<(Entity, &TileWorld)>() {
+        digested = digested.saturating_add(digested_of(world, entity));
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let radius = radius / placed.matrix.matrix3.x_axis.length();
+        if !(radius.is_finite() && radius >= 0.0) {
+            continue;
+        }
+        let side = 2.0 * radius.min(MOST_CARVED) + 2.0;
+        let square = (side * side) as u64;
+        let legend = tiles.legend.len();
+        let read = crate::tile_map::lookup_entries(legend);
+        looked = looked.saturating_add(square);
+        entries =
+            (entries.saturating_add(read)).saturating_add(square.saturating_mul(legend as u64));
+    }
+    (looked, entries, digested)
 }
 
 /// Carves every tile world at `at`, in the world, as [`carve_tiles`](crate::carve_tiles) says,

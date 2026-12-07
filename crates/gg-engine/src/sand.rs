@@ -466,6 +466,79 @@ impl Sand {
         true
     }
 
+    /// The bytes of its shapes, which a digest of them reads ([`shapes_digest`](Self::shapes_digest)):
+    /// their names, a word or so of each, and a polygon's points.
+    ///
+    /// It walks the shapes: a caller pays for them first.
+    fn shapes_bytes(&self) -> u64 {
+        let shape = |shape: &SandShape| {
+            let points = match &shape.form {
+                SandForm::Polygon { points } => points.len() as u64,
+                _ => 0,
+            };
+            let names = (shape.material.len() + shape.over.len()) as u64;
+            names
+                .saturating_add(24)
+                .saturating_add(points.saturating_mul(8))
+        };
+        (self.shapes.iter()).fold(0u64, |bytes, it| bytes.saturating_add(shape(it)))
+    }
+
+    /// What [`make`](Self::make) does, from what the grid holds, if its cells aren't those its
+    /// size and shapes call for, and nothing if they are: the cells it makes, and each shape's
+    /// cells in its bounds, times its polygon's points, which each is tested against; and the bytes
+    /// of the materials' names its shapes' names may be compared with.
+    ///
+    /// It digests the shapes, and a polygon's bounds read its points: a caller pays for the
+    /// shapes' bytes first ([`shapes_bytes`](Self::shapes_bytes)).
+    fn making_work(&self) -> (u64, u64) {
+        // As `make` tells.
+        let painted =
+            !self.shapes.is_empty() && (self.cells.is_empty() || self.made != self.shapes_digest());
+        let mut cells = u64::from(self.width).saturating_mul(u64::from(self.height));
+        if !painted {
+            let sized = (self.cells.width, self.cells.height) == (self.width, self.height);
+            return (if sized { 0 } else { cells }, 0);
+        }
+        let named = self.materials.len().min(256) as u64;
+        let mut bytes = 0u64;
+        for shape in &self.shapes {
+            let [x0, y0, x1, y1] = shape.form.bounds(self.width, self.height);
+            let area = u64::from(x1.saturating_sub(x0)) * u64::from(y1.saturating_sub(y0));
+            let tests = match &shape.form {
+                SandForm::Polygon { points } => points.len().max(1) as u64,
+                _ => 1,
+            };
+            cells = cells.saturating_add(area.saturating_mul(tests));
+            let names = (shape.material.len() + shape.over.len()) as u64;
+            bytes = bytes.saturating_add(named.saturating_mul(names));
+        }
+        (cells, bytes)
+    }
+
+    /// The work [`paint`](Self::paint) at `at` within `radius` does, from what the grid holds:
+    /// the cells of its square in reach, clipped to the grid, and an entry for each 16 materials
+    /// each looks at as it changes ([`reach`]), which reads them faster than a lookup's entries;
+    /// and what making the grid first does ([`making_work`](Self::making_work)): cells, and bytes
+    /// of names compared.
+    ///
+    /// It digests the shapes: a caller pays for their bytes first.
+    pub(crate) fn paint_work(&self, at: Vec2, radius: f32) -> (u64, u64, u64) {
+        let (making, bytes) = self.making_work();
+        if !(radius.is_finite() && at.is_finite()) || radius < 0.0 {
+            return (making, 0, bytes);
+        }
+        let clip = |v: f32, side: u32| v.clamp(0.0, side as f32) as u64;
+        let across = clip((at.x + radius).ceil() + 1.0, self.width)
+            .saturating_sub(clip((at.x - radius).floor(), self.width));
+        let down = clip((at.y + radius).ceil() + 1.0, self.height)
+            .saturating_sub(clip((at.y - radius).floor(), self.height));
+        let square = across * down;
+        let woken = (self.materials.len().min(256) / 16) as u64;
+        let materials = square.saturating_mul(woken);
+        (making.saturating_add(square), materials, bytes)
+    }
+
     /// Puts material `material` in every cell whose middle is within `radius` cells of `at`, in
     /// cells from the grid's top left, `y` down. Only cells of `over` change, if given. Returns
     /// how many changed.
@@ -808,6 +881,83 @@ pub fn world_sand(world: &World, at: Vec2) -> Option<&str> {
     let sand = world.get::<Sand>(entity).expect("found");
     let air = sand.materials.first().map_or("", |air| air.name.as_str());
     Some(sand.name_at(cell.x, cell.y).unwrap_or(air))
+}
+
+/// What [`paint_sand`] of `material` over `over` looks at of each grid before it digests the
+/// shapes of those it paints, from the lengths of what the grids hold alone: the bytes of the
+/// materials' names it may compare the two names with, the materials it may look at for them, and
+/// every grid's shapes. It looks the names up in each grid [`LOOKS`] times.
+///
+/// A caller pays first for the walk of every grid, each placed in the world, as the paint does.
+pub(crate) fn paint_reach(world: &World, material: &str, over: Option<&str>) -> (u64, u64, u64) {
+    let names = (material.len() + over.map_or(0, str::len)) as u64 * LOOKS;
+    let looks = (1 + u64::from(over.is_some())) * LOOKS;
+    let (mut bytes, mut materials, mut shapes) = (0u64, 0u64, 0u64);
+    for sand in world.query::<&Sand>() {
+        let named = sand.materials.len().min(256) as u64;
+        bytes = bytes.saturating_add(named.saturating_mul(names));
+        materials = materials.saturating_add(named.saturating_mul(looks));
+        shapes = shapes.saturating_add(sand.shapes.len() as u64);
+    }
+    (bytes, materials, shapes)
+}
+
+/// The bytes of the shapes of the grids [`paint_sand`] of `material` over `over` paints, which it
+/// digests to tell whether their cells are made, as [`Sand::paint_work`] does first: twice.
+///
+/// It walks the shapes: a caller pays for them first ([`paint_reach`]).
+pub(crate) fn paint_digested(world: &World, material: &str, over: Option<&str>) -> u64 {
+    let painted = (world.query::<&Sand>()).filter(|sand| painted(sand, material, over));
+    painted.fold(0u64, |bytes, sand| {
+        bytes.saturating_add(sand.shapes_bytes().saturating_mul(2))
+    })
+}
+
+/// The work [`paint_sand`] of `material` over `over` at `at` within `radius` does on the grids it
+/// paints, from what they hold ([`Sand::paint_work`]): cells, materials looked at, and bytes of
+/// names compared.
+///
+/// It digests each painted grid's shapes: a caller pays for their bytes first
+/// ([`paint_digested`]).
+pub(crate) fn paint_sand_work(
+    world: &World,
+    at: Vec2,
+    radius: f32,
+    material: &str,
+    over: Option<&str>,
+) -> (u64, u64, u64) {
+    let (mut cells, mut materials, mut bytes) = (0u64, 0u64, 0u64);
+    for (entity, sand) in world.query::<(Entity, &Sand)>() {
+        if !painted(sand, material, over) {
+            continue;
+        }
+        let Ok(placed) = world.global_transform(entity) else {
+            continue;
+        };
+        let placed = placed.matrix;
+        let scale = placed.matrix3.x_axis.length();
+        let local = (placed.inverse())
+            .transform_point3(at.as_dvec2().extend(0.0))
+            .truncate()
+            .as_vec2();
+        let at = Vec2::new(local.x, -local.y);
+        let radius = (f64::from(radius) / scale) as f32;
+        let (looked, read, compared) = sand.paint_work(at, radius);
+        cells = cells.saturating_add(looked);
+        materials = materials.saturating_add(read);
+        bytes = bytes.saturating_add(compared);
+    }
+    (cells, materials, bytes)
+}
+
+/// How many times a paint looks its names up in a grid's materials, once it's paid: as it digests
+/// the grids it paints ([`paint_digested`]), as it prices their cells ([`paint_sand_work`]), and as
+/// it paints ([`paint_sand`]).
+const LOOKS: u64 = 3;
+
+/// Whether [`paint_sand`] of `material` over `over` paints `sand`: it has materials of both names.
+fn painted(sand: &Sand, material: &str, over: Option<&str>) -> bool {
+    sand.material(material).is_some() && over.is_none_or(|over| sand.material(over).is_some())
 }
 
 /// Paints material `material` over every cell of every [`Sand`] grid whose middle is within

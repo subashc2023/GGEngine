@@ -4,7 +4,7 @@
 //! ([`Scripts`]). Mods are scripts a player installs ([`Mods`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[cfg(feature = "dev")]
 use std::ffi::c_int;
 use std::path::Path;
@@ -211,8 +211,9 @@ const BUDGET: u32 = 1_000_000;
 /// Each call into a script takes at most a million of Luau's interrupts, alike on every platform.
 /// A call is a tick, or a chunk as it loads. So a loop that never ends doesn't hang the game.
 /// Luau's own work and a library call pay from the budget for their work, and an engine call for
-/// its arguments, by their sizes, as docs/LUAU.md's sandbox lists. No script code runs outside such
-/// a call: the engine checks what a chunk returns and keeps without calling its metamethods.
+/// its arguments and what it reads of the world, by their sizes, as docs/LUAU.md's sandbox lists.
+/// No script code runs outside such a call: the engine checks what a chunk returns and keeps
+/// without calling its metamethods.
 ///
 /// The VM holds at most 1 GiB (`GAME_MEMORY`). An allocation past it fails the call as an error,
 /// so a script allocating without end doesn't end the process.
@@ -253,7 +254,7 @@ struct Host {
 struct Held {
     name: String,
     grant: Grant,
-    own: RefCell<Vec<String>>,
+    own: RefCell<BTreeSet<String>>,
     prints: Cell<u32>,
     unprinted: Cell<u32>,
     ticks: Cell<u32>,
@@ -270,7 +271,7 @@ impl Held {
         Self {
             name,
             grant,
-            own: RefCell::new(Vec::new()),
+            own: RefCell::new(BTreeSet::new()),
             prints: Cell::new(PRINTS),
             unprinted: Cell::new(0),
             ticks: Cell::new(0),
@@ -339,13 +340,20 @@ struct Shared {
     world: RefCell<World>,
     /// In the order of their handles' bits.
     fields: RefCell<Vec<FieldRef>>,
-    /// The names each type's tables of handles name, one list a type ([`fields::Named`]).
-    named: RefCell<Vec<Rc<fields::Named>>>,
+    /// The names each type's tables of handles name, one list a type, by the type's name, the
+    /// copy the list keeps ([`fields::Named`]).
+    named: RefCell<BTreeMap<Rc<str>, Rc<fields::Named>>>,
     /// The VM's memory limit: a mod's, or [`GAME_MEMORY`](host::GAME_MEMORY) for a game's.
     limit: Cell<usize>,
     /// The bytes the VM keeps outside its heap for as long as it lives, which its memory limit
     /// holds less by ([`Shared::keeps`]): its handles, and its types' lists of names.
     outside: Cell<usize>,
+    /// The same handles' bits, by their type's name, as `fields` keeps it, and then their field's
+    /// ([`fields::Handled`]). So a table of handles finds each without a scan.
+    handled: RefCell<BTreeMap<Rc<str>, fields::Handled>>,
+    /// Whether a path's search in this pass refreshed the navmesh ([`World::find_path`]): later
+    /// searches in the pass plan on the navmesh it left. Each lend of the world starts a pass.
+    navigated: Cell<bool>,
     loading: RefCell<Option<Loading>>,
     /// The interrupts left of the running call's [`BUDGET`]. For a mod, the interrupts left of its
     /// calls this tick, or of its load's stage.
@@ -364,6 +372,9 @@ struct Shared {
     names_full: Cell<bool>,
     /// What `gg.find` and `gg.each` keep between calls, for the world they last read.
     index: RefCell<finding::Index>,
+    /// The serial of the world a field's write last looked `Name`'s type up in, and that type, once
+    /// registered ([`Shared::name_type`]). A world's types keep their ids while its serial stays.
+    name_id: Cell<Option<(u64, ComponentId)>>,
     /// The UIs' nodes and the actions the scripts read, each queued once for the run to check.
     read: RefCell<ui::Read>,
     /// What the scripts last started that only `step_animation` moves (`gg.tween`, `gg.play`,
@@ -395,6 +406,13 @@ struct Shared {
     hooked: debugger::Hooked,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The looks of `Name`'s type up by its Rust type ([`Shared::name_type`]), for tests of what a
+    /// field's write costs.
+    static NAMES_LOOKED: Cell<u64> = const { Cell::new(0) };
+}
+
 impl Shared {
     /// The texts of the names kept, sorted. For tests.
     #[cfg(test)]
@@ -405,13 +423,31 @@ impl Shared {
         kept
     }
 
+    /// The world's [`Name`](crate::Name) type, if registered: what a field's write compares its
+    /// type with, so `gg.find` pays for the names again. It's looked up by its Rust type once a
+    /// world, not at each write.
+    fn name_type(&self) -> Option<ComponentId> {
+        let world = self.world.borrow();
+        let serial = world.serial();
+        if let Some((of, id)) = self.name_id.get()
+            && of == serial
+        {
+            return Some(id);
+        }
+        #[cfg(test)]
+        NAMES_LOOKED.with(|looked| looked.set(looked.get() + 1));
+        let id = world.component::<crate::Name>()?;
+        self.name_id.set(Some((serial, id)));
+        Some(id)
+    }
+
     /// Whether the scripts may read, and may write, components of type `component`.
     ///
     /// A mod's scripts may reach those its grant names and its own.
     fn may(&self, component: &str) -> (bool, bool) {
         match &self.held {
             None => (true, true),
-            Some(held) if held.own.borrow().iter().any(|own| own == component) => (true, true),
+            Some(held) if held.own.borrow().contains(component) => (true, true),
             Some(held) => (held.grant.reads(component), held.grant.writes(component)),
         }
     }
@@ -671,7 +707,8 @@ struct FieldRef {
     /// world has no such type or field.
     id: Option<ComponentId>,
     index: u32,
-    name: Ident,
+    /// The copy [`Shared`]'s `handled` keys the handle by.
+    name: Rc<str>,
     ty: Field,
     reads: bool,
     writes: bool,
@@ -1033,9 +1070,27 @@ impl Scripts {
     /// Runs each script's tick once per entity with its component, as [`Scripts`] says. A failing
     /// script warns `script.error` once until it reloads, and runs on for the other entities.
     /// Allocates nothing the scripts don't.
+    ///
+    /// It first makes each [`Sand`](crate::Sand) grid and each generated map that isn't made, as a
+    /// step or a frame would. So the scripts find them alike on every peer, drawn or not.
     pub fn run(&mut self, world: &mut World) {
-        self.host.borrow_mut().run(world);
+        let mut host = self.host.borrow_mut();
+        if !host.scripts.is_empty() {
+            made_for_scripts(world);
+        }
+        host.run(world);
     }
+}
+
+/// Makes each [`Sand`](crate::Sand) grid and each map a [`TileGen`](crate::TileGen) or
+/// [`TerrainGen`](crate::TerrainGen) generates that isn't made, as a step or a frame would.
+///
+/// A frame makes them before the next tick, and a headless run, a replay and a peer draw none. So
+/// a tick's scripts find them made on every peer, and what their calls read and pay for is alike:
+/// only a write in the same pass leaves one to make. It allocates nothing while all are made.
+pub(super) fn made_for_scripts(world: &mut World) {
+    crate::tile_gen::fill(world);
+    crate::sand::fill(world);
 }
 
 impl Hosts {

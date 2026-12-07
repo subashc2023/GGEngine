@@ -1,6 +1,7 @@
 //! Components' fields as scripts reach them: handles, their reads and writes, and values.
 
 use std::any::Any;
+use std::collections::BTreeMap;
 use std::ptr;
 use std::rc::Rc;
 
@@ -75,11 +76,31 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
     })
 }
 
+/// The handles a VM made of a type's fields, by the field's name and then its kind: the type's
+/// entry in [`Shared`]'s `handled`.
+///
+/// It's ordered by name, so a lookup compares a name about log n times, however alike the names.
+/// Each name is the copy its handle in `fields` keeps.
+pub(super) type Handled = BTreeMap<Rc<str>, Vec<(Field, u32)>>;
+
+#[cfg(test)]
+thread_local! {
+    /// The handles and types tables of handles looked up, for tests of what they cost: one a
+    /// field, and one a table for its type.
+    pub(super) static LOOKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a lookup of a handle or a type for a table of handles, in tests: `LOOKED`.
+fn looked() {
+    #[cfg(test)]
+    LOOKED.with(|looked| looked.set(looked.get() + 1));
+}
+
 /// The handle of field `name`, field `index` of component type `id` (named `component`), holding
 /// `ty`.
 ///
-/// `may` is whether scripts may read and write the field. Finds the handle in `fields`, kept in the
-/// order of handle bits, or makes it.
+/// `may` is whether scripts may read and write the field. Finds the handle among the type's,
+/// `handled`, or makes it into `fields`, kept in the order of handle bits.
 ///
 /// The bits are the low 32, never 0, because no entity's are (see [`Entity::to_bits`]). They come
 /// from the field itself ([`hashed`]), not from its place among the handles the VM made before.
@@ -94,21 +115,23 @@ pub(super) fn field_of<'f>(fields: &'f [FieldRef], key: &Lua_) -> mlua::Result<&
 /// Two fields whose hashes collide, about one pair in 2^32, take the next free bits in the order
 /// the VM made them. Only that order depends on what the VM ran.
 ///
-/// `component` is the copy of the type's name that its [`Named`] holds: every handle of the type in
-/// `fields` keeps that copy, and a handle it makes keeps it too. So handles' types compare by the
-/// copy, not by names, which a script may have declared long and alike.
+/// `component` is the copy of the type's name that its [`Named`] holds, which [`Shared`]'s
+/// `handled` keys the type by: every handle of the type in `fields` keeps that copy, and a handle
+/// it makes keeps it too.
+///
+/// Returns the handle, and the bytes it made outside the VM besides `fields`' growth: 0 for a
+/// handle found, and for one made, its entry in `handled` and any new copy of its name.
 pub(super) fn handle_of(
-    fields: &mut Vec<FieldRef>,
+    (fields, handled): (&mut Vec<FieldRef>, &mut Handled),
     component: &Rc<str>,
     id: ComponentId,
-    (index, name, ty): (u32, &Ident, Field),
+    (index, name, ty): (u32, &str, Field),
     (reads, writes): (bool, bool),
-) -> LightUserData {
-    let same = |field: &&FieldRef| {
-        Rc::ptr_eq(&field.component, component) && field.name == *name && field.ty == ty
-    };
-    if let Some(field) = fields.iter().find(same) {
-        return handle(u64::from(field.handle));
+) -> (LightUserData, usize) {
+    looked();
+    let kinds = handled.get(name);
+    if let Some(&(_, bits)) = kinds.and_then(|kinds| kinds.iter().find(|(kind, _)| *kind == ty)) {
+        return (handle(u64::from(bits)), 0);
     }
     let mut bits = hashed(component, name, ty);
     while bits == 0
@@ -119,18 +142,31 @@ pub(super) fn handle_of(
         bits = bits.wrapping_add(1);
     }
     let at = fields.partition_point(|field| field.handle < bits);
+    let mut made = 0;
+    let name = match handled.get_key_value(name) {
+        Some((kept, _)) => Rc::clone(kept),
+        None => {
+            // A new name's copy, with its counts, and its entry in the type's map.
+            made += name.len() + 2 * size_of::<usize>() + size_of::<(Rc<str>, Vec<(Field, u32)>)>();
+            Rc::from(name)
+        }
+    };
     let field = FieldRef {
         handle: bits,
         component: Rc::clone(component),
         id: Some(id),
         index,
-        name: name.clone(),
+        name: Rc::clone(&name),
         ty,
         reads,
         writes,
     };
     fields.insert(at, field);
-    handle(u64::from(bits))
+    let kinds = handled.entry(name).or_default();
+    let room = kinds.capacity();
+    kinds.push((ty, bits));
+    made += (kinds.capacity() - room) * size_of::<(Field, u32)>();
+    (handle(u64::from(bits)), made)
 }
 
 /// The names a component type's tables of handles name in their errors: one list a type, which
@@ -171,7 +207,8 @@ impl Named {
 /// The list of names of type `name`, whose fields are `fields`, that its tables of handles in this
 /// VM share: the one `shared` keeps if it lists them, or a new one kept in its place.
 ///
-/// A list kept before keeps living while a table holds it. The type keeps one copy of its name.
+/// A list kept before keeps living while a table holds it. The type keeps one copy of its name,
+/// which keys its list in `shared`, so a lookup compares a name about log n times.
 fn names<'f>(
     lua: &Lua,
     shared: &Shared,
@@ -179,11 +216,11 @@ fn names<'f>(
     fields: impl Iterator<Item = (&'f Ident, bool)> + Clone,
 ) -> Rc<Named> {
     let mut kept = shared.named.borrow_mut();
-    let at = kept.iter().position(|named| *named.component == *name);
-    if let Some(at) = at
-        && kept[at].lists(fields.clone())
+    let was = kept.get(name);
+    if let Some(was) = was
+        && was.lists(fields.clone())
     {
-        return Rc::clone(&kept[at]);
+        return Rc::clone(was);
     }
     let (mut reached, mut unreached) = (Vec::new(), Vec::new());
     for (field, reaches) in fields {
@@ -203,10 +240,11 @@ fn names<'f>(
     };
     let mut bytes = size_of::<Named>() + 2 * size_of::<usize>() + owned(&reached);
     bytes += owned(&unreached);
-    let component = match at {
-        Some(at) => Rc::clone(&kept[at].component),
+    let component = match was {
+        Some(was) => Rc::clone(&was.component),
         None => {
-            bytes += name.len();
+            // The name's copy, and its entry in the map.
+            bytes += name.len() + size_of::<(Rc<str>, Rc<Named>)>();
             Rc::from(name)
         }
     };
@@ -220,12 +258,7 @@ fn names<'f>(
         reached,
         unreached,
     });
-    let room = kept.capacity();
-    match at {
-        Some(at) => kept[at] = Rc::clone(&named),
-        None => kept.push(Rc::clone(&named)),
-    }
-    bytes += (kept.capacity() - room) * size_of::<Rc<Named>>();
+    kept.insert(Rc::clone(&named.component), Rc::clone(&named));
     drop(kept);
     shared.keeps(lua, bytes);
     named
@@ -316,7 +349,8 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
 /// ([`hooks::handled`](super::hooks::handled)). The table for its error keeps the type's list of
 /// names, which the type's tables share ([`Named`]). Each handle it makes keeps its field's name as
 /// long as the VM lives, so the VM's memory limit holds less by it
-/// ([`Shared::keeps`](super::Shared::keeps)).
+/// ([`Shared::keeps`](super::Shared::keeps)). The type's handles share one copy of its name, the
+/// key of its handles in [`Shared`]'s `handled`.
 fn handles<'f>(
     lua: &Lua,
     shared: &Shared,
@@ -341,25 +375,28 @@ fn handles<'f>(
     let table = lua.create_table()?;
     let may = shared.may(name);
     let mut refs = shared.fields.borrow_mut();
-    let (room, mut kept, mut set) = (refs.capacity(), 0, Ok(()));
+    let mut by_type = shared.handled.borrow_mut();
+    looked();
+    let (room, types) = (refs.capacity(), by_type.len());
+    // Keyed by the copy of the name the type's list keeps, so the type keeps one.
+    let handled = by_type.entry(Rc::clone(&named.component)).or_default();
+    let (mut kept, mut set) = (0, Ok(()));
     for (index, (field, ty)) in fields.enumerate() {
         let Some(ty) = reached_as(&ty) else {
             continue;
         };
         let index = u32::try_from(index).expect("fewer than 2^32 fields");
-        let before = refs.len();
-        let handle = handle_of(&mut refs, &named.component, id, (index, field, ty), may);
-        // A handle made keeps a copy of a name a script declared.
-        if let (true, Ident::Owned(field)) = (refs.len() > before, field) {
-            kept += field.len();
-        }
+        let found = (&mut *refs, &mut *handled);
+        let (handle, made) = handle_of(found, &named.component, id, (index, &**field, ty), may);
+        kept += made;
         set = table.raw_set(&**field, handle);
         if set.is_err() {
             break;
         }
     }
     kept += (refs.capacity() - room) * size_of::<FieldRef>();
-    drop(refs);
+    kept += (by_type.len() - types) * size_of::<(Rc<str>, Handled)>();
+    drop((refs, by_type));
     // The handles made stay, even where the table failed for want of memory, and a later table
     // finds them, so they count now.
     shared.keeps(lua, kept);
@@ -550,7 +587,7 @@ pub(super) fn declare(
         if let Some(held) = &shared.held
             && !held.own.borrow().contains(&name)
         {
-            held.own.borrow_mut().push(name.clone());
+            held.own.borrow_mut().insert(name.clone());
         }
         let own = declared.iter().map(|(field, kind, _)| (field, kind.ty()));
         let table = handles(lua, shared, &name, id, own, None)?;
@@ -614,6 +651,11 @@ pub(super) fn write(
             return Err(denied(&format!("write:{component}"), &what));
         }
         let id = missing(field)?;
+        // A name written: the pass's next `gg.find` pays for the named entities again. A name is
+        // a string, so other writes look nothing up.
+        if field.ty == Field::String && shared.name_type() == Some(id) {
+            shared.index.borrow_mut().named();
+        }
         // A mod's text counts what the field would hold past what it holds, before the copy, as
         // the field's type reads it: sand's cells by the grid the text makes.
         if let (Field::String, Lua_::String(text)) = (field.ty, &value) {

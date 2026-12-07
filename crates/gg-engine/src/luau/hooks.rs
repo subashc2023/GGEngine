@@ -10,7 +10,8 @@
 //! This module also reads function upvalues, and where a function's code is, for [`super`]'s
 //! check of what a chunk keeps. It checks the integers Luau's libraries read, and charges their
 //! work to the call's budget ([`CHECKED`]). The engine's own functions pay for their arguments too
-//! ([`CALLS`]), and raise their errors as Luau strings ([`function`]).
+//! ([`CALLS`]), and for what they read of the world, at the rates here. They raise their errors as
+//! Luau strings ([`function`]).
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -404,10 +405,8 @@ const SHOWN: Rate = Rate {
 };
 
 /// Handles of a type's fields `gg.component` and `gg.declare` make, each found among the VM's
-/// handles or made, and set in a table ([`handled`]). A budget of `gg.component` of a type of 16
-/// fields lasted 0.9 times a loop's. Finding a handle scans the VM's handles, so each costs more in
-/// a type of more: a budget of a type of 256 fields lasted 1.8 to 2, and of 5,000 fields 25
-/// (docs/DEFECTS.md).
+/// handles of its type by name or made, and set in a table ([`handled`]). A budget of
+/// `gg.component` of a type of 16 fields lasted 0.9 times a loop's.
 const HANDLED: Rate = Rate {
     units: 1,
     interrupts: 96,
@@ -420,8 +419,165 @@ const HANDLES: u64 = 384;
 
 /// Tiles of a footprint `gg.fits` checks ([`Pays::Area`]): a map's symbol, or a tile world's
 /// tile and level. A budget of a flat tile world's lasted 0.6 to 0.7 times a loop's. A tile world
-/// that generates its tiles takes longer for each, unmeasured.
+/// that generates its tiles takes longer for each, unmeasured. Also the cells `gg.paint_sand` looks
+/// at, and the tiles of tile worlds `gg.carve` does ([`carved`]): a budget of paints of 16 cells'
+/// radius lasted 0.6.
 const TILE: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// Bytes of a string given where an engine's function reads a number, which it converts once
+/// ([`charging`]). A budget of `math.sin` of 64 KiB of digits lasted 0.6 times a loop's.
+const DIGITS: Rate = Rate {
+    units: 2,
+    interrupts: 1,
+};
+
+/// Items a line holds, which `gg.belt_insert` and `gg.belt_take` walk to their place and shift
+/// behind it ([`belted`]). A budget of both on a line of 100,000 items lasted 0.9 times a loop's.
+const BELTED: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Values the engine makes as Luau's from the world's, each with its table if it's one: a save's
+/// for `gg.load`, an event's for `received`, a component's last fields for `removed`, and a
+/// contact's table ([`made_values`]), and the fields of a component `gg.add` and `gg.spawn` make
+/// at its default. As `gg.data`'s values cost: a budget of `gg.load` of 10,000 values lasted 0.5
+/// to 0.7 times a loop's, and of `gg.add` of a type of 32 fields 1.6.
+const VALUE: Rate = Rate {
+    units: 1,
+    interrupts: 32,
+};
+
+/// Events of the tick a mod's type with `received` passes over, looking for its entities', and
+/// happenings one with `crafted`, `arrived` or `job_done` does ([`passed`]).
+const PASSED: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Fields an error's hint reads to find a field named as a type ([`sought`]). A budget of
+/// `gg.has` of a type there isn't, among 50 of 1,000 fields, lasted 1.6 times a loop's.
+const SOUGHT: Rate = Rate {
+    units: 3,
+    interrupts: 1,
+};
+
+/// Entities `gg.each` sets in its array ([`each_listed`]), each a light userdata set through
+/// mlua. A budget of `gg.each` of 10,000 entities, sorted, lasted 0.7 times a loop's.
+const SET: Rate = Rate {
+    units: 1,
+    interrupts: 20,
+};
+
+/// Named entities a `gg.find` checks its index against ([`name_found`]).
+const CHECKED_ROWS: Rate = Rate {
+    units: 1,
+    interrupts: 1,
+};
+
+/// The interrupts a `gg.find` costs for each halving of the named entities it looks among, by
+/// their names ([`name_found`]). A budget of finds among 10,000 lasted 1.1 times a loop's.
+const HALVED: u64 = 4;
+
+/// Comparisons of a sort of entities by ID, for `gg.each`, or by name, for `gg.find`: n·⌈log2 n⌉
+/// for n entities ([`each_listed`], [`name_found`]). A budget of `gg.find` that sorted 10,000
+/// named entities lasted 1.05 times a loop's, and of `gg.each` 0.7.
+const RANKED: Rate = Rate {
+    units: 1,
+    interrupts: 2,
+};
+
+/// Bytes of names a sort by name or a search among names may compare: those two names share at
+/// their start ([`names_sorted`], [`name_found`]). As `table.sort` pays for the strings it compares
+/// ([`STRING_COMPARED`]): a budget of `gg.find` that sorted 100 names of 1 KiB alike but for their
+/// last bytes, after a spawn, lasted 0.4 times a loop's, and 0.07 at [`TEXT`]'s rate.
+const NAMES_COMPARED: Rate = STRING_COMPARED;
+
+/// Steps of a path's search: polygons closed, portals tried and cells looked at for an end
+/// ([`searched`]). A budget of searches that closed every polygon of a navmesh of a floor among
+/// 144 pillars lasted 0.9 times a loop's.
+const SEARCHED: Rate = Rate {
+    units: 1,
+    interrupts: 4,
+};
+
+/// Rows a call walks, as `gg.nearest_swarmer` walks the swarmers ([`walked_rows`]). A budget of
+/// it among 20,000 swarmers lasted 0.9 to 1 times a loop's.
+const ROWS: Rate = Rate {
+    units: 1,
+    interrupts: 1,
+};
+
+/// Bytes `gg.carve` steps over in a map's rows to the tiles in reach ([`carved`]). A budget of
+/// carves 4,000 columns along a row lasted 0.6 times a loop's. Also the bytes `gg.tile`,
+/// `gg.set_tile` and `gg.fits` step over to their column ([`walked_along`]), which they count
+/// faster: a budget of `gg.tile` far along a row past ASCII lasted 0.06 times a loop's.
+const STEPPED_OVER: Rate = Rate {
+    units: 4,
+    interrupts: 1,
+};
+
+/// Bytes of a map's rows `gg.set_tile` counts the characters of, past a row's end, to find the
+/// widest ([`widest_counted`]). A budget of a game's `gg.set_tile` past the end of a row, among
+/// 200 rows of 1,000 characters past ASCII, lasted 0.04 times a loop's at an interrupt for 4
+/// bytes. A mod's counts twice.
+const ROWS_COUNTED: Rate = Rate {
+    units: 64,
+    interrupts: 1,
+};
+
+/// Tweens and needs a call compares by name, and fields a `removed` hook's table reads its
+/// handles by ([`made_fields`]). A budget of `gg.tween` among 1,000 tweens lasted 0.6 times a
+/// loop's, and of `gg.need` among 10,000 needs 0.1 to 0.2.
+const FIELD: Rate = Rate {
+    units: 1,
+    interrupts: 1,
+};
+
+/// Entities a call looks at among all those of their kind, each placed through its parents and
+/// the call's point taken into its space: the maps, tile worlds and grids of `gg.tile`,
+/// `gg.set_tile`, `gg.fits`, `gg.floor`, `gg.set_floor`, `gg.sand`, `gg.carve` and
+/// `gg.paint_sand` ([`placed`]). A budget of `gg.carve` among 1,000 empty maps lasted 1 to 1.1
+/// times a loop's, of `gg.tile` 0.7 to 0.9, and of `gg.paint_sand` far from 1,000 grids 0.8 to 1.
+const PLACED: Rate = Rate {
+    units: 1,
+    interrupts: 6,
+};
+
+/// Children of a map or tile world `gg.fits` reads for a footprint that stands there
+/// ([`children_looked`]). A budget of `gg.fits` on a map of 1,000 children lasted 0.85 to 0.95
+/// times a loop's.
+const CHILD: Rate = Rate {
+    units: 1,
+    interrupts: 6,
+};
+
+/// `SwarmHit` events `gg.strike` sends ([`hits_sent`]), each made from its hit and queued: about
+/// 60 ns in a release build. A budget of strikes of 500 swarmers with events lasted 0.6 times a
+/// loop's, and 0.13 at 192 interrupts a hit, six of Luau's values' cost.
+const HIT: Rate = Rate {
+    units: 1,
+    interrupts: 32,
+};
+
+/// Entries of a list a call looks a name or a character up in: a legend's tiles, as `gg.carve`
+/// and `gg.fits` look their tiles up, and a grid's materials, as `gg.paint_sand` finds its names
+/// and wakes the cells round each it changes ([`looked_up`]). A budget of carves of a tile past
+/// ASCII, in a legend of 10,000 tiles, lasted 0.9 to 1 times a loop's, and of paints of a stepped
+/// grid of 256 materials 1.25.
+const LOOKED_UP: Rate = Rate {
+    units: 2,
+    interrupts: 1,
+};
+
+/// Words of a `TerrainGen`'s digest a call on a tile world reads as it finds the generator's maker
+/// ([`digested`]): its numbers, its lists' and strings' lengths, and each byte of its strings. A
+/// budget of `gg.tile`, `gg.set_tile`, `gg.fits` and `gg.carve` on a tile world whose generator
+/// holds a string of 4 KiB lasted 0.7 to 0.9 times a loop's, and of 64 KiB 0.65 to 0.85.
+const DIGESTED: Rate = Rate {
     units: 1,
     interrupts: 2,
 };
@@ -697,7 +853,9 @@ pub(super) fn check_library(lua: &Lua) -> mlua::Result<()> {
 ///
 /// Its call costs an interrupt, as any call does. This pays for the work its arguments make: the
 /// engine reading, copying or naming them. Work that grows with the world instead, such as
-/// `gg.find_path`'s search, pays nothing more (docs/DEFECTS.md).
+/// `gg.find_path`'s search, the function pays for itself, from what of the world it reads
+/// ([`super::charge`]). A string where the function reads a number pays for its digits
+/// ([`NUMBERS`]).
 #[derive(Clone, Copy)]
 enum Pays {
     /// Nothing more: it reads numbers, vectors, handles or nothing, strings it bounds first, or it
@@ -713,8 +871,8 @@ enum Pays {
         levels: u8,
     },
     /// The tiles of a footprint of the columns and rows at these arguments, at [`TILE`]'s rate:
-    /// `gg.fits`, which checks them until one doesn't fit. Each side is read as mlua reads it, a
-    /// numeric string's bytes paid for at [`TEXT`]'s rate, and clamped as the footprint clamps it.
+    /// `gg.fits`, which checks them until one doesn't fit. Each side is read as mlua reads it,
+    /// once a string given is converted ([`NUMBERS`]), and clamped as the footprint clamps it.
     Area(c_int, c_int),
     /// An entity's field's write: its string's bytes at [`WRITTEN`]'s rate, which it copies into
     /// the world.
@@ -868,7 +1026,69 @@ static CALLS: &[(&str, Pays)] = &[
     ("item_kind", Pays::Texts(&[1])),
     // The name it makes pays as it's made ([`super::data`]).
     ("item_name", Pays::Nothing),
+    // Luau's `math` functions the engine gives in place of Luau's, outside `gg`: each reads
+    // numbers ([`NUMBERS`]).
+    ("math.random", Pays::Nothing),
+    ("math.sin", Pays::Nothing),
+    ("math.cos", Pays::Nothing),
+    ("math.tan", Pays::Nothing),
+    ("math.asin", Pays::Nothing),
+    ("math.acos", Pays::Nothing),
+    ("math.atan", Pays::Nothing),
+    ("math.sinh", Pays::Nothing),
+    ("math.cosh", Pays::Nothing),
+    ("math.tanh", Pays::Nothing),
+    ("math.exp", Pays::Nothing),
+    ("math.log10", Pays::Nothing),
+    ("math.atan2", Pays::Nothing),
+    ("math.pow", Pays::Nothing),
+    ("math.log", Pays::Nothing),
 ];
+
+/// The arguments, by place, that each of [`CALLS`] reads as a number, as mlua reads it: through
+/// `f64`, an integer type or an option of one, which convert a numeric string. Those it reads as a
+/// script's value, refusing a string, aren't listed.
+///
+/// A string at such a place pays for its bytes at [`DIGITS`]' rate, and is converted once, in
+/// place, before mlua reads it ([`charging`]). So mlua converts nothing. A string that isn't a
+/// number is put as an empty one, which mlua refuses as it refused the string.
+static NUMBERS: &[(&str, &[c_int])] = &[
+    ("quat.from_rotation_x", &[1]),
+    ("quat.from_rotation_y", &[1]),
+    ("quat.from_rotation_z", &[1]),
+    ("quat.from_axis_angle", &[2]),
+    ("cast_ray", &[3]),
+    ("cast_sphere", &[1, 4]),
+    ("cast_box", &[5]),
+    ("cast_capsule", &[1, 2, 6]),
+    ("carve", &[2]),
+    ("fits", &[2, 3]),
+    ("paint_sand", &[2]),
+    ("play", &[3]),
+    ("strike", &[2, 3, 4]),
+    ("nearest_swarmer", &[2]),
+    ("item_name", &[1]),
+    ("math.random", &[1, 2]),
+    ("math.sin", &[1]),
+    ("math.cos", &[1]),
+    ("math.tan", &[1]),
+    ("math.asin", &[1]),
+    ("math.acos", &[1]),
+    ("math.atan", &[1]),
+    ("math.sinh", &[1]),
+    ("math.cosh", &[1]),
+    ("math.tanh", &[1]),
+    ("math.exp", &[1]),
+    ("math.log10", &[1]),
+    ("math.atan2", &[1, 2]),
+    ("math.pow", &[1, 2]),
+    ("math.log", &[1, 2]),
+];
+
+/// The place in [`NUMBERS`] of the call at `path`, if it reads any number.
+fn numbers_at(path: &str) -> Option<usize> {
+    NUMBERS.iter().position(|(listed, _)| *listed == path)
+}
 
 /// The interrupts the engine's function pays for `bytes` of names its error lists or counts, at
 /// [`TEXT`]'s rate: a table of handles' `__index`, which `gg.component` and `gg.declare` return
@@ -889,6 +1109,160 @@ pub(super) fn making(bytes: u64) -> u64 {
 /// type's and its fields', which it compares with the list of names its type's tables share.
 pub(super) fn handled(handles: u64, bytes: u64) -> u64 {
     (HANDLES.saturating_add(HANDLED.cost(handles))).saturating_add(TEXT.cost(bytes))
+}
+
+/// The interrupts `gg.belt_insert` or `gg.belt_take` pays for a line holding `items`, at
+/// [`BELTED`]'s rate: the most it walks and shifts.
+pub(super) fn belted(items: u64) -> u64 {
+    BELTED.cost(items)
+}
+
+/// The interrupts the engine pays for `values` it makes as Luau's from the world's, at
+/// [`VALUE`]'s rate, and the `bytes` of their strings, at [`MADE`]'s.
+pub(super) fn made_values(values: u64, bytes: u64) -> u64 {
+    VALUE.cost(values).saturating_add(MADE.cost(bytes))
+}
+
+/// The interrupts a mod's type pays for its walk of the tick's `events` or happenings, at
+/// [`PASSED`]'s rate.
+pub(super) fn passed(events: u64) -> u64 {
+    PASSED.cost(events)
+}
+
+/// The interrupts an error pays before it walks `fields` for a field of the name it was given, at
+/// [`SOUGHT`]'s rate, and `bytes` of names it lists or counts past, at [`TEXT`]'s.
+pub(super) fn sought(fields: u64, bytes: u64) -> u64 {
+    SOUGHT.cost(fields).saturating_add(TEXT.cost(bytes))
+}
+
+/// ⌈log2 n⌉, and 0 for n of 0 or 1.
+pub(super) fn log2_up(n: u64) -> u64 {
+    match n {
+        0 | 1 => 0,
+        n => u64::from(u64::BITS - (n - 1).leading_zeros()),
+    }
+}
+
+/// The interrupts a sort of `rows` entities costs: rows·⌈log2 rows⌉ comparisons at [`RANKED`]'s
+/// rate.
+fn ranked(rows: u64) -> u64 {
+    RANKED.cost(rows.saturating_mul(log2_up(rows)))
+}
+
+/// The interrupts `gg.each` pays for `rows` entities it sets in its array, at [`SET`]'s rate, and
+/// with `sorting`, for a sort of them.
+pub(super) fn each_listed(rows: u64, sorting: bool) -> u64 {
+    let sort = if sorting { ranked(rows) } else { 0 };
+    SET.cost(rows).saturating_add(sort)
+}
+
+/// The interrupts `gg.find` pays among `rows` named entities, for a name `sought` bytes long: with
+/// `checked`, a search among them, [`HALVED`] for each halving; else a check of each, at
+/// [`CHECKED_ROWS`]' rate, and a sort's comparisons. Either way, the bytes the search compares
+/// ([`names_searched`]).
+pub(super) fn name_found(rows: u64, checked: bool, sought: u64) -> u64 {
+    let found = match checked {
+        true => HALVED.saturating_mul(log2_up(rows)),
+        false => CHECKED_ROWS.cost(rows).saturating_add(ranked(rows)),
+    };
+    found.saturating_add(names_searched(rows, sought))
+}
+
+/// The interrupts searches among `rows` names sorted pay for the bytes they compare, at
+/// [`NAMES_COMPARED`]' rate, for names `bytes` long in all: each comparison compares at most the
+/// name sought, and a search makes one for each halving and one more.
+pub(super) fn names_searched(rows: u64, bytes: u64) -> u64 {
+    NAMES_COMPARED.cost(bytes.saturating_mul(log2_up(rows).saturating_add(1)))
+}
+
+/// The interrupts a sort of `rows` entities by their names, `bytes` long in all, pays for the
+/// bytes its comparisons compare, at [`NAMES_COMPARED`]' rate: at most `bytes` ⌈log2 rows⌉ times,
+/// as [`merge_sorted`] compares them. `gg.find` pays it with [`name_found`]'s sort, and a
+/// `removed` hook's table for its sort of a type's fields.
+pub(super) fn names_sorted(rows: u64, bytes: u64) -> u64 {
+    NAMES_COMPARED.cost(bytes.saturating_mul(log2_up(rows)))
+}
+
+/// The interrupts `gg.find_path` pays for `steps` of its search, at [`SEARCHED`]'s rate.
+pub(super) fn searched(steps: u64) -> u64 {
+    SEARCHED.cost(steps)
+}
+
+/// The most steps of a path's search a call pays for with `interrupts`, at [`SEARCHED`]'s rate.
+pub(super) fn searches(interrupts: u64) -> u64 {
+    interrupts.saturating_mul(SEARCHED.units) / SEARCHED.interrupts
+}
+
+/// The interrupts a call pays for `rows` it walks, at [`ROWS`]'s rate: `gg.nearest_swarmer`'s and
+/// `gg.strike`'s swarmers.
+pub(super) fn walked_rows(rows: u64) -> u64 {
+    ROWS.cost(rows)
+}
+
+/// The interrupts `gg.carve` pays: `stepped` bytes of maps' rows it steps over, at
+/// [`STEPPED_OVER`]'s rate; `shifted` bytes it may move, at [`COPIED`]'s; and `tiles` of tile
+/// worlds, at [`TILE`]'s. `gg.paint_sand` pays its cells as `tiles`.
+pub(super) fn carved(stepped: u64, shifted: u64, tiles: u64) -> u64 {
+    let stepped = STEPPED_OVER
+        .cost(stepped)
+        .saturating_add(COPIED.cost(shifted));
+    stepped.saturating_add(TILE.cost(tiles))
+}
+
+/// The interrupts a call pays for `entities` it places and looks at, at [`PLACED`]'s rate: every
+/// map, tile world or grid of the world, which the tile and sand calls look among.
+pub(super) fn placed(entities: u64) -> u64 {
+    PLACED.cost(entities)
+}
+
+/// The interrupts a call pays for `bytes` of a map's rows it steps over to a column, at
+/// [`STEPPED_OVER`]'s rate: `gg.tile`'s, `gg.set_tile`'s and `gg.fits`'.
+pub(super) fn walked_along(bytes: u64) -> u64 {
+    STEPPED_OVER.cost(bytes)
+}
+
+/// The interrupts `gg.set_tile` pays for `bytes` of a map's rows it counts the characters of, at
+/// [`ROWS_COUNTED`]' rate: every row's, which it reads for the widest past a row's end.
+pub(super) fn widest_counted(bytes: u64) -> u64 {
+    ROWS_COUNTED.cost(bytes)
+}
+
+/// The interrupts `gg.fits` pays for `children` of the map or tile world it fits a footprint on,
+/// at [`CHILD`]'s rate: each read for a footprint that stands there.
+pub(super) fn children_looked(children: u64) -> u64 {
+    CHILD.cost(children)
+}
+
+/// The most children [`children_looked`] pays for with `interrupts`.
+pub(super) fn children_paid(interrupts: u64) -> usize {
+    let children = interrupts.saturating_mul(CHILD.units) / CHILD.interrupts;
+    usize::try_from(children).unwrap_or(usize::MAX)
+}
+
+/// The interrupts `gg.strike` pays for each `SwarmHit` it sends, `hits` of them, at [`HIT`]'s
+/// rate: the event made from the hit and queued for the swarmer.
+pub(super) fn hits_sent(hits: u64) -> u64 {
+    HIT.cost(hits)
+}
+
+/// The interrupts a call pays for `entries` of legends or materials it reads or compares, at
+/// [`LOOKED_UP`]'s rate.
+pub(super) fn looked_up(entries: u64) -> u64 {
+    LOOKED_UP.cost(entries)
+}
+
+/// The interrupts a call pays for `words` of generators' digests it reads as it finds their
+/// makers, at [`DIGESTED`]'s rate: the tile world's for `gg.tile`, `gg.set_tile` and `gg.fits`,
+/// and every tile world's for `gg.carve`.
+pub(super) fn digested(words: u64) -> u64 {
+    DIGESTED.cost(words)
+}
+
+/// The interrupts a call pays for `fields` it compares, at [`FIELD`]'s rate, and `bytes` of names
+/// it copies or compares, at [`TEXT`]'s: `gg.tween`'s tweens, `gg.need`'s needs and a `removed`
+/// hook's fields.
+pub(super) fn made_fields(fields: u64, bytes: u64) -> u64 {
+    FIELD.cost(fields).saturating_add(TEXT.cost(bytes))
 }
 
 /// mlua's C function for each Rust function it gives Luau, which [`raising`] calls in its place.
@@ -1127,8 +1501,9 @@ fn mlua_s(lua: &Lua, function: &Function, callback: ffi::lua_CFunction) -> mlua:
     Ok(found)
 }
 
-/// Puts a C closure ([`charging`]) in place of each of [`CALLS`] that pays for its arguments: in
-/// `gg` and its tables, `print` in `lua`'s globals, and `entities`, an entity's metatable.
+/// Puts a C closure ([`charging`]) in place of each of [`CALLS`] that pays for its arguments, or
+/// reads a number ([`NUMBERS`]): in `gg` and its tables, `print` and `math` in `lua`'s globals,
+/// and `entities`, an entity's metatable.
 ///
 /// Fails if a function in `gg` or its tables isn't listed, or one listed isn't one of the engine's
 /// that raise their errors as strings ([`function`]).
@@ -1139,16 +1514,18 @@ pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Res
             None if path == "print" => (globals.clone(), path.to_owned()),
             None => (gg.clone(), path.to_owned()),
             Some(("entity", key)) => (entities.clone(), key.to_owned()),
+            Some(("math", key)) => (globals.raw_get::<Table>("math")?, key.to_owned()),
             Some((inner, key)) => (gg.raw_get::<Table>(inner)?, key.to_owned()),
         })
     };
     for (index, (path, pays)) in (0..).zip(CALLS) {
-        if matches!(pays, Pays::Nothing) {
+        let numbers = numbers_at(path);
+        if matches!(pays, Pays::Nothing) && numbers.is_none() {
             continue;
         }
         let (table, key) = table(path)?;
         let function: Function = table.raw_get(&*key)?;
-        let charged = paying(lua, index, function).map_err(|_| {
+        let charged = paying(lua, index, numbers, function).map_err(|_| {
             mlua::Error::runtime(format!(
                 "`{path}` isn't a Rust function that raises its errors as strings"
             ))
@@ -1178,14 +1555,21 @@ pub(super) fn charge_calls(lua: &Lua, gg: &Table, entities: &Table) -> mlua::Res
 }
 
 /// A C closure of `function`, one of [`raising`]'s, that pays for its arguments as entry `index`
-/// of [`CALLS`] says, then calls it ([`charging`]).
-fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
+/// of [`CALLS`] says, and converts those entry `numbers` of [`NUMBERS`] says, then calls it
+/// ([`charging`]).
+fn paying(
+    lua: &Lua,
+    index: u32,
+    numbers: Option<usize>,
+    function: Function,
+) -> mlua::Result<Function> {
     // SAFETY: `exec_raw` runs the closure with `function` alone on the stack. It returns what the
     // stack holds then: the closure made, with two upvalues, mlua's for the function and the
-    // index, or nothing. `lua_rawcheckstack` makes room for the three values pushed.
+    // index, and a third for `numbers`, or nothing. `lua_rawcheckstack` makes room for the four
+    // values pushed.
     unsafe {
         lua.exec_raw::<Option<Function>>(function, |state| {
-            ffi::lua_rawcheckstack(state, 3);
+            ffi::lua_rawcheckstack(state, 4);
             let ours = ffi::lua_tocfunction(state, 1)
                 .is_some_and(|found| std::ptr::fn_addr_eq(found, raising as ffi::lua_CFunction));
             let one = !ffi::lua_getupvalue(state, 1, 1).is_null();
@@ -1194,7 +1578,12 @@ fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
                 return;
             }
             ffi::lua_pushnumber(state, f64::from(index));
-            ffi::lua_pushcclosurek(state, charging, ptr::null(), 2, None);
+            let mut upvalues = 2;
+            if let Some(numbers) = numbers {
+                ffi::lua_pushnumber(state, numbers as f64);
+                upvalues += 1;
+            }
+            ffi::lua_pushcclosurek(state, charging, ptr::null(), upvalues, None);
             ffi::lua_remove(state, 1);
         })?
     }
@@ -1204,12 +1593,13 @@ fn paying(lua: &Lua, index: u32, function: Function) -> mlua::Result<Function> {
 /// An engine's function scripts call, in place of [`raising`]'s ([`paying`]): it pays for its
 /// arguments, failing past the budget as an interrupt does, then runs that.
 ///
-/// Its upvalues are mlua's function's own, which mlua's C function reads, and its index in
-/// [`CALLS`].
+/// Its upvalues are mlua's function's own, which mlua's C function reads, its index in [`CALLS`],
+/// and its index in [`NUMBERS`] if it reads a number.
 unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
-    // SAFETY: Luau calls the closure `paying` made, with its two upvalues. `raising` and mlua's C
-    // function read only the first upvalue, mlua's, and the arguments, so they run in this frame
-    // like in their own. An error raised leaves nothing of Rust's that needs dropping.
+    // SAFETY: Luau calls the closure `paying` made, with its two or three upvalues. A third that
+    // isn't there reads as nil. `raising` and mlua's C function read only the first upvalue,
+    // mlua's, and the arguments, so they run in this frame like in their own. An error raised
+    // leaves nothing of Rust's that needs dropping.
     unsafe {
         let index = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(2), ptr::null_mut());
         let Some((_, pays)) = CALLS.get(index as usize) else {
@@ -1217,6 +1607,15 @@ unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
             process::abort()
         };
         let top = ffi::lua_gettop(state);
+        let mut listed = 0;
+        let numbers = ffi::lua_tonumberx(state, ffi::lua_upvalueindex(3), &mut listed);
+        if listed != 0 {
+            let Some((_, numbers)) = NUMBERS.get(numbers as usize) else {
+                // `paying` made the closure with its place in `NUMBERS`.
+                process::abort()
+            };
+            converted(state, numbers);
+        }
         let texts = |args: &[c_int]| {
             (args.iter())
                 .filter(|&&arg| arg <= top && ffi::lua_type(state, arg) == ffi::LUA_TSTRING)
@@ -1240,11 +1639,8 @@ unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
                 true
             }
             Pays::Area(columns, rows) => {
-                // mlua makes a side of a string as `lua_tonumberx` does, reading its bytes, paid
-                // for first. Each side covers 1 to `MOST_ACROSS` tiles, as the footprint clamps it.
-                if !super::spend(TEXT.cost(texts(&[columns, rows]))) {
-                    over(state)
-                }
+                // A side given as a string is a number by now, its bytes paid for. Each side
+                // covers 1 to `MOST_ACROSS` tiles, as the footprint clamps it.
                 let side = |arg| {
                     let mut is = 0;
                     let n = match arg <= top {
@@ -1280,6 +1676,41 @@ unsafe extern "C-unwind" fn charging(state: *mut ffi::lua_State) -> c_int {
 
 /// The most bytes of a string `print` reads: a printed line's, and one to tell it's cut.
 const PRINTED_BYTES: u64 = super::api::PRINTED as u64 + 1;
+
+/// Converts each string among the arguments at `numbers` to the number it is, in place, having
+/// paid for its bytes at [`DIGITS`]' rate, failing past the budget as an interrupt does. One that
+/// isn't a number becomes an empty string, which the function refuses as it would have refused
+/// it: the error names the argument's type, not its text.
+///
+/// So mlua, which converts a string each time it reads it as a number, converts nothing.
+///
+/// # Safety
+///
+/// `state` runs a C function, whose arguments these are. Nothing of Rust's that needs dropping is
+/// left in the caller's frame.
+unsafe fn converted(state: *mut ffi::lua_State, numbers: &[c_int]) {
+    // SAFETY: the caller promises it. Each place is an argument, below the top, which
+    // `lua_replace` puts the value pushed in.
+    unsafe {
+        let top = ffi::lua_gettop(state);
+        for &arg in numbers.iter().filter(|&&arg| arg <= top) {
+            if ffi::lua_type(state, arg) != ffi::LUA_TSTRING {
+                continue;
+            }
+            if !super::spend(DIGITS.cost(length(state, arg))) {
+                over(state)
+            }
+            let mut is = 0;
+            let n = ffi::lua_tonumberx(state, arg, &mut is);
+            ffi::lua_rawcheckstack(state, 1);
+            match is != 0 {
+                true => ffi::lua_pushnumber(state, n),
+                false => ffi::lua_pushstring_(state, c"".as_ptr()),
+            }
+            ffi::lua_replace(state, arg);
+        }
+    }
+}
 
 /// Pays for the table at `index`, if it's one: its room, for each of the call's walks of it
 /// ([`WALKS`]), each key and value, at [`ENTRY`]'s rate, their strings' bytes at [`TEXT`]'s, and
@@ -2176,6 +2607,29 @@ unsafe fn sorted_back(
         }
     }
     true
+}
+
+/// Sorts `list` by `less`, keeping alike values in their order, with `scratch` for room: the
+/// engine's own sorts of what scripts name, as [`merge_sort`] sorts them.
+///
+/// Each of its ⌈log2 n⌉ levels places each value once, by at most one comparison with another.
+/// So where a comparison costs at most what the value it places costs, such as names' common
+/// start, the sort costs at most ⌈log2 n⌉ times all the values' costs ([`names_sorted`]),
+/// whatever their order. It allocates nothing once `scratch` has held half as many.
+pub(super) fn merge_sorted<T: Copy>(
+    list: &mut [T],
+    scratch: &mut Vec<T>,
+    mut less: impl FnMut(&T, &T) -> bool,
+) {
+    scratch.clear();
+    scratch.extend_from_slice(&list[..list.len() / 2]);
+    let sorted = merge_sort(list, scratch, &mut |a, b| {
+        Ok::<_, std::convert::Infallible>(less(a, b))
+    });
+    match sorted {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
 }
 
 /// Sorts `list` by `less` with `scratch`, at least half `list`'s length, to merge into: a merge

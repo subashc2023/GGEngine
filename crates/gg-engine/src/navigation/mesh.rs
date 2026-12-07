@@ -150,6 +150,17 @@ impl NavMesh {
     /// point or reach that isn't a number, or with no cell within reach. Ties go to the first
     /// cell, by Z, then X, then floor.
     pub(super) fn nearest(&self, point: Vec3, reach: f32) -> Option<(u32, Vec3)> {
+        self.nearest_counted(point, reach, &mut 0)
+    }
+
+    /// [`nearest`](Self::nearest), adding to `looked` each column and cell it looks at: a path's
+    /// search counts them among its steps.
+    pub(super) fn nearest_counted(
+        &self,
+        point: Vec3,
+        reach: f32,
+        looked: &mut u64,
+    ) -> Option<(u32, Vec3)> {
         if !point.is_finite() || !(reach >= 0.0 && reach.is_finite()) {
             return None;
         }
@@ -171,7 +182,9 @@ impl NavMesh {
                 let near_x = point.x.clamp(low.x, low.x + size);
                 let near_z = point.z.clamp(low.y, low.y + size);
                 let (dx, dz) = (point.x - near_x, point.z - near_z);
-                for cell in self.column(x, z) {
+                let column = self.column(x, z);
+                *looked = looked.saturating_add(1 + column.len() as u64);
+                for cell in column {
                     let floor = self.height_of(cell.floor);
                     let dy = self.off_floor(point, floor);
                     let distance = dx * dx + dy * dy + dz * dz;

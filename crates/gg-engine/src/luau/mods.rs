@@ -264,8 +264,15 @@ impl Mods {
     }
 
     /// Runs each mod's scripts like [`Scripts::run`](super::Scripts::run), the mods in load order.
+    ///
+    /// It first makes the world's grids and generated maps that aren't made, once for all the mods,
+    /// as [`Scripts::run`](super::Scripts::run) does.
     pub fn run(&mut self, world: &mut World) {
-        for loaded in &mut self.set.borrow_mut().mods {
+        let mods = &mut self.set.borrow_mut().mods;
+        if mods.iter().any(|loaded| !loaded.host.scripts.is_empty()) {
+            super::made_for_scripts(world);
+        }
+        for loaded in mods {
             loaded.host.run(world);
         }
     }
@@ -1121,7 +1128,7 @@ mod tests {
         // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
-            559_920,
+            543_560,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {

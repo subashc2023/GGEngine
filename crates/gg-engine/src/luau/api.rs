@@ -15,7 +15,7 @@ use super::fields::{
     bits, entity_of, field_of, handle, missing, named, quat_of, reaching, shown_field, vec3_of,
     vector3_of,
 };
-use super::{Shared, denied, entities, room, shared, shown};
+use super::{Shared, denied, entities, hooks, room, shared, shown};
 use crate::animation::{PLAY_BYTES, PLAYER_BYTES};
 use crate::audio::{Bus, QUEUED_BYTES, SoundOptions};
 use crate::grant::Capability;
@@ -242,6 +242,11 @@ pub(super) fn text_of(shared: &Shared, name: &LuaString) -> mlua::Result<Arc<str
 ///
 /// A mod needs `read` of the whole world, because the navmesh tells where every static collider
 /// is.
+///
+/// It pays for its search's steps, which the navmesh and the ends tell alike on every peer, and
+/// stops the search where the budget would ([`World::find_path_within`]). Its VM's first search in
+/// a pass brings the navmesh up to date. Later searches in the pass plan on the navmesh that left,
+/// so a script that moves static colliders bakes it at most once a pass.
 pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result<Lua_> {
     shared(|shared| {
         shared.needs(
@@ -249,7 +254,12 @@ pub(super) fn find_path(lua: &Lua, (from, to): (Vector, Vector)) -> mlua::Result
             || "a path, which reads where every static collider is,".to_owned(),
         )?;
         let mut world = shared.world.borrow_mut();
-        let Some(corners) = world.find_path(vec3_of(from), vec3_of(to)) else {
+        let refresh = !shared.navigated.replace(true);
+        let most = hooks::searches(super::left());
+        let (from, to) = (vec3_of(from), vec3_of(to));
+        let (corners, steps) = world.find_path_within(from, to, refresh, Some(most));
+        super::charge(lua, hooks::searched(steps))?;
+        let Some(corners) = corners else {
             return Ok(Lua_::Nil);
         };
         let path = lua.create_table_with_capacity(corners.len(), 0)?;
@@ -290,8 +300,13 @@ fn needs_tile_worlds(shared: &Shared, write: bool, what: &str) -> mlua::Result<(
 /// `with`, a space by default, in place of each solid tile. Returns how many it replaced.
 ///
 /// Fails with `script.bad_argument` for a `with` that isn't one character.
+///
+/// It pays first for each map and tile world it looks at, then for each map's rows in reach and
+/// legend, and each tile world's tiles in reach, legend and generator's digest, and then for what
+/// it would step over, move and look up along the rows, from what the world holds
+/// ([`carve_work`](crate::tile_map::carve_work)). Each part is paid before it's walked.
 pub(super) fn carve(
-    _: &Lua,
+    lua: &Lua,
     (at, radius, with): (Vector, f64, Option<String>),
 ) -> mlua::Result<u32> {
     shared(|shared| {
@@ -312,19 +327,42 @@ pub(super) fn carve(
         needs_tile_worlds(shared, true, "carving")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
-        // Tile maps' tiles grow by `with`'s bytes past those it replaces, and tile worlds keep
-        // edits.
         let radius = radius as f32;
+        // Maps are walked to price the carve twice, and to find the tiles it carves, which it
+        // counts and carves the bytes of; tile worlds to price it, and to count and carve its
+        // bytes.
+        let maps = rows_of::<crate::TileMap>(&world).saturating_mul(3);
+        let worlds = rows_of::<crate::TileWorld>(&world).saturating_mul(3);
+        super::charge(lua, hooks::placed(maps.saturating_add(worlds)))?;
+        let (rows, legends) = crate::tile_map::carve_reach(&world, at, radius);
+        let (tiles, entries, digested) =
+            crate::tile_world::carve_tiles_looked(&world, f64::from(radius));
+        let reach = hooks::walked_rows(rows).saturating_add(hooks::carved(0, 0, tiles));
+        let reach = reach.saturating_add(hooks::looked_up(legends.saturating_add(entries)));
+        super::charge(lua, reach.saturating_add(hooks::digested(digested)))?;
+        let (stepped, shifted, compared) = crate::tile_map::carve_work(&world, at, radius);
+        let along = hooks::carved(stepped, shifted, 0).saturating_add(hooks::looked_up(compared));
+        super::charge(lua, along)?;
+        // The tiles it carves are found once, each map's legend read once for them. Tile maps'
+        // tiles grow by `with`'s bytes past those it replaces, and tile worlds keep edits.
+        let hit = crate::tile_map::carve_reached(&world, at, radius);
         room::adds(shared, &world, |world, _| {
-            crate::tile_map::carve_bytes(world, at, radius, with)
+            crate::tile_map::carve_bytes(world, &hit, radius, with)
         })?;
-        Ok(crate::carve_tiles(&mut world, at, radius, with))
+        Ok(crate::tile_map::carve_hit(
+            &mut world, at, radius, with, hit,
+        ))
     })
 }
 
 /// `gg.tile(at)`: [`world_tile`](crate::world_tile) at `at`'s x and y, as a one-character
 /// string, or nil where no map's rows reach.
-pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+///
+/// It pays first for each map and tile world it looks among ([`tiles_placed`]), then for the bytes
+/// of a map's row it steps over to the tile's column
+/// ([`stepped_to`](crate::tile_map::stepped_to)), or for the digest of a tile world's generator
+/// ([`maker_digested`](crate::tile_map::maker_digested)).
+pub(super) fn tile(lua: &Lua, at: Vector) -> mlua::Result<Option<String>> {
     shared(|shared| {
         shared.needs(
             || Capability::Read(Some("TileMap".to_owned())),
@@ -333,17 +371,26 @@ pub(super) fn tile(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
         needs_tile_worlds(shared, false, "reading a tile")?;
         let at = Vec2::new(at.x(), at.y());
         let world = shared.world.borrow();
-        Ok(crate::world_tile(&world, at).map(String::from))
+        tiles_placed(lua, &world, true, 1)?;
+        let found = crate::tile_map::tile_found(&world, at);
+        let stepped = crate::tile_map::stepped_to(&world, found);
+        let digested = crate::tile_map::maker_digested(&world, found);
+        let read = hooks::walked_along(stepped).saturating_add(hooks::digested(digested));
+        super::charge(lua, read)?;
+        Ok(crate::tile_map::tile_in(&world, found).map(String::from))
     })
 }
 
 /// `gg.floor(at)`: [`world_floor`](crate::world_floor) at `at`'s x and y, as a one-character
 /// string, or nil where none is laid.
-pub(super) fn floor(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+///
+/// It pays first for each tile world it looks among ([`tiles_placed`]).
+pub(super) fn floor(lua: &Lua, at: Vector) -> mlua::Result<Option<String>> {
     shared(|shared| {
         needs_tile_worlds(shared, false, "reading a floor")?;
         let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
         let world = shared.world.borrow();
+        tiles_placed(lua, &world, false, 1)?;
         Ok(crate::world_floor(&world, at).map(String::from))
     })
 }
@@ -352,7 +399,10 @@ pub(super) fn floor(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
 /// taking the floor up for nil. Returns whether the tile world changed.
 ///
 /// Fails with `script.bad_argument` for a `symbol` that isn't one character.
-pub(super) fn set_floor(_: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua::Result<bool> {
+///
+/// It pays first for each tile world it looks among, as it counts the floor's bytes and as it lays
+/// it ([`tiles_placed`]).
+pub(super) fn set_floor(lua: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua::Result<bool> {
     shared(|shared| {
         entities::ticking(shared, "lays floors")?;
         let symbol = match symbol {
@@ -362,6 +412,7 @@ pub(super) fn set_floor(_: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua
         needs_tile_worlds(shared, true, "laying a floor")?;
         let at = DVec2::new(f64::from(at.x()), f64::from(at.y()));
         let mut world = shared.world.borrow_mut();
+        tiles_placed(lua, &world, false, 2)?;
         // A floor laid where none is adds an edit. One taken up, or laid over another, adds none,
         // so it passes in a full world.
         room::adds(shared, &world, |world, _| {
@@ -372,7 +423,14 @@ pub(super) fn set_floor(_: &Lua, (at, symbol): (Vector, Option<String>)) -> mlua
 }
 
 /// `gg.fits(at, columns, rows)`: [`world_fits`](crate::world_fits) at `at`'s x and y.
-pub(super) fn fits(_: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::Result<bool> {
+///
+/// It pays first for each map and tile world it looks among ([`tiles_placed`]). It paid for its
+/// footprint's tiles as it was called ([`hooks`]). Then it pays for each child of the map or tile
+/// world it looks at, counting no more than its budget pays for; for the legend it reads, whole
+/// for each tile, and the bytes of a map's rows it steps over to the footprint's columns
+/// ([`fits_read`](crate::tile_map::fits_read)); and for the digest of a tile world's generator
+/// ([`maker_digested`](crate::tile_map::maker_digested)).
+pub(super) fn fits(lua: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::Result<bool> {
     shared(|shared| {
         shared.needs(
             || Capability::Read(Some("TileMap".to_owned())),
@@ -381,7 +439,20 @@ pub(super) fn fits(_: &Lua, (at, columns, rows): (Vector, u32, u32)) -> mlua::Re
         needs_tile_worlds(shared, false, "fitting a footprint")?;
         let at = Vec2::new(at.x(), at.y());
         let world = shared.world.borrow();
-        Ok(crate::world_fits(&world, at, [columns, rows]))
+        tiles_placed(lua, &world, true, 1)?;
+        let found = crate::tile_map::tile_found(&world, at);
+        // Its children, each a footprint it may stand against: one past what the budget pays
+        // for fails the call.
+        let most = hooks::children_paid(super::left()).saturating_add(1);
+        let children = found.and_then(|found| world.children(found.entity()).ok());
+        let children = children.map_or(0, |children| children.take(most).count());
+        super::charge(lua, hooks::children_looked(children as u64))?;
+        let size = [columns, rows];
+        let (entries, stepped) = crate::tile_map::fits_read(&world, found, size);
+        let read = hooks::looked_up(entries).saturating_add(hooks::walked_along(stepped));
+        let digested = crate::tile_map::maker_digested(&world, found);
+        super::charge(lua, read.saturating_add(hooks::digested(digested)))?;
+        Ok(crate::tile_map::fits_in(&world, found, size))
     })
 }
 
@@ -406,7 +477,15 @@ fn one_character(call: &str, symbol: &str) -> mlua::Result<char> {
 /// Returns whether the map changed.
 ///
 /// Fails with `script.bad_argument` for a `symbol` that isn't one character.
-pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<bool> {
+///
+/// It pays first for each map and tile world it looks among ([`tiles_placed`]). Then it pays for
+/// the bytes of a map's row it steps over to the tile's column: as it tells whether the tile is
+/// past the row's end, as it counts the tile's bytes, and as it sets it
+/// ([`stepped_to`](crate::tile_map::stepped_to)). Past the row's end, it pays for every row and
+/// its bytes, twice, which it reads for the widest
+/// ([`widest_read`](crate::tile_map::widest_read)). On a tile world, it pays for the digest of
+/// its generator ([`maker_digested`](crate::tile_map::maker_digested)).
+pub(super) fn set_tile(lua: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<bool> {
     shared(|shared| {
         entities::ticking(shared, "sets tiles")?;
         let symbol = one_character("gg.set_tile", &symbol)?;
@@ -417,18 +496,33 @@ pub(super) fn set_tile(_: &Lua, (at, symbol): (Vector, String)) -> mlua::Result<
         needs_tile_worlds(shared, true, "setting a tile")?;
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
+        tiles_placed(lua, &world, true, 1)?;
+        let found = crate::tile_map::tile_found(&world, at);
+        let stepped = crate::tile_map::stepped_to(&world, found).saturating_mul(3);
+        let digested = crate::tile_map::maker_digested(&world, found);
+        let read = hooks::walked_along(stepped).saturating_add(hooks::digested(digested));
+        super::charge(lua, read)?;
+        if let Some(map) = crate::tile_map::widest_read(&world, found, symbol) {
+            let rows = map.tiles.len() as u64;
+            super::charge(lua, hooks::walked_rows(rows.saturating_mul(2)))?;
+            let bytes =
+                (map.tiles.iter()).fold(0u64, |bytes, row| bytes.saturating_add(row.len() as u64));
+            super::charge(lua, hooks::widest_counted(bytes.saturating_mul(2)))?;
+        }
         // A map's row grows by its spaces up to the tile and the symbol's bytes past those it
         // replaces, and a tile world keeps an edit where the tile holds none.
         room::adds(shared, &world, |world, _| {
-            crate::tile_map::set_world_tile_bytes(world, at, symbol)
+            crate::tile_map::set_in_bytes(world, found, symbol)
         })?;
-        Ok(crate::set_world_tile(&mut world, at, symbol))
+        Ok(crate::tile_map::set_in(&mut world, found, symbol))
     })
 }
 
 /// `gg.sand(at)`: [`world_sand`](crate::world_sand) at `at`'s x and y: the name of the material
 /// there, or nil where no `Sand` grid's cells reach.
-pub(super) fn sand(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
+///
+/// It pays first for each grid it looks among ([`hooks::placed`]).
+pub(super) fn sand(lua: &Lua, at: Vector) -> mlua::Result<Option<String>> {
     shared(|shared| {
         shared.needs(
             || Capability::Read(Some("Sand".to_owned())),
@@ -436,6 +530,7 @@ pub(super) fn sand(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
         )?;
         let at = Vec2::new(at.x(), at.y());
         let world = shared.world.borrow();
+        super::charge(lua, hooks::placed(rows_of::<crate::Sand>(&world)))?;
         Ok(crate::world_sand(&world, at).map(String::from))
     })
 }
@@ -444,8 +539,15 @@ pub(super) fn sand(_: &Lua, at: Vector) -> mlua::Result<Option<String>> {
 /// y. Returns how many cells changed.
 ///
 /// Fails with `script.bad_argument` for a radius that isn't a finite number of at least 0.
+///
+/// It pays first for its walks of every grid, as it prices the paint and as it paints. Then it
+/// pays for the names it looks up in each grid's materials and each grid's shapes
+/// ([`paint_reach`](crate::sand::paint_reach)), then for the bytes of the shapes it digests
+/// ([`paint_digested`](crate::sand::paint_digested)), and then for the cells it would look at
+/// and make, from what the world holds ([`paint_sand_work`](crate::sand::paint_sand_work)). Each
+/// part is paid before it's walked.
 pub(super) fn paint_sand(
-    _: &Lua,
+    lua: &Lua,
     (at, radius, material, over): (Vector, f64, String, Option<String>),
 ) -> mlua::Result<u32> {
     shared(|shared| {
@@ -465,13 +567,21 @@ pub(super) fn paint_sand(
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
         let over = over.as_deref();
-        Ok(crate::paint_sand(
-            &mut world,
-            at,
-            radius as f32,
-            &material,
-            over,
-        ))
+        // Grids are walked to price the paint three times, and to paint it: two of the walks place
+        // each grid, and the other two cost about one.
+        let grids = rows_of::<crate::Sand>(&world);
+        super::charge(lua, hooks::placed(grids.saturating_mul(3)))?;
+        let (bytes, materials, shapes) = crate::sand::paint_reach(&world, &material, over);
+        let names = hooks::naming(bytes).saturating_add(hooks::looked_up(materials));
+        super::charge(lua, names.saturating_add(hooks::walked_rows(shapes)))?;
+        let digested = crate::sand::paint_digested(&world, &material, over);
+        super::charge(lua, hooks::naming(digested))?;
+        let radius = radius as f32;
+        let (cells, materials, bytes) =
+            crate::sand::paint_sand_work(&world, at, radius, &material, over);
+        let cells = hooks::carved(0, 0, cells).saturating_add(hooks::looked_up(materials));
+        super::charge(lua, cells.saturating_add(hooks::naming(bytes)))?;
+        Ok(crate::paint_sand(&mut world, at, radius, &material, over))
     })
 }
 
@@ -480,8 +590,11 @@ pub(super) fn paint_sand(
 ///
 /// Fails with `script.bad_argument` for a radius, damage or knockback that isn't a finite number
 /// of at least 0.
+///
+/// It pays first for its walks of the swarmers, three of them, and for each `SwarmHit` it would
+/// send ([`hooks::hits_sent`]).
 pub(super) fn strike(
-    _: &Lua,
+    lua: &Lua,
     (at, radius, damage, knockback, by): (Vector, f64, f64, Option<f64>, Option<LightUserData>),
 ) -> mlua::Result<u32> {
     shared(|shared| {
@@ -512,10 +625,14 @@ pub(super) fn strike(
         let at = Vec2::new(at.x(), at.y());
         let mut world = shared.world.borrow_mut();
         let damage = damage.min(f64::from(u32::MAX)) as u32;
+        let swarmers = rows_of::<crate::Swarmer2D>(&world);
+        super::charge(lua, hooks::walked_rows(swarmers))?;
+        let sent = crate::horde::strike_events(&world, at, radius as f32);
+        let walks = hooks::walked_rows(swarmers.saturating_mul(2));
+        super::charge(lua, walks.saturating_add(hooks::hits_sent(sent)))?;
         // Each swarmer hit that has `events` is sent `SwarmHit`, which the world keeps until it's
         // received: a mod's strike counts them before it strikes.
-        room::adds(shared, &world, |world, _| {
-            let sent = crate::horde::strike_events(world, at, radius as f32);
+        room::adds(shared, &world, |_, _| {
             sent.saturating_mul(crate::horde::HIT_BYTES)
         })?;
         Ok(crate::strike_swarm(
@@ -529,9 +646,32 @@ pub(super) fn strike(
     })
 }
 
+/// How many entities have component `T`: content, alike on every peer, which a call that walks
+/// them all pays for ([`World::rows_of`]).
+fn rows_of<T: crate::Component>(world: &World) -> u64 {
+    world.component::<T>().map_or(0, |id| world.rows_of(id))
+}
+
+/// Pays for a look at each of the world's tile worlds, and maps too with `maps`, `walks` times, as
+/// a call finds the tile or floor holding a point among them ([`hooks::placed`]).
+fn tiles_placed(lua: &Lua, world: &World, maps: bool, walks: u64) -> mlua::Result<()> {
+    let maps = if maps {
+        rows_of::<crate::TileMap>(world)
+    } else {
+        0
+    };
+    let placed = maps.saturating_add(rows_of::<crate::TileWorld>(world));
+    super::charge(lua, hooks::placed(placed.saturating_mul(walks)))
+}
+
 /// `gg.nearest_swarmer(at, within)`: [`nearest_swarmer`](crate::nearest_swarmer) to `at`'s x and
 /// y, within `within` units, or anywhere without; nil for none.
-pub(super) fn nearest_swarmer(_: &Lua, (at, within): (Vector, Option<f64>)) -> mlua::Result<Lua_> {
+///
+/// It pays first for its walk of the swarmers.
+pub(super) fn nearest_swarmer(
+    lua: &Lua,
+    (at, within): (Vector, Option<f64>),
+) -> mlua::Result<Lua_> {
     shared(|shared| {
         shared.needs(
             || Capability::Read(Some("Swarmer2D".to_owned())),
@@ -540,6 +680,7 @@ pub(super) fn nearest_swarmer(_: &Lua, (at, within): (Vector, Option<f64>)) -> m
         let at = Vec2::new(at.x(), at.y());
         let within = within.map_or(f32::INFINITY, |within| within as f32);
         let world = shared.world.borrow();
+        super::charge(lua, hooks::walked_rows(rows_of::<crate::Swarmer2D>(&world)))?;
         Ok(match crate::nearest_swarmer(&world, at, within) {
             Some(entity) => Lua_::LightUserData(handle(entity.to_bits())),
             None => Lua_::Nil,
@@ -559,7 +700,14 @@ const TWEEN_BYTES: u64 = 192;
 ///
 /// Fails with `script.bad_argument` for an argument of another kind, and `script.bad_option` for
 /// an option it doesn't know or of another kind.
-pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) -> mlua::Result<()> {
+///
+/// It pays first for the entity's tweens, which it compares the field's names with, and for the
+/// names it copies and compares ([`hooks::made_fields`]): a script
+/// may have declared them long.
+pub(super) fn tween(
+    lua: &Lua,
+    (entity, key, to, duration, options): TweenArgs,
+) -> mlua::Result<()> {
     shared(|shared| {
         entities::ticking(shared, "starts tweens")?;
         let entity = entities::entity_arg("`gg.tween`'s entity", entity)?;
@@ -593,6 +741,11 @@ pub(super) fn tween(_: &Lua, (entity, key, to, duration, options): TweenArgs) ->
             || format!("{}, which its entity's `Tweens` holds,", tweening()),
         )?;
         let mut world = shared.world.borrow_mut();
+        let tweens = world.get::<crate::Tweens>(entity);
+        let tweens = tweens.map_or(0, |tweens| tweens.0.len()) as u64;
+        let names = (component.len() + name.len()) as u64;
+        let compared = names.saturating_mul(tweens.saturating_add(2));
+        super::charge(lua, hooks::made_fields(tweens + 1, compared))?;
         let id = missing(field)?;
         let reached = world.field_at(entity, id, field.index);
         let from = reached.map_err(|error| reaching(&world, entity, field, &error))?;

@@ -93,15 +93,18 @@ impl Host {
             shared: Shared {
                 world: RefCell::new(World::default()),
                 fields: RefCell::new(Vec::new()),
-                named: RefCell::new(Vec::new()),
+                named: RefCell::default(),
                 limit: Cell::new(limit),
                 outside: Cell::new(0),
+                handled: RefCell::default(),
+                navigated: Cell::new(false),
                 loading: RefCell::new(None),
                 budget: Cell::new(BUDGET),
                 held,
                 names: RefCell::default(),
                 names_full: Cell::new(false),
                 index: RefCell::default(),
+                name_id: Cell::new(None),
                 read: RefCell::default(),
                 animating: Cell::new(None),
                 unanimated_warned: Cell::new(false),
@@ -575,7 +578,13 @@ impl Host {
                     }
                     drop(world);
                     if let Some((entity, error)) = full {
-                        failing(shared, &script.path, &mut script.failed, entity, Err(error));
+                        failing(
+                            shared,
+                            &script.path,
+                            &mut script.failed,
+                            Some(entity),
+                            Err(error),
+                        );
                     }
                 }
                 let Loaded {
@@ -599,47 +608,78 @@ impl Host {
                     for (entity, then, slots, position) in gone.iter() {
                         let placed = *placed.get_or_insert_with(|| shared.may("Transform").0);
                         let position = placed.then_some(position);
+                        // The call pays for its table from its budget, as it's made.
+                        calling(shared);
                         let last = {
                             let world = shared.world.borrow();
                             last(lua, table, world.declared(id), then, slots, position)
                         };
-                        calling(shared);
                         let ran = last
                             .and_then(|last| removed.call::<()>((handle(entity.to_bits()), last)));
-                        failing(shared, path, failed, entity, ran);
+                        failing(shared, path, failed, Some(entity), ran);
                     }
                 }
                 // The events sent the tick before, read by place: those sent now go to the next.
+                // A mod pays first for its type's walk of them all, which past its budget leaves
+                // them undelivered this tick.
+                let walked = || {
+                    let events = shared.world.borrow().received_events() as u64;
+                    super::charge(lua, hooks::passed(events))
+                };
+                let receives = receives
+                    && received.is_some()
+                    && match shared.held.as_ref().map(|_| walked()) {
+                        Some(Err(error)) => {
+                            failing(shared, path, failed, None, Err(error));
+                            false
+                        }
+                        _ => true,
+                    };
                 if let Some(received) = received.as_ref().filter(|_| receives) {
                     let mut at = 0;
                     loop {
-                        let event = {
+                        let entity = {
                             let world = shared.world.borrow();
-                            let Some((entity, name, event)) = world.received_event(at) else {
+                            let Some((entity, ..)) = world.received_event(at) else {
                                 break;
                             };
                             at += 1;
                             if !world.has(entity, id) || entities::fresh(shared, entity, id) {
                                 continue;
                             }
-                            let name = lua.create_string(name);
-                            let event =
-                                name.and_then(|name| Ok((name, events::table_of(lua, event)?)));
-                            (entity, event)
+                            entity
                         };
-                        let (entity, event) = event;
                         if !start(shared, path, added.as_ref(), failed, entity, id) {
                             continue;
                         }
+                        // The call pays for its event's table from its budget, before it's made.
                         calling(shared);
+                        let event = {
+                            let world = shared.world.borrow();
+                            let sent = world.received_event(at - 1);
+                            let (_, name, event) = sent.expect("a pass reads the events by place");
+                            events::delivered(lua, name, event)
+                        };
                         let ran = event.and_then(|(name, event)| {
                             received.call::<()>((handle(entity.to_bits()), name, event))
                         });
-                        failing(shared, path, failed, entity, ran);
+                        failing(shared, path, failed, Some(entity), ran);
                     }
                 }
-                // What the factory and colony did the tick before, read by place, as events are.
-                if heard.any() {
+                // What the factory and colony did the tick before, read by place, as events are. A
+                // mod pays first for its type's walk of them all, as for events.
+                let hears = heard.any()
+                    && match shared.held.as_ref() {
+                        Some(_) => {
+                            let happenings = shared.world.borrow().happenings() as u64;
+                            let walked = super::charge(lua, hooks::passed(happenings));
+                            let failed_walk = walked.is_err();
+                            failing(shared, path, failed, None, walked);
+                            !failed_walk
+                        }
+                        None => true,
+                    };
+                if hears {
                     let mut at = 0;
                     loop {
                         let Some(happening) = shared.world.borrow().happening(at) else {
@@ -670,7 +710,7 @@ impl Host {
                                 hook.call::<()>((at_entity, handle(worker.to_bits())))
                             }
                         };
-                        failing(shared, path, failed, entity, ran);
+                        failing(shared, path, failed, Some(entity), ran);
                     }
                 }
                 shared.world.borrow().list_with(id, &mut list);
@@ -687,7 +727,7 @@ impl Host {
                     if let Some(tick) = tick {
                         calling(shared);
                         let ran = tick.call::<()>((handle(entity.to_bits()), dt));
-                        failing(shared, path, failed, entity, ran);
+                        failing(shared, path, failed, Some(entity), ran);
                     }
                 }
             }
@@ -911,7 +951,7 @@ impl Host {
             let found = world.component_named(&field.component).and_then(|id| {
                 let mut fields = world.fields_of(id).iter();
                 let at = fields.position(|found| {
-                    found.name == field.name
+                    *found.name == *field.name
                         && Field::of_in(&found.ty, world.types()) == Some(field.ty)
                 })?;
                 Some((id, at))
@@ -961,7 +1001,7 @@ fn start(
     {
         calling(shared);
         let ran = added.call::<()>(handle(entity.to_bits()));
-        failing(shared, path, failed, entity, ran);
+        failing(shared, path, failed, Some(entity), ran);
         return shared.world.borrow().has(entity, id);
     }
     true
@@ -977,8 +1017,15 @@ pub(super) fn calling(shared: &Shared) {
 }
 
 /// Warns `script.error` for a call into the script at `path` that failed for `entity`, once until
-/// the script reloads (`failed`).
-fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: mlua::Result<()>) {
+/// the script reloads (`failed`). Work for none, such as a mod's walk of the tick's events, fails
+/// for no entity.
+fn failing(
+    shared: &Shared,
+    path: &str,
+    failed: &mut bool,
+    entity: Option<Entity>,
+    ran: mlua::Result<()>,
+) {
     let Err(error) = ran else {
         return;
     };
@@ -986,7 +1033,9 @@ fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: 
         return;
     }
     let world = shared.world.borrow();
-    let entity = world.id(entity).map(|id| id.to_string());
+    let entity = entity
+        .and_then(|entity| world.id(entity))
+        .map(|id| id.to_string());
     // The engine's own error code, such as for a despawned entity reached, as the script got it.
     let text = error.to_string();
     let cause = super::code_in(&text);
@@ -1005,6 +1054,13 @@ fn failing(shared: &Shared, path: &str, failed: &mut bool, entity: Entity, ran: 
 /// It leaves out a field the type no longer has (`now`) by that name and kind, because a reload
 /// dropped or changed it. It leaves out `position` where it's `None`: for a mod without
 /// `read:Transform`.
+///
+/// It pays first from the call's budget, by what `then` and `now` hold, so every peer pays alike:
+/// each value and the table, and its strings' bytes, as the engine's values cost
+/// ([`hooks::made_values`]); and each field, and its name, which it reads a handle by. Where the
+/// type changed since, it pays too for finding each field among `now`'s, sorted by name: the
+/// comparisons, and the names' bytes they may compare ([`hooks::names_sorted`],
+/// [`hooks::names_searched`]).
 fn last(
     lua: &Lua,
     table: &Table,
@@ -1013,10 +1069,48 @@ fn last(
     slots: &[Slot],
     position: Option<DVec3>,
 ) -> mlua::Result<Table> {
+    let text = (slots.iter())
+        .map(|slot| match slot {
+            Slot::Text(text) => text.len() as u64,
+            _ => 0,
+        })
+        .sum::<u64>();
+    let names = (then.fields.iter())
+        .map(|(name, _)| name.len() as u64)
+        .sum::<u64>();
+    let fields = then.fields.len() as u64;
+    let values = slots.len() as u64 + 2;
+    super::charge(
+        lua,
+        hooks::made_values(values, text).saturating_add(hooks::made_fields(fields, names)),
+    )?;
+    let now = now.map_or(&[][..], |now| &now.fields[..]);
+    // Alike but for a reload, which changed the type since.
+    let sorted = match ptr::eq(now, &*then.fields) || *now == *then.fields {
+        true => None,
+        false => {
+            let held = now.len() as u64;
+            let sought = (held + fields).saturating_mul(hooks::log2_up(held).max(1));
+            super::charge(lua, hooks::made_fields(sought, 0))?;
+            // A name sorted or sought compares at most its own bytes with each name it meets.
+            let held_names = now.iter().map(|(name, _)| name.len() as u64).sum::<u64>();
+            let compared = hooks::names_sorted(held, held_names);
+            super::charge(
+                lua,
+                compared.saturating_add(hooks::names_searched(held, names)),
+            )?;
+            let mut sorted: Vec<&(Ident, Kind)> = now.iter().collect();
+            let less = |a: &&(Ident, Kind), b: &&(Ident, Kind)| a.0 < b.0;
+            hooks::merge_sorted(&mut sorted, &mut Vec::new(), less);
+            Some(sorted)
+        }
+    };
     let last = lua.create_table_with_capacity(0, slots.len() + 1)?;
     for ((name, kind), slot) in then.fields.iter().zip(slots) {
-        let fields = now.map_or(&[][..], |now| &now.fields[..]);
-        let kept = fields.iter().any(|(field, of)| field == name && of == kind);
+        let kept = sorted.as_ref().is_none_or(|sorted| {
+            let at = sorted.binary_search_by(|(field, _)| field.cmp(name));
+            at.is_ok_and(|at| sorted[at].1 == *kind)
+        });
         let key = table.raw_get::<Lua_>(&**name)?;
         let (true, Lua_::LightUserData(key)) = (kept, key) else {
             continue;
@@ -1147,7 +1241,9 @@ pub(super) fn settle<const N: usize>(
 
 /// Runs `f` with `world` lent to the functions Luau calls, in place of `shared`'s world.
 ///
-/// `world` is taken back after, even when a panic unwinds.
+/// `world` is taken back after, even when a panic unwinds. Each lend is a pass: a tick's scripts,
+/// a chunk, or a stage of a mod's load. Calls that charge as if their caches lasted one pass
+/// (`gg.find`, `gg.each` and `gg.find_path`) start it afresh, so every peer pays alike.
 pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R) -> R {
     struct Back<'a> {
         world: &'a mut World,
@@ -1160,6 +1256,9 @@ pub(super) fn lent<R>(shared: &Shared, world: &mut World, f: impl FnOnce() -> R)
     }
     mem::swap(world, &mut shared.world.borrow_mut());
     let _back = Back { world, shared };
+    // A pass: what calls charge as if it lasted only the pass starts afresh.
+    shared.navigated.set(false);
+    shared.index.borrow_mut().pass();
     SHARED.set(shared, f)
 }
 

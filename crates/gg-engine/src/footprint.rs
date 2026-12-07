@@ -193,12 +193,13 @@ pub fn fits(
     let Some(world_tiles) = world.get::<TileWorld>(grid) else {
         return false;
     };
-    let generator = Generator::of(world, grid);
+    // Its maker is made once, because making it digests the whole generator.
+    let maker = crate::tile_world::maker(Generator::of(world, grid));
     let lookup = Lookup::new(&world_tiles.legend);
     let mut level = None;
     tiles.into_iter().all(|tile| {
-        let (here, slope) = world_tiles.level(generator, tile);
+        let (here, slope) = TileWorld::level_made(maker.as_ref(), tile);
         let flat = slope == Slope::Flat && *level.get_or_insert(here) == here;
-        flat && !lookup.solid(world_tiles.tile(generator, tile))
+        flat && !lookup.solid(world_tiles.tile_made(maker.as_ref(), tile))
     })
 }
