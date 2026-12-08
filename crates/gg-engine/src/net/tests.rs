@@ -11,7 +11,6 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 
 use gg_relay::Joined;
-use tracing_subscriber::layer::SubscriberExt;
 
 #[cfg(feature = "dev")]
 use gg_core::math::DVec3;
@@ -27,7 +26,6 @@ use crate::args::{Endpoint, Listen};
 use crate::ecs::Operation;
 use crate::layer::Stack;
 use crate::package::Files;
-use crate::testing::Codes;
 use crate::{Component, Context, Layer, Reflect, Tick};
 
 #[derive(Clone, Component)]
@@ -1163,9 +1161,7 @@ pub(super) const SLOW: Conditions = Conditions {
 #[test]
 fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let game = Game {
         rollback: true,
         link: Some(SLOW),
@@ -1207,7 +1203,7 @@ fn rollback_peers_over_a_slow_link_apply_each_command_once_and_hash_alike() {
         again >= rollbacks && most <= MOST_PREDICTED,
         "{again} {most}"
     );
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -1269,9 +1265,7 @@ fn rollback_peers_take_each_ui_press_once() {
     use crate::player_input::PlayerInput;
 
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let game = Game {
         rollback: true,
         link: Some(SLOW),
@@ -1298,7 +1292,7 @@ fn rollback_peers_take_each_ui_press_once() {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let [rollbacks, ..] = host.net().rolled;
     assert!(rollbacks > 0, "the host rolled back");
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -1670,9 +1664,7 @@ fn peers_change_scenes_in_step(rollback: bool) {
 
     use crate::dirs::tests::Scratch;
 
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dir = Scratch::new(&format!("net-scene-change-{rollback}"));
     let root = dir.0.clone();
     fs::create_dir_all(root.join("scenes")).expect("a directory");
@@ -1746,7 +1738,7 @@ fn peers_change_scenes_in_step(rollback: bool) {
     // it as predicted.
     let at = host.next.max(joiner.next) + 2;
     settle(&mut host, &mut joiner, at);
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let replaced = (codes.iter())
         .filter(|code| *code == "scene.replaced")
         .count();
@@ -1821,9 +1813,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     use crate::dirs::tests::Scratch;
 
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dir = Scratch::new("net-scene-change-vetoed");
     let root = dir.0.clone();
     fs::create_dir_all(root.join("scenes")).expect("a directory");
@@ -1889,7 +1879,7 @@ fn a_scene_change_rollback_takes_back_leaves_nothing_of_it() {
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
     let [rollbacks, ..] = joiner.net().rolled;
     assert!(rollbacks > 0, "the joiner rolled back");
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     assert!(
         codes.iter().any(|code| code == "scene.entered"),
         "the joiner's prediction changed the scene: {codes:?}"
@@ -1942,9 +1932,7 @@ fn peers_stream_cells_in_step(rollback: bool) {
     use crate::cells::tests::{Walk, id_of, project, xs};
     use crate::dirs::tests::Scratch;
 
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dir = Scratch::new(&format!("net-cells-{rollback}"));
     let root = project(&dir.0);
     let mut host = walker(
@@ -1992,7 +1980,7 @@ fn peers_stream_cells_in_step(rollback: bool) {
         let rollbacks = [&mut host, &mut joiner].map(|peer| peer.net().rolled[0]);
         assert!(rollbacks.iter().any(|&n| n > 0), "rollbacks {rollbacks:?}");
     }
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command", "net.lost", "cells.refused"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -2024,9 +2012,7 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
     use crate::dirs::tests::Scratch;
 
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dirs = ["net-cell-file-host", "net-cell-file-joiner"].map(Scratch::new);
     let [host_root, joiner_root] = [&dirs[0], &dirs[1]].map(|dir| project(&dir.0));
     let two = joiner_root.join("cells/2_0_0.ron");
@@ -2055,7 +2041,7 @@ fn a_joiner_whose_cell_file_differs_names_it_and_leaves() {
         host.turn();
         joiner.turn();
         thread::sleep(Duration::from_millis(1));
-        seen.extend(logged.try_iter());
+        seen.extend(logged.codes.try_iter());
     }
     assert!(seen.iter().any(|code| code == "net.desync"), "{seen:?}");
     assert!(seen.iter().any(|code| code == "net.lost"), "{seen:?}");
@@ -2207,12 +2193,8 @@ fn peers_give_the_network_overlay_their_roles_delays_and_traffic() {
 #[test]
 fn two_peers_run_each_tick_on_both_players_inputs() {
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
     let (partings, parted) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry()
-        .with(Codes(codes))
-        .with(Partings(partings));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged_with(Partings(partings));
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let mut joiner = Peer::joiner(&mut host);
     join(&mut host, &mut joiner);
@@ -2260,7 +2242,7 @@ fn two_peers_run_each_tick_on_both_players_inputs() {
         );
     }
     assert_eq!(host.score(), joiner.score());
-    let desyncs = logged.try_iter().filter(|code| code == "net.desync");
+    let desyncs = logged.codes.try_iter().filter(|code| code == "net.desync");
     assert_eq!(desyncs.count(), 2);
     let partings: Vec<BTreeMap<String, String>> = parted.try_iter().collect();
     let [parting] = &partings[..] else {
@@ -2346,9 +2328,7 @@ fn peers_are_networked_as_their_layers_attach_and_pick_up() {
 #[test]
 fn a_refused_joiner_waits_before_trying_again() {
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let address = host.net().listening.expect("listening").to_string();
     let join = Net::Join(crate::args::Endpoint::Address(address));
@@ -2358,6 +2338,7 @@ fn a_refused_joiner_waits_before_trying_again() {
         host.turn();
         assert!(matches!(other.turn(0), Turn::None));
         refused += logged
+            .codes
             .try_iter()
             .filter(|code| code == "net.refused")
             .count();
@@ -4103,9 +4084,7 @@ fn a_line_past_the_most_drops_its_connection() {
     let read = read_line(&mut &most[..], MAX_LINE).expect("a line");
     assert_eq!(read.map(|line| line.len()), Some(MAX_LINE));
 
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let mut host = Peer::host(Context::seeded(1), Game::default(), 1);
     let (mut stranger, mut sealer) = stranger(&mut host);
     // Written while the host reads it, and the connection held open after.
@@ -4114,7 +4093,7 @@ fn a_line_past_the_most_drops_its_connection() {
         stranger
     });
     let start = Instant::now();
-    while !logged.try_iter().any(|code| code == "net.lost") {
+    while !logged.codes.try_iter().any(|code| code == "net.lost") {
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the connection was never dropped"
@@ -5821,9 +5800,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     use crate::dirs::tests::Scratch;
 
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dir = Scratch::new("net-named");
     let png =
         crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
@@ -5902,7 +5879,7 @@ fn a_joiner_names_textures_as_its_host_does() {
     let sprites = |peer: &Peer| peer.cx.world().query::<&crate::Sprite>().count();
     assert_eq!((sprites(&host), sprites(&joiner)), (3, 3));
     assert_eq!(host.cx.world().hash(), joiner.cx.world().hash());
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -5925,9 +5902,7 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
     use crate::scene_files::tests::{look_now, save};
 
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let dir = Scratch::new("net-loaded");
     let png =
         crate::image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 1, &[9; 4], None);
@@ -6022,7 +5997,7 @@ fn a_joiner_loads_the_textures_its_hosts_scene_saves_name() {
     };
     let paths = (loaded(late), loaded(set));
     assert_eq!(paths, (Some("assets/late.png"), Some("assets/set.png")));
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let parted = ["net.desync", "net.bad_command"];
     assert!(
         !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -6095,9 +6070,7 @@ struct Show(crate::Texture);
 /// - A peer's command loads what it names, and stands in for what can't be loaded.
 #[test]
 fn commands_fill_their_queue_each_alone_a_client_s_naming_only_what_s_loaded() {
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     let mut cx = Context::seeded(1);
     let missing = "assets/missing.png";
     let shows = format!("Struct([(\"0\", Texture(\"{missing}\"))])");
@@ -6120,7 +6093,7 @@ fn commands_fill_their_queue_each_alone_a_client_s_naming_only_what_s_loaded() {
     let refused = [queued(1, true, "Struct("), queued(2, true, &shows)];
     assert_eq!(fill(refused.into(), &mut cx), 0);
     assert!(!loaded(&cx), "a client's command loads nothing");
-    let codes: Vec<String> = logged.try_iter().collect();
+    let codes: Vec<String> = logged.codes.try_iter().collect();
     let bad = codes.iter().filter(|code| *code == "net.bad_command");
     assert_eq!(bad.count(), 1, "one for the layer and tick: {codes:?}");
     let taken = [
@@ -6140,9 +6113,7 @@ fn commands_fill_their_queue_each_alone_a_client_s_naming_only_what_s_loaded() {
 #[test]
 fn a_joiner_and_its_host_spawn_into_the_same_slots() {
     let _real_time = crate::testing::real_time();
-    let (codes, logged) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Codes(codes));
-    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged = crate::testing::logged();
     // Entities made and deleted between ticks, behind the session's back, like a peer's edits do.
     let edit = |peer: &mut Peer, operations: Vec<Operation>| {
         let edit = Edit::Apply {
@@ -6182,6 +6153,7 @@ fn a_joiner_and_its_host_spawn_into_the_same_slots() {
     assert_eq!(undone, Done::Stepped(None));
     assert_eq!(spawned(&mut host), spawned(&mut joiner));
     let cleared = logged
+        .codes
         .try_iter()
         .filter(|code| code == "edits.history_cleared");
     assert_eq!(cleared.count(), 1);

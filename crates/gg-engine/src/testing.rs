@@ -21,6 +21,7 @@ use gg_renderer::{
 };
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
+use tracing_subscriber::Registry;
 use tracing_subscriber::layer::{self, Layer};
 
 use crate::Transform;
@@ -139,12 +140,18 @@ pub(crate) struct Logged {
 /// dispatcher has no interest, so the callsite would stay off for good (tracing-core 0.1.36's
 /// `has_just_one`).
 pub(crate) fn logged() -> Logged {
+    logged_with(tracing_subscriber::layer::Identity::new())
+}
+
+/// [`logged`], with `layer` given each event too.
+pub(crate) fn logged_with(layer: impl Layer<Registry> + Send + Sync + 'static) -> Logged {
     use tracing_subscriber::layer::SubscriberExt;
 
     let other = tracing::subscriber::set_default(tracing_subscriber::registry());
     let (sender, codes) = std::sync::mpsc::channel();
     let (counter, bytes) = std::sync::mpsc::channel();
     let subscriber = (tracing_subscriber::registry())
+        .with(layer)
         .with(Codes(sender))
         .with(Bytes(counter));
     let set = tracing::subscriber::set_default(subscriber);

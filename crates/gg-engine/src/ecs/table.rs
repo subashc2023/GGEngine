@@ -1136,7 +1136,10 @@ pub trait AnyColumn: Any + Send + Sync {
     /// Adds to `terms[i]` the term of row `start + i` for each bit `i` set in `mask`, like
     /// [`digest`](Self::digest)'s, noting in `held[i]` the slots of the entities it read. Returns
     /// what the terms read ([`hashed`]'s flags).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a block of rows, what hashing it reads and what it writes, each apart"
+    )]
     fn add_terms(
         &self,
         start: usize,

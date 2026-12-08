@@ -73,6 +73,9 @@ unsafe_code = "deny"
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "warn"
 too_long_first_doc_paragraph = "warn"
+# A hash map's order differs between runs, so a `for` over one that reaches the simulation or the
+# wire parts peers' worlds. A loop whose order can't matter says why in an `#[expect]`.
+iter_over_hash_type = "warn"
 
 "#;
 

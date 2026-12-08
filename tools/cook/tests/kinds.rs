@@ -3,8 +3,10 @@
 //! seams, a ramp turns, walls and decks reach the sides they join, a deck's ends climb to its run,
 //! and props keep their budgets.
 //!
-//! It skips without Blender, as in CI's jobs, and with `GG_SKIP_GPU_TESTS`.
+//! `GG_SKIP_GPU_TESTS` skips it, and so does `GG_SKIP_BLENDER_TESTS`, which CI's jobs set. Without
+//! that, a missing Blender fails it in CI and skips it elsewhere, saying so.
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -42,6 +44,27 @@ turned = gg.turned(ramp, 1, "ramp_right")
 gg.export_glb(turned, os.path.join(out, "ramp_right.glb"))
 "#;
 
+/// Whether test `test` runs: a Blender is found, and `GG_SKIP_BLENDER_TESTS` isn't set.
+///
+/// # Panics
+///
+/// - In CI (`CI` set), if no Blender is found and `GG_SKIP_BLENDER_TESTS` isn't set.
+fn runs(test: &str) -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("GG_SKIP_BLENDER_TESTS") {
+        println!("skipped: GG_SKIP_BLENDER_TESTS is set");
+        return false;
+    }
+    let Err(failure) = Blender::find() else {
+        return true;
+    };
+    let message = failure.message;
+    assert!(!set("CI"), "{message}; GG_SKIP_BLENDER_TESTS skips it");
+    // Past libtest's capture, which keeps a passing test's prints.
+    let _ = writeln!(std::io::stderr(), "{test} skipped: {message}");
+    false
+}
+
 /// Each kind made, linted, baked and checked.
 #[test]
 fn the_terrains_kinds_bake_into_pieces_that_meet() {
@@ -49,8 +72,7 @@ fn the_terrains_kinds_bake_into_pieces_that_meet() {
         println!("skipped: GG_SKIP_GPU_TESTS is set");
         return;
     }
-    if let Err(failure) = Blender::find() {
-        println!("skipped, no Blender: {}", failure.message);
+    if !runs("the_terrains_kinds_bake_into_pieces_that_meet") {
         return;
     }
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("kinds");

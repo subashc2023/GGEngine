@@ -299,6 +299,10 @@ impl Set {
 
     /// Puts what the player put in the file's own items in those of `ui`, a new one.
     fn give_items(&self, ui: &mut UiState) {
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "each item is put in a field of its own"
+        )]
         for ((list, key, field), value) in &self.items {
             let name = format!("list{list}");
             let slots = &ui.compiled.template.slots;

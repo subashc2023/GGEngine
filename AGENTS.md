@@ -169,7 +169,7 @@ CI ([ci.yml](.github/workflows/ci.yml)) runs on every push that changes more tha
 
 | Where | What runs |
 |---|---|
-| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests. Every job but Linux x86-64's sets `GG_SKIP_GPU_TESTS` |
+| Windows and Linux (x86-64 and ARM64), macOS (ARM64) | The tests. Every job but Linux x86-64's sets `GG_SKIP_GPU_TESTS`, and every job `GG_SKIP_BLENDER_TESTS` |
 | Windows x86-64 | Also the plain clippy |
 | Linux x86-64 only | The other gates; the GPU tests on lavapipe; headless runs of the apps and the demo's peers; the demo and player as they ship; the games `gg new` makes inside the workspace and out; the layering and license checks |
 

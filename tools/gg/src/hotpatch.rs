@@ -10,7 +10,7 @@
 //! makes dx's jump table. After a restart in place, the table also maps the functions of that
 //! restart's patch by name ([`Restart`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write as _};
 use std::path::{Path, PathBuf};
@@ -553,7 +553,8 @@ fn jump_table(
     let file = object::File::parse(bytes)
         .map_err(|error| format!("can't read patch {}: {error}", lib.display()))?;
     let patched = file.symbol_map();
-    let patched: HashMap<&str, u64> = (patched.symbols().iter())
+    // In name order: where two names share an old address, the same one wins every time.
+    let patched: BTreeMap<&str, u64> = (patched.symbols().iter())
         .map(|symbol| (symbol.name(), symbol.address()))
         .collect();
     let mut map = Map::new();

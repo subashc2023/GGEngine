@@ -1,18 +1,41 @@
-//! Workers in a real Blender: started, called, and stopped. Skipped where no Blender is found, as
-//! in CI's jobs.
+//! Workers in a real Blender: started, called, and stopped.
+//!
+//! `GG_SKIP_BLENDER_TESTS` skips them, as CI's jobs set it. Without it, a missing Blender fails
+//! them in CI and skips them elsewhere, saying so.
 
+use std::io::Write as _;
 use std::time::Duration;
 
 use gg_art::blender::Blender;
 use gg_art::worker::{self, Script, State};
 use serde_json::json;
 
+/// Whether test `test` runs: a Blender is found, and `GG_SKIP_BLENDER_TESTS` isn't set.
+///
+/// # Panics
+///
+/// - In CI (`CI` set), if no Blender is found and `GG_SKIP_BLENDER_TESTS` isn't set.
+fn runs(test: &str) -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set("GG_SKIP_BLENDER_TESTS") {
+        println!("skipped: GG_SKIP_BLENDER_TESTS is set");
+        return false;
+    }
+    let Err(failure) = Blender::find() else {
+        return true;
+    };
+    let message = failure.message;
+    assert!(!set("CI"), "{message}; GG_SKIP_BLENDER_TESTS skips it");
+    // Past libtest's capture, which keeps a passing test's prints.
+    let _ = writeln!(std::io::stderr(), "{test} skipped: {message}");
+    false
+}
+
 /// A worker models a cube with a procedural material, bakes it and exports a GLB, keeps
 /// Blender's data between runs, says a script's error, and stops when asked.
 #[test]
 fn a_worker_makes_a_model_and_stops() {
-    if let Err(failure) = Blender::find() {
-        eprintln!("skipped, no Blender: {failure}");
+    if !runs("a_worker_makes_a_model_and_stops") {
         return;
     }
     let record = worker::start(Some("test")).expect("started");

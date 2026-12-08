@@ -271,6 +271,10 @@ impl Emitters {
         self.origin = origin;
         if moved != Vec3::ZERO {
             let moved = Mat4::from_translation(moved);
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "each emitter moves apart from the others"
+            )]
             for emitting in self.by_id.values_mut() {
                 emitting.from = moved * emitting.from;
             }

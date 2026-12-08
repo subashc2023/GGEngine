@@ -105,6 +105,10 @@ impl UiPass {
 
     /// Takes `ui`'s texture changes, for the next frame that renders.
     pub(crate) fn queue(&mut self, ui: &mut Ui<'_>) {
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "each texture's changes keep their order, and textures change apart"
+        )]
         for (id, deltas) in ui.textures.set.drain() {
             self.to_set
                 .extend(deltas.into_iter().map(|delta| (id, delta)));

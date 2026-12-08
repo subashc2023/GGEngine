@@ -573,6 +573,10 @@ impl Relay {
             };
             let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, address.port()), ANSWER);
         }
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "each connection shuts apart from the others"
+        )]
         for stream in self.shared.lock().open.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }

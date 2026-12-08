@@ -712,7 +712,7 @@ fn a_text_past_its_cap_draws_measures_and_wraps_as_its_start() {
 #[test]
 fn a_cut_text_s_warning_names_its_start() {
     use tracing::field::{Field, Visit};
-    use tracing_subscriber::layer::{self, SubscriberExt};
+    use tracing_subscriber::layer;
 
     /// Sends each event's `text` field.
     struct Texts(mpsc::Sender<String>);
@@ -745,10 +745,8 @@ fn a_cut_text_s_warning_names_its_start() {
         align: [Align::Start; 2],
     };
     let long = format!("Chapter one. {}", "word ".repeat(MOST_TEXT / 4));
-    let _logged = crate::testing::logged();
     let (sent, texts) = mpsc::channel();
-    let subscriber = tracing_subscriber::registry().with(Texts(sent));
-    let _texts = tracing::subscriber::set_default(subscriber);
+    let _logged = crate::testing::logged_with(Texts(sent));
     fonts.measure(&long, &style);
     let named: Vec<String> = texts.try_iter().collect();
     assert_eq!(named, [crate::reflect::shown(&long)]);

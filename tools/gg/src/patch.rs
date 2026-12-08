@@ -883,7 +883,10 @@ impl Patches {
     /// - With `restart`, each process restarts in place with the patch, writing its own snapshot
     ///   first ([`Patch::restart`]). Peers restart before the same tick, and the game's warnings
     ///   since are kept.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what a patch is built from and applied with, each moved in apart"
+    )]
     fn patch(
         &mut self,
         processes: Vec<(u32, Session)>,
@@ -1234,7 +1237,10 @@ impl Patches {
     /// The run's outcomes list a restart once. `told` is set once the outcome is listed. It holds
     /// the edits to code only `attach` reaches that the first answer found, and each process is
     /// told of them.
-    #[expect(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a restart's outcome and what it tells each process, each apart"
+    )]
     fn restarted(
         &mut self,
         pid: Option<u32>,

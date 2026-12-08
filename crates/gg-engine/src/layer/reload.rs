@@ -220,6 +220,10 @@ impl Context {
         }
         // The replacement fills the texture, so drop its pixels if they're still decoding.
         self.loader.forget(texture);
+        #[expect(
+            clippy::iter_over_hash_type,
+            reason = "each entry is set apart from the others"
+        )]
         for (loaded, was) in self.loaded.textures.values_mut() {
             if *loaded == texture {
                 *was = size;

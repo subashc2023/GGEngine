@@ -1356,6 +1356,10 @@ fn renamed<'f>(
         }
     }
     let mut renamed = HashMap::new();
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each print moves files of its own, so the order reaches only the log"
+    )]
     for (print, assets) in &new {
         let ([asset], Some(&[(orphan, meta)])) = (&assets[..], left.get(print).map(Vec::as_slice))
         else {
