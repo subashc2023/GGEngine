@@ -29,9 +29,9 @@ use super::{
     BodyType, Contact, ContactEvent, Finite, Link, Links, MAX_SPEED, Outline, Sent, kept,
     kept_collider, max_speed, normalized_speed, unfinite,
 };
-use crate::draw::DrawnTransforms;
 use crate::ecs::{Budget, Hooks, Saved, Writable};
-use crate::recording::text;
+use crate::interpolation::DrawnTransforms;
+use crate::reflect::text;
 use crate::{
     Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, TileWorld, Transform,
     World,

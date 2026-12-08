@@ -198,7 +198,7 @@ impl Fonts {
     fn shaped_in(&self, style: &TextStyle) -> Option<u32> {
         let font = style.font?;
         let slot = self.fonts.get(font.index())?;
-        slot.baked.is_some().then_some(font.0)
+        slot.baked.is_some().then_some(font.index() as u32)
     }
 
     /// What `read` makes of `text` shaped in `style`'s font: its line metrics, glyphs and lines'

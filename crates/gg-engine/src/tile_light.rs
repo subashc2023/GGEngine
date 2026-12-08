@@ -5,7 +5,7 @@ use gg_core::math::{DAffine3, DVec2, DVec3, Mat4, Vec2, Vec3};
 
 #[cfg(test)]
 use crate::World;
-use crate::draw::DrawnTransforms;
+use crate::interpolation::DrawnTransforms;
 use crate::tile_map::{Lookup, Spot, Window, row_chars};
 use crate::tile_world::{ChunkKey, Made, SIDE, WorldsDrawn, chunk_corner, chunk_of, local_tile};
 use crate::transform::from_origin;

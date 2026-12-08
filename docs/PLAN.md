@@ -145,6 +145,19 @@ game's shipped builds through the rented relay.
 - swapchains rebuilt as windows resize;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
 
+**gg-engine's split** into gg-world (the ECS, reflection, the world's state) and gg-sim (physics,
+animation, navigation and the other simulations) is prepared: the world's modules are under
+`crates/gg-engine/src/world/`, and a test fails when one names anything above them. What remains:
+
+- gg-world cut as a crate: a crate path for the derives, `pub` for the 220 or more items named
+  from outside, a `dev` feature, and test helpers behind a feature;
+- player input's world half moved down, which needs a hook at a tick's start;
+- gg-sim cut the same way, with four references up left in its code;
+- `Context` slimmed into parts by concern;
+- gg-engine's codes declared in a `codes.rs`, `About` filled where a diagnostic has a subject, and
+  `From<&'static str> for Code` deleted;
+- gate 5 and deny.toml naming the new crates.
+
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
 ## Roadmap

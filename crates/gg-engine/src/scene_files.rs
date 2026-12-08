@@ -25,7 +25,16 @@ use std::time::{Duration, Instant, SystemTime};
 use gg_core::Result;
 
 use crate::edits::{Done, Edit};
+use crate::package::Files;
 use crate::{Context, EntityId};
+
+/// The text of the scene file at `path` from `files`, the disk or the game's package, whole.
+///
+/// Fails like [`read_scene`](crate::ecs::read_scene).
+pub(crate) fn read_scene_from(path: &Path, files: &Files) -> Result<String> {
+    let _zone = gg_core::zone!();
+    crate::ecs::scene_text(path, files.read(path, u64::MAX))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SceneFile {

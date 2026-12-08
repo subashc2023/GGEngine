@@ -23,13 +23,14 @@ use crate::canvas::{self, Canvas};
 use crate::cells::{CellState, WorldCellsInternal};
 #[cfg(feature = "dev")]
 use crate::debug_overlays::{self, Overlay};
-use crate::draw::{self, DrawnTransforms};
+use crate::draw;
 use crate::environment;
 #[cfg(doc)]
 use crate::environment::Environment;
 use crate::font::{Align, TextStyle};
 use crate::game_ui::{self, GameUi};
 use crate::grid::{self, Plane};
+use crate::interpolation::DrawnTransforms;
 use crate::navigation;
 #[cfg(doc)]
 use crate::navigation::{NavAgent, NavMeshVolume, NavMeshVolume2D};

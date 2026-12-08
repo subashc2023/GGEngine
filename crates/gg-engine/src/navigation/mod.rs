@@ -36,10 +36,10 @@ use gg_core::math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use gg_renderer::{Draws, Line, Shaders};
 use tracing::{info, warn};
 
-use crate::draw::DrawnTransforms;
 use crate::ecs::ComponentId;
 use crate::ecs::mix64;
-use crate::model::{Model, ModelRoot, Surface};
+use crate::interpolation::DrawnTransforms;
+use crate::models::{Model, ModelRoot, Surface};
 use crate::sealed::Sealed;
 use crate::{
     BodyType, BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CircleCollider2D, Component, Entity,

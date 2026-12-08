@@ -1,3 +1,6 @@
+#[cfg(feature = "dev")]
+use gg_api::asset::AssetKind;
+
 use super::*;
 use crate::dirs::tests::Scratch;
 

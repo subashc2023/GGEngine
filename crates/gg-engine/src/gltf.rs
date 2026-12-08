@@ -26,7 +26,6 @@ use std::io;
 use std::mem;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use gg_core::{Error, Result};
 use gg_renderer::Map;
@@ -35,8 +34,8 @@ use crate::animation::{Clip, Skin};
 #[cfg(doc)]
 use crate::image;
 use crate::image::Image;
+pub(crate) use crate::models::Part;
 use crate::package::Files;
-use crate::{Light, Transform};
 
 /// What `read` gives: the default scene's parts, the primitives they draw and the images those
 /// primitives sample. The cooker reads it through [`cook`](crate::cook).
@@ -76,24 +75,6 @@ impl Imported {
         self.images = decoded.collect::<Result<_>>()?;
         Ok(())
     }
-}
-
-/// A node of the scene, or a primitive of a node's mesh: what an entity holds.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Part {
-    /// Its node's name if not empty (see [`World::name`](crate::World::name)). None for a
-    /// primitive's part.
-    pub(crate) name: Option<Arc<str>>,
-    /// Its transform in its parent's space, or the model's if it has no parent.
-    pub(crate) transform: Transform,
-    /// Its parent's index in `parts`, which comes before its own.
-    pub(crate) parent: Option<usize>,
-    /// The index in `primitives` of what it draws.
-    pub(crate) primitive: Option<usize>,
-    /// The KHR_lights_punctual light its node holds.
-    pub(crate) light: Option<Light>,
-    /// The index in `skins` of the skin whose joints move what it draws.
-    pub(crate) skin: Option<usize>,
 }
 
 /// The most memory, in bytes, reading a model may take.

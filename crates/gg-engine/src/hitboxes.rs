@@ -6,7 +6,7 @@ use std::mem;
 use gg_core::math::{DAffine3, DVec2, Mat4, Vec2, Vec4};
 use gg_renderer::{Draws, Shaders};
 
-use crate::draw::DrawnTransforms;
+use crate::interpolation::DrawnTransforms;
 use crate::{Component, Entity, EntityId, Flipbook, Reflect, Sprite, Tick, Transform, World};
 
 #[cfg(test)]

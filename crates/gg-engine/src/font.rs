@@ -31,24 +31,8 @@ pub(crate) use layout::MOST_TEXT;
 use shapes::MOST_FRAME_TEXT;
 use shapes::Shapes;
 
+pub use crate::registry::Font;
 use crate::{Component, Reflect};
-
-/// A font that [`Context::add_font`](crate::Context::add_font) or named text loaded.
-///
-/// It is the font's index in its context, held by [`TextStyle`] and [`Text`]. Scenes, recordings,
-/// snapshots and the tool API name it like a texture: by asset ID, else by path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Font(u32);
-
-impl Font {
-    pub(crate) fn new(index: usize) -> Self {
-        Self(u32::try_from(index).expect("fewer than 2^32 fonts"))
-    }
-
-    pub(crate) fn index(self) -> usize {
-        self.0 as usize
-    }
-}
 
 /// How text is drawn: font, size, color, and which point of it is its origin.
 #[derive(Clone, Copy, Debug, PartialEq)]

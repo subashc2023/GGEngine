@@ -15,7 +15,7 @@ pub(crate) use self::map::Map;
 use crate::ecs::{ComponentId, Table};
 use crate::fog_of_war::Fogs;
 use crate::font::Fonts;
-use crate::interpolation::{self, Past};
+use crate::interpolation::{self, DrawnTransforms, Past};
 use crate::jobs;
 use crate::motor_juice::{self, Squashes};
 use crate::opaque::checked;
@@ -1179,128 +1179,6 @@ enum Drawn<'a> {
     Blended(&'a [Mat4]),
     Placed(&'a [Entity]),
     Kept(&'a [Kept]),
-}
-
-/// Where entities draw this frame.
-///
-/// - Between ticks, each entity is `alpha` of the way from what `past` has it draw from to where
-///   the latest tick left it. Or it is as `past` has it draw instead ([`Past::instead`]).
-/// - Children are where their ancestors carry them, as `placed` has them once `placed` has placed
-///   the world and drawn the frame.
-/// - Matrices are from `origin`, the frame's origin.
-pub(crate) struct DrawnTransforms<'a> {
-    world: &'a World,
-    past: &'a Past,
-    placed: &'a Placements,
-    alpha: f32,
-    origin: DVec3,
-    transform: ComponentId,
-}
-
-impl<'a> DrawnTransforms<'a> {
-    /// `None` for a world without transforms, because nothing in it draws.
-    pub(crate) fn new(
-        world: &'a World,
-        past: &'a Past,
-        placed: &'a Placements,
-        alpha: f32,
-        origin: DVec3,
-    ) -> Option<Self> {
-        Some(Self {
-            world,
-            past,
-            placed,
-            alpha,
-            origin,
-            transform: world.component::<Transform>()?,
-        })
-    }
-
-    /// What table `table`'s rows draw from, between ticks.
-    fn from(&self, table: usize) -> Option<&'a [Transform]> {
-        (self.alpha < 1.0)
-            .then(|| self.past.from(self.world, table))
-            .flatten()
-    }
-
-    /// The transform that root row `row` of `table` draws as.
-    ///
-    /// `local` is the row's transform as the latest tick left it. The transform is what the past
-    /// has the row draw instead, else a transform on its way from what it draws from. `None` where
-    /// the row draws as the tick left it.
-    fn drawn(&self, table: usize, row: usize, local: &Transform) -> Option<Transform> {
-        let instead = self.past.instead_of(table);
-        if !instead.is_empty()
-            && let Ok(at) = instead.binary_search_by_key(&(row as u32), |&(_, of, _)| of)
-        {
-            return Some(instead[at].2);
-        }
-        let from = self.from(table)?;
-        Some(interpolation::between(&from[row], local, self.alpha))
-    }
-
-    fn placed(&self, table: usize, row: usize) -> crate::placed::Place {
-        let entity = self.world.tables()[table].entities()[row];
-        (self.placed.drawn(self.world, entity)).expect("a child is placed")
-    }
-
-    /// Row `row` of `table`: its transform as the tick left it, its transform as drawn between
-    /// ticks, and its parent if any. The table has transforms.
-    fn row(
-        &self,
-        table: usize,
-        row: usize,
-    ) -> (&'a Transform, Option<Transform>, Option<&'a Parent>) {
-        let rows = &self.world.tables()[table];
-        let transforms = rows.column::<Transform>(self.transform);
-        let local = &transforms.expect("it has transforms")[row];
-        let drawn = self.drawn(table, row, local);
-        let parent = self.world.component::<Parent>();
-        let parents = parent.and_then(|id| rows.column::<Parent>(id));
-        (local, drawn, parents.map(|parents| &parents[row]))
-    }
-
-    /// The matrix that row `row` of `table` draws by this frame, bit for bit as [`draw_world`]
-    /// draws it.
-    ///
-    /// The table has transforms. The matrix is the row's transform as drawn between ticks,
-    /// carried by its ancestors.
-    pub(crate) fn matrix(&self, table: usize, row: usize) -> Mat4 {
-        let (local, drawn, parent) = self.row(table, row);
-        match parent {
-            None => drawn.unwrap_or(*local).matrix_from(self.origin),
-            Some(_) => from_origin(self.placed(table, row).matrix, self.origin),
-        }
-    }
-
-    /// The origin [`matrix`](Self::matrix) is from.
-    pub(crate) fn origin(&self) -> DVec3 {
-        self.origin
-    }
-
-    /// How far the frame is from the tick before the latest to the latest: 1 at the latest.
-    pub(crate) fn alpha(&self) -> f32 {
-        self.alpha
-    }
-
-    /// The world drawn.
-    pub(crate) fn world(&self) -> &'a World {
-        self.world
-    }
-
-    /// Where row `row` of `table` draws this frame, for a viewpoint to see from.
-    ///
-    /// The table has transforms. Position is where a sprite of the row's transform draws, bit for
-    /// bit. Rotation is the row's own, turned by each ancestor's in turn, ignoring scales. So a
-    /// mirrored ancestor mirrors where the row is, but not which way it faces.
-    pub(crate) fn position_rotation(&self, table: usize, row: usize) -> (DVec3, Quat) {
-        let (local, drawn, parent) = self.row(table, row);
-        if parent.is_none() {
-            let drawn = drawn.unwrap_or(*local);
-            return (drawn.translation, drawn.rotation);
-        }
-        self.placed(table, row).position_rotation()
-    }
 }
 
 /// How many rows a job blends.

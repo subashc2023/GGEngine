@@ -18,9 +18,9 @@ use gg_renderer::{Draws, Line, Meshes, Projection, Shaders, Viewpoint, Viewport}
 use super::{Overlay, State};
 use crate::audio::{Audio, HEARD};
 use crate::camera::Camera;
-use crate::draw::DrawnTransforms;
 use crate::ecs::node_id;
 use crate::font::{Align, Fonts, TextStyle};
+use crate::interpolation::DrawnTransforms;
 use crate::light::{Light, LightKind};
 use crate::{
     CharacterController2D, CharacterController3D, Entity, EntityId, ModelRoot, Parent, RigidBody2D,

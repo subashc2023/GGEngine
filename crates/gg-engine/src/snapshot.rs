@@ -88,7 +88,7 @@ use tracing::{info, warn};
 
 use crate::assets::Asset;
 use crate::cells::{Seen, WorldCellsInternal};
-use crate::ecs::{Budget, WorldHash};
+use crate::ecs::{Budget, MOST_SCENE, WorldHash};
 use crate::luau::ModText;
 use crate::recording::text::{Text, read_mod, read_named, read_quoted, read_strings};
 use crate::reflect::{Field, Shape, Type, Types, Value};
@@ -109,10 +109,6 @@ const TEXT_FORMAT: &str = "gg-snapshot 2";
 /// A snapshot's lines are indexed before they're read, 32 bytes a line. A run writes a line for
 /// each type, asset, script, mod and scene file it keeps: far fewer.
 const MOST_LINES: usize = 1 << 20;
-
-/// The most bytes of a scene file's text that a snapshot from a host or server may hold: the most
-/// a run reads of its own ([`Context::read_scene_text`](crate::Context::read_scene_text)).
-pub(crate) const MOST_SCENE: usize = 16 << 20;
 
 /// How many of a load's changes a restore warns of one by one (`snapshot.changed`). One more
 /// warning counts the rest, because a world from another run may note millions, at 5 to 8 µs a

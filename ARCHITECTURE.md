@@ -850,7 +850,7 @@ lines.
   - RON's trailing commas keep an added entry off its neighbors' lines.
   - The engine writes scenes itself, so their bytes depend on no library, line ending or Rust
     release. `ron` only reads them, through reflection
-    ([the form](crates/gg-engine/src/ecs/scene/mod.rs)).
+    ([the form](crates/gg-engine/src/world/ecs/scene/mod.rs)).
   - A scene writes every field and no type's name, so a rename touches only its keys.
   - A field renamed in code keeps its old name as an alias (`#[reflect(alias = "...")]`). Scenes,
     prefabs and snapshots that give the old name load, and save the new one.
@@ -864,7 +864,7 @@ lines.
     the same lines.
   - A prefab instance's entities and a model's entities mix their IDs from the root's ID. So the
     root's ID alone gives them their IDs wherever the root is loaded, made or restored
-    ([id.rs](crates/gg-engine/src/ecs/id.rs)).
+    ([id.rs](crates/gg-engine/src/world/ecs/id.rs)).
 - **Asset IDs.** Each texture, model, font, prefab and UI has an ID that outlives its file's name.
   - The ID lives in an ID file beside the asset (`stone.png.meta`), committed and moved with it.
   - An ID file also holds the asset's import settings, each left out at its default. A texture's
@@ -901,7 +901,7 @@ lines.
   - `save_prefab` links a subtree to a new prefab without changing an ID.
   - Prefabs nest. A cycle is refused, and so is a variant (a root linking another prefab)
     ([prefab.rs](crates/gg-engine/src/prefab.rs),
-    [ecs/prefab.rs](crates/gg-engine/src/ecs/prefab.rs)).
+    [ecs/prefab.rs](crates/gg-engine/src/world/ecs/prefab.rs)).
 - **Models in scenes.** A `ModelRoot` spawns the model's nodes under it.
   - Scenes save only the root, and tools edit no node. So the model's file stays the nodes' one
     source.
@@ -919,7 +919,7 @@ lines.
     they name.
 - **Operations.** Every authoring change, by a person or an agent, is an operation with an inverse.
   - The operations are create, duplicate, delete, add, remove, set, reparent, and unlink, link or
-    revert an instance ([ops.rs](crates/gg-engine/src/ecs/ops.rs)).
+    revert an instance ([ops.rs](crates/gg-engine/src/world/ecs/ops.rs)).
   - An operation names entities by ID.
   - An operation checks everything before anything changes.
   - An operation keeps what it takes out, typed. So an undo brings back even what's opaque.
@@ -927,8 +927,8 @@ lines.
     - a client, by its `hello` name;
     - a scene file, by its path;
     - the game's own Inspector, as `inspector`.
-  - A log undoes edits whole and merges a gesture's sets ([log.rs](crates/gg-engine/src/ecs/log.rs),
-    [edits.rs](crates/gg-engine/src/edits.rs)).
+  - A log undoes edits whole and merges a gesture's sets
+    ([log.rs](crates/gg-engine/src/world/ecs/log.rs), [edits.rs](crates/gg-engine/src/edits.rs)).
   - The world marks each field an edit sets with the log whose set the field holds.
   - The world also marks each exclusive field the edit makes false, such as other cameras'
     `primary`.
@@ -954,7 +954,7 @@ lines.
     clients make it at the same tick, with nothing recorded.
   - What the run keeps beside the world follows once the tick is final.
   - Edits from before the change don't undo (`ops.scene_changed`), because the scene may reuse their
-    IDs ([scene_change.rs](crates/gg-engine/src/scene_change.rs)).
+    IDs ([scene_change.rs](crates/gg-engine/src/world/scene_change.rs)).
 - **Worlds of cells.** A world too large to hold at once is a scene whose `Cells` cuts space into
   cubes.
   - Each cell is a scene file or is made by code.
@@ -1099,7 +1099,7 @@ The world lives in our own ECS, built for what the tools, hot reload and multipl
       struct's fields with their hints and docs. It checks the mirror against the struct as it
       compiles.
     - Others are described by hand
-      ([renderer_components.rs](crates/gg-engine/src/renderer_components.rs)).
+      ([renderer_components.rs](crates/gg-engine/src/world/renderer_components.rs)).
 - **Snapshots:** the whole world saves and restores fast enough to take one every frame. Snapshots
   serve rollback and client-side prediction as well as hot reload.
 - **Commands:** only a command applied at a tick changes the simulation's state from outside it.
@@ -1202,7 +1202,7 @@ A snapshot is the world copied (`World` is `Clone`).
     go back: drawing's chunk index lets go of tables a rewind cut.
 - A snapshot file holds lines of text around the world's bytes, for a restart in another process
   ([snapshot.rs](crates/gg-engine/src/snapshot.rs)).
-  - The world is bytes, column by column ([packed.rs](crates/gg-engine/src/ecs/packed.rs)): a
+  - The world is bytes, column by column ([packed.rs](crates/gg-engine/src/world/ecs/packed.rs)): a
     million entities write in about 20 ms and read in about 60, against about 1 s and 8 s as
     text, which spends its time formatting and parsing numbers and field names.
   - A column whose type is as saved reads straight into its rows, chunks of 4,096 rows on the job
@@ -1215,15 +1215,15 @@ A snapshot is the world copied (`World` is `Clone`).
     world. Version 2 files, whose worlds are text, still load.
 - The world's hash reads its entities by ID. It reads neither slots, handles nor resources. So a
   scene loaded into another world keeps its content hash
-  ([hash.rs](crates/gg-engine/src/ecs/hash.rs)).
+  ([hash.rs](crates/gg-engine/src/world/ecs/hash.rs)).
   - Its content is a wrapping sum of a term per entity's component. Its layout sums, per table,
     the digests of the table's 64-row blocks, and adds a term per parent for its children in
     order. Sums wrap, so neither threads nor the order blocks are visited change either half.
   - Each table keeps its values' terms and its blocks' digests
-    ([hashed.rs](crates/gg-engine/src/ecs/hashed.rs)). A hash computes again only values marked
-    since the last hash, the digests of blocks whose rows moved, and terms that read what changed
-    elsewhere: an entity that died or came back, or an asset's name. So it costs what changed: a
-    tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
+    ([hashed.rs](crates/gg-engine/src/world/ecs/hashed.rs)). A hash computes again only values
+    marked since the last hash, the digests of blocks whose rows moved, and terms that read what
+    changed elsewhere: an entity that died or came back, or an asset's name. So it costs what
+    changed: a tick that changed 1% of a million rows hashes in about 0.3 ms, against 29 ms afresh.
   - It's kept by table row, not by chunk. Every row has change marks and a table, but not every
     entity has a place, and an entity crossing chunks would move its term between them.
   - A copy keeps its source's terms. A rewind hashes the snapshot, then marks the rows it puts
@@ -1235,7 +1235,7 @@ The simulation steps in ticks, 64 a second at any frame rate (`Tick::DT`).
 - A simulation slower than real time slows down, rather than spending every frame catching up.
 - A headless frame runs exactly one tick.
 - `World::set_time_scale` runs ticks faster or slower than real time, for slow motion and hit-stop
-  ([time_scale.rs](crates/gg-engine/src/time_scale.rs)).
+  ([time_scale.rs](crates/gg-engine/src/world/time_scale.rs)).
   - Each tick still steps `Tick::DT`, so the scale changes only when ticks run, never what they do.
   - It is a saved world resource that ticks set. So lockstep peers, rollback and restarts agree.
   - Replays and headless frames run a tick a frame whatever the scale.
@@ -1352,7 +1352,8 @@ A game can also host and join sessions from its own UI, so its players need no f
     both values (`net.desync_field`). It does so before the difference spreads.
   - The host then sends its world again, and the peers carry on in sync.
 - **A peer's copies of the world stay within budgets in bytes**, by the world's measure
-  ([measure.rs](crates/gg-engine/src/ecs/measure.rs)) and the room of its slots, IDs and tables.
+  ([measure.rs](crates/gg-engine/src/world/ecs/measure.rs)) and the room of its slots, IDs and
+  tables.
   - A peer keeps a copy after each tick until the hashes compare: up to 1 GiB together. Past it,
     ticks keep no copy, so a desync among them can't name its field (`net.desync_unnamed`). So a
     friend that withholds its hashes holds no more.
@@ -1626,7 +1627,7 @@ The budgets on memory:
     ring's memory, spare slots and all, stays within about 5 times its count
     ([DEFECTS.md](docs/DEFECTS.md)'s Scripts).
 - A world from another run loads within 4 GiB past its bytes
-  ([budget.rs](crates/gg-engine/src/ecs/budget.rs)).
+  ([budget.rs](crates/gg-engine/src/world/ecs/budget.rs)).
   - That holds a joiner's load of its host's world or parted world, and a client's of its server's
     first world and of each state after. A client loads each state off the main thread, so a
     state's load holds a frame at most 4 ms. Its decoding, at most 64 MiB, stays on the main
@@ -2311,7 +2312,7 @@ system a layer's tick runs: [chunk_index.rs](crates/gg-engine/src/chunk_index.rs
   - Recipes take and make at most 4 kinds of items, so a machine's held items are a fixed array
     and its ticks don't allocate.
 - **A world counts its own memory** (`World::memory`), by table and component, beside what it keeps
-  for them ([memory.rs](crates/gg-engine/src/ecs/memory.rs)). `engine.perf` logs its total as
+  for them ([memory.rs](crates/gg-engine/src/world/ecs/memory.rs)). `engine.perf` logs its total as
   `world_bytes`, and the scale probes print it by part.
   - A million of the scale probe's entities take about 380 bytes each. Values are 160 of them;
     each row adds a change tick per column (38), its entity (9) and its hash's terms and blocks
@@ -2478,7 +2479,7 @@ those after it. Sponza at 3840×2160 goes from 11.5 ms a frame to 0.2 on an M5 M
 - Colors are linear. `math::srgb` and `math::hex`, and `.ui` files' `#rrggbb`, take a design's
   sRGB colors.
 
-A world's [`Environment`](crates/gg-engine/src/environment.rs) sets how the view shows light.
+A world's [`Environment`](crates/gg-engine/src/world/environment.rs) sets how the view shows light.
 
 - It applies to every viewpoint, including the editor's and tools' viewports. So they show what the
   game shows.
@@ -2939,7 +2940,7 @@ What only drawing needs never enters the world. No hash, scene, snapshot or reco
 lockstep peers and replays agree no matter what each draws or chooses.
 
 - **Between ticks.** Frames draw the world between ticks, from a copy of where entities were as the
-  latest tick started ([`interpolation.rs`](crates/gg-engine/src/interpolation.rs)).
+  latest tick started ([`interpolation.rs`](crates/gg-engine/src/world/interpolation.rs)).
   - A child blends its own and its ancestors' transforms, then composes them, so it keeps to its
     orbit.
   - The order is the tick's, so drawing never sorts again.

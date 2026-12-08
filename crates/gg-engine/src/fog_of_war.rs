@@ -6,8 +6,8 @@ use std::mem;
 use gg_core::math::{DVec3, Mat4, Vec2, Vec3, Vec4};
 use gg_renderer::{Draws, Sprite};
 
-use crate::draw::DrawnTransforms;
 use crate::ecs::ComponentId;
+use crate::interpolation::DrawnTransforms;
 use crate::{Component, Entity, TileMap, Transform, World};
 
 #[cfg(test)]

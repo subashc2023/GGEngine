@@ -8,7 +8,7 @@
 use gg_core::{Error, Result};
 
 use crate::ecs::{Hooks, Saved, field};
-use crate::recording::text::{self, Text};
+use crate::reflect::text::{self, Text};
 use crate::reflect::{Ident, Value};
 use crate::sealed::Sealed;
 use crate::{Entity, World};

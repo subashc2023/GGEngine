@@ -23,8 +23,8 @@ use gg_renderer::{Draws, Line, Shaders};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::draw::DrawnTransforms;
 use crate::ecs::{Budget, Hooks};
+use crate::interpolation::DrawnTransforms;
 use crate::sealed::Sealed;
 use crate::{Component, Entity, Reflect, Transform, World};
 

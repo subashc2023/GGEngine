@@ -3,8 +3,8 @@
 
 use gg_core::math::{DVec3, Mat4, Vec2, Vec3};
 
-use crate::draw::DrawnTransforms;
 use crate::ecs::ComponentId;
+use crate::interpolation::DrawnTransforms;
 use crate::{Component, Entity, Transform, World};
 
 #[cfg(test)]

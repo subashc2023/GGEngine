@@ -198,7 +198,7 @@ mod tests {
 
     use super::super::tests::{crate_at, step, transform};
     use super::*;
-    use crate::draw::DrawnTransforms;
+    use crate::interpolation::DrawnTransforms;
     use crate::interpolation::Past;
     use crate::placed::Placements;
     use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, World};

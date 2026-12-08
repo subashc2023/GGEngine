@@ -7,8 +7,8 @@ use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_renderer::{Projection, Sprite, Viewpoint};
 
 use crate::canvas::{CANVAS_HEIGHT, Canvas};
-use crate::draw::DrawnTransforms;
 use crate::fog_of_war::Fogs;
+use crate::interpolation::DrawnTransforms;
 use crate::tile_map::Window;
 use crate::{Component, TileMap, Transform};
 

@@ -15,8 +15,8 @@ use gg_core::math::{self, DVec3, Quat, Vec2, Vec3};
 use gg_renderer::{Projection, Viewpoint};
 use tracing::warn;
 
-use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
+use crate::interpolation::DrawnTransforms;
 use crate::interpolation::Past;
 use crate::placed::Placements;
 use crate::reflect::{self, Digest, Field, Meta, Reflect, Result, Shape, Show, Type, Types, Value};

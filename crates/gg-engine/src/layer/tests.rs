@@ -1802,7 +1802,7 @@ fn a_run_loads_from_its_package_with_no_file_on_the_disk() {
     let unknown = cx.asset_path("0123456789abcdef", "texture", false);
     assert_eq!(unknown.expect_err("no such ID").code(), "asset.unknown_id");
 
-    let read = crate::ecs::read_scene_from(&root.join("scenes/main.ron"), &cx.files);
+    let read = crate::scene_files::read_scene_from(&root.join("scenes/main.ron"), &cx.files);
     assert_eq!(read.expect("the scene's text").as_bytes(), scene);
     let mut scripts = crate::Scripts::new().expect("Luau starts");
     let declared = scripts.load(&mut cx, root.join("scripts/still.luau"));

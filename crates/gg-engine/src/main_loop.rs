@@ -12,6 +12,7 @@ use gg_core::Result;
 use gg_renderer::{Arenas, MemoryBudget, Renderer, Settings, Validation, Viewport, Vulkan};
 use tracing::{debug, error, info, warn};
 
+use crate::Tick;
 use crate::api::{self, Api};
 use crate::args::{Args, Net};
 use crate::audio;
@@ -23,7 +24,7 @@ use crate::frame_rate;
 use crate::frame_rate::Limiter;
 use crate::front_end::{self, Opens};
 use crate::interrupt;
-use crate::layer::{Context, Stack, Tick};
+use crate::layer::{Context, Stack};
 use crate::memory;
 use crate::package::Package;
 use crate::perf::{self, Perf, Summary};

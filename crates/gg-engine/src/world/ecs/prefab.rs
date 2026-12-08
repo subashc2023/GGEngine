@@ -1,0 +1,879 @@
+//! Prefabs' instances in a world: the entities spawned under each [`PrefabRoot`].
+//!
+//! Their IDs mix from the root's, so the root's ID gives them wherever it's loaded, made or
+//! restored. This module also says which entities an instance gives and what its prefab gives
+//! each. In development builds, it also says what they take as the prefab's file changes.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+#[cfg(feature = "dev")]
+use std::sync::Arc;
+
+use gg_core::{Error, Result};
+
+use super::scene::{Expanding, Template};
+use super::table::{AnyColumn, ComponentId};
+use super::{Entity, EntityId, Parent, World};
+use crate::reflect::{Shape, Type, Value};
+use crate::{ModelRoot, Prefab, PrefabRoot, Transform};
+
+/// An instance of a prefab in a world: its template, and its parts' IDs, the root's first.
+pub(super) struct Instance {
+    pub(super) template: Rc<Template>,
+    pub(super) ids: Vec<EntityId>,
+}
+
+impl Instance {
+    /// Part `part`'s `component` as the prefab gives it, in a one-row column.
+    ///
+    /// References to the prefab's entities point to the instance's in `world`, or to none if not
+    /// alive. `None` if the prefab gives no such component.
+    pub(super) fn column(
+        &self,
+        world: &World,
+        part: usize,
+        component: ComponentId,
+    ) -> Option<Box<dyn AnyColumn>> {
+        let row = &self.template.parts[part].row;
+        let (_, column) = row.iter().find(|&&(of, _)| of == component)?;
+        let mut column = column.cloned();
+        let handles = self.handles(world);
+        column.entities_mut(0, &mut |entity| {
+            *entity = handles.get(entity).copied().unwrap_or(Entity::DEAD);
+        });
+        Some(column)
+    }
+
+    /// [`column`](Self::column)'s value.
+    pub(super) fn value(
+        &self,
+        world: &World,
+        part: usize,
+        component: ComponentId,
+    ) -> Option<Value> {
+        let column = self.column(world, part, component)?;
+        Some(column.value(0))
+    }
+
+    /// The component types the prefab gives part `part`, except the root's `Transform`, which is
+    /// the instance's own.
+    pub(super) fn components(&self, world: &World, part: usize) -> Vec<ComponentId> {
+        let transform = world.component::<Transform>();
+        let row = self.template.parts[part].row.iter();
+        let row = row.filter(|&&(component, _)| part > 0 || Some(component) != transform);
+        row.map(|&(component, _)| component).collect()
+    }
+
+    fn handles(&self, world: &World) -> HashMap<Entity, Entity> {
+        let parts = self.template.parts.iter().zip(&self.ids);
+        let handles = parts.map(|(part, &id)| (part.handle, world.entity(id)));
+        handles
+            .map(|(handle, entity)| (handle, entity.unwrap_or(Entity::DEAD)))
+            .collect()
+    }
+
+    /// Part `part`'s parent as an entity of `world`, if alive; none for the root.
+    pub(super) fn parent(&self, world: &World, part: usize) -> Option<Entity> {
+        let up = self.template.parts[part].parent?;
+        world.entity(self.ids[up])
+    }
+}
+
+/// The entities instances give in part of a world, by ID, with instance and part.
+///
+/// Each entity goes by the outermost instance giving it, like the prefabs inside it do.
+#[derive(Default)]
+pub(super) struct Claims {
+    pub(super) instances: Vec<(Entity, Instance)>,
+    by_id: HashMap<EntityId, (usize, usize)>,
+}
+
+impl Claims {
+    /// The instance giving `id` (its place in `instances`) and the entity's template part.
+    pub(super) fn of(&self, id: EntityId) -> Option<(usize, usize)> {
+        self.by_id.get(&id).copied()
+    }
+
+    pub(super) fn has(&self, id: EntityId) -> bool {
+        self.by_id.contains_key(&id)
+    }
+
+    pub(super) fn claim(&mut self, root: Entity, instance: Instance) {
+        let at = self.instances.len();
+        for (part, &id) in instance.ids.iter().enumerate().skip(1) {
+            self.by_id.insert(id, (at, part));
+        }
+        self.instances.push((root, instance));
+    }
+}
+
+/// What of an instance's entity differs from its prefab, per [`World::overrides`]:
+///
+/// - the outermost instance whose prefab gives it, by root and prefab. For an instance's root
+///   that no instance gives, its own instance;
+/// - each differing prefab component in table order. A struct of named fields comes with the
+///   differing field names, like a scene saves them; other components come with `""` for the
+///   whole component;
+/// - each component the prefab doesn't give it, which a scene saves whole. It leaves out the
+///   instance's own (a root's `Transform` and `PrefabRoot`, a `Parent`), and wholly opaque ones,
+///   which scenes don't save.
+#[cfg(feature = "dev")]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Overrides {
+    pub(crate) root: EntityId,
+    pub(crate) prefab: Prefab,
+    pub(crate) fields: Vec<(String, Vec<String>)>,
+    pub(crate) added: Vec<String>,
+}
+
+/// What instances take as their prefab's file changes, per [`World::refits`].
+///
+/// It holds each outermost instance as the prefab gave it and as it gives it now.
+#[cfg(feature = "dev")]
+pub(crate) struct Refits {
+    /// The serial of the only world that takes it.
+    world: u64,
+    instances: Vec<(Instance, Instance)>,
+}
+
+impl World {
+    /// Like [`Prefab::spawn`].
+    pub(crate) fn spawn_prefab(&mut self, prefab: Prefab, at: Transform) -> Result<Entity> {
+        assert!(
+            self.assets.has_prefab(prefab),
+            "a prefab spawns into a world that shares the assets of the context that added it"
+        );
+        let template = Expanding::default().template(self, prefab)?;
+        // Drawn until its entities' IDs are free too, like a model's.
+        let (id, ids) = loop {
+            let id = self.stream.draw();
+            let ids = template.ids(id).ok();
+            let ids = ids.filter(|ids| ids.iter().all(|&id| !self.reserved(id)));
+            if let Some(ids) = ids {
+                break (id, ids);
+            }
+            tracing::debug!(
+                code = "ecs.reseed",
+                id = %id,
+                "Drew an ID that's taken, or that an entity of the prefab would take"
+            );
+            self.stream.reseed();
+        };
+        let root = self.spawn_as(Some(id), at);
+        self.put(root, PrefabRoot(prefab)).expect("spawned");
+        self.spawn_instance(root, &Instance { template, ids });
+        let spawned: Vec<Entity> = (self.subtree(root).into_iter())
+            .map(|(entity, _)| entity)
+            .collect();
+        self.exclude_others(&spawned);
+        Ok(root)
+    }
+
+    /// The instance rooted at live `root`, of its [`PrefabRoot`]'s prefab, with the template
+    /// `expanding` makes. `None` if `root` has no `PrefabRoot`.
+    ///
+    /// Fails like [`Expanding::template`], and with `ecs.bad_id` for the one ID an entity of it
+    /// mixes to zero.
+    pub(super) fn instance(
+        &self,
+        root: Entity,
+        expanding: &mut Expanding,
+    ) -> Result<Option<Instance>> {
+        let Some(&PrefabRoot(prefab)) = self.get::<PrefabRoot>(root) else {
+            return Ok(None);
+        };
+        let template = expanding.template(self, prefab)?;
+        let ids = template.ids(self.id(root).expect("alive"))?;
+        Ok(Some(Instance { template, ids }))
+    }
+
+    /// What instances in live `tops`' subtrees give, each entity by the outermost instance.
+    ///
+    /// A parent's instance comes before its children's.
+    ///
+    /// Fails like [`instance`](Self::instance).
+    pub(super) fn claims(&self, tops: &[Entity], expanding: &mut Expanding) -> Result<Claims> {
+        let mut claims = Claims::default();
+        let mut next: Vec<Entity> = tops.iter().rev().copied().collect();
+        while let Some(entity) = next.pop() {
+            let id = self.id(entity).expect("alive");
+            if !claims.has(id)
+                && let Some(instance) = self.instance(entity, expanding)?
+            {
+                claims.claim(entity, instance);
+            }
+            let children: Vec<Entity> = self.children(entity).expect("alive").collect();
+            next.extend(children.into_iter().rev());
+        }
+        Ok(claims)
+    }
+
+    /// The outermost instance whose prefab gives live `entity`, with its root and the entity's
+    /// template part. `None` if no instance's prefab gives it, as for an instance's root.
+    ///
+    /// Fails like [`instance`](Self::instance), for an ancestor's instance.
+    pub(super) fn claimer(
+        &self,
+        entity: Entity,
+        expanding: &mut Expanding,
+    ) -> Result<Option<(Entity, Instance, usize)>> {
+        let id = self.id(entity).expect("alive");
+        let mut above = Vec::new();
+        let mut at = entity;
+        while let Some(up) = self.parent(at).expect("alive") {
+            above.push(up);
+            at = up;
+        }
+        let mut claimed = HashSet::new();
+        for &root in above.iter().rev() {
+            if claimed.contains(&self.id(root).expect("alive")) {
+                continue;
+            }
+            let Some(instance) = self.instance(root, expanding)? else {
+                continue;
+            };
+            if let Some(part) = instance.ids.iter().position(|&of| of == id) {
+                return Ok(Some((root, instance, part)));
+            }
+            claimed.extend(instance.ids[1..].iter().copied());
+        }
+        Ok(None)
+    }
+
+    /// The entity tools change in place of live `entity`.
+    ///
+    /// That is the root of its model or of its outermost instance, in turn, or `entity` itself if
+    /// it has neither. An instance whose template doesn't load gives none.
+    #[cfg(feature = "dev")]
+    pub(crate) fn owner(&self, entity: Entity) -> Entity {
+        let mut at = self.node_root(entity);
+        let mut expanding = Expanding::default();
+        while let Ok(Some((root, _, _))) = self.claimer(at, &mut expanding) {
+            at = self.node_root(root);
+        }
+        at
+    }
+
+    /// Fails with `ecs.prefab_entity` if an instance's prefab gives live `entity` (per
+    /// [`claimer`](Self::claimer)), because tools can't delete or move it out of its instance.
+    pub(super) fn not_a_prefabs(&self, entity: Entity) -> Result<()> {
+        let Some((root, _, _)) = self.claimer(entity, &mut Expanding::default())? else {
+            return Ok(());
+        };
+        Err(self.prefabs_own(entity, root, "it"))
+    }
+
+    /// The `ecs.prefab_entity` error: `what` of `entity` is its prefab's, given by the instance
+    /// rooted at `root`.
+    pub(super) fn prefabs_own(&self, entity: Entity, root: Entity, what: &str) -> Error {
+        let prefab = self
+            .get::<PrefabRoot>(root)
+            .map(|&PrefabRoot(prefab)| prefab);
+        let prefab = prefab.filter(|&prefab| self.assets.has_prefab(prefab));
+        let path = prefab.map_or("", |prefab| self.assets.prefab_path(prefab));
+        Error::new(
+            "ecs.prefab_entity",
+            format!(
+                "{what} is prefab `{path}`'s, of entity {}, which the instance whose root is \
+                 entity {} gives: change it, or the prefab's file, or unlink the instance first",
+                self.name_of(entity),
+                self.name_of(root)
+            ),
+        )
+    }
+
+    /// `entity`'s `component` at `path` as its prefab has it.
+    ///
+    /// - For an instance's root, it is the prefab root's, except its `Transform`.
+    /// - For a given entity, it is what the outermost instance's prefab gives it, with the prefabs
+    ///   inside.
+    ///
+    /// References to the prefab's entities point to the instance's.
+    ///
+    /// Fails:
+    ///
+    /// - with `ecs.no_prefab` for an entity no instance gives that's no instance's root, or a
+    ///   component its prefab doesn't give it;
+    /// - like [`claimer`](Self::claimer);
+    /// - like [`get_field`](Self::get_field), for a path the component hasn't.
+    pub(super) fn prefab_value(
+        &self,
+        entity: Entity,
+        component: &str,
+        path: &str,
+    ) -> Result<Value> {
+        let mut expanding = Expanding::default();
+        let (instance, part) = match self.claimer(entity, &mut expanding)? {
+            Some((_, instance, part)) => (instance, part),
+            None => match self.instance(entity, &mut expanding)? {
+                Some(instance) => (instance, 0),
+                None => {
+                    return Err(Error::new(
+                        "ecs.no_prefab",
+                        format!(
+                            "entity {} is neither an instance's root nor an entity an instance's \
+                             prefab gives",
+                            self.name_of(entity)
+                        ),
+                    ));
+                }
+            },
+        };
+        let id = self.named(component)?;
+        let given = instance.components(self, part).contains(&id);
+        let column = given.then(|| instance.column(self, part, id)).flatten();
+        let Some(column) = column else {
+            return Err(Error::new(
+                "ecs.no_prefab",
+                format!(
+                    "entity {}'s prefab gives it no `{component}`, which is its own",
+                    self.name_of(entity)
+                ),
+            ));
+        };
+        // Read through a world of one entity of it, as a path reads a component.
+        let mut scratch = self.scratch();
+        let held = scratch.take_slot();
+        scratch.find_by_id(EntityId::new(1).expect("not zero"), held);
+        scratch.place(
+            held,
+            EntityId::new(1).expect("not zero"),
+            vec![(id, column)],
+        );
+        scratch.get_field(held, component, path)
+    }
+
+    /// What of live `entity` differs from its prefab, per [`Overrides`] and a scene save's
+    /// comparison.
+    ///
+    /// `None` for an entity that no instance gives and that is no instance's root.
+    ///
+    /// Fails like [`claimer`](Self::claimer), as for a prefab whose text no longer loads.
+    #[cfg(feature = "dev")]
+    pub(crate) fn overrides(&self, entity: Entity) -> Result<Option<Overrides>> {
+        let mut expanding = Expanding::default();
+        let (root, instance, part) = match self.claimer(entity, &mut expanding)? {
+            Some(claimed) => claimed,
+            None => match self.instance(entity, &mut expanding)? {
+                Some(instance) => (entity, instance, 0),
+                None => return Ok(None),
+            },
+        };
+        let &PrefabRoot(prefab) = self.get::<PrefabRoot>(root).expect("an instance's root");
+        let given = instance.components(self, part);
+        let own = [
+            self.component::<Parent>(),
+            self.component::<Transform>().filter(|_| part == 0),
+            self.component::<PrefabRoot>().filter(|_| part == 0),
+        ];
+        let at = self.location(entity).expect("alive");
+        let table = &self.tables[at.table as usize];
+        let mut fields = Vec::new();
+        let mut added = Vec::new();
+        for (column, &component) in table.components().iter().enumerate() {
+            if own.contains(&Some(component))
+                || self.components.ty(component).is_opaque(self.types())
+            {
+                continue;
+            }
+            let name = self.components.name(component).to_owned();
+            if !given.contains(&component) {
+                added.push(name);
+                continue;
+            }
+            let now = table.column_at(column).value(at.row as usize);
+            let was = instance.value(self, part, component).expect("given");
+            if super::diff::same(&now, self, &was, self) {
+                continue;
+            }
+            let differ = match (&now, &was) {
+                (Value::Struct(now), Value::Struct(was))
+                    if self.named_fields(component) && now.len() == was.len() =>
+                {
+                    let differ = now.iter().zip(was);
+                    let differ = differ
+                        .filter(|((_, now), (_, was))| !super::diff::same(now, self, was, self));
+                    differ.map(|((field, _), _)| field.to_string()).collect()
+                }
+                _ => vec![String::new()],
+            };
+            fields.push((name, differ));
+        }
+        Ok(Some(Overrides {
+            root: self.id(root).expect("alive"),
+            prefab,
+            fields,
+            added,
+        }))
+    }
+
+    /// Whether `component` is a struct of named fields, saved field by field for an instance's
+    /// entity.
+    pub(super) fn named_fields(&self, component: ComponentId) -> bool {
+        let Type::Named(index) = self.components.ty(component) else {
+            return false;
+        };
+        let shape = &self.types().info(index).shape;
+        matches!(shape, Shape::Struct { tuple: false, .. })
+    }
+
+    /// Links live `root` to `prefab` ([`Operation::Link`](super::Operation::Link)).
+    ///
+    /// It gives `root` a [`PrefabRoot`] and spawns nothing. The subtree already holds the prefab's
+    /// entities under the IDs the instance mixes, as an unlink or a save as a prefab left them.
+    ///
+    /// Fails, changing nothing:
+    ///
+    /// - with `reflect.has_component` if `root` has a `PrefabRoot`;
+    /// - with `asset.no_prefab` for a prefab another context added;
+    /// - like [`Expanding::template`], if the template fails to load;
+    /// - like [`linkable`](Self::linkable).
+    pub(super) fn link(&mut self, root: Entity, prefab: Prefab) -> Result<()> {
+        if self.get::<PrefabRoot>(root).is_some() {
+            return Err(Error::new(
+                "reflect.has_component",
+                "it has a `PrefabRoot` already: it's an instance's root, which an unlink makes an \
+                 entity of its own",
+            ));
+        }
+        if !self.assets.has_prefab(prefab) {
+            let message = "it names a prefab the world's assets haven't, as another context's";
+            return Err(Error::new("asset.no_prefab", message));
+        }
+        let template = Expanding::default().template(self, prefab)?;
+        let named = format!("prefab `{}`", self.assets.prefab_path(prefab));
+        self.linkable(root, template, &named)?;
+        self.put(root, PrefabRoot(prefab)).expect("alive");
+        Ok(())
+    }
+
+    /// Fails unless live `root`'s subtree holds what an instance of `template`'s prefab gives.
+    ///
+    /// Passing means linking spawns nothing. Messages name the prefab `prefab`. Failures:
+    ///
+    /// - `ecs.bad_id` for the one ID an entity mixes to zero;
+    /// - `ecs.prefab_missing` for a given entity that isn't alive, or lacks a component given it
+    ///   (the root too);
+    /// - `ecs.prefab_parent` for a given entity not under its prefab parent;
+    /// - `ecs.prefab_entity` for a given entity with a `PrefabRoot` the prefab doesn't give it. A
+    ///   scene saves such an entity and a load refuses it.
+    pub(super) fn linkable(
+        &self,
+        root: Entity,
+        template: Rc<Template>,
+        prefab: &str,
+    ) -> Result<()> {
+        let ids = template.ids(self.id(root).expect("alive"))?;
+        let instance = Instance { template, ids };
+        let link = self.component::<PrefabRoot>();
+        for (part, &id) in instance.ids.iter().enumerate() {
+            let missing = |what: String| {
+                let message = format!(
+                    "{prefab} gives {what}, which isn't there to link: its subtree holds the \
+                     entities and components a prefab gives, under the IDs it mixes for them, to \
+                     link"
+                );
+                Error::new("ecs.prefab_missing", message)
+            };
+            let Some(entity) = self.entity(id) else {
+                return Err(missing(format!("entity {id}")));
+            };
+            if part > 0 && self.parent(entity).expect("alive") != instance.parent(self, part) {
+                let message = format!(
+                    "{prefab} gives entity {id} under another parent than it has: a prefab's \
+                     entities are linked under the parents it gives them"
+                );
+                return Err(Error::new("ecs.prefab_parent", message));
+            }
+            let at = self.location(entity).expect("alive");
+            let table = &self.tables[at.table as usize];
+            if let Some(&gone) =
+                (instance.components(self, part).iter()).find(|&&component| !table.has(component))
+            {
+                let name = self.components.name(gone);
+                return Err(missing(format!("entity {id} a `{name}`")));
+            }
+            if part > 0
+                && let Some(&held) = self.get::<PrefabRoot>(entity)
+                && (link.and_then(|link| instance.column(self, part, link)))
+                    .is_none_or(|given| given.vec::<PrefabRoot>()[0] != held)
+            {
+                let message = format!(
+                    "{prefab} gives entity {id} another `PrefabRoot` than it has, or none: an \
+                     instance's entities link the prefabs its prefab links them to, so take its \
+                     `PrefabRoot` away or unlink it first"
+                );
+                return Err(Error::new("ecs.prefab_entity", message));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fills in `instance` at live `root`, which has `instance`'s ID and `PrefabRoot`.
+    ///
+    /// - Gives `root` the prefab root's other components, except its `Transform`.
+    /// - Spawns the prefab's other entities under it with `instance`'s IDs, which no living entity
+    ///   has. Children spawn in ID order, like a scene's load, with references retargeted to the
+    ///   instance's.
+    /// - Spawns models' nodes.
+    ///
+    /// Returns the component types given the root and the IDs of the spawned children.
+    pub(super) fn spawn_instance(
+        &mut self,
+        root: Entity,
+        instance: &Instance,
+    ) -> (Vec<ComponentId>, Vec<EntityId>) {
+        let template = &instance.template;
+        let mut handles = vec![root];
+        for &id in &instance.ids[1..] {
+            let entity = self.take_slot();
+            self.find_by_id(id, entity);
+            handles.push(entity);
+        }
+        let by_handle: HashMap<Entity, Entity> = (template.parts.iter())
+            .map(|part| part.handle)
+            .zip(handles.iter().copied())
+            .collect();
+        let retarget = |column: &mut dyn AnyColumn| {
+            column.entities_mut(0, &mut |entity| {
+                *entity = by_handle.get(entity).copied().unwrap_or(Entity::DEAD);
+            });
+        };
+        let mut given = Vec::new();
+        for component in instance.components(self, 0) {
+            let at = self.location(root).expect("alive");
+            if self.tables[at.table as usize].has(component) {
+                continue;
+            }
+            let (_, column) = (template.parts[0].row.iter())
+                .find(|&&(of, _)| of == component)
+                .expect("the root's");
+            let mut column = column.cloned();
+            retarget(&mut *column);
+            self.give(root, at, component, column);
+            given.push(component);
+        }
+        let parent_type = self.component::<Parent>();
+        let parent_type = parent_type.expect("every world has registered `Parent`");
+        let mut links = Vec::with_capacity(handles.len());
+        for (part, of) in template.parts.iter().enumerate().skip(1) {
+            let up = handles[of.parent.expect("a part but the root has a parent")];
+            let mut row: Vec<(ComponentId, Box<dyn AnyColumn>)> = (of.row.iter())
+                .map(|(component, column)| {
+                    let mut column = column.cloned();
+                    retarget(&mut *column);
+                    (*component, column)
+                })
+                .collect();
+            let column: Box<dyn AnyColumn> = Box::new(vec![Parent(up)]);
+            row.push((parent_type, column));
+            row.sort_unstable_by_key(|&(component, _)| component);
+            self.place(handles[part], instance.ids[part], row);
+            links.push((instance.ids[part], handles[part], up));
+        }
+        links.sort_unstable_by_key(|&(id, ..)| id);
+        let children = links.iter().filter(|&&(.., up)| up == root);
+        let children = children.map(|&(id, ..)| id).collect();
+        for &(_, child, up) in &links {
+            self.append(up.index, child.index);
+        }
+        let model = self.component::<ModelRoot>();
+        if given.iter().any(|&component| Some(component) == model) {
+            self.fit_nodes(root, None);
+        }
+        for &entity in &handles[1..] {
+            if self.get::<ModelRoot>(entity).is_some() {
+                self.fit_nodes(entity, None);
+            }
+        }
+        (given, children)
+    }
+
+    /// What each instance takes when `prefab`'s file holds `text` in place of what it held, for
+    /// [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// It holds each outermost instance as the prefab gave it and as it gives it now. A context
+    /// checks that every world takes the text before any world does.
+    ///
+    /// Fails like [`Expanding::template`] for the prefab as it was or as `text` holds it. An
+    /// example is `scene.prefab_cycle` for a text that links the prefab itself.
+    #[cfg(feature = "dev")]
+    pub(crate) fn refits(&self, prefab: Prefab, text: &Arc<str>) -> Result<Refits> {
+        let _zone = gg_core::zone!();
+        let mut roots: Vec<Entity> = self
+            .query::<(Entity, &PrefabRoot)>()
+            .map(|(e, _)| e)
+            .collect();
+        roots.sort_unstable_by_key(|&root| (self.depth(root), self.id(root)));
+        let mut was = Expanding::default();
+        let mut now = Expanding::with_text(prefab, Arc::clone(text));
+        let mut claimed = HashSet::new();
+        let mut instances = Vec::new();
+        for root in roots {
+            let id = self.id(root).expect("alive");
+            if claimed.contains(&id) {
+                continue;
+            }
+            let old = self.instance(root, &mut was)?.expect("a root");
+            let new = self.instance(root, &mut now)?.expect("a root");
+            claimed.extend(old.ids[1..].iter().copied());
+            instances.push((old, new));
+        }
+        Ok(Refits {
+            world: self.serial,
+            instances,
+        })
+    }
+
+    /// Has each instance take what its prefab's file holds now, per `refits` from
+    /// [`refits`](Self::refits) in this world:
+    ///
+    /// - a field still as the prefab gave it takes the new value. A differing field is kept;
+    /// - a newly given component is added. A component no longer given is removed where it's as
+    ///   given;
+    /// - a newly given entity is spawned under its parent. An entity no longer given is despawned
+    ///   with what's under it, under their IDs;
+    /// - an entity still under its old prefab parent moves under the new one before the old
+    ///   parent goes, so it doesn't go with it;
+    /// - models' nodes follow their roots' models.
+    ///
+    /// Instances inside others' prefabs take it through the outermost instance. So do instances
+    /// of other prefabs linking it.
+    ///
+    /// # Panics
+    ///
+    /// If `refits` is another world's.
+    #[cfg(feature = "dev")]
+    pub(crate) fn refit_prefab(&mut self, refits: Refits) {
+        let _zone = gg_core::zone!();
+        assert_eq!(
+            refits.world, self.serial,
+            "a world takes the refits found in it"
+        );
+        for (old, new) in refits.instances {
+            self.refit(&old, &new);
+        }
+    }
+
+    /// The outermost instances in live `root`'s subtree (per [`claims`](Self::claims)), by root
+    /// ID with template.
+    ///
+    /// An operation that takes them out keeps these. Then [`refit_kept`](Self::refit_kept) can
+    /// apply the prefab's file changes once an undo or redo puts them back. An instance whose
+    /// template doesn't load gives none.
+    #[cfg(feature = "dev")]
+    pub(super) fn kept_instances(&self, root: Entity) -> Vec<(EntityId, Rc<Template>)> {
+        let claims = self.claims(&[root], &mut Expanding::default());
+        let instances = claims.unwrap_or_default().instances.into_iter();
+        let kept =
+            instances.map(|(root, instance)| (self.id(root).expect("alive"), instance.template));
+        kept.collect()
+    }
+
+    /// Has each instance in `kept` take what its prefab gives now in place of then, like
+    /// [`refit_prefab`](Self::refit_prefab).
+    ///
+    /// `kept` comes from [`kept_instances`](Self::kept_instances), put back by an undo or redo. It
+    /// skips an instance gone with one refitted before it. It also skips one whose template
+    /// doesn't load now, which a save then refuses.
+    #[cfg(feature = "dev")]
+    pub(super) fn refit_kept(&mut self, kept: &[(EntityId, Rc<Template>)]) {
+        let mut now = Expanding::default();
+        for (id, template) in kept {
+            let Some(root) = self.entity(*id) else {
+                continue;
+            };
+            let (Ok(ids), Ok(Some(new))) = (template.ids(*id), self.instance(root, &mut now))
+            else {
+                continue;
+            };
+            let template = Rc::clone(template);
+            self.refit(&Instance { template, ids }, &new);
+        }
+    }
+
+    #[cfg(feature = "dev")]
+    fn depth(&self, entity: Entity) -> usize {
+        let mut depth = 0;
+        let mut at = entity;
+        while let Some(up) = self.parent(at).expect("alive") {
+            at = up;
+            depth += 1;
+        }
+        depth
+    }
+
+    /// Refits one instance with a live root from `old` to `new`; see
+    /// [`refit_prefab`](Self::refit_prefab).
+    #[cfg(feature = "dev")]
+    fn refit(&mut self, old: &Instance, new: &Instance) {
+        let old_parts: HashMap<EntityId, usize> = (old.ids.iter().enumerate())
+            .map(|(part, &id)| (id, part))
+            .collect();
+        let new_parts: HashSet<EntityId> = new.ids.iter().copied().collect();
+        // Each part comes after its parent, so a parent is placed before it's asked about.
+        let downward = new.template.downward();
+        // Parts the prefab gives now that no living entity has, under a parent that's alive or
+        // comes with them.
+        let mut fresh = vec![false; new.ids.len()];
+        for &part in &downward[1..] {
+            let up = new.template.parts[part]
+                .parent
+                .expect("a part but the root has a parent");
+            let placed = fresh[up] || self.entity(new.ids[up]).is_some();
+            let id = new.ids[part];
+            fresh[part] = !old_parts.contains_key(&id) && self.entity(id).is_none() && placed;
+        }
+        if fresh.contains(&true) {
+            self.spawn_fresh(new, &fresh);
+        }
+        // Entities move under parents alive or just spawned. They move before the entities the
+        // prefab no longer gives go, so none goes with them.
+        for &part in &downward[1..] {
+            let id = new.ids[part];
+            let (Some(&was), Some(entity)) = (old_parts.get(&id), self.entity(id)) else {
+                continue;
+            };
+            let (from, to) = (old.parent(self, was), new.parent(self, part));
+            if from != to
+                && let Some(to) = to
+                && self.parent(entity).expect("alive") == from
+            {
+                // A parent code moved it under keeps it where it is.
+                let _ = self.set_parent(entity, Some(to));
+            }
+        }
+        for id in &old.ids[1..] {
+            if !new_parts.contains(id)
+                && let Some(entity) = self.entity(*id)
+            {
+                self.despawn(entity).expect("alive");
+            }
+        }
+        let parent_type = self.component::<Parent>().expect("registered");
+        for (part, &id) in new.ids.iter().enumerate() {
+            let (Some(&was), Some(entity), false) =
+                (old_parts.get(&id), self.entity(id), fresh[part])
+            else {
+                continue;
+            };
+            let mut types = old.components(self, was);
+            types.extend(new.components(self, part));
+            types.retain(|&component| component != parent_type);
+            types.sort_unstable();
+            types.dedup();
+            let model = self.get::<ModelRoot>(entity).copied();
+            for component in types {
+                self.refit_component(entity, component, old.value(self, was, component), {
+                    new.value(self, part, component)
+                });
+            }
+            if self.get::<ModelRoot>(entity).copied() != model {
+                self.fit_nodes(entity, None);
+            }
+        }
+    }
+
+    /// Refits `entity`'s `component` from `old` to `new`, field by field for a struct of named
+    /// fields; see [`refit_prefab`](Self::refit_prefab).
+    #[cfg(feature = "dev")]
+    fn refit_component(
+        &mut self,
+        entity: Entity,
+        component: ComponentId,
+        old: Option<Value>,
+        new: Option<Value>,
+    ) {
+        let name = self.components.name(component).to_owned();
+        let now = self.get_field(entity, &name, "").ok();
+        let same = |a: &Value, b: &Value| super::diff::same(a, self, b, self);
+        match (old, new, now) {
+            (Some(old), Some(new), Some(now)) => {
+                let changed: Vec<(String, Value)> = match (&old, &new, &now) {
+                    (Value::Struct(old), Value::Struct(new), Value::Struct(now))
+                        if old.len() == new.len() && old.len() == now.len() =>
+                    {
+                        let fields = old.iter().zip(new).zip(now);
+                        let fields = fields.filter(|(((_, old), (_, new)), (_, now))| {
+                            same(now, old) && !same(old, new)
+                        });
+                        let fields = fields.map(|(((name, _), (_, new)), _)| (name, new));
+                        fields
+                            .map(|(name, new)| (name.to_string(), new.clone()))
+                            .collect()
+                    }
+                    _ if same(&now, &old) && !same(&old, &new) => vec![(String::new(), new)],
+                    _ => Vec::new(),
+                };
+                for (path, value) in changed {
+                    // Writes a nested instance's link too. The outer instance's refit spawns and
+                    // despawns its entities itself.
+                    let set = self.write_field(entity, &name, &path, &value, true);
+                    set.expect("a prefab's value, which loaded, sets");
+                }
+            }
+            (None, Some(new), None) => {
+                let column = self.build(component, &name, &new);
+                let column = column.expect("a prefab's value, which loaded, builds");
+                let at = self.location(entity).expect("alive");
+                self.give(entity, at, component, column);
+            }
+            (Some(old), None, Some(now)) if same(&now, &old) => {
+                let at = self.location(entity).expect("alive");
+                self.take_out(entity, at, component);
+            }
+            _ => {}
+        }
+    }
+
+    /// Spawns `new`'s parts marked in `fresh` under their parents, like
+    /// [`spawn_instance`](Self::spawn_instance).
+    #[cfg(feature = "dev")]
+    fn spawn_fresh(&mut self, new: &Instance, fresh: &[bool]) {
+        let mut handles: Vec<Option<Entity>> = new.ids.iter().map(|&id| self.entity(id)).collect();
+        for (part, &id) in new.ids.iter().enumerate() {
+            if fresh[part] {
+                let entity = self.take_slot();
+                self.find_by_id(id, entity);
+                handles[part] = Some(entity);
+            }
+        }
+        let template = &new.template;
+        let by_handle: HashMap<Entity, Entity> = (template.parts.iter())
+            .zip(&handles)
+            .filter_map(|(part, handle)| Some((part.handle, (*handle)?)))
+            .collect();
+        let parent_type = self.component::<Parent>().expect("registered");
+        let mut links = Vec::new();
+        for (part, of) in template.parts.iter().enumerate() {
+            if !fresh[part] {
+                continue;
+            }
+            let up = handles[of.parent.expect("a part but the root")].expect("alive or fresh");
+            let mut row: Vec<(ComponentId, Box<dyn AnyColumn>)> = (of.row.iter())
+                .map(|(component, column)| {
+                    let mut column = column.cloned();
+                    column.entities_mut(0, &mut |entity| {
+                        *entity = by_handle.get(entity).copied().unwrap_or(Entity::DEAD);
+                    });
+                    (*component, column)
+                })
+                .collect();
+            let column: Box<dyn AnyColumn> = Box::new(vec![Parent(up)]);
+            row.push((parent_type, column));
+            row.sort_unstable_by_key(|&(component, _)| component);
+            let entity = handles[part].expect("fresh");
+            self.place(entity, new.ids[part], row);
+            links.push((new.ids[part], entity, up));
+        }
+        links.sort_unstable_by_key(|&(id, ..)| id);
+        for &(_, child, up) in &links {
+            self.append(up.index, child.index);
+        }
+        for &(_, entity, _) in &links {
+            if self.get::<ModelRoot>(entity).is_some() {
+                self.fit_nodes(entity, None);
+            }
+        }
+    }
+}

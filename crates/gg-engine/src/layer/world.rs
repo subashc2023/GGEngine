@@ -89,7 +89,7 @@ impl Context {
         let _loading = crate::api::loading();
         let path = self.resolve_path(path.as_ref());
         let path = path.as_path();
-        let text = crate::ecs::read_scene_from(path, &self.files)?;
+        let text = crate::scene_files::read_scene_from(path, &self.files)?;
         let mut loaded = self.world_mut().load_scene(&text);
         // This is seldom: a scene that names only what's loaded is read once.
         if loaded.as_ref().is_err_and(|error| {

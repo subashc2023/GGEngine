@@ -7,7 +7,6 @@
 
 mod flipbook;
 mod player;
-mod skeleton;
 mod states;
 mod tween;
 
@@ -26,6 +25,8 @@ use std::mem;
 use gg_core::Result;
 
 use player::SpareNames;
+
+use crate::skeleton;
 
 use crate::sealed::Sealed;
 use crate::{Entity, Reflect, World};

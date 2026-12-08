@@ -20,9 +20,10 @@ use std::ops::Range;
 use gg_core::math::{DVec2, Mat4};
 use gg_renderer::Sprite;
 
-use super::{Columns, DrawnTransforms};
+use super::Columns;
 use crate::chunk_index::chunk_key;
 use crate::ecs::{ComponentId, Table};
+use crate::interpolation::DrawnTransforms;
 use crate::{Entity, Transform, jobs};
 
 /// A chunk's side, in world units: the simulation's chunks' ([`ChunkIndex`](crate::ChunkIndex)).

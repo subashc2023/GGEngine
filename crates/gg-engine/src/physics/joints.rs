@@ -25,7 +25,7 @@ use super::{
     BODY, Joint, MADE_JOINT, NAME, Physics, Rapier, Scale, ScaleArray, TURNS_ABOUT_AXIS, holds,
     in_space, vector,
 };
-use crate::draw::DrawnTransforms;
+use crate::interpolation::DrawnTransforms;
 use crate::physics::{Finite, Link, Links, joined, lines_between, warn_unjoined};
 use crate::{Entity, Error, Reflect, Result, World};
 

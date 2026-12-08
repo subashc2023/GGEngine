@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -7,9 +8,9 @@ use gg_renderer::{AlphaMode, Workflow, Wrap};
 
 use super::buffers::{FLOAT, UNSIGNED_BYTE, percent_decode};
 use super::*;
-use crate::LightKind;
 use crate::animation::{Influences, Interpolation, Path as Moved, place};
 use crate::image;
+use crate::{Light, LightKind, Transform};
 
 /// A BIN chunk as tests build it, with buffer views each starting at a multiple of 4 bytes.
 #[derive(Default)]

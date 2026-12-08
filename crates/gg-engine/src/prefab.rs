@@ -1,9 +1,10 @@
-//! Prefabs: `.prefab` files under the asset root, each a scene of one subtree.
+//! Prefabs: `.prefab` files under the asset root, each a scene of one subtree. The handle and its
+//! root's component are the world's ([`crate::registry`]).
 //!
 //! A context adds each prefab once. A world spawns a prefab's entities under each entity whose
-//! [`PrefabRoot`] names it, any number of times. Each such entity is an instance that keeps what
-//! differs from the prefab. Development builds read prefabs again as their files change, and every
-//! instance takes the change.
+//! [`PrefabRoot`](crate::PrefabRoot) names it, any number of times. Each such entity is an instance
+//! that keeps what differs from the prefab. Development builds read prefabs again as their files
+//! change, and every instance takes the change.
 
 #[cfg(feature = "dev")]
 use std::ffi::OsStr;
@@ -15,77 +16,13 @@ use gg_core::{Error, Result};
 
 #[cfg(feature = "dev")]
 use crate::EntityId;
+use crate::World;
 use crate::package::Files;
-use crate::{Component, Entity, Reflect, Transform, World};
+#[cfg(feature = "dev")]
+pub(crate) use crate::registry::Prefab;
 
 /// The most bytes a prefab's file may have: a load reads it whole.
 const MOST: u64 = 16 << 20;
-
-/// A prefab added by [`Context::add_prefab`](crate::Context::add_prefab) or loaded from text: its
-/// index among its context's, held by a [`PrefabRoot`].
-///
-/// Scenes, recordings, snapshots and the tool API name it like they name a texture: by asset ID,
-/// else path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Prefab(u32);
-
-impl Prefab {
-    pub(crate) fn new(index: usize) -> Self {
-        Self(u32::try_from(index).expect("fewer than 2^32 prefabs"))
-    }
-
-    pub(crate) fn index(self) -> usize {
-        self.0 as usize
-    }
-
-    /// Spawns an instance at `at`, as [`PrefabRoot`] says, and returns its root.
-    ///
-    /// The root is a `PrefabRoot` entity at `at` with the prefab root's other components. The
-    /// prefab's other entities go under it. The root's ID is drawn from the world's stream, and the
-    /// others' IDs are mixed from it, so a world seeded alike spawns alike. Exclusive fields the
-    /// instance holds true, such as a primary [`Camera`](crate::Camera)'s, are made false on the
-    /// world's other entities. It reads the prefab's text and allocates: spawn as a level loads,
-    /// not each tick.
-    ///
-    /// Fails, spawning nothing, where a scene naming the prefab fails to load. Examples are
-    /// `reflect.unknown_type` for a component type the world hasn't registered,
-    /// `scene.prefab_cycle` for a prefab that links itself, and `scene.prefab_variant` for one
-    /// whose root links another.
-    ///
-    /// # Panics
-    ///
-    /// - If `world` doesn't share the assets of the context that added the prefab. A layer's
-    ///   world doesn't until it's the context's.
-    pub fn spawn(self, world: &mut World, at: Transform) -> Result<Entity> {
-        world.spawn_prefab(self, at)
-    }
-}
-
-/// The root of a prefab's instance.
-///
-/// The world spawns the instance when an entity comes with this component ([`Prefab::spawn`], a
-/// loaded scene, a tool's create or add) or is given another prefab. The world takes the instance
-/// away along with the component. The root keeps its own [`Transform`], which places the instance,
-/// and takes the prefab root's other components. The prefab's other entities go under it. Each
-/// one's ID is mixed from the root's and the prefab's own. So only the root's ID is needed to give
-/// them wherever it's loaded, made or restored, and references to the prefab's entities mean the
-/// instance's. A prefab entity may link another prefab, whose IDs mix again from its own.
-///
-/// An instance keeps only what differs from its prefab, field by field, and a scene saves that.
-/// In a development run that serves the tool API, fields left as the prefab has them follow its
-/// file as it changes. Tools can change the instance's fields and add components and children.
-/// They can't take away the prefab's entities or components (`ecs.prefab_entity`). They can
-/// change the root's prefab, take it away with its entities, unlink the instance into plain
-/// entities, and revert a field to the prefab's.
-///
-/// The world keeps it, like it keeps [`Parent`](crate::Parent): scenes, the tool API's operations
-/// and [`Prefab::spawn`] give it. Code reads it but can't change it, because the entities under it
-/// would then be another prefab's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Reflect)]
-pub struct PrefabRoot(pub Prefab);
-
-// Not `Writable`: only the world changes it, and the world spawns its instance when it does.
-impl Component for PrefabRoot {}
 
 /// The folder under the asset root for a prefab saved without a path.
 #[cfg(feature = "dev")]

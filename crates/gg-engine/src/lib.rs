@@ -127,16 +127,11 @@
 extern crate self as gg_engine;
 
 mod actions;
-// Counting a unit test's allocations takes a global allocator: unsafe code, allowed only here.
-#[cfg(test)]
-#[allow(unsafe_code)]
-mod allocations;
 mod animation;
 // The tool API's viewpoints, for tools that show the game's view, like the editor.
 #[doc(hidden)]
 pub mod api;
 mod args;
-mod asks;
 #[cfg(feature = "dev")]
 mod asset_watch;
 mod assets;
@@ -146,7 +141,6 @@ mod audio;
 mod awake;
 mod bake;
 mod belts;
-mod billboard;
 #[cfg(feature = "dev")]
 mod bounds;
 // Setting an environment variable needs unsafe code, allowed only in this module.
@@ -182,9 +176,7 @@ pub mod dock;
 #[path = "dock/docked.rs"]
 pub mod dock;
 mod draw;
-pub mod ecs;
 mod edits;
-mod environment;
 mod event;
 mod fatal;
 // The flagship's whole world, for its probe and tests.
@@ -220,14 +212,9 @@ pub mod inspector;
 #[cfg(not(feature = "dev"))]
 #[path = "inspector/none.rs"]
 pub mod inspector;
-mod interpolation;
 // For tests and the cooker.
 mod happenings;
-#[doc(hidden)]
-pub mod jobs;
 mod layer;
-mod lens;
-mod light;
 mod loader;
 mod luau;
 // Giving macOS's Quit another meaning takes Objective-C's runtime: unsafe code, allowed only in
@@ -252,12 +239,10 @@ mod motor_juice;
 mod mouse_look;
 #[cfg(test)]
 mod mutation;
-mod name;
 mod navigation;
 mod net;
 mod networks;
 mod opaque;
-mod owner;
 mod package;
 mod pads;
 mod parallax;
@@ -269,36 +254,23 @@ mod patch;
 mod perf;
 mod physics;
 mod pipeline_cache;
-mod placed;
 mod placement;
 mod pointer;
 mod prefab;
 // For tests, which replay recordings.
 #[doc(hidden)]
 pub mod recording;
-pub mod reflect;
 mod render_thread;
-mod renderer_components;
 #[cfg(feature = "dev")]
 mod restart;
 mod rewind;
-mod rng;
 mod rumble;
 mod sand;
-mod scene_change;
 mod scene_files;
 mod schedule;
 mod script;
-// Keeps the extension traits of `World` (`WorldPhysics` and the like) to `World` alone.
-mod sealed {
-    pub trait Sealed {}
-
-    impl Sealed for crate::World {}
-}
 mod shape;
-mod sheet;
 mod skins;
-mod sky;
 mod sleep;
 mod snapshot;
 mod state;
@@ -314,9 +286,6 @@ mod tile_light;
 mod tile_map;
 mod tile_rules;
 mod tile_world;
-mod time_scale;
-mod tint;
-mod transform;
 // Only `dev` has the UI.
 #[cfg(feature = "dev")]
 mod view_input;
@@ -339,6 +308,21 @@ mod windows_private;
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod windows_wait;
+mod world;
+#[cfg(test)]
+mod world_tests;
+
+// The world's modules keep their paths at the root.
+#[cfg(test)]
+use world::{allocations, test_support};
+use world::{
+    asks, billboard, cell_state, environment, files, interpolation, light, models, name, owner,
+    placed, registry, rng, scene_change, sealed, sheet, skeleton, sky, tick, time_scale, tint,
+    transform,
+};
+pub(crate) use world::{cut, cut_had};
+#[doc(inline)]
+pub use world::{ecs, jobs, reflect};
 
 use std::ffi::OsString;
 use std::panic::{self, AssertUnwindSafe};
@@ -376,7 +360,7 @@ pub use camera::{
 };
 pub use camera_rig::{CameraFollow, CameraShake, step_cameras};
 pub use canvas::{CANVAS_HEIGHT, Canvas};
-pub use cells::{Cell, Cells, Streamed, StreamingSource, WorldCells};
+pub use cell_state::{Cell, Cells, Streamed, StreamingSource, WorldCells};
 pub use chunk_index::{CHUNK, ChunkIndex, WorldChunks};
 pub use clock::{Clock, Daylight, WorldClock};
 pub use colony::{
@@ -398,7 +382,7 @@ pub use egui;
 pub use environment::Environment;
 pub use event::{Event, Key, MouseButton, Pad, PadButton, Scroll, Stick, Trigger};
 pub use fog_of_war::{EXPLORED, FogOfWar, HideInFog, Sight};
-pub use font::{Align, Font, Text, TextEffects, TextStyle};
+pub use font::{Align, Text, TextEffects, TextStyle};
 pub use footprint::{Footprint, MOST_ACROSS, fits, footprints_on};
 pub use front_end::{FrontEnd, GameSetting, GameSettingKind, Level};
 pub use game_ui::{
@@ -446,15 +430,13 @@ pub use input_device::{InputDevice, PadKind};
 #[doc(inline)]
 pub use inspector::Inspector;
 use layer::Stack;
-pub use layer::{
-    Commands, Context, Layer, Loading, Monitor, Pick, Tick, UiFolder, Window, WindowMode,
-};
+pub use layer::{Commands, Context, Layer, Loading, Monitor, Pick, UiFolder, Window, WindowMode};
 pub use light::{Light, LightKind};
 pub use luau::{GameMod, Mods, Scripts};
 pub use machines::{MACHINE_SLOTS, Machine, step_machines};
 use main_loop::run_headless;
 pub use minimap::{MapMarker, Minimap};
-pub use model::{Model, ModelNode, ModelRoot};
+pub use models::{Model, ModelNode, ModelRoot};
 pub use motor_juice::MotorJuice;
 pub use mouse_look::{CursorGrab, Grab, Look, LookTurns, turn_looks};
 pub use name::Name;
@@ -478,9 +460,10 @@ pub use physics::{MotorEvent, PlatformerMotor, WorldPhysics};
 pub use player_input::{ActionState, UiChange, WorldInput};
 pub use player_settings::{AntialiasingChoice, ColorFilter, PlayerSettings, ShadowChoice};
 pub use pointer::{Pointer, PointerKind};
-pub use prefab::{Prefab, PrefabRoot};
 use recording::Recorder;
 pub use reflect::Reflect;
+pub use registry::Font;
+pub use registry::{Prefab, PrefabRoot};
 pub use rewind::{Rewind, step_rewind};
 pub use rng::Rng;
 pub use rumble::{Rumble, WorldRumble};
@@ -497,6 +480,7 @@ use snapshot::Snapshot;
 pub use terrain::{Biome, Deposit, Site, Slope, TerrainGen};
 #[cfg(feature = "dev")]
 pub use thumbnail::{Thumbnail, Thumbnails, has_thumbnail};
+pub use tick::Tick;
 pub use tile_gen::{Generator, TileGen};
 pub use tile_joins::Joins;
 pub use tile_light::{TileLamp, TileLight, TileShine};
@@ -1693,28 +1677,6 @@ pub(crate) fn menu_style(style: &mut egui::Style) {
     for state in [&mut widgets.hovered, &mut widgets.active, &mut widgets.open] {
         state.corner_radius = egui::CornerRadius::same(4);
     }
-}
-
-/// `text`, cut to its first `most` bytes where it's longer, at a character's start, with how many
-/// bytes it had: `[cut at 64 bytes of 1048576]`.
-///
-/// It's for text a script or another run gives, which a log line quotes or the world keeps for
-/// one, such as a name no sound has. So that text can't fill the log or the world's copies.
-pub(crate) fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
-    match text.len() > most {
-        true => cut_had(text, most, text.len()).into(),
-        false => text.into(),
-    }
-}
-
-/// [`cut`] of text that had `had` bytes, of which `text` holds at least the first `most`, as
-/// `print`'s line reads only what fits of a string.
-pub(crate) fn cut_had(text: &str, most: usize, had: usize) -> String {
-    let mut end = most.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{} [cut at {most} bytes of {had}]", &text[..end])
 }
 
 /// Directory `name` beside the executable, such as `target/debug/logs` under `cargo run`.
