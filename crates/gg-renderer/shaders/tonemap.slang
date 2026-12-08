@@ -1,9 +1,18 @@
-// The view's high dynamic range colors, mapped to 0 to 1 by a tonemapper, a pixel each, with the
-// canvas laid over them, onto a target that encodes sRGB: the view's image, or the frame's output
-// where the view shows. Any tonemapper but none also dithers against banding in its 8 bits. The
-// canvas isn't tonemapped, so a game's UI shows its colors as given.
+// The view's high dynamic range colors, mapped by a tonemapper, a pixel each, with the canvas laid
+// over them, onto the view's image, or the frame's output where the view shows. The canvas isn't
+// tonemapped, so a game's UI shows its colors as given.
+//
+// - Light: 1 is SDR's white. An SDR target ends there. An HDR one ends at `headroom`, which the
+//   tonemappers roll highlights off to instead. Below that roll-off, both show the same light.
+// - Then what the player set, for view and canvas alike: colors shifted for color blindness, and
+//   brightness. Each keeps black at 0 exactly, and changes nothing unset.
+// - Then dithering against banding in the target's bits. Any tonemapper but none dithers the whole
+//   view. Under none, the view is dithered only where the canvas covers it partly or it's blurred.
+//   Where the canvas covers it whole, the dither leaves colors of the target's own steps alone. So
+//   pixel art and flat UI keep their exact colors, and a page's own shades have no bands.
 
 #include "common.slang"
+#include "output.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 
@@ -14,8 +23,20 @@ struct Push {
     uint image;
     // `Tonemapper::index` in src/tonemap.rs.
     uint tonemapper;
-    // The canvas's colors in the bindless set, premultiplied by their alpha, or `NO_CANVAS`.
+    // The canvas's colors in the bindless set, or `NO_CANVAS`. Their alpha is the share of the view
+    // that shows through them.
     uint canvas;
+    // Whether the view is blurred, which makes gradients under any tonemapper.
+    uint blurred;
+    // The target's color space, and what it shows SDR's white at, as output.slang takes them.
+    uint space;
+    float white;
+    // The target's brightest light, with SDR's white at 1: 1 for an SDR target.
+    float headroom;
+    // What the player's brightness raises each color's brightest channel to the power of.
+    float exponent;
+    // `ColorVision::index` in src/display.rs.
+    uint color_vision;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -35,8 +56,17 @@ float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// A tonemapper's curve past its knee, for an HDR target: from the curve's value there, `at`, along
+// its `slope` there, rolling off to `headroom` as light grows without end. `past` is how far the
+// light is past the knee.
+float3 shoulder(float3 past, float at, float slope) {
+    float3 risen = slope * past;
+    return at + risen / (1.0 + risen / (push.headroom - at));
+}
+
 // Khronos PBR Neutral, as Khronos's reference gives it, for colors not negative:
 // https://github.com/KhronosGroup/ToneMapping/blob/main/PBR_Neutral/pbrNeutral.glsl
+// Its roll-off ends at `headroom` in place of 1, from the same start.
 float3 pbr_neutral(float3 color) {
     const float START_COMPRESSION = 0.8 - 0.04;
     const float DESATURATION = 0.15;
@@ -47,8 +77,8 @@ float3 pbr_neutral(float3 color) {
     if (peak < START_COMPRESSION) {
         return color;
     }
-    const float D = 1.0 - START_COMPRESSION;
-    float new_peak = 1.0 - D * D / (peak + D - START_COMPRESSION);
+    float d = push.headroom - START_COMPRESSION;
+    float new_peak = push.headroom - d * d / (peak + d - START_COMPRESSION);
     color *= new_peak / peak;
     float g = 1.0 - 1.0 / (DESATURATION * (peak - new_peak) + 1.0);
     return lerp(color, float3(new_peak), g);
@@ -67,12 +97,20 @@ static const float3x3 ACES_OUTPUT = float3x3(
     -0.10208, 1.10813, -0.00605,
     -0.00327, -0.07276, 1.07602);
 
+// The fit at 1, its knee in HDR, and its slope there.
+static const float ACES_AT_KNEE = 0.6191154;
+static const float ACES_KNEE_SLOPE = 0.3253934;
+
 float3 aces(float3 color) {
     color = mul(ACES_INPUT, color);
     // The RRT and ODT, fitted.
     float3 a = color * (color + 0.0245786) - 0.000090537;
     float3 b = color * (0.983729 * color + 0.4329510) + 0.238081;
-    return saturate(mul(ACES_OUTPUT, a / b));
+    float3 mapped = a / b;
+    if (push.headroom > 1.0) {
+        mapped = select(color > 1.0, shoulder(color - 1.0, ACES_AT_KNEE, ACES_KNEE_SLOPE), mapped);
+    }
+    return clamp(mul(ACES_OUTPUT, mapped), 0.0, push.headroom);
 }
 
 // AgX, as three.js has it, under the MIT license, after Filament's, which follows Blender's, in
@@ -98,10 +136,14 @@ static const float3x3 AGX_OUTSET = float3x3(
 // The log2 of middle gray, 0.18, times 2 to the -10 and to the 6.5.
 static const float AGX_MIN_EV = -12.47393;
 static const float AGX_MAX_EV = 4.026069;
+// The light the sigmoid gives at 1, its knee in HDR, and its slope there, in light.
+static const float AGX_AT_KNEE = 0.5901593;
+static const float AGX_KNEE_SLOPE = 0.2362235;
 
 float3 agx(float3 color) {
     color = mul(color, SRGB_TO_REC2020);
     color = mul(color, AGX_INSET);
+    float3 light = color;
     // In log2, from 1e-10, as 0 has none.
     color = log2(max(color, 1e-10));
     float3 x = saturate((color - AGX_MIN_EV) / (AGX_MAX_EV - AGX_MIN_EV));
@@ -111,9 +153,78 @@ float3 agx(float3 color) {
     float3 x4 = x2 * x2;
     color = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
         + 0.1191 * x - 0.00232;
+    if (push.headroom > 1.0) {
+        // Rolled off as light, then encoded again for the outset, which takes encoded colors.
+        float3 rolled = shoulder(max(light - 1.0, 0.0), AGX_AT_KNEE, AGX_KNEE_SLOPE);
+        color = select(light > 1.0, pow(rolled, 1.0 / 2.2), color);
+    }
     color = mul(color, AGX_OUTSET);
     color = pow(max(color, 0.0), 2.2);
-    return saturate(mul(color, REC2020_TO_SRGB));
+    return clamp(mul(color, REC2020_TO_SRGB), 0.0, push.headroom);
+}
+
+// How each kind of color blindness sees linear sRGB, all of it: severity 1.0's matrices of Machado,
+// Oliveira and Fernandes, "A Physiologically-based Model for Simulation of Color Vision
+// Deficiency", 2009.
+static const float3x3 PROTANOPIA_SEES = float3x3(
+    0.152286, 1.052583, -0.204868,
+    0.114503, 0.786281, 0.099216,
+    -0.003882, -0.048116, 1.051998);
+static const float3x3 DEUTERANOPIA_SEES = float3x3(
+    0.367322, 0.860646, -0.227968,
+    0.280085, 0.672501, 0.047413,
+    -0.011820, 0.042940, 0.968881);
+static const float3x3 TRITANOPIA_SEES = float3x3(
+    1.255528, -0.076749, -0.178779,
+    -0.078411, 0.930809, 0.147602,
+    0.004733, 0.691367, 0.303900);
+
+// Where what's lost goes, to channels the eye still tells apart. Red's and green's is Fidaner, Lin
+// and Ozguven's, "Analysis of Color Blindness", 2005. Blue's is the same, with its loss going to
+// red and green.
+static const float3x3 RED_GREEN_SHIFT = float3x3(
+    0.0, 0.0, 0.0,
+    0.7, 1.0, 0.0,
+    0.7, 0.0, 1.0);
+static const float3x3 BLUE_SHIFT = float3x3(
+    1.0, 0.0, 0.7,
+    0.0, 1.0, 0.7,
+    0.0, 0.0, 0.0);
+
+// `ColorVision::index` in src/display.rs.
+static const uint VISION_OFF = 0;
+static const uint PROTANOPIA = 1;
+static const uint DEUTERANOPIA = 2;
+
+float most(float3 color) {
+    return max(color.r, max(color.g, color.b));
+}
+
+// `color` daltonized: what the eye loses of it, shifted to channels it tells apart.
+float3 told_apart(float3 color) {
+    // The matrices keep gray as it is, to within their digits. Taking the gray off first keeps it
+    // exactly.
+    float3 hue = color - min(color.r, min(color.g, color.b));
+    float3 shift;
+    if (push.color_vision == PROTANOPIA) {
+        shift = mul(RED_GREEN_SHIFT, hue - mul(PROTANOPIA_SEES, hue));
+    } else if (push.color_vision == DEUTERANOPIA) {
+        shift = mul(RED_GREEN_SHIFT, hue - mul(DEUTERANOPIA_SEES, hue));
+    } else {
+        shift = mul(BLUE_SHIFT, hue - mul(TRITANOPIA_SEES, hue));
+    }
+    // No brighter than white, or than it was, so HDR shifts colors as SDR does.
+    return clamp(color + shift, 0.0, max(1.0, most(color)));
+}
+
+// `color` by the player's brightness: scaled so that its brightest channel is raised to `exponent`.
+// 0 and 1 stay, and so does its hue. What's past SDR's white stays too.
+float3 brightened(float3 color) {
+    float brightest = most(color);
+    if (brightest <= 0.0 || brightest >= 1.0) {
+        return color;
+    }
+    return color * pow(brightest, push.exponent - 1.0);
 }
 
 // sRGB's encoding of linear values from 0 to 1, as the target writes them, and its decoding.
@@ -123,19 +234,6 @@ float3 srgb_encoded(float3 value) {
 
 float3 srgb_decoded(float3 value) {
     return select(value <= 0.04045, value / 12.92, pow((value + 0.055) / 1.055, 2.4));
-}
-
-// `color`, 0 to 1, dithered against banding in the target's 8 bits, in its encoding. Triangular
-// noise, two uniform noises of up to half a step either way, hashed from the pixel alone, so the
-// same colors write the same each frame. It's added to the encoded color, which is decoded for the
-// target to encode again. Within a step of 0 or 1, the noise shrinks to reach no further, so black
-// and white stay and no noise is clamped off, which would shift the mean.
-float3 dithered(float3 color, uint2 pixel) {
-    float2 halves = float2(pcg2d(pixel) >> 8u) / 16777216.0;
-    float noise = (halves.x + halves.y - 1.0) / 255.0;
-    float3 shown = srgb_encoded(color);
-    float3 reach = saturate(min(shown, 1.0 - shown) * 255.0);
-    return srgb_decoded(shown + noise * reach);
 }
 
 [shader("fragment")]
@@ -157,19 +255,38 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
         color = agx(color);
         break;
     default:
-        color = saturate(color);
+        // As drawn, as far as the target's light goes: 1 in SDR. HDR shows what's past 1 too.
+        color = min(color, push.headroom);
         break;
     }
     float alpha = saturate(drawn.a);
+    float through = 1.0;
     if (push.canvas != NO_CANVAS) {
-        // Over, premultiplied, as blending over transparent left it. What's past 1 clamps.
+        // What's past 1 clamps, so in HDR the canvas shows up to SDR's white.
         float4 over = textures[push.canvas].Load(int3(pixel, 0));
-        float covers = saturate(over.a);
-        color = saturate(color * (1.0 - covers) + max(finite(over.rgb), 0.0));
-        alpha = saturate(alpha * (1.0 - covers) + covers);
+        through = saturate(over.a);
+        color = min(color * through + saturate(finite(over.rgb)), push.headroom);
+        alpha = 1.0 - (1.0 - alpha) * through;
     }
-    if (push.tonemapper != NONE) {
-        color = dithered(color, uint2(pixel));
+    if (push.color_vision != VISION_OFF) {
+        color = told_apart(color);
+    }
+    if (push.exponent != 1.0) {
+        color = brightened(color);
+    }
+    bool dithers = push.tonemapper != NONE || through < 1.0 || push.blurred != 0;
+    bool keeps = push.tonemapper == NONE && through == 0.0;
+    if (push.space == OUTPUT_SRGB) {
+        // Encoded to dither, then decoded for the target to encode again.
+        if (dithers) {
+            color = srgb_decoded(dithered(srgb_encoded(color), uint2(pixel), 255.0, keeps));
+        }
+        return float4(color, alpha);
+    }
+    color = output_encoded(color, push.space, push.white);
+    // scRGB's floats are finer than a display's steps.
+    if (dithers && push.space == OUTPUT_HDR10) {
+        color = dithered(color, uint2(pixel), 1023.0, keeps);
     }
     return float4(color, alpha);
 }

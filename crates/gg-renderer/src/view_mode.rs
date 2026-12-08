@@ -168,12 +168,14 @@ impl Channel {
 /// Without antialiasing, each pixel shows as drawn at its center. A part of shading skips the
 /// tonemapper unless it's light, so the view's sRGB image stores colors and values as they are. An
 /// image comes from a frame drawn like the game's except for antialiasing, so the passes after the
-/// view's make their images.
+/// view's make their images. What the player set to see by is left out, so a tool reads colors and
+/// values as they are.
 pub(crate) fn adjusted(data: RenderData<'_>) -> RenderData<'_> {
     match data.view_mode {
         None => data,
         Some(ViewMode::Image(_)) => RenderData {
             antialiasing: Antialiasing::None,
+            display: data.display.unadjusted(),
             ..data
         },
         Some(mode @ (ViewMode::Shading(_) | ViewMode::PathTraced { .. })) => RenderData {
@@ -189,6 +191,8 @@ pub(crate) fn adjusted(data: RenderData<'_>) -> RenderData<'_> {
             depth_of_field: None,
             motion_blur: None,
             lens: Lens::NONE,
+            view_blur: 0.0,
+            display: data.display.unadjusted(),
             ..data
         },
     }

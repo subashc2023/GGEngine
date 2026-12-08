@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
+use gg_core::profile::Label;
 use gg_core::{Result, label};
 use gg_gpu::{ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
@@ -14,11 +15,12 @@ use crate::color_grading::{ColorGrading, ColorGradingData};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/bloom.spv"));
 
-/// Texels across and down per workgroup: `GROUP` in `shaders/bloom.slang`.
-const GROUP: u32 = 8;
+/// Texels across and down per workgroup: `GROUP` in `shaders/bloom.slang` and
+/// `shaders/view_blur.slang`.
+pub(crate) const GROUP: u32 = 8;
 
-/// The most levels: a view of 4,096 pixels or more on its shorter side has this many.
-const MOST: usize = 8;
+/// The most levels: a view of 4,096 pixels or more on its shorter side blooms by this many.
+pub(crate) const MOST: usize = 8;
 
 /// How far each upsample lerps a level toward the one below.
 ///
@@ -42,10 +44,10 @@ pub(crate) fn blooms(intensity: f32, size: [u32; 2]) -> bool {
     intensity > 0.0 && levels(size) > 0
 }
 
-/// Each level's size: half the one before, rounded up.
+/// The sizes of the levels of a view of `size` pixels: each half the one before, rounded up.
 fn sizes(size: [u32; 2]) -> impl Iterator<Item = [u32; 2]> {
     let half = |size: &[u32; 2]| Some(size.map(|side| side.div_ceil(2)));
-    std::iter::successors(half(&size), half).take(levels(size))
+    std::iter::successors(half(&size), half)
 }
 
 /// `Push` in `shaders/bloom.slang`, field for field.
@@ -77,10 +79,23 @@ pub(crate) struct BloomPass {
 /// A frame's bloom and color grading in its graph. The chain has [`levels`] levels, or none if the
 /// view doesn't bloom.
 pub(crate) struct Plan {
+    chain: Chain,
+    composite: PassId,
+}
+
+/// Levels from an image's colors, `size` pixels, in a frame's graph: each downsampled from the one
+/// before, then from the last up, each lerped toward the one below.
+pub(crate) struct Chain {
     colors: ImageId,
     size: [u32; 2],
     levels: [Option<Level>; MOST],
-    composite: PassId,
+}
+
+/// The debug names of a chain's images, and its passes' labels.
+pub(crate) struct ChainNames {
+    pub(crate) images: [&'static str; MOST],
+    pub(crate) downs: [Label; MOST],
+    pub(crate) ups: [Label; MOST - 1],
 }
 
 /// A level: its image and the passes into it. The last has no upsample.
@@ -90,6 +105,65 @@ struct Level {
     size: [u32; 2],
     down: PassId,
     up: Option<PassId>,
+}
+
+impl Chain {
+    /// Declares in `graph` a chain of `count` levels, at most [`MOST`], from `colors`, `size`
+    /// pixels.
+    pub(crate) fn plan(
+        graph: &mut Graph,
+        names: &ChainNames,
+        colors: ImageId,
+        size: [u32; 2],
+        count: usize,
+    ) -> Self {
+        // Each level downsamples the one before; the first downsamples the colors.
+        let mut levels = [None; MOST];
+        let mut before = colors;
+        for (i, size) in sizes(size).take(count).enumerate() {
+            let image = graph.hdr(names.images[i], size);
+            let down = graph.compute(names.downs[i]);
+            let down = down.sample(before).overwrite(image).add();
+            levels[i] = Some(Level {
+                image,
+                size,
+                down,
+                up: None,
+            });
+            before = image;
+        }
+        // From the last level up, each level upsamples toward the one below it.
+        for i in (0..count.saturating_sub(1)).rev() {
+            let below = levels[i + 1].expect("a level below").image;
+            let level = levels[i].as_mut().expect("a level");
+            let up = graph.compute(names.ups[i]);
+            level.up = Some(up.sample(below).write(level.image).add());
+        }
+        Self {
+            colors,
+            size,
+            levels,
+        }
+    }
+
+    /// The colors it starts from, and their size.
+    pub(crate) fn source(&self) -> (ImageId, [u32; 2]) {
+        (self.colors, self.size)
+    }
+
+    /// The first level's image and its size, if it has one.
+    pub(crate) fn first(&self) -> Option<(ImageId, [u32; 2])> {
+        self.levels[0].map(|first| (first.image, first.size))
+    }
+
+    /// The pass into the first level, from the colors, which its user records.
+    ///
+    /// # Panics
+    ///
+    /// - If it has no levels.
+    pub(crate) fn first_pass(&self) -> PassId {
+        self.levels[0].expect("a chain's first level").down
+    }
 }
 
 impl BloomPass {
@@ -122,64 +196,46 @@ impl BloomPass {
             !blooms || levels(size) > 0,
             "a view of {size:?} is too small to bloom"
         );
-        let names = [
-            "bloom 1", "bloom 2", "bloom 3", "bloom 4", "bloom 5", "bloom 6", "bloom 7", "bloom 8",
-        ];
-        let downs = [
-            label!("bloom down 1"),
-            label!("bloom down 2"),
-            label!("bloom down 3"),
-            label!("bloom down 4"),
-            label!("bloom down 5"),
-            label!("bloom down 6"),
-            label!("bloom down 7"),
-            label!("bloom down 8"),
-        ];
-        let ups = [
-            label!("bloom up 1"),
-            label!("bloom up 2"),
-            label!("bloom up 3"),
-            label!("bloom up 4"),
-            label!("bloom up 5"),
-            label!("bloom up 6"),
-            label!("bloom up 7"),
-        ];
-        // Each level downsamples the one before; the first downsamples the view's colors.
-        let mut chain = [None; MOST];
-        let mut before = colors;
+        let names = ChainNames {
+            images: [
+                "bloom 1", "bloom 2", "bloom 3", "bloom 4", "bloom 5", "bloom 6", "bloom 7",
+                "bloom 8",
+            ],
+            downs: [
+                label!("bloom down 1"),
+                label!("bloom down 2"),
+                label!("bloom down 3"),
+                label!("bloom down 4"),
+                label!("bloom down 5"),
+                label!("bloom down 6"),
+                label!("bloom down 7"),
+                label!("bloom down 8"),
+            ],
+            ups: [
+                label!("bloom up 1"),
+                label!("bloom up 2"),
+                label!("bloom up 3"),
+                label!("bloom up 4"),
+                label!("bloom up 5"),
+                label!("bloom up 6"),
+                label!("bloom up 7"),
+            ],
+        };
         let count = if blooms { levels(size) } else { 0 };
-        for (i, size) in sizes(size).take(count).enumerate() {
-            let image = graph.hdr(names[i], size);
-            let down = (graph.compute(downs[i]).sample(before).overwrite(image)).add();
-            chain[i] = Some(Level {
-                image,
-                size,
-                down,
-                up: None,
-            });
-            before = image;
-        }
-        // From the last level up, each level upsamples toward the one below it.
-        for i in (0..count.saturating_sub(1)).rev() {
-            let below = chain[i + 1].expect("a level below").image;
-            let level = chain[i].as_mut().expect("a level");
-            level.up = Some((graph.compute(ups[i]).sample(below).write(level.image)).add());
-        }
+        let chain = Chain::plan(graph, &names, colors, size, count);
         let label = match (blooms, grades) {
             (true, false) => label!("bloom"),
             (true, true) => label!("bloom and color grading"),
             (false, _) => label!("color grading"),
         };
         let composite = graph.compute(label);
-        let composite = match chain[0] {
-            Some(first) => composite.sample(first.image),
+        let composite = match chain.first() {
+            Some((first, _)) => composite.sample(first),
             None => composite,
         };
         Plan {
-            colors,
-            size,
-            levels: chain,
             composite: composite.write(colors).add(),
+            chain,
         }
     }
 
@@ -194,50 +250,22 @@ impl BloomPass {
         intensity: f32,
         color_grading: &ColorGrading,
     ) {
-        // A chain pass: `pipeline` from `source` to `target`, each an image and its size.
-        let dispatch = |frame: &mut Frame<'_>, pass, pipeline, source, target, share| {
-            let (source, source_size): (ImageId, [u32; 2]) = source;
-            let (target, size): (ImageId, [u32; 2]) = target;
-            let mut pass = frame.compute(pass);
-            let push = BloomPush {
-                size,
-                source_size,
-                source: pass.sampled(source),
-                target: pass.storage(target, 0),
-                share,
-                does: 0,
-                color_grading: ColorGradingData::NONE,
-            };
-            pass.set_pipeline(pipeline);
-            pass.push_constants(bytemuck::bytes_of(&push));
-            pass.dispatch([size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1]);
-        };
-        let view = (plan.colors, plan.size);
-        let levels = plan.levels.iter().flatten();
-        let mut before = view;
-        for (i, level) in levels.clone().enumerate() {
-            let pipeline = if i == 0 { &self.first } else { &self.down };
-            let target = (level.image, level.size);
-            dispatch(frame, level.down, pipeline, before, target, 0.0);
-            before = target;
+        let (colors, size) = plan.chain.source();
+        let first = plan.chain.first();
+        if let Some(first) = first {
+            let pass = plan.chain.first_pass();
+            dispatch(frame, pass, &self.first, (colors, size), first, 0.0);
+            self.record_chain(frame, &plan.chain, |_| SHARE);
         }
-        // `before` starts as the last level, which the one above it reads first.
-        for level in levels.rev().skip(1) {
-            let target = (level.image, level.size);
-            let up = level.up.expect("each level but the last upsamples");
-            dispatch(frame, up, &self.up, before, target, SHARE);
-            before = target;
-        }
-        let first = plan.levels[0];
         let grades = !color_grading.is_identity();
         let mut pass = frame.compute(plan.composite);
         let does =
             (first.map_or(0, |_| BloomPush::BLOOMS)) | if grades { BloomPush::GRADES } else { 0 };
         let push = BloomPush {
-            size: plan.size,
-            source_size: first.map_or([0; 2], |first| first.size),
-            source: first.map_or(0, |first| pass.sampled(first.image)),
-            target: pass.storage(plan.colors, 0),
+            size,
+            source_size: first.map_or([0; 2], |(_, size)| size),
+            source: first.map_or(0, |(first, _)| pass.sampled(first)),
+            target: pass.storage(colors, 0),
             share: intensity.clamp(0.0, 1.0),
             does,
             color_grading: if grades {
@@ -248,9 +276,64 @@ impl BloomPass {
         };
         pass.set_pipeline(&self.composite);
         pass.push_constants(bytemuck::bytes_of(&push));
-        let [width, height] = plan.size;
-        pass.dispatch([width.div_ceil(GROUP), height.div_ceil(GROUP), 1]);
+        pass.dispatch([size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1]);
     }
+
+    /// Records `chain` past its first level: the other downsamples, then the upsamples from the
+    /// last level up.
+    ///
+    /// `share` gives how far each level is lerped toward the one below, by the level's number from
+    /// 1.
+    pub(crate) fn record_chain(
+        &self,
+        frame: &mut Frame<'_>,
+        chain: &Chain,
+        share: impl Fn(usize) -> f32,
+    ) {
+        let image = |level: Level| (level.image, level.size);
+        // Each level and the one below it, with the upper one's number.
+        let pairs = || {
+            (1..MOST)
+                .zip(chain.levels.windows(2))
+                .filter_map(|(number, pair)| {
+                    let (level, below) = (pair[0]?, pair[1]?);
+                    Some((number, level, below))
+                })
+        };
+        for (_, level, below) in pairs() {
+            let (source, target) = (image(level), image(below));
+            dispatch(frame, below.down, &self.down, source, target, 0.0);
+        }
+        for (number, level, below) in pairs().rev() {
+            let up = level.up.expect("each level but the last upsamples");
+            let (source, target) = (image(below), image(level));
+            dispatch(frame, up, &self.up, source, target, share(number));
+        }
+    }
+}
+
+/// Records a chain's `pass`: `pipeline` from `source` to `target`, each an image and its size.
+fn dispatch(
+    frame: &mut Frame<'_>,
+    pass: PassId,
+    pipeline: &ComputePipeline,
+    (source, source_size): (ImageId, [u32; 2]),
+    (target, size): (ImageId, [u32; 2]),
+    share: f32,
+) {
+    let mut pass = frame.compute(pass);
+    let push = BloomPush {
+        size,
+        source_size,
+        source: pass.sampled(source),
+        target: pass.storage(target, 0),
+        share,
+        does: 0,
+        color_grading: ColorGradingData::NONE,
+    };
+    pass.set_pipeline(pipeline);
+    pass.push_constants(bytemuck::bytes_of(&push));
+    pass.dispatch([size[0].div_ceil(GROUP), size[1].div_ceil(GROUP), 1]);
 }
 
 #[cfg(test)]
@@ -268,7 +351,8 @@ mod tests {
         assert_eq!(levels([32, 32]), 1);
         assert_eq!(levels([0, 0]), 0);
         assert_eq!(levels([1 << 20, 1 << 20]), MOST);
-        let chain: Vec<[u32; 2]> = sizes([1920, 1080]).collect();
+        let view = [1920, 1080];
+        let chain: Vec<[u32; 2]> = sizes(view).take(levels(view)).collect();
         let expected = [
             [960, 540],
             [480, 270],

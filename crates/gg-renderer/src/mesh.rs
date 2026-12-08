@@ -30,6 +30,7 @@ pub(crate) use cull::{COUNTS, CullPlan, CullView, FIRST, counts};
 #[cfg(test)]
 pub(crate) use cull::{GATHER_SPIRV, PYRAMID_SPIRV};
 pub(crate) use draw::{FrameData, Push, Runs, Uploaded, Way};
+use pipelines::Early;
 pub(crate) use registry::{Change, Positions, bad_mesh, check, check_lods};
 pub use registry::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes};
 pub(crate) use scene::Change as SceneChange;
@@ -48,6 +49,7 @@ pub(crate) struct MeshPass {
     device: Arc<Device>,
     /// By handle. `None` for a removed shader.
     shaders: Vec<Option<GpuShader>>,
+    early: Early,
     /// By handle, once drawable.
     meshes: Vec<Held<GpuMesh>>,
     /// By handle. The handle is also the texture's slot in the bindless sets.
@@ -160,6 +162,8 @@ fn drawable<'a>(
 
 struct GpuShader {
     pipeline: Pipeline,
+    /// Draws on the canvas, for what draws there ([`shader::Added::canvas`]).
+    canvas: Option<Pipeline>,
     /// Draws only the shader's depth, if it writes depth. It uses its vertex shader, and
     /// `shadow_main` if its shadows are cut out ([`shader::Added::shadow`]).
     depth_only: Option<DepthOnly>,
@@ -225,19 +229,24 @@ impl<T> Held<T> {
 }
 
 impl MeshPass {
-    pub(crate) fn new(device: &Arc<Device>, budget: u64) -> Result<Self> {
+    /// A pass copying at most `budget` bytes a frame, with the pipelines of `shaders` made
+    /// ([`Settings::shaders`](crate::Settings::shaders)).
+    pub(crate) fn new(device: &Arc<Device>, budget: u64, shaders: &[&str]) -> Result<Self> {
         let from_visibility = shader::non_uniform(visibility::SPIRV);
         let pipeline = |name, entry| ComputePipeline::new(device, name, &from_visibility, entry);
         // Each pipeline is made on a thread of its own, like `Renderer`'s passes.
-        let (culling, shading, normals) = thread::scope(|scope| {
+        let (early, culling, shading, normals) = thread::scope(|scope| {
+            let early = parallel::make(scope, || Early::new(device, shaders));
             let culling = parallel::make(scope, || cull::Culling::new(device));
             let shading = parallel::make(scope, || pipeline("view shading", c"shade_main"));
             let normals = parallel::make(scope, || pipeline("view normals", c"normal_main"));
-            Ok::<_, Error>((culling.made()?, shading.made()?, normals.made()?))
+            let (culling, shading) = (culling.made()?, shading.made()?);
+            Ok::<_, Error>((early.made()?, culling, shading, normals.made()?))
         })?;
         Ok(Self {
             device: device.clone(),
             shaders: Vec::new(),
+            early,
             meshes: Vec::new(),
             textures: Vec::new(),
             stand_ins: StandIns::new(device)?,
@@ -383,8 +392,8 @@ pub(crate) struct TracedMesh<'a> {
     pub(crate) positions: Positions,
 }
 
-/// An instance the path tracer traces: its mesh, transform, material, tint, emissive, whether rays find
-/// its back faces, and whether its material's cutoff masks it.
+/// An instance the path tracer traces: its mesh, transform, material, tint, emissive, whether rays
+/// find its back faces, and whether its material's cutoff masks it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TracedInstance {
     pub(crate) mesh: u32,

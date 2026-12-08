@@ -1,6 +1,6 @@
 // Models' meshes, shaded as shading.slang says, each instance with its own transform, ID,
-// material, tint and emissive. It writes its ID, and its motion in the world since the frame before, for
-// antialiasing. `Params` matches `Params` in src/model.rs byte for byte.
+// material, tint and emissive. It writes its ID, and its motion in the world since the frame
+// before, for antialiasing. `Params` matches `Params` in src/model.rs byte for byte.
 //
 // As is, it's for blended materials: it discards what's fully transparent, for picks, and writes
 // no depth, keeping early depth testing. model_opaque.slang and model_masked.slang include it with
@@ -248,9 +248,9 @@ void shadow_main(Varyings input) {
 #endif
 
 #if defined(OPAQUE) || defined(MASKED)
-// The world normal of what's opaque, as `fragment_main` shades it, and 1 in alpha, for the view's
-// reflections' rays. Drawn against the finished depth, where nearest, before anything shades; none
-// below a masked material's cutoff.
+// The world normal of what's opaque, as `fragment_main` shades it, and `normal_alpha` in alpha, for
+// the view's reflections' rays. Drawn against the finished depth, where nearest, before anything
+// shades; none below a masked material's cutoff.
 [shader("fragment")]
 float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     // Loaded whole, as `shadow_main` says why.
@@ -258,6 +258,7 @@ float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     Material material = frame.materials[push.params[input.instance].material];
     // Sampled before the discard, as `fragment_main` says why.
     float2 mapped = sampled(material, 2, input.uv).xy * 2.0 - 1.0;
+    float4 surface = sampled(material, 1, input.uv);
 #if defined(MASKED)
     float alpha = sampled(material, 0, input.uv).a * material.base_color.a * input.color.a
         * tint_of(input.instance).a;
@@ -268,7 +269,8 @@ float4 normal_main(Varyings input, bool front: SV_IsFrontFace) : SV_Target0 {
     bool shows_front = front != (input.side.x < 0.0);
     float3 vertex_normal;
     return float4(shading_normal(material, input.normal, input.tangent, shows_front, mapped,
-                                 vertex_normal), 1.0);
+                                 vertex_normal),
+                  normal_alpha(material, surface, frame.reflections.max_roughness));
 }
 #endif
 

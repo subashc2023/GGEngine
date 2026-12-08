@@ -7,7 +7,8 @@ use ash::{khr, vk};
 use gg_core::{Error, Result};
 use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle};
 
-use crate::{Instance, vk_failed};
+use crate::Instance;
+use crate::window_system::{self, RawSurface};
 
 /// A window the engine can present to: any type with raw window handles, such as winit's.
 pub trait Window: HasWindowHandle + HasDisplayHandle + Send + Sync {}
@@ -17,7 +18,7 @@ impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync + ?Sized> Window for T 
 /// A window's Vulkan surface. It holds the window, which must outlive it.
 pub struct Surface {
     instance: Arc<Instance>,
-    raw: vk::SurfaceKHR,
+    raw: RawSurface,
     /// The window's name in the debug names and errors of the surface and its swapchain.
     name: String,
     /// Held so that the window outlives the surface, and a lost surface can be remade for it.
@@ -25,7 +26,7 @@ pub struct Surface {
 }
 
 impl Surface {
-    /// A surface for `window`, which must be on the display `instance` was created for.
+    /// A surface for `window`, of an `instance` made for windows.
     ///
     /// `name` tells the window apart in debug names and errors. These are the surface's,
     /// `{name} surface`, and its swapchain's, such as `{name} swapchain image 0`.
@@ -33,7 +34,7 @@ impl Surface {
         if instance.surface_fn().is_none() {
             return Err(Error::new(
                 "gpu.no_surface",
-                "the Vulkan instance was created without a window, so it can't present to one",
+                "the Vulkan instance was made to render offscreen, so it can't present to a window",
             ));
         }
         let handle_error = |error: HandleError| {
@@ -41,14 +42,9 @@ impl Surface {
         };
         let display = window.display_handle().map_err(handle_error)?.as_raw();
         let handle = window.window_handle().map_err(handle_error)?.as_raw();
-        // SAFETY: the surface holds the window and the instance, so both outlive it.
-        let raw = unsafe {
-            ash_window::create_surface(instance.entry(), instance.raw(), display, handle, None)
-        }
-        .map_err(vk_failed(
-            "ash_window::create_surface",
-            format_args!("surface \"{name} surface\""),
-        ))?;
+        // SAFETY: the surface holds the window, the instance and the raw surface, and its drop
+        // destroys the Vulkan surface before them.
+        let raw = unsafe { window_system::create_surface(instance, display, handle, name) }?;
         Ok(Self {
             instance: instance.clone(),
             raw,
@@ -64,8 +60,58 @@ impl Surface {
         Self::new(&self.instance, self.window.clone(), &self.name)
     }
 
+    /// Whether the display the window is on can show light past SDR's white, where the surface's
+    /// formats don't tell.
+    ///
+    /// Only macOS needs it, because KosmicKrisp offers every color space for any display. `None`
+    /// on other platforms, off the main thread, and while the window is on no display.
+    pub(crate) fn shows_past_white(&self) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::rc::Retained;
+            use objc2::runtime::AnyObject;
+            use objc2::{MainThreadMarker, msg_send};
+            use raw_window_handle::RawWindowHandle;
+
+            MainThreadMarker::new()?;
+            let RawWindowHandle::AppKit(handle) = self.window.window_handle().ok()?.as_raw() else {
+                return None;
+            };
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            // SAFETY: the view is the window's NSView, live while the surface holds the window.
+            // AppKit is used on the main thread, as checked. NSView's `window` and NSWindow's
+            // `screen` return objects or nil, and the NSScreen's property is a CGFloat.
+            let most: f64 = unsafe {
+                let window: Option<Retained<AnyObject>> = msg_send![view, window];
+                let screen: Option<Retained<AnyObject>> = msg_send![&*window?, screen];
+                msg_send![
+                    &*screen?,
+                    maximumPotentialExtendedDynamicRangeColorComponentValue
+                ]
+            };
+            Some(most > 1.0)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
+    /// Has the window show what a swapchain just made on this thread set of it, such as its color
+    /// space.
+    ///
+    /// Only macOS needs it. The driver sets the window's layer as it makes a swapchain, and Core
+    /// Animation keeps a thread's changes to layers until its run loop commits them. The render
+    /// thread has no run loop. Uncommitted, the layer would clip HDR at SDR's white.
+    pub(crate) fn commit(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") {
+            // SAFETY: CATransaction's `flush` takes and returns nothing. It commits this thread's
+            // own transaction, so any thread may send it.
+            let () = unsafe { objc2::msg_send![transaction, flush] };
+        }
+    }
+
     pub(crate) fn raw(&self) -> vk::SurfaceKHR {
-        self.raw
+        self.raw.raw
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -97,6 +143,6 @@ impl Surface {
 impl Drop for Surface {
     fn drop(&mut self) {
         // SAFETY: the swapchain that owns a surface is destroyed before it.
-        unsafe { self.surface_fn().destroy_surface(self.raw, None) };
+        unsafe { self.surface_fn().destroy_surface(self.raw(), None) };
     }
 }

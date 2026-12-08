@@ -13,11 +13,11 @@
 // metalness. Its maps load as sRGB colors, as every sprite texture does, so their samples are
 // encoded back to the bytes the files hold.
 //
-// An unlit sprite of `CORNER_LIGHT` holds its corners' light in its maps' places, as src/sprite.rs's
-// `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom left and bottom
-// right in `normal_map`'s low and high halves, top right and top left in `surface_map`'s. Its
-// color is times that light, blended bilinearly across the quad, so tiles lit at their corners
-// meet without edges.
+// An unlit sprite of `CORNER_LIGHT` holds its corners' light in its maps' places, as
+// src/sprite.rs's `params_in` packs it: RGB 5, 6 and 5 bits of each channel's square root, bottom
+// left and bottom right in `normal_map`'s low and high halves, top right and top left in
+// `surface_map`'s. Its color is times that light, blended bilinearly across the quad, so tiles lit
+// at their corners meet without edges.
 //
 // A sprite with a cutoff (`CUT_OUT`, its cutoff in its flags' high 16 bits) discards where its
 // alpha is below the cutoff and draws the rest at alpha 1. Drawn by this shader, it still blends
@@ -184,8 +184,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     return out;
 }
 
-[shader("fragment")]
-MarkedTargets fragment_main(Varyings input) {
+MarkedTargets shown(Varyings input) {
     Sprite sprite = push.params[input.instance];
     // A draw's sprites sample their own textures, so the index can differ across it. Sampling
     // decodes sRGB to linear.
@@ -272,6 +271,16 @@ MarkedTargets fragment_main(Varyings input) {
 #else
     return marked(fogged(input.fog, shaded), input.id);
 #endif
+}
+
+[shader("fragment")]
+MarkedTargets fragment_main(Varyings input) {
+    return shown(input);
+}
+
+[shader("fragment")]
+Targets canvas_main(Varyings input) {
+    return through(shown(input));
 }
 
 #if defined(CUT)

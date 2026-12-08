@@ -84,6 +84,11 @@ impl Picks {
         self.answered.extend(answers);
     }
 
+    /// Whether any pick waits for a frame to read it.
+    pub(crate) fn wait(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// Takes the waiting picks that frame `frame` reads, and returns their pixels in reading order.
     ///
     /// The frame reads them from the view's IDs, `size` pixels, if it renders the view. It reads up

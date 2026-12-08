@@ -117,8 +117,8 @@ impl MeshPass {
     /// Records into `pass` the finding of `view`'s normals from its visibility buffer, reading what
     /// `plan` kept ([`CullPlan::shaded`]).
     ///
-    /// Where a run's meshlets drew, each pixel gets its world normal as shading turns it, with
-    /// alpha 1. Elsewhere it gets 0.
+    /// Where a run's meshlets drew, each pixel gets its world normal as shading turns it. Its alpha
+    /// is 1, or a half where the surface shows no reflection. Elsewhere it gets 0.
     pub(crate) fn find_normals(
         &self,
         pass: &mut Compute<'_, '_>,

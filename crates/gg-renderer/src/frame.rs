@@ -6,7 +6,7 @@ use std::time::Duration;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4};
 use gg_core::{Error, Result, label};
 use gg_gpu::{
-    ColorImage, Frame, Frames, ImageId, PassId, RenderPass, Target, Texture as GpuTexture,
+    ColorImage, Format, Frame, Frames, ImageId, PassId, RenderPass, Target, Texture as GpuTexture,
     TextureFormat,
 };
 use tracing::warn;
@@ -16,6 +16,7 @@ use crate::atmosphere::AtmospherePass;
 use crate::bloom::BloomPass;
 use crate::cluster::{ClusterPlan, Lighting};
 use crate::depth_of_field::DepthOfFieldPass;
+use crate::display::OutputLight;
 use crate::exposure::ExposurePass;
 use crate::fog::FogPass;
 use crate::lens::LensPass;
@@ -29,17 +30,18 @@ use crate::skin::{SkinPlan, Skinning};
 use crate::sky::{SkyData, SkyPass, Source};
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
-use crate::tonemap::TonemapPass;
+use crate::tonemap::{Look, TonemapPass};
 use crate::trace::{self, TracePass};
-use crate::ui::UiPass;
+use crate::ui::{Ui, UiPass};
 use crate::upscale::{self, UpscalePass};
-use crate::view::{OutlinePass, OutlinePlan, ViewPass};
+use crate::view::{OutlinePass, OutlinePlan, View, ViewPass};
+use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Light, LightKind, OFFSCREEN, Outline, Output,
-    Pixels, Placed, Projection, Reflections, RenderData, Renderer, Tonemapper, Ui, ViewMode,
-    Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh, motion_blur,
-    reflections, sky, smaa, taa, ui, view_mode,
+    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, Light, LightKind, OFFSCREEN, Outline,
+    Output, Pixels, Placed, Projection, Reflections, RenderData, Renderer, ViewMode, Viewport, ao,
+    atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh, motion_blur, reflections, sky,
+    smaa, taa, view_blur, view_mode,
 };
 
 mod plan;
@@ -64,19 +66,21 @@ fn show_missing(missing: &mut Option<String>, name: &str, found: bool) {
 
 /// The most bytes a frame takes of its arena for what the world can grow, and 1 MiB for the rest.
 ///
-/// That is the scene's changes and the texture writes. If the frame renders the `view`, it's also
-/// the draws' and the canvas's arrays, the skins' joints, the lights, the emitters and the
-/// culling's runs.
+/// That is the scene's changes and the texture writes. If the frame renders the view or shows a
+/// kept one (`shows_view`), it's also the draws' and the canvas's arrays, the skins' joints, the
+/// lights and the emitters. If it renders the `view`, the culling's runs too. A frame that shows a
+/// kept view takes less, but leaves the room to the one that draws it again.
 fn arena_bytes(
     data: &RenderData<'_>,
     view: Option<&ViewPasses>,
+    shows_view: bool,
     meshes: &MeshPass,
     lighting: &Lighting,
     particles: &ParticlePass,
 ) -> u64 {
     let aligned = |bytes: usize| (bytes as u64).next_multiple_of(16);
     let mut bytes = meshes.upload_bytes(data.uploads) + (1 << 20);
-    if let Some(view) = view {
+    if shows_view {
         for draws in [data.draws, data.canvas] {
             bytes += aligned(size_of_val(draws.transforms.as_slice()))
                 + aligned(size_of_val(draws.ids.as_slice()))
@@ -84,8 +88,10 @@ fn arena_bytes(
         }
         bytes += aligned(size_of_val(data.draws.joints.as_slice()))
             + aligned(size_of_val(lighting.lights()))
-            + particles.upload_bytes()
-            + (view.before.cull.as_ref()).map_or(0, CullPlan::upload_bytes);
+            + particles.upload_bytes();
+    }
+    if let Some(view) = view {
+        bytes += (view.before.cull.as_ref()).map_or(0, CullPlan::upload_bytes);
     }
     bytes
 }
@@ -103,12 +109,13 @@ const SKIPPED_PAUSE: Duration = Duration::from_millis(16);
 /// It warns `renderer.frame_skipped` once for each run of skipped frames, counted in `skips`. Past
 /// `most` in a row, `error` passes too ([`most_skipped`](crate::Settings::most_skipped)). It
 /// [settles](Frames::settle) the frames, so what was let go of since the last frame, such as
-/// TAA's history at a resize, is freed before the next frame tries again.
+/// TAA's history at a resize, is freed before the next frame tries again. `particles` are there if
+/// the frame planned them.
 fn skipped(
     frames: &mut Frames,
     skips: &mut u32,
     most: Option<u32>,
-    particles: &mut ParticlePass,
+    particles: Option<&mut ParticlePass>,
     number: u64,
     error: Error,
 ) -> Result<bool> {
@@ -130,7 +137,9 @@ fn skipped(
     }
     *skips = skips.saturating_add(1);
     // The births the frame planned aren't written, and the pool keeps its name from before.
-    particles.skipped();
+    if let Some(particles) = particles {
+        particles.skipped();
+    }
     let _zone = gg_core::zone!("skipped frame's pause");
     std::thread::sleep(SKIPPED_PAUSE);
     Ok(false)
@@ -155,6 +164,13 @@ struct ViewPasses {
     before: Before,
     drawn: Drawn,
     post: Post,
+    finish: Finish,
+}
+
+/// The passes of a view that shows the blurred colors an earlier frame left
+/// ([`kept_view`](crate::kept_view)).
+struct KeptPasses {
+    canvas: Option<Canvas>,
     finish: Finish,
 }
 
@@ -203,6 +219,8 @@ struct Post {
     /// Blooms and grades the view, if it does either.
     bloom: Option<bloom::Plan>,
     lens: Option<lens::Plan>,
+    /// Blurs the view under its canvas, if it's blurred.
+    defocus: Option<view_blur::Plan>,
     /// Upscales the view to its own size, if it renders below that size.
     upscale: Option<Upscale>,
     /// Draws the canvas, if it has draws.
@@ -211,13 +229,13 @@ struct Post {
 
 /// The canvas's pass, at the view's own size.
 ///
-/// It draws into colors of its own, cleared to transparent, which the view's tonemapping lays over
-/// the tonemapped view. So the canvas shows its colors as given, whatever the tonemapper. It draws
-/// its IDs into the view's, for picks, and keeps the view's motion and depth, which its pipelines
-/// take.
+/// It draws into colors of its own, which the view's tonemapping lays over the tonemapped view. So
+/// the canvas shows its colors as given, whatever the tonemapper. It draws its IDs into the view's,
+/// for picks. It tests no depth.
 struct Canvas {
     pass: PassId,
-    /// Linear RGBA, its color multiplied by its alpha, as blending over transparent leaves it.
+    /// Linear RGB, to be added to the share of the view that shows through, which is their alpha
+    /// ([`Blend::Through`](gg_gpu::Blend::Through)).
     colors: ImageId,
 }
 
@@ -234,10 +252,15 @@ struct Finish {
     /// The canvas's colors, laid over `shown` as it's tonemapped, unless an image or paths traced
     /// show in the view's place.
     canvas: Option<ImageId>,
-    tonemapper: Tonemapper,
-    /// What the view shows, tonemapped, and the pass tonemapping it, if the frame keeps it
-    /// ([`Viewing::image_kept`]). Otherwise the frame's pass tonemaps the view as it draws it.
-    kept: Option<(ImageId, PassId)>,
+    look: Look,
+    /// What the view shows, tonemapped in 8-bit sRGB, and the pass tonemapping it, if the frame
+    /// keeps it ([`Viewing::sdr_kept`]).
+    sdr: Option<(ImageId, PassId)>,
+    /// The same in floats, for an HDR output ([`Viewing::hdr_kept`]).
+    hdr: Option<(ImageId, PassId)>,
+    /// The one of those that the frame's pass shows. Otherwise the frame's pass tonemaps the view
+    /// as it draws it.
+    kept: Option<ImageId>,
     read_ids: Option<PassId>,
     outline: Option<OutlinePlan>,
     read_view: Option<PassId>,
@@ -247,7 +270,7 @@ impl Finish {
     /// The images the frame's pass samples to show the view.
     fn shows(&self) -> impl Iterator<Item = ImageId> + use<> {
         let shown = match self.kept {
-            Some((image, _)) => [Some(image), None],
+            Some(image) => [Some(image), None],
             None => [Some(self.shown), self.canvas],
         };
         shown.into_iter().flatten()
@@ -256,25 +279,23 @@ impl Finish {
     /// How the frame's pass shows the view.
     fn shown_as(&self) -> Shown {
         match self.kept {
-            Some((image, _)) => Shown::Image(image),
+            Some(image) => Shown::Image(image),
             None => Shown::Tonemapped(Tonemapped {
                 colors: self.shown,
                 canvas: self.canvas,
-                tonemapper: self.tonemapper,
+                look: self.look,
             }),
         }
     }
 }
 
-/// The game's view's upscaling to its own size, in a frame's graph: the pass, the colors and IDs it
-/// samples, and the colors, IDs, motion and depth it draws.
+/// The game's view's upscaling to its own size, in a frame's graph: the pass, the colors it
+/// samples, with the IDs if something reads them, and the colors and IDs it draws.
 struct Upscale {
     pass: PassId,
-    sampled: [ImageId; 2],
+    sampled: (ImageId, Option<ImageId>),
     colors: ImageId,
     ids: ImageId,
-    motion: ImageId,
-    depth: ImageId,
 }
 
 /// The game's view's visibility buffer, in a frame's graph. The culled runs of the opaque and
@@ -350,7 +371,7 @@ enum Shown {
 struct Tonemapped {
     colors: ImageId,
     canvas: Option<ImageId>,
-    tonemapper: Tonemapper,
+    look: Look,
 }
 
 /// What a frame decided about the game's view before planning its passes. Each field is the local
@@ -363,6 +384,13 @@ struct Viewing<'a> {
     view_size: [u32; 2],
     /// Whether `size` is below `view_size`, so the view is upscaled before its canvas.
     upscaled: bool,
+    /// Whether a pass after the canvas reads the view's IDs: the picks', the outline's or a view
+    /// mode's.
+    ids_read: bool,
+    /// Whether the frame reads picks, because some wait.
+    picks_read: bool,
+    /// The frame's number less the frames that showed a kept view. What accumulates over frames
+    /// goes by it, as if those frames weren't between.
     number: u64,
     unjittered: Mat4,
     view_projection: Mat4,
@@ -388,9 +416,14 @@ struct Viewing<'a> {
     resolved: usize,
     reflections_first: usize,
     occlusion_first: usize,
-    /// Whether the frame keeps the view's tonemapped image for what reads it after: the outline,
-    /// a read back, or a UI that paints the view among its shapes.
-    image_kept: bool,
+    /// What the frame's output shows.
+    light: OutputLight,
+    /// Whether the frame keeps the view tonemapped in 8-bit sRGB: for a read back, and for an SDR
+    /// output's outline, or UI that paints the view among its shapes.
+    sdr_kept: bool,
+    /// Whether the frame keeps the view tonemapped in floats: for an HDR output's outline, or UI
+    /// that paints the view.
+    hdr_kept: bool,
 }
 
 /// The renderer's passes that record the game's view.
@@ -421,6 +454,7 @@ struct Recorder<'a> {
     depth_of_field: &'a DepthOfFieldPass,
     motion_blur: &'a mut MotionBlurPass,
     lens: &'a LensPass,
+    view_blur: &'a ViewBlurPass,
 }
 
 /// The frame's lights: `lights`, or, under an atmosphere, its sun dimmed by the air toward the
@@ -498,6 +532,8 @@ fn record_sky(
 /// The renderer's parts that draw the frame's own passes: the view and the UI into the output, and
 /// the UI into the other windows.
 struct Presenter<'a> {
+    /// What the output shows. The other windows show SDR.
+    light: OutputLight,
     ui: &'a mut UiPass,
     view: &'a ViewPass,
     tonemap: &'a TonemapPass,
@@ -516,18 +552,19 @@ impl Presenter<'_> {
         pass: PassId,
         shown: Option<(Shown, [u32; 2])>,
         viewport: Viewport,
-        ui: &Ui<'_>,
+        ui: Option<&Ui<'_>>,
         windows: &[(u64, Ui<'_>)],
     ) -> Result<()> {
         let mut pass = (frame.render(pass)).expect("a frame's first target has an image");
-        let painted = ui::draws_view(ui.primitives);
+        let painted = ui.is_some_and(Ui::draws_view);
         let view = match shown {
             Some((Shown::Tonemapped(shown), size)) => {
-                let viewport = Viewport { size, ..viewport };
+                let viewport = Some(Viewport { size, ..viewport });
                 pass.begin_label(c"view");
                 let colors = pass.sampled(shown.colors);
                 let canvas = shown.canvas.map(|canvas| pass.sampled(canvas));
-                (self.tonemap).draw_view(&mut pass, viewport, colors, canvas, shown.tonemapper);
+                let (look, light) = (shown.look, self.light);
+                (self.tonemap).draw(&mut pass, viewport, colors, canvas, look, light);
                 pass.end_label();
                 None
             }
@@ -537,33 +574,31 @@ impl Presenter<'_> {
                     Shown::Texture(index, placed) => (index, placed),
                     Shown::Tonemapped(_) => unreachable!("drawn above"),
                 };
-                if !painted {
-                    let viewport = Viewport { size, ..viewport };
-                    pass.begin_label(c"view");
-                    self.view.draw(&mut pass, viewport, image, placed, None);
-                    pass.end_label();
-                }
-                Some(ui::View {
+                let view = View {
                     pass: self.view,
                     image,
                     size,
                     placed,
-                })
+                };
+                if !painted {
+                    view.draw(&mut pass, viewport.origin, self.light, None);
+                }
+                Some(view)
             }
             None => None,
         };
-        pass.begin_label(c"ui");
-        self.ui
-            .draw(&mut pass, ui.primitives, ui.pixels_per_point, view)?;
-        pass.end_label();
+        if let Some(ui) = ui {
+            pass.begin_label(c"ui");
+            (self.ui).draw(&mut pass, ui, self.light, view.as_ref())?;
+            pass.end_label();
+        }
         drop(pass);
         let drawn = (self.window_keys.iter())
             .filter_map(|key| windows.iter().find(|(drawn, _)| drawn == key));
         for (&window, (_, ui)) in self.window_passes.iter().zip(drawn) {
             // The view shows only in the main window.
             if let Some(mut pass) = frame.render(window) {
-                self.ui
-                    .draw(&mut pass, ui.primitives, ui.pixels_per_point, None)?;
+                self.ui.draw(&mut pass, ui, OutputLight::SDR, None)?;
             }
         }
         self.ui.free_textures();
@@ -575,7 +610,7 @@ impl Renderer {
     pub(super) fn render_frame(
         &mut self,
         data: RenderData<'_>,
-        ui: Ui<'_>,
+        mut ui: Option<Ui<'_>>,
         windows: &mut [(u64, Ui<'_>)],
     ) -> Result<bool> {
         let _zone = gg_core::zone!();
@@ -585,26 +620,44 @@ impl Renderer {
         let data = self.rebased(data);
         // egui sends each texture change once, so changes wait for a frame that renders.
         for (_, window) in windows.iter_mut() {
-            self.ui.queue(window.textures);
+            self.ui.queue(window);
         }
-        self.ui.queue(ui.textures);
+        if let Some(ui) = &mut ui {
+            self.ui.queue(ui);
+        }
+        let ui = ui.as_ref();
         // The frame about to begin. One with nothing to render into begins none, and the next has
         // the same number.
         let number = self.frames.submitted() + 1;
+        let drawing = number - self.kept_view.shown();
         // This runs before the frame begins, because a failure after would present it unrendered.
-        self.meshes.add_shaders(data.uploads, number)?;
+        let changed = self.meshes.add_shaders(data.uploads, number)?
+            || !data.uploads.is_empty()
+            || !self.meshes.streaming().is_empty();
+        let settled = self.kept_view.settled(&data, changed);
         self.capped.warn(data.draws, data.canvas);
         // Every frame, rendered or not, so a viewpoint that can't project always panics. A view
         // without an area draws nothing, so its aspect ratio doesn't matter.
         let [width, height] = data.viewport.size;
         let unjittered = data.viewpoint.view_projection(data.viewport.aspect());
-        // A view without an area renders nothing. Neither does a view showing pixels.
+        // A view without an area renders nothing. Neither does a view showing pixels, or one kept
+        // from an earlier frame.
         let has_view = width > 0 && height > 0;
         let (pixels, pixels_shown) = self.pixels_of(&data, has_view)?;
-        let renders_view = has_view && pixels.is_none();
         // What the view renders at before it's upscaled to its own size.
         let rendered = upscale::rendered(data.viewport.size, data.render_scale);
-        let upscaled = renders_view && rendered != data.viewport.size;
+        let scaled = rendered != data.viewport.size;
+        let picks_read = data.read_picks && self.picks.wait();
+        let ids_read = picks_read
+            || data.outline.as_ref().is_some_and(Outline::shows)
+            || data.view_mode.is_some()
+            || data.list_images;
+        let shows_kept = settled
+            && !ids_read
+            && !data.canvas.has_lit_sprites()
+            && (self.frames).holds(plan::blurred_view(scaled), data.viewport.size);
+        let renders_view = has_view && pixels.is_none() && !shows_kept;
+        let upscaled = renders_view && scaled;
         if upscaled && self.upscale.is_none() {
             self.upscale = Some(UpscalePass::new(&self.device)?);
         }
@@ -632,10 +685,32 @@ impl Renderer {
             }
             (Vec2::ZERO, unjittered)
         };
-        if let Output::Offscreen(image, size) = &mut self.output
-            && image.size() != *size
-        {
-            *image = ColorImage::new(&self.device, size[0], size[1], OFFSCREEN)?;
+        match &mut self.output {
+            // What the swapchain presents from here on is what the frame's pipelines are made for.
+            Output::Window(swapchain) => swapchain.set_hdr(data.display.hdr.map(Hdr::light)),
+            Output::Offscreen(image, size, space) => {
+                if image.size() != *size || image.color_space() != *space {
+                    let [width, height] = *size;
+                    let device = &self.device;
+                    *image = ColorImage::in_color_space(device, width, height, *space, OFFSCREEN)?;
+                }
+            }
+        }
+        let light = OutputLight::new(self.output.color_space(), data.display.hdr);
+        // The view's tonemapped image is kept only for what reads it after the tonemapping: the
+        // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame
+        // pass tonemaps the view as it draws it. An HDR output shows the image in floats. A read
+        // back is SDR's, so there it has an image of its own, and what's shown stays HDR.
+        let composed =
+            data.outline.as_ref().is_some_and(Outline::shows) || ui.is_some_and(Ui::draws_view);
+        let hdr_kept = composed && light.hdr();
+        let sdr_kept = data.read_view || (composed && !light.hdr());
+        let format = self.output.format();
+        self.tonemap.prepare(format)?;
+        self.view.prepare(format)?;
+        if hdr_kept {
+            self.tonemap.prepare(Format::HDR)?;
+            self.outline.prepare(Format::HDR)?;
         }
         // The atmosphere shown in place of an image sky, if any.
         let atmosphere = (data.atmosphere.filter(|_| renders_view))
@@ -659,7 +734,7 @@ impl Renderer {
         } else if atmosphere.is_none() && renders_view {
             self.atmosphere_tables.forget();
         }
-        let effects = self.effects(&data, renders_view, sky.is_some(), rendered, number)?;
+        let effects = self.effects(&data, renders_view, sky.is_some(), rendered, drawing)?;
         // The image sky's sun, once read back, shadows as far as the brightest directional light
         // would.
         let image_sun = sky.and_then(|(source, luminance)| {
@@ -683,15 +758,17 @@ impl Renderer {
             };
             let caster = shadow::caster(casters);
             self.lighting.order(shining, caster, &data.viewpoint);
-        } else {
-            // The pool goes undeclared, so the graph lets go of it.
+        } else if !shows_kept {
+            // The pool goes undeclared, so the graph lets go of it, unless the graph holds it.
             self.particles.forget();
         }
-        // The UI's pipelines wait for a UI to draw, because a build without UI is handed none.
-        self.ui.prepare(self.output.format(), ui.primitives)?;
+        // The UI's pipelines wait for a UI to draw, because most runs of a game draw none.
+        if let Some(ui) = ui {
+            self.ui.prepare(format, ui)?;
+        }
         for (key, swapchain) in self.window_keys.iter().zip(&self.windows) {
             if let Some((_, window)) = windows.iter().find(|(drawn, _)| drawn == key) {
-                self.ui.prepare(swapchain.format(), window.primitives)?;
+                self.ui.prepare(swapchain.format(), window)?;
             }
         }
         // The frame's passes. The view's images are its own, at its size, so it never shows
@@ -748,17 +825,13 @@ impl Renderer {
             (Some((source, luminance)), None) => self.sky_light.data(&source, luminance),
             _ => None,
         };
-        // The view's tonemapped image is kept only for what reads it after the tonemapping: the
-        // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame
-        // pass tonemaps the view as it draws it.
-        let image_kept = data.outline.as_ref().is_some_and(Outline::shows)
-            || data.read_view
-            || ui::draws_view(ui.primitives);
         let viewing = Viewing {
             size: rendered,
             view_size: size,
             upscaled,
-            number,
+            ids_read,
+            picks_read,
+            number: drawing,
             unjittered,
             view_projection,
             jitter,
@@ -782,7 +855,9 @@ impl Renderer {
             resolved,
             reflections_first,
             occlusion_first,
-            image_kept,
+            light,
+            sdr_kept,
+            hdr_kept,
         };
         let view = renders_view.then(|| {
             plan::plan_view(
@@ -798,9 +873,14 @@ impl Renderer {
                 &viewing,
             )
         });
-        let mut frame_pass = (graph.render(label!("frame"))).clear(output, data.clear_color);
-        if let Some(view) = &view {
-            frame_pass = view.finish.shows().fold(frame_pass, RenderPass::sample);
+        let kept_view =
+            shows_kept.then(|| plan::plan_kept(graph, &mut self.missing, &data, &viewing, scaled));
+        let clear = light.cleared(data.clear_color);
+        let mut frame_pass = graph.render(label!("frame")).clear(output, clear);
+        let finish = (view.as_ref().map(|view| &view.finish))
+            .or(kept_view.as_ref().map(|kept| &kept.finish));
+        if let Some(finish) = finish {
+            frame_pass = finish.shows().fold(frame_pass, RenderPass::sample);
         }
         let frame_pass = frame_pass.add();
         self.window_passes.clear();
@@ -814,16 +894,18 @@ impl Renderer {
         // Room for what the world can grow is found before anything is acquired. So a frame that
         // GPU memory has no room for is skipped whole, rather than failing midway.
         if let Err(error) = self.meshes.grow_scene() {
-            let (skips, particles) = (&mut self.skips, &mut self.particles);
-            let most = self.most_skipped;
+            let particles = renders_view.then_some(&mut self.particles);
+            let (skips, most) = (&mut self.skips, self.most_skipped);
             return skipped(&mut self.frames, skips, most, particles, number, error);
         }
         let (meshes, lighting, particles) = (&self.meshes, &self.lighting, &self.particles);
-        let bytes = arena_bytes(&data, view.as_ref(), meshes, lighting, particles);
+        let shows_view = renders_view || shows_kept;
+        let view_passes = view.as_ref();
+        let bytes = arena_bytes(&data, view_passes, shows_view, meshes, lighting, particles);
         self.frames.reserve(bytes);
         let target = match &mut self.output {
             Output::Window(swapchain) => Target::Swapchain(swapchain),
-            Output::Offscreen(image, _) => Target::Image(image),
+            Output::Offscreen(image, ..) => Target::Image(image),
         };
         let others = (self.window_keys.iter().zip(&mut self.windows))
             .filter(|(key, _)| has_ui(key))
@@ -856,13 +938,16 @@ impl Renderer {
                 begun.map_or_else(|error| (None, Some(error)), |begun| (begun, None));
             if let Some(error) = failed {
                 drop(begun);
-                let (skips, particles) = (&mut self.skips, &mut self.particles);
-                let most = self.most_skipped;
+                let particles = renders_view.then_some(&mut self.particles);
+                let (skips, most) = (&mut self.skips, self.most_skipped);
                 return skipped(&mut self.frames, skips, most, particles, number, error);
             }
             let Some(frame) = begun else {
-                // The births the frame planned aren't written.
-                self.particles.forget();
+                // The births the frame planned aren't written. One that shows a kept view planned
+                // none, and the graph still holds the pool.
+                if renders_view {
+                    self.particles.forget();
+                }
                 return Ok(false);
             };
             frame
@@ -924,36 +1009,37 @@ impl Renderer {
         let accumulates = (view.as_ref())
             .and_then(|view| view.drawn.early.as_ref())
             .is_some_and(|early| early.ao.is_some());
+        let recorder = Recorder {
+            meshes: &mut self.meshes,
+            bloom: &self.bloom,
+            tonemap: &self.tonemap,
+            outline: &self.outline,
+            fog: &self.fog,
+            taa: &mut self.taa,
+            smaa: &self.smaa,
+            upscale: &self.upscale,
+            view_mode: &self.view_mode,
+            trace: &mut self.trace,
+            sky: &self.sky,
+            atmosphere: &self.atmosphere,
+            view_read: &mut self.view_read,
+            picks: &mut self.picks,
+            lighting: &self.lighting,
+            skinning: &self.skinning,
+            particles: &mut self.particles,
+            ao: &self.ao,
+            reflections: &self.reflections,
+            exposure: &self.exposure,
+            depth_of_field: &self.depth_of_field,
+            motion_blur: &mut self.motion_blur,
+            lens: &self.lens,
+            view_blur: &self.view_blur,
+        };
         // What the view shows, the area it covers, what its unculled draws drew, and whether the
         // frame culled any.
-        let (counts, view, culled) = match (view, pixels_shown) {
-            (Some(view), _) => {
+        let (counts, view, culled) = match (view, kept_view, pixels_shown) {
+            (Some(view), ..) => {
                 let shown = view.finish.shown_as();
-                let recorder = Recorder {
-                    meshes: &mut self.meshes,
-                    bloom: &self.bloom,
-                    tonemap: &self.tonemap,
-                    outline: &self.outline,
-                    fog: &self.fog,
-                    taa: &mut self.taa,
-                    smaa: &self.smaa,
-                    upscale: &self.upscale,
-                    view_mode: &self.view_mode,
-                    trace: &mut self.trace,
-                    sky: &self.sky,
-                    atmosphere: &self.atmosphere,
-                    view_read: &mut self.view_read,
-                    picks: &mut self.picks,
-                    lighting: &self.lighting,
-                    skinning: &self.skinning,
-                    particles: &mut self.particles,
-                    ao: &self.ao,
-                    reflections: &self.reflections,
-                    exposure: &self.exposure,
-                    depth_of_field: &self.depth_of_field,
-                    motion_blur: &mut self.motion_blur,
-                    lens: &self.lens,
-                };
                 let (counts, culled) = recorder.record_view(
                     &mut frame,
                     view,
@@ -965,7 +1051,12 @@ impl Renderer {
                 )?;
                 (counts, Some((shown, size)), culled)
             }
-            (None, Some(shown @ Pixels { size, bytes, .. })) => {
+            (None, Some(kept), _) => {
+                let shown = kept.finish.shown_as();
+                let counts = recorder.record_kept(&mut frame, kept, &data, &viewing, exposure)?;
+                (counts, Some((shown, size)), false)
+            }
+            (None, None, Some(shown @ Pixels { size, bytes, .. })) => {
                 if data.read_picks {
                     self.picks.take(frame.number(), None);
                 }
@@ -984,7 +1075,7 @@ impl Renderer {
                     false,
                 )
             }
-            (None, None) => {
+            (None, None, None) => {
                 if data.read_picks {
                     self.picks.take(frame.number(), None);
                 }
@@ -997,14 +1088,20 @@ impl Renderer {
             .then(|| self.trace.as_ref().map(TracePass::taken))
             .flatten();
         let presenter = Presenter {
+            light,
             ui: &mut self.ui,
             view: &self.view,
             tonemap: &self.tonemap,
             window_keys: &self.window_keys,
             window_passes: &self.window_passes,
         };
-        presenter.present(&mut frame, frame_pass, view, data.viewport, &ui, windows)?;
+        presenter.present(&mut frame, frame_pass, view, data.viewport, ui, windows)?;
         frame.submit()?;
+        if renders_view {
+            self.kept_view.drew();
+        } else if shows_kept {
+            self.kept_view.showed();
+        }
         if let Some(tables) = &tables {
             self.atmosphere_tables.made(tables);
         }
@@ -1014,12 +1111,12 @@ impl Renderer {
         }
         if keeps {
             self.reflected
-                .kept(number, rendered, unjittered, self.exposed);
+                .kept(drawing, rendered, unjittered, self.exposed);
         } else if data.view_mode.is_some() && effects.traced.is_some() {
-            self.reflected.carry(number);
+            self.reflected.carry(drawing);
         }
         if accumulates {
-            (self.ao_history).accumulated(number, rendered, view_projection, unjittered);
+            (self.ao_history).accumulated(drawing, rendered, view_projection, unjittered);
         }
         self.waited = self.frames.waited();
         Ok(true)

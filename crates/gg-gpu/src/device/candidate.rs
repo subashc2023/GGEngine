@@ -48,6 +48,12 @@ pub(super) struct Candidate {
     pub(super) memory: vk::PhysicalDeviceMemoryProperties,
     /// Whether the driver reports each heap's budget (`VK_EXT_memory_budget`).
     pub(super) memory_budget: bool,
+    /// Whether swapchains can tell a display what HDR frames hold (`VK_EXT_hdr_metadata`).
+    ///
+    /// Never on macOS. KosmicKrisp hands the metadata to Core Animation with an optical output
+    /// scale of 1, which says scRGB's 1 is 1 nit rather than the desktop's white. Core Animation
+    /// would tone map the frame by it.
+    pub(super) hdr_metadata: bool,
     /// The extension through which presents signal fences once done with their semaphores:
     /// `VK_KHR_swapchain_maintenance1`, else `VK_EXT_swapchain_maintenance1`, with its feature.
     /// `None` for neither, or without a surface whose instance has surface maintenance.
@@ -253,6 +259,8 @@ impl Candidate {
             host_copy,
             memory,
             memory_budget: has_extension(&extensions, vk::EXT_MEMORY_BUDGET_NAME),
+            hdr_metadata: !cfg!(target_os = "macos")
+                && has_extension(&extensions, vk::EXT_HDR_METADATA_NAME),
             present_fences: surface
                 .filter(|_| instance.surface_maintenance())
                 .and_then(|_| present_fences(instance, physical, &extensions)),
@@ -737,6 +745,7 @@ mod tests {
             host_copy: HostCopy::Unsupported,
             memory: vk::PhysicalDeviceMemoryProperties::default(),
             memory_budget: false,
+            hdr_metadata: false,
             present_fences: None,
             mesh_shaders: false,
             ray_query: false,

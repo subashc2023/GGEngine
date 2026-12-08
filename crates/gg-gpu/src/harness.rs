@@ -74,7 +74,7 @@ pub fn instance() -> Arc<Instance> {
         let instance = Instance::new(&InstanceDesc {
             app_name: "GPU tests",
             validation: true,
-            window: None,
+            windows: false,
         })
         .expect("a Vulkan instance");
         assert_validating(&instance.validation());

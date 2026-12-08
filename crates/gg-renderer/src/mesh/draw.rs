@@ -198,6 +198,12 @@ impl MeshPass {
                 }
                 (Way::Visibility, Some(visible)) => visible,
                 (Way::Visibility, None) => continue,
+                (Way::Canvas, _) => {
+                    let Some(canvas) = &shader.canvas else {
+                        continue;
+                    };
+                    canvas
+                }
             };
             if bound != Some((shader_index, by_meshlets)) {
                 pass.set_pipeline(pipeline);
@@ -324,6 +330,9 @@ pub(crate) enum Way {
     /// Into a visibility buffer: culled runs drawn by meshlets, of the opaque and masked model
     /// shaders.
     Visibility,
+    /// Into the canvas's colors, which keep what shows through them: sprites, circles, glyphs and
+    /// panels.
+    Canvas,
 }
 
 /// Which of a frame's runs [`MeshPass::draw`] draws.

@@ -120,6 +120,13 @@ pub enum Blend {
     Alpha,
     /// The output, its color already multiplied by its alpha, goes over it.
     PremultipliedAlpha,
+    /// The output goes over it as in [`PremultipliedAlpha`](Self::PremultipliedAlpha), but its
+    /// alpha is the share of what's there that still shows: 0 for what hides it whole.
+    ///
+    /// The target's alpha becomes the product of those shares, from the 1 it's cleared to. Half
+    /// floats hold a share near 0 to 11 bits, where a coverage near 1 has steps of 2^-11. Over
+    /// bright light, those steps show as bands in the dark.
+    Through,
 }
 
 impl Blend {
@@ -142,6 +149,14 @@ impl Blend {
                 .color_blend_op(vk::BlendOp::ADD)
                 .src_alpha_blend_factor(vk::BlendFactor::ONE_MINUS_DST_ALPHA)
                 .dst_alpha_blend_factor(vk::BlendFactor::ONE)
+                .alpha_blend_op(vk::BlendOp::ADD),
+            Self::Through => vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(true)
+                .src_color_blend_factor(vk::BlendFactor::ONE)
+                .dst_color_blend_factor(vk::BlendFactor::SRC_ALPHA)
+                .color_blend_op(vk::BlendOp::ADD)
+                .src_alpha_blend_factor(vk::BlendFactor::ZERO)
+                .dst_alpha_blend_factor(vk::BlendFactor::SRC_ALPHA)
                 .alpha_blend_op(vk::BlendOp::ADD),
         }
         .color_write_mask(vk::ColorComponentFlags::RGBA)

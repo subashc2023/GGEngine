@@ -4,9 +4,10 @@ use gg_core::math::{Mat4, Vec3, Vec4};
 use gg_core::{Error, Result};
 use gg_gpu::{Frame, ImageId, Pass};
 
-use super::{EarlyPasses, Recorder, ViewPasses, Viewing, canvas_projection};
+use super::{EarlyPasses, Finish, KeptPasses, Recorder, ViewPasses, Viewing, canvas_projection};
 use crate::atmosphere::AerialData;
 use crate::cluster::ClusterData;
+use crate::display::OutputLight;
 use crate::fog::FogData;
 use crate::mesh::{
     CullPlan, CullView, FIRST, FrameData, MeshPass, Normals, Runs, Shaded, Uploaded, Way,
@@ -42,8 +43,6 @@ struct Lit {
     counts: DrawCounts,
     /// The address of the frame's data the canvas reads.
     canvas_data: u64,
-    /// How the view's draws drew what they shaded.
-    way: Way,
 }
 
 /// The sky's light the view's pass shades by: as the frame prefilters it, through `sampled`'s
@@ -63,7 +62,6 @@ fn draw_canvas(
     view_size: [u32; 2],
     canvas_data: u64,
     on_canvas: Uploaded,
-    way: Way,
 ) -> Result<DrawCounts> {
     pass.begin_label(c"canvas");
     let canvas = canvas_projection(view_size);
@@ -76,7 +74,7 @@ fn draw_canvas(
         on,
         on_canvas,
         Runs::All,
-        way,
+        Way::Canvas,
         None,
     );
     pass.end_label();
@@ -121,8 +119,64 @@ impl Recorder<'_> {
         )?;
         let mut counts = lit.counts;
         counts += self.record_post(frame, &view, data, viewing, &prepared, &lit, exposure)?;
-        self.record_finish(frame, &view, data, viewing, &prepared)?;
+        self.record_finish(frame, &view.finish, data, viewing, &prepared.shared)?;
         Ok((counts, prepared.culled))
+    }
+
+    /// Records the passes of a `kept` view into `frame`: its canvas, and what the view shows.
+    /// Returns what the canvas drew.
+    ///
+    /// The canvas has no lit draws, so its data has no lights.
+    pub(super) fn record_kept(
+        mut self,
+        frame: &mut Frame<'_>,
+        kept: KeptPasses,
+        data: &RenderData<'_>,
+        viewing: &Viewing<'_>,
+        exposure: f32,
+    ) -> Result<DrawCounts> {
+        let shared = self.frame_data(data, exposure, 0, 0);
+        let mut counts = DrawCounts::default();
+        if let Some(canvas) = &kept.canvas {
+            let on_canvas = MeshPass::upload_draws(frame, data.canvas)?;
+            let canvas_data = frame.upload(bytemuck::bytes_of(&shared))?.address();
+            let mut pass =
+                (frame.render(canvas.pass)).expect("the graph's own images are always there");
+            let (meshes, size) = (&*self.meshes, viewing.view_size);
+            counts += draw_canvas(meshes, &mut pass, data, size, canvas_data, on_canvas)?;
+        }
+        self.record_finish(frame, &kept.finish, data, viewing, &shared)?;
+        Ok(counts)
+    }
+
+    /// The frame's data, except what only the view samples: `count` lights at address `lights`.
+    fn frame_data(
+        &self,
+        data: &RenderData<'_>,
+        exposure: f32,
+        lights: u64,
+        count: u32,
+    ) -> FrameData {
+        FrameData {
+            camera: data.viewpoint.position.as_vec3(),
+            time: data.time,
+            exposure,
+            light_count: count,
+            lights,
+            materials: self.meshes.materials_address(),
+            eye: data.viewpoint.eye(),
+            sky: SkyData::default(),
+            shadows: ShadowData::default(),
+            clusters: ClusterData::default(),
+            ambient_occlusion: 0,
+            view_mode: match data.view_mode {
+                Some(ViewMode::Shading(channel)) => channel.index(),
+                _ => 0,
+            },
+            fog: FogData::default(),
+            aerial: AerialData::default(),
+            reflections: ReflectionData::default(),
+        }
     }
 
     /// Moves the skinned meshes and bears the particles, copies every pass's instances, culls them
@@ -178,29 +232,22 @@ impl Recorder<'_> {
         } else {
             frame.upload(bytemuck::cast_slice(gpu_lights))?.address()
         };
-        let shared = FrameData {
-            camera: data.viewpoint.position.as_vec3(),
-            time: data.time,
-            exposure,
-            light_count: gpu_lights.len() as u32,
-            lights,
-            materials: self.meshes.materials_address(),
-            eye: data.viewpoint.eye(),
-            sky: SkyData::default(),
-            shadows: ShadowData::default(),
-            clusters: ClusterData::default(),
-            ambient_occlusion: 0,
-            view_mode: match data.view_mode {
-                Some(ViewMode::Shading(channel)) => channel.index(),
-                _ => 0,
-            },
-            fog: FogData::default(),
-            aerial: AerialData::default(),
-            reflections: ReflectionData::default(),
+        let shared = self.frame_data(data, exposure, lights, gpu_lights.len() as u32);
+        // The part of the frame's data that the casters, the visibility buffer's draws and the
+        // passes that find normals read: all except what only the view samples.
+        let rays_shown = matches!(
+            data.view_mode,
+            Some(ViewMode::Shading(
+                Channel::TracedReflection | Channel::ReflectionRays
+            ))
+        );
+        let partial = FrameData {
+            reflections: (viewing.traced)
+                .map(|(settings, _)| ReflectionData::marking(&settings, rays_shown))
+                .unwrap_or_default(),
+            ..shared
         };
-        // The part of the frame's data that the casters and the visibility buffer's draws read:
-        // all except what only the view samples.
-        let partial = frame.upload(bytemuck::bytes_of(&shared))?.address();
+        let partial = frame.upload(bytemuck::bytes_of(&partial))?.address();
         // The casters, each cascade's from the light.
         if let Some(shadows) = &before.shadows {
             for (i, &cascade) in shadows.passes.iter().enumerate() {
@@ -566,7 +613,6 @@ impl Recorder<'_> {
         Ok(Lit {
             counts,
             canvas_data,
-            way,
         })
     }
 
@@ -614,7 +660,7 @@ impl Recorder<'_> {
             self.depth_of_field.record(frame, plan);
         }
         if let Some(plan) = &post.blur {
-            self.motion_blur.record(frame, plan, drawn, data.cut)?;
+            (self.motion_blur).record(frame, plan, drawn, viewing.number, data.cut)?;
         }
         if let Some(plan) = &post.bloom {
             self.bloom
@@ -622,6 +668,9 @@ impl Recorder<'_> {
         }
         if let Some(plan) = &post.lens {
             self.lens.record(frame, plan);
+        }
+        if let Some(plan) = &post.defocus {
+            self.view_blur.record(frame, plan, self.bloom);
         }
         let (size, view_size) = (viewing.size, viewing.view_size);
         if let Some(plan) = &post.upscale {
@@ -631,38 +680,31 @@ impl Recorder<'_> {
                 .upscale
                 .as_ref()
                 .expect("made by the frame that planned it");
-            let sampled = plan.sampled.map(|image| pass.sampled(image));
-            upscale.draw(&mut pass, sampled, size, view_size);
+            let (colors, ids) = plan.sampled;
+            let (colors, ids) = (pass.sampled(colors), ids.map(|ids| pass.sampled(ids)));
+            upscale.draw(&mut pass, colors, ids, size, view_size);
         }
         if let Some(canvas) = &post.canvas {
             let mut pass =
                 (frame.render(canvas.pass)).expect("the graph's own images are always there");
             let (canvas_data, on_canvas) = (lit.canvas_data, prepared.on_canvas);
             let meshes = &*self.meshes;
-            counts += draw_canvas(
-                meshes,
-                &mut pass,
-                data,
-                view_size,
-                canvas_data,
-                on_canvas,
-                lit.way,
-            )?;
+            counts += draw_canvas(meshes, &mut pass, data, view_size, canvas_data, on_canvas)?;
         }
         Ok(counts)
     }
 
     /// Records what the view shows in its place, if anything, reads its IDs back, then tonemaps,
-    /// outlines and reads back what it shows.
+    /// outlines and reads back what it shows. `shared` is the frame's data, except what only the
+    /// view samples.
     fn record_finish(
         &mut self,
         frame: &mut Frame<'_>,
-        view: &ViewPasses,
+        finish: &Finish,
         data: &RenderData<'_>,
         viewing: &Viewing<'_>,
-        prepared: &Prepared,
+        shared: &FrameData,
     ) -> Result<()> {
-        let finish = &view.finish;
         if let Some(plan) = &finish.view_mode {
             let pass = self
                 .view_mode
@@ -677,7 +719,7 @@ impl Recorder<'_> {
             // the binning pass copies them, because the tracer doesn't wait for the binning pass.
             let traced_data = |sampled: &dyn Fn(ImageId) -> u32| FrameData {
                 sky: sky_data(viewing, sampled).unwrap_or_default(),
-                ..prepared.shared
+                ..*shared
             };
             let trace = (self.trace.as_mut()).expect("made by the frame that planned it");
             trace.record(frame, plan, traced_data)?;
@@ -686,13 +728,19 @@ impl Recorder<'_> {
             let picked = self.picks.take(frame.number(), Some(viewing.view_size));
             frame.read_ids(read, picked)?;
         }
-        if let Some((_, tonemap)) = finish.kept {
+        let kept = [
+            (finish.sdr, OutputLight::SDR),
+            (finish.hdr, viewing.light.held()),
+        ];
+        for (kept, light) in kept {
+            let Some((_, tonemap)) = kept else {
+                continue;
+            };
             let mut pass =
                 (frame.render(tonemap)).expect("the graph's own images are always there");
             let shown = pass.sampled(finish.shown);
             let canvas = finish.canvas.map(|canvas| pass.sampled(canvas));
-            self.tonemap
-                .draw(&mut pass, shown, canvas, finish.tonemapper);
+            (self.tonemap).draw(&mut pass, None, shown, canvas, finish.look, light);
         }
         if let (Some(plan), Some(outline)) = (&finish.outline, data.outline) {
             self.outline.record(frame, plan, outline)?;

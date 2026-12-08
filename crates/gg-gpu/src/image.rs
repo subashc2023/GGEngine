@@ -12,7 +12,7 @@ use crate::buffer::Buffer;
 use crate::device::Retired;
 use crate::frame::graph::Hazard;
 use crate::vma::{Allocation, Memory};
-use crate::{COLOR_RANGE, Device, Format, copy_region, vk_failed};
+use crate::{COLOR_RANGE, ColorSpace, Device, Format, copy_region, vk_failed};
 
 /// A color image in GPU memory. Dropping it retires it and its slot until the GPU is done with it.
 ///
@@ -25,6 +25,7 @@ pub struct ColorImage {
     /// Taken when the image is dropped.
     allocation: Option<Allocation>,
     extent: vk::Extent2D,
+    color_space: ColorSpace,
     /// The layout the work submitted so far leaves the image in.
     layout: vk::ImageLayout,
     /// What that work's last uses left for a later frame's first use to wait for, on the
@@ -37,7 +38,8 @@ pub struct ColorImage {
 }
 
 impl ColorImage {
-    /// The format of every color image: 8-bit sRGB.
+    /// The format of every color image but one made [`in_color_space`](Self::in_color_space):
+    /// 8-bit sRGB.
     ///
     /// Windows usually present in it, so read-backs match what a window would show. The game's
     /// view is a color image, so games' pipelines are made for this format.
@@ -52,11 +54,24 @@ impl ColorImage {
     ///
     /// If a side is 0.
     pub fn new(device: &Arc<Device>, width: u32, height: u32, name: &str) -> Result<Self> {
+        Self::in_color_space(device, width, height, ColorSpace::Srgb, name)
+    }
+
+    /// [`new`](Self::new), whose pixels stand for light as `color_space` says.
+    ///
+    /// The GPU tests use it to read back what an HDR window would be given.
+    pub fn in_color_space(
+        device: &Arc<Device>,
+        width: u32,
+        height: u32,
+        color_space: ColorSpace,
+        name: &str,
+    ) -> Result<Self> {
         assert!(
             width > 0 && height > 0,
             "a {width}x{height} image, but an image has an area"
         );
-        let format = Self::FORMAT.color;
+        let format = color_space.image_format().color;
         let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
             | vk::ImageUsageFlags::SAMPLED
             | vk::ImageUsageFlags::TRANSFER_SRC;
@@ -87,6 +102,7 @@ impl ColorImage {
             view,
             allocation: Some(allocation),
             extent: vk::Extent2D { width, height },
+            color_space,
             layout: vk::ImageLayout::UNDEFINED,
             hazard: Hazard::ANYTHING,
             index,
@@ -94,10 +110,17 @@ impl ColorImage {
         })
     }
 
-    /// Copies the image to the CPU as tightly packed rows of sRGB RGBA8 pixels, top row first.
-    /// Waits for the GPU to finish everything submitted so far.
+    /// Copies the image to the CPU as tightly packed rows of pixels, top row first. Waits for the
+    /// GPU to finish everything submitted so far.
+    ///
+    /// A pixel is sRGB RGBA8, or as its color space has it: four 16-bit floats in scRGB, and in
+    /// HDR10 a 32-bit word of red's 10 bits, the lowest, then green's, blue's and alpha's 2.
     pub fn read_back(&mut self) -> Result<Vec<u8>> {
-        let size = u64::from(self.extent.width) * u64::from(self.extent.height) * 4;
+        let pixel = match self.color_space {
+            ColorSpace::Srgb | ColorSpace::Hdr10 => 4,
+            ColorSpace::ScRgb => 8,
+        };
+        let size = u64::from(self.extent.width) * u64::from(self.extent.height) * pixel;
         // The buffer and the commands that copy into it.
         let name = format!("{} read-back", self.name);
         let buffer = Buffer::new(
@@ -150,6 +173,16 @@ impl ColorImage {
         }
         self.layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         buffer.read()
+    }
+
+    /// The format pipelines that draw into it are made for.
+    pub fn format(&self) -> Format {
+        self.color_space.image_format()
+    }
+
+    /// How its pixels stand for light.
+    pub fn color_space(&self) -> ColorSpace {
+        self.color_space
     }
 
     /// The width and height in pixels.

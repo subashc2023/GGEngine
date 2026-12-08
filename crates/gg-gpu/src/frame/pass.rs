@@ -19,7 +19,7 @@ use gg_core::Result;
 use super::graph::{BufferId, BufferUse, ImageDecl, ImageId, ImageKind, PassId, PassKind, Use};
 use super::{Frame, Target, Upload};
 use crate::bindless::PUSH_CONSTANTS;
-use crate::{ColorImage, Device, Faces, Format, GpuBuffer, Pipeline};
+use crate::{Device, Faces, Format, GpuBuffer, Pipeline};
 
 impl<'a> Frame<'a> {
     /// Records `pass`, a drawing pass of the frame's graph.
@@ -188,7 +188,7 @@ impl<'a> Frame<'a> {
         match self.graph.images[image.0 as usize] {
             ImageDecl::Target(target) => match &self.targets[target] {
                 Target::Swapchain(swapchain) => swapchain.format().color,
-                Target::Image(_) => ColorImage::FORMAT.color,
+                Target::Image(image) => image.format().color,
                 Target::Storage(_) => unreachable!("no pass draws into a storage image"),
             },
             ImageDecl::Transient { kind, .. } => kind.format(),

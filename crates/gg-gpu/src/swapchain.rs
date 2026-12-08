@@ -7,8 +7,9 @@ use ash::vk;
 use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
+use crate::color_space::{self, hdr_format, sdr_format};
 use crate::wait::{self, Watch};
-use crate::{COLOR_RANGE, Device, Surface, vk_error, vk_failed};
+use crate::{COLOR_RANGE, ColorSpace, Device, HdrLight, Surface, vk_error, vk_failed};
 
 /// The images a window presents, in turn.
 pub struct Swapchain {
@@ -16,6 +17,15 @@ pub struct Swapchain {
     surface: Surface,
     raw: vk::SwapchainKHR,
     format: vk::SurfaceFormatKHR,
+    /// Whether `format` or the surface changed since the swapchain was last made.
+    reformatted: bool,
+    /// The surface's formats as last asked, which `format` is chosen from.
+    formats: Vec<vk::SurfaceFormatKHR>,
+    /// Whether the window's display shows light past white, where the formats don't tell
+    /// ([`Surface::shows_past_white`]).
+    shows_past_white: bool,
+    /// What the frames hold while HDR is asked for, whether or not the display takes it.
+    hdr: Option<HdrLight>,
     present_mode: vk::PresentModeKHR,
     /// The surface's present modes, which [`Swapchain::set_vsync`] chooses from.
     present_modes: Vec<vk::PresentModeKHR>,
@@ -84,13 +94,20 @@ impl Swapchain {
         }
         let name = surface.name();
         let (formats, present_modes) = support(device, &surface)?;
-        let format = choose_format(&formats).ok_or_else(|| {
+        let format = sdr_format(&formats).ok_or_else(|| {
             Error::new(
                 "gpu.no_surface_format",
                 format!("{} offers no formats for the window", device.name()),
             )
         })?;
         debug!(modes = ?present_modes, "Present modes");
+        let shows_past_white = surface.shows_past_white().unwrap_or(true);
+        debug!(
+            hdr = ?hdr_format(&formats),
+            shows_past_white,
+            offered = formats.len(),
+            "Surface formats"
+        );
         let present_mode = choose_present_mode(&present_modes, vsync);
         // SAFETY: the device is live.
         let available = unsafe {
@@ -113,6 +130,10 @@ impl Swapchain {
             surface,
             raw: vk::SwapchainKHR::null(),
             format,
+            reformatted: false,
+            formats,
+            shows_past_white,
+            hdr: None,
             present_mode,
             present_modes,
             available,
@@ -132,8 +153,87 @@ impl Swapchain {
     }
 
     /// The format of the images it presents. Pipelines drawing into them are made for it.
+    ///
+    /// It changes only in a call to [`Swapchain::set_hdr`] or [`Swapchain::check_display`], or in a
+    /// frame that begins without an image of the swapchain.
     pub fn format(&self) -> crate::Format {
         crate::Format::new(self.format.format)
+    }
+
+    /// How the pixels it presents stand for light. It changes with [`Swapchain::format`].
+    pub fn color_space(&self) -> ColorSpace {
+        color_space::color_space(self.format)
+    }
+
+    /// Whether the window's display takes HDR, as of the last [`Swapchain::check_display`].
+    pub fn hdr_supported(&self) -> bool {
+        self.shows_past_white && hdr_format(&self.formats).is_some()
+    }
+
+    /// Presents HDR from the next frame, or SDR for `None`.
+    ///
+    /// While the window's display takes no HDR, it presents SDR. It goes to HDR once the display
+    /// takes it. A change between the two rebuilds the swapchain in another format
+    /// ([`Swapchain::format`]).
+    pub fn set_hdr(&mut self, hdr: Option<HdrLight>) {
+        if hdr != self.hdr {
+            self.hdr = hdr;
+            if !self.choose_format() {
+                self.send_hdr_metadata();
+            }
+        }
+    }
+
+    /// Asks again what the window's display takes, as when the window moved or the player changed
+    /// the display's settings.
+    ///
+    /// On macOS, only the main thread can ask, so call it there. A failure to ask changes nothing:
+    /// the next acquire finds what's wrong.
+    pub fn check_display(&mut self) {
+        if let Some(shows) = self.surface.shows_past_white() {
+            self.shows_past_white = shows;
+        }
+        match formats(&self.device, &self.surface) {
+            Ok(formats) => self.formats = formats,
+            Err(error) => debug!(code = error.code(), "{error:#}"),
+        }
+        self.choose_format();
+    }
+
+    /// Chooses the format again from what the surface offers. Returns whether it changed, which
+    /// leaves the swapchain to rebuild.
+    fn choose_format(&mut self) -> bool {
+        let hdr = self.hdr.is_some() && self.hdr_supported();
+        let hdr = hdr.then(|| hdr_format(&self.formats)).flatten();
+        let Some(format) = hdr.or_else(|| sdr_format(&self.formats)) else {
+            return false;
+        };
+        let changed = format != self.format;
+        if changed {
+            self.format = format;
+            self.reformatted = true;
+            self.stale = true;
+            info!(
+                window = self.surface.name(),
+                format = ?format.format,
+                color_space = ?format.color_space,
+                "Swapchain format changed"
+            );
+        }
+        changed
+    }
+
+    /// Tells the display what HDR frames hold, if the swapchain presents them and the device can.
+    fn send_hdr_metadata(&mut self) {
+        if let Some(hdr) = self.hdr
+            && let Some(hdr_metadata_fn) = self.device.hdr_metadata_fn()
+            && self.raw != vk::SwapchainKHR::null()
+            && self.color_space() != ColorSpace::Srgb
+        {
+            // SAFETY: the swapchain is live, and nothing else uses it meanwhile, because `self` is
+            // borrowed mutably.
+            unsafe { hdr_metadata_fn.set_hdr_metadata(&[self.raw], &[hdr.metadata()]) };
+        }
     }
 
     /// Whether the swapchain is lost for good and presents nothing again.
@@ -182,6 +282,7 @@ impl Swapchain {
     ///
     /// - The window has no area.
     /// - The swapchain went out of date and is rebuilt for the next frame.
+    /// - The surface no longer offers the swapchain's format, so the next frame draws in another.
     /// - Without `pace`, no image is free yet.
     ///
     /// A failure leaves `acquired` unsignaled:
@@ -219,6 +320,7 @@ impl Swapchain {
         loop {
             if self.surface_lost {
                 remade = true;
+                let format = self.format;
                 if let Err(error) = self.remake_surface() {
                     // The swapchain is lost for good unless the device was lost or memory ran out.
                     // After either, the next acquire tries again. A gone window has no surface to
@@ -226,6 +328,9 @@ impl Swapchain {
                     let again = matches!(failure(&error), Failure::Device | Failure::Memory);
                     self.lost |= !again;
                     return Err(error);
+                }
+                if self.format != format {
+                    return Ok(None);
                 }
             }
             // SAFETY: the caller guarantees the semaphore, and a failure leaves it unsignaled.
@@ -255,9 +360,9 @@ impl Swapchain {
     /// Replaces a lost surface.
     ///
     /// It does so once the device is idle and the lost surface's swapchain and objects are
-    /// destroyed. The next acquire rebuilds the swapchain on the new surface, in the format and
-    /// present mode chosen before. Fails if the window is gone, or if the new surface can't take
-    /// that format or present from the graphics queue.
+    /// destroyed. The next acquire rebuilds the swapchain on the new surface, in the present mode
+    /// chosen before, and the format if the new surface offers it. Fails if the window is gone, or
+    /// if the new surface offers no format or can't present from the graphics queue.
     fn remake_surface(&mut self) -> Result<()> {
         let _zone = gg_core::zone!();
         self.device.wait_idle()?;
@@ -274,16 +379,14 @@ impl Swapchain {
         // SAFETY: the surface is live, and of the device's instance.
         unsafe { (self.device).set_name(surface.raw(), &format!("{} surface", surface.name())) };
         let (formats, modes) = support(&self.device, &surface)?;
-        if !formats.contains(&self.format) {
+        if formats.is_empty() {
             let name = surface.name();
             return Err(Error::new(
                 "gpu.no_surface_format",
-                format!(
-                    "surface \"{name} surface\", made again, offers no {:?} for the swapchain",
-                    self.format.format
-                ),
+                format!("surface \"{name} surface\", made again, offers no formats"),
             ));
         }
+        self.formats = formats;
         if !modes.contains(&self.present_mode) {
             self.present_mode = vk::PresentModeKHR::FIFO;
         }
@@ -291,6 +394,8 @@ impl Swapchain {
         // The lost surface goes here, after the swapchain made on it.
         self.surface = surface;
         self.surface_lost = false;
+        self.reformatted = true;
+        self.choose_format();
         info!(window = self.surface.name(), "Surface made again");
         Ok(())
     }
@@ -524,10 +629,19 @@ impl Swapchain {
 
     /// Rebuilds the swapchain at the surface's current size.
     ///
-    /// Returns `false` and leaves the swapchain stale if the window has no area, as when
-    /// minimized.
+    /// Returns `false` and leaves the swapchain stale in either case:
+    ///
+    /// - The window has no area, as when minimized.
+    /// - It presented HDR, which the surface no longer offers, as after a move to another display.
+    ///   The frame being begun draws in the format before, so the next one rebuilds.
     fn rebuild(&mut self) -> Result<bool> {
         let _zone = gg_core::zone!();
+        if self.color_space() != ColorSpace::Srgb {
+            self.formats = formats(&self.device, &self.surface)?;
+            if self.choose_format() {
+                return Ok(false);
+            }
+        }
         let device = self.device.clone();
         let name = self.surface.name().to_owned();
         // SAFETY: the physical device and the surface are live.
@@ -653,6 +767,10 @@ impl Swapchain {
             }
         }
         self.stale = false;
+        if std::mem::take(&mut self.reformatted) {
+            self.surface.commit();
+        }
+        self.send_hdr_metadata();
         // Dragging a window's edge rebuilds the swapchain every frame, so rebuilds log at trace.
         if first {
             info!(
@@ -820,13 +938,7 @@ fn support(
             format!("{gpu}'s graphics queue can't present to the window"),
         ));
     }
-    // SAFETY: the physical device and the surface are live.
-    let formats =
-        unsafe { surface_fn.get_physical_device_surface_formats(physical, surface.raw()) }
-            .map_err(vk_failed(
-                "vkGetPhysicalDeviceSurfaceFormatsKHR",
-                surface_named,
-            ))?;
+    let formats = formats(device, surface)?;
     // SAFETY: the physical device and the surface are live.
     let modes =
         unsafe { surface_fn.get_physical_device_surface_present_modes(physical, surface.raw()) }
@@ -835,6 +947,19 @@ fn support(
                 surface_named,
             ))?;
     Ok((formats, modes))
+}
+
+/// The formats `surface` offers `device`, which depend on the display its window is on.
+fn formats(device: &Device, surface: &Surface) -> Result<Vec<vk::SurfaceFormatKHR>> {
+    // SAFETY: the physical device and the surface are live.
+    unsafe {
+        (surface.surface_fn()).get_physical_device_surface_formats(device.physical(), surface.raw())
+    }
+    .map_err(|e| {
+        let (name, gpu) = (surface.name(), device.name());
+        let subject = format_args!("surface \"{name} surface\" on device {gpu:?}");
+        vk_error("vkGetPhysicalDeviceSurfaceFormatsKHR", subject, e)
+    })
 }
 
 /// Chooses FIFO with `vsync`, else mailbox where available.
@@ -848,21 +973,6 @@ fn choose_present_mode(modes: &[vk::PresentModeKHR], vsync: bool) -> vk::Present
     } else {
         vk::PresentModeKHR::FIFO
     }
-}
-
-/// Prefers 8-bit BGRA or RGBA in sRGB, which desktop drivers offer for windows.
-fn choose_format(formats: &[vk::SurfaceFormatKHR]) -> Option<vk::SurfaceFormatKHR> {
-    formats
-        .iter()
-        .find(|format| {
-            format.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-                && matches!(
-                    format.format,
-                    vk::Format::B8G8R8A8_SRGB | vk::Format::R8G8B8A8_SRGB
-                )
-        })
-        .or(formats.first())
-        .copied()
 }
 
 #[cfg(test)]

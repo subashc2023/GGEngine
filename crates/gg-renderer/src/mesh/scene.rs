@@ -246,11 +246,15 @@ impl Kept {
     /// begin carries its changes into the next frame, which has the same number. An instance set
     /// past [`MAX_SLOTS`] is left out, warned of once a run (`renderer.too_many_draws`). Slots the
     /// changes empty are [forgotten](Self::forget_emptied).
-    pub(crate) fn apply(&mut self, changes: &mut Vec<Change>, frame: u64) {
+    ///
+    /// Returns whether they changed anything. An instance set as it was changes nothing: the engine
+    /// sets each that moves between ticks every frame, though the world holds.
+    pub(crate) fn apply(&mut self, changes: &mut Vec<Change>, frame: u64) -> bool {
         if changes.is_empty() {
-            return;
+            return false;
         }
         let _zone = gg_core::zone!();
+        let mut changed_any = false;
         for change in changes.drain(..) {
             match change {
                 Change::Set { slot, .. } if slot >= MAX_SLOTS => {
@@ -287,9 +291,20 @@ impl Kept {
                         id,
                         slot,
                     };
+                    let mut params = [0; MeshDraw::MAX_PARAMS / 4];
+                    bytemuck::cast_slice_mut::<u32, u8>(&mut params)[..draw.params().len()]
+                        .copy_from_slice(draw.params());
                     // Where last frame drew it: the record before the frame's first change, if the
                     // slot held this entity; else where it is now.
                     let held = self.records[at];
+                    let same = self.slots[at] == Some(member)
+                        && held.transform.map(f32::to_bits)
+                            == transform.to_cols_array().map(f32::to_bits)
+                        && held.params == params;
+                    if same {
+                        continue;
+                    }
+                    changed_any = true;
                     let changed = halves(frame);
                     let previous = match self.slots[at] {
                         Some(held_member) if held_member.id == id && held.changed == changed => {
@@ -303,9 +318,6 @@ impl Kept {
                         self.slots[at] = Some(member);
                         self.added.push(member);
                     }
-                    let mut params = [0; MeshDraw::MAX_PARAMS / 4];
-                    bytemuck::cast_slice_mut::<u32, u8>(&mut params)[..draw.params().len()]
-                        .copy_from_slice(draw.params());
                     self.records[at] = Record {
                         transform: transform.to_cols_array(),
                         previous,
@@ -331,7 +343,7 @@ impl Kept {
             }
         }
         if self.added.is_empty() && !self.removed {
-            return;
+            return changed_any;
         }
         let emptied = self.removed;
         // Those that stayed are still in order. The arrivals are sorted, then merged into them.
@@ -383,6 +395,7 @@ impl Kept {
         if emptied {
             self.forget_emptied();
         }
+        true
     }
 
     /// Lets go of what emptied slots hold: their records waiting to be written, and the slots past
@@ -720,12 +733,25 @@ mod tests {
 
         // In the next frame, from where that one left it.
         scene.set(3, at(4.0), &a, 9);
-        kept.apply(&mut scene.changes, 7);
+        assert!(kept.apply(&mut scene.changes, 7));
         assert_eq!(record(&kept), (4.0, 3.0, [7, 0]));
+
+        // Set as it was, it changes nothing, so the frame after finds it still.
+        scene.set(3, at(4.0), &a, 9);
+        assert!(!kept.apply(&mut scene.changes, 8));
+        assert_eq!(record(&kept), (4.0, 3.0, [7, 0]));
+        let other = MeshDraw::from_parts(0, 0, true, false, &8u32.to_ne_bytes());
+        scene.set(3, at(4.0), &other.expect("four bytes"), 9);
+        assert!(kept.apply(&mut scene.changes, 8), "other parameters");
+        assert_eq!(record(&kept), (4.0, 4.0, [8, 0]));
 
         // Another entity in the slot starts where it is.
         scene.set(3, at(8.0), &a, 10);
-        kept.apply(&mut scene.changes, 1 << 32 | 8);
+        assert!(kept.apply(&mut scene.changes, 1 << 32 | 8));
         assert_eq!(record(&kept), (8.0, 8.0, [8, 1]));
+        scene.remove(3);
+        assert!(kept.apply(&mut scene.changes, 1 << 32 | 9));
+        scene.remove(3);
+        assert!(!kept.apply(&mut scene.changes, 1 << 32 | 9), "emptied");
     }
 }

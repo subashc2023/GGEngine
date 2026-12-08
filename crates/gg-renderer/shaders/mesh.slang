@@ -172,7 +172,8 @@ struct Reflected {
     // and in alpha how far its reflection spreads, in pixels per unit of the lobe angle's tangent,
     // times its trust.
     uint surfaces;
-    // The roughness past which a surface takes the sky's specular light alone.
+    // The roughness past which a surface takes the sky's specular light alone. The pass that finds
+    // the normals reads it too, before there are `colors`.
     float max_roughness;
     uint unused;
 };
@@ -298,5 +299,16 @@ MarkedTargets marked(float4 color, uint2 id) {
     out.color = color;
     out.id = id;
     out.motion = float4(0.0, 0.0, 0.0, saturate(color.a));
+    return out;
+}
+
+// `drawn`, as `marked` gives it, for the canvas's pass, which blends by `Blend::Through` in gg-gpu:
+// its color times its alpha, and the share of what's under it that still shows. The pass draws no
+// motion.
+Targets through(MarkedTargets drawn) {
+    float alpha = drawn.color.a;
+    Targets out;
+    out.color = float4(drawn.color.rgb * alpha, 1.0 - saturate(alpha));
+    out.id = drawn.id;
     return out;
 }

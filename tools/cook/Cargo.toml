@@ -21,12 +21,11 @@ gg-engine.workspace = true
 meshopt.workspace = true
 serde_json.workspace = true
 
-# The tests' textures, and the BC7, BC5 and BC6H they compress to, decoded on the CPU, the last of
-# 16-bit floats. gg-art makes the terrain's kinds in a headless Blender, for the baker to draw.
+# The tests' textures, and the BC7, BC5 and BC6H they compress to, decoded on the CPU. gg-art makes
+# the terrain's kinds in a headless Blender, for the baker to draw.
 [dev-dependencies]
 bcdec_rs.workspace = true
 gg-art.workspace = true
-half.workspace = true
 png.workspace = true
 
 [lints]

@@ -80,8 +80,9 @@ pub struct Reflections {
     /// The roughness past which a surface takes only the sky's specular light, fading over the
     /// last quarter.
     ///
-    /// 0.6 by default. Past that, a reflection would blur wider than shading blurs it. If it isn't
-    /// positive and finite, nothing reflects, and none of it runs.
+    /// 0.6 by default. Past that, a reflection would blur wider than shading blurs it. Model
+    /// materials past it trace no rays, so a lower one costs less. If it isn't positive and finite,
+    /// nothing reflects, and none of it runs.
     pub max_roughness: f32,
 }
 
@@ -112,6 +113,24 @@ pub(crate) struct ReflectionData {
     surfaces: u32,
     max_roughness: f32,
     unused: u32,
+}
+
+impl ReflectionData {
+    /// What the passes that find normals for the trace read: the roughness past which they mark a
+    /// surface as showing no reflection.
+    ///
+    /// That's `settings`'. They mark none if the view shows the rays themselves (`rays_shown`),
+    /// which it does at any roughness.
+    pub(crate) fn marking(settings: &Reflections, rays_shown: bool) -> Self {
+        Self {
+            max_roughness: if rays_shown {
+                f32::MAX
+            } else {
+                settings.max_roughness
+            },
+            ..Self::default()
+        }
+    }
 }
 
 /// `Trace` in `shaders/reflections.slang`, field for field.

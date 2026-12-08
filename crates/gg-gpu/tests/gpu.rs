@@ -14,6 +14,11 @@ use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
+use appkit::{
+    layers_take_their_windows_size_and_scale, surfaces_are_refused_off_the_main_thread,
+    windows_free_their_views_and_layers,
+};
 use ash::vk;
 use gg_core::label;
 use gg_core::math::srgb_to_linear;
@@ -59,6 +64,7 @@ fn main() -> ExitCode {
         the_graphs_own_images_share_memory_where_their_uses_dont_overlap,
         depth_and_colors_take_turns_in_memory,
         images_left_undeclared_free_their_memory,
+        held_images_show_as_an_earlier_frame_left_them,
         images_declared_anew_keep_those_made,
         frames_time_their_passes_on_the_gpu,
         streamed_textures_can_be_written_over_on_every_path,
@@ -84,6 +90,13 @@ fn main() -> ExitCode {
         pipeline_caches_load_what_this_gpu_saved_whole(&log),
         captures_are_refused_without_renderdoc,
         validation_errors_reach_the_json_log(&log),
+    );
+    #[cfg(target_os = "macos")]
+    run!(
+        tests,
+        windows_free_their_views_and_layers,
+        layers_take_their_windows_size_and_scale,
+        surfaces_are_refused_off_the_main_thread,
     );
     tests.finish()
 }
@@ -122,7 +135,7 @@ fn own_instance() -> Arc<Instance> {
     let instance = Instance::new(&InstanceDesc {
         app_name: "gpu tests",
         validation: true,
-        window: None,
+        windows: false,
     })
     .expect("a Vulkan instance");
     harness::assert_validating(&instance.validation());
@@ -1909,6 +1922,105 @@ fn images_left_undeclared_free_their_memory() {
     }
 }
 
+/// Frames that hold an image show it as an earlier frame left it, and let go of nothing.
+///
+/// A frame clears "shown" blue, with other images and a buffer before it. More frames than
+/// [`UNDECLARED_FRAMES`] then hold it and declare only an image of their own, whose uses the shown
+/// image's overlap. Each shows blue. The frames' memory stays, so the next frame that declares it
+/// all makes nothing again. An image isn't held once another used its memory, or before any frame
+/// drew it. Synchronization validation sees each use wait for the last.
+fn held_images_show_as_an_earlier_frame_left_them() {
+    const SIZE: [u32; 2] = [64, 64];
+    let device = device();
+    let spirv = sampling_spirv();
+    let pipeline = sampling_pipeline(&device, &spirv);
+    let mut image = ColorImage::new(&device, 2, 1, "held test target").expect("an image");
+    let mut frames = Frames::new(&device).expect("frames");
+    assert!(!frames.holds("shown", SIZE), "no frame drew it");
+    // Both graphs clear their images, then sample the shown one into the target. With `after`, two
+    // images used together come after, which take the memory of the two HDR images before them.
+    let drawn = |after: bool| {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let before = graph.hdr("before", SIZE);
+        let shown = graph.hdr("shown", SIZE);
+        let over = graph.color("over", SIZE);
+        let first = graph.render(label!("before")).clear(before, [1.0; 4]).add();
+        let blue = [0.0, 0.0, 1.0, 1.0];
+        let blue = (graph.render(label!("shown")).sample(before)).clear(shown, blue);
+        let blue = blue.add();
+        let second = graph.render(label!("over")).clear(over, [1.0; 4]).add();
+        let sample = graph.render(label!("sample")).clear(target, [0.0; 4]);
+        let sample = sample.sample(shown).sample(over).add();
+        let mut passes = vec![first, blue, second, sample];
+        if after {
+            let images = ["after 0", "after 1"].map(|name| graph.hdr(name, SIZE));
+            let clear = graph.render(label!("after")).clear(images[0], [1.0; 4]);
+            passes.push(clear.add());
+            let clear = graph.render(label!("after")).clear(images[1], [1.0; 4]);
+            passes.push(clear.sample(images[0]).add());
+        }
+        (graph, shown, sample, passes)
+    };
+    let held = || {
+        let mut graph = Graph::default();
+        let target = graph.target(0);
+        let shown = graph.held("shown", SIZE);
+        let over = graph.color("over", SIZE);
+        let second = graph.render(label!("over")).clear(over, [0.0; 4]).add();
+        let sample = graph.render(label!("sample")).clear(target, [0.0; 4]);
+        let sample = sample.sample(shown).sample(over).add();
+        (graph, shown, sample, vec![second, sample])
+    };
+    let run = |frames: &mut Frames,
+               image: &mut ColorImage,
+               graph: &(Graph, gg_gpu::ImageId, PassId, Vec<PassId>)| {
+        let (graph, shown, sample, passes) = graph;
+        let mut frame = frames
+            .begin([Target::Image(image)], graph)
+            .expect("a frame")
+            .expect("an offscreen image can always be rendered into");
+        let mut slot = 0;
+        for &pass in passes {
+            let mut recorded = frame.render(pass).expect("an image that's always there");
+            if pass == *sample {
+                slot = recorded.sampled(*shown);
+                recorded.set_pipeline(&pipeline);
+                // In the order `sample.slang` takes them: the image, a sampler, its level and a
+                // point of it.
+                let words = [
+                    slot,
+                    Sampler::NearestClamp.index(),
+                    0.0f32.to_bits(),
+                    0.5f32.to_bits(),
+                    0.5f32.to_bits(),
+                ];
+                recorded.push_constants(&words.map(u32::to_ne_bytes).concat());
+                recorded.draw(3, 1);
+            }
+        }
+        frame.submit().expect("the frame's submission");
+        let pixels = image.read_back().expect("the image's pixels");
+        assert_eq!(pixels, [0, 0, 255, 255].repeat(2), "the blue image sampled");
+        (slot, frames.transient_bytes())
+    };
+    let made = run(&mut frames, &mut image, &drawn(false));
+    for frame in 0..UNDECLARED_FRAMES * 2 {
+        assert!(frames.holds("shown", SIZE), "held for {frame} frames");
+        let shown = run(&mut frames, &mut image, &held());
+        assert_eq!(shown, made, "held for {frame} frames");
+    }
+    assert!(!frames.holds("shown", [32, 32]), "another size");
+    assert_eq!(run(&mut frames, &mut image, &drawn(false)), made, "after");
+    assert_eq!(run(&mut frames, &mut image, &drawn(true)), made, "shared");
+    assert!(
+        !frames.holds("shown", SIZE),
+        "an image drawn after it took its memory"
+    );
+    let message = panics(|| drop(frames.begin([Target::Image(&mut image)], &held().0)));
+    assert!(message.contains("no frame before left it"), "{message}");
+}
+
 /// The frame two later finds how long a frame's passes took on the GPU.
 ///
 /// That later frame reuses the frame's resources. The time runs from the first pass's beginning to
@@ -3305,4 +3417,268 @@ fn validation_errors_reach_the_json_log(log: &Path) {
         vuid.starts_with("VUID-VkImageViewCreateInfo-"),
         "the VUID is {vuid:?}"
     );
+}
+
+/// Surfaces of AppKit's windows, on the main thread, where the harness runs the tests.
+///
+/// The windows don't show, because they're never ordered in.
+#[cfg(target_os = "macos")]
+mod appkit {
+    use std::ptr::NonNull;
+
+    use gg_gpu::{Surface, Swapchain};
+    use objc2::rc::{Retained, Weak, autoreleasepool};
+    use objc2::runtime::AnyObject;
+    use objc2::{Encode, Encoding, class, msg_send};
+    use raw_window_handle::{
+        AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
+        WindowHandle,
+    };
+
+    use super::*;
+
+    // Without it, the process has no NSWindow.
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {}
+
+    const TWO_DOUBLES: &[Encoding] = &[Encoding::Double, Encoding::Double];
+
+    /// A `CGSize`: its width and height.
+    #[repr(C)]
+    struct Size([f64; 2]);
+
+    // SAFETY: the encoding is `CGSize`'s, whose fields lie as the array's do.
+    unsafe impl Encode for Size {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", TWO_DOUBLES);
+    }
+
+    /// A `CGRect`: its origin, then its size.
+    #[repr(C)]
+    struct Rect([f64; 2], Size);
+
+    // SAFETY: the encoding is `CGRect`'s, whose fields lie as these do.
+    unsafe impl Encode for Rect {
+        const ENCODING: Encoding = Encoding::Struct(
+            "CGRect",
+            &[Encoding::Struct("CGPoint", TWO_DOUBLES), Size::ENCODING],
+        );
+    }
+
+    /// What a window's view has for a layer before its surface is made.
+    #[derive(Clone, Copy, Debug)]
+    enum Before {
+        NoLayer,
+        /// AppKit's own, as winit asks for.
+        Backed,
+        /// A `CAMetalLayer` already.
+        Metal,
+    }
+
+    struct TestWindow {
+        window: Retained<AnyObject>,
+        view: Retained<AnyObject>,
+    }
+
+    // SAFETY: the tests send it messages and drop it only on the main thread. Another thread only
+    // reads its view's address.
+    unsafe impl Send for TestWindow {}
+    // SAFETY: as above.
+    unsafe impl Sync for TestWindow {}
+
+    impl TestWindow {
+        /// A window of `size` points, and a view of that size that isn't in it yet.
+        fn new(size: [f64; 2], before: Before) -> Arc<Self> {
+            let rect = || Rect([0.0, 0.0], Size(size));
+            // SAFETY: these are AppKit's methods, on the main thread. 2 is a buffered backing
+            // store, NSWindow's only kind, and 0 a window without a frame.
+            unsafe {
+                let _: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+                let window = msg_send![
+                    msg_send![class!(NSWindow), alloc],
+                    initWithContentRect: rect(),
+                    styleMask: 0_usize,
+                    backing: 2_usize,
+                    defer: true,
+                ];
+                let window: Retained<AnyObject> = window;
+                let () = msg_send![&window, setReleasedWhenClosed: false];
+                let view = msg_send![msg_send![class!(NSView), alloc], initWithFrame: rect()];
+                let view: Retained<AnyObject> = view;
+                if let Before::Metal = before {
+                    let layer: Retained<AnyObject> = msg_send![class!(CAMetalLayer), new];
+                    let () = msg_send![&view, setLayer: &*layer];
+                }
+                if let Before::Backed | Before::Metal = before {
+                    let () = msg_send![&view, setWantsLayer: true];
+                }
+                Arc::new(Self { window, view })
+            }
+        }
+
+        fn show_view(&self) {
+            // SAFETY: NSWindow's method takes a view, on the main thread.
+            let () = unsafe { msg_send![&self.window, setContentView: &*self.view] };
+        }
+
+        fn resize(&self, size: [f64; 2]) {
+            // SAFETY: NSWindow's method takes a CGSize, on the main thread.
+            let () = unsafe { msg_send![&self.window, setContentSize: Size(size)] };
+        }
+
+        fn layer(&self) -> Retained<AnyObject> {
+            // SAFETY: NSView's method returns its layer or nil, on the main thread.
+            let layer: Option<Retained<AnyObject>> = unsafe { msg_send![&self.view, layer] };
+            layer.expect("the view has a layer")
+        }
+
+        fn scale(&self) -> f64 {
+            // SAFETY: NSWindow's property is a CGFloat, read on the main thread.
+            unsafe { msg_send![&self.window, backingScaleFactor] }
+        }
+    }
+
+    impl Drop for TestWindow {
+        fn drop(&mut self) {
+            // SAFETY: NSWindow's method, on the main thread. The window isn't released by it.
+            let () = unsafe { msg_send![&self.window, close] };
+        }
+    }
+
+    impl HasWindowHandle for TestWindow {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let view = NonNull::from(&*self.view).cast();
+            // SAFETY: the view lives as long as the window, which the handle borrows.
+            Ok(unsafe { WindowHandle::borrow_raw(AppKitWindowHandle::new(view).into()) })
+        }
+    }
+
+    impl HasDisplayHandle for TestWindow {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::appkit())
+        }
+    }
+
+    /// A layer's width, height and scale.
+    fn size_and_scale(layer: &AnyObject) -> ([f64; 2], f64) {
+        // SAFETY: CALayer's properties are a CGRect and a CGFloat.
+        let (Rect(_, Size(size)), scale) =
+            unsafe { (msg_send![layer, bounds], msg_send![layer, contentsScale]) };
+        (size, scale)
+    }
+
+    /// An instance of a test's own that presents to windows, made before any.
+    fn windowed_instance() -> Arc<Instance> {
+        let instance = Instance::new(&InstanceDesc {
+            app_name: "gpu tests",
+            validation: true,
+            windows: true,
+        })
+        .expect("a Vulkan instance");
+        harness::assert_validating(&instance.validation());
+        instance
+    }
+
+    /// Several windows present in one frame, each at its own size. Once they and their surfaces
+    /// are dropped, nothing holds their views or layers.
+    pub fn windows_free_their_views_and_layers() {
+        let mut held = Vec::new();
+        let validation = autoreleasepool(|_| {
+            let sizes = [[64.0, 32.0], [48.0, 80.0], [20.0, 30.0]];
+            let befores = [Before::Backed, Before::NoLayer, Before::Metal];
+            let windows: Vec<_> = (sizes.into_iter().zip(befores))
+                .map(|(size, before)| TestWindow::new(size, before))
+                .collect();
+            let instance = windowed_instance();
+            let surfaces: Vec<Surface> = (windows.iter().zip(befores))
+                .map(|(window, before)| {
+                    window.show_view();
+                    let name = format!("{before:?} window");
+                    let surface = Surface::new(&instance, window.clone(), &name);
+                    let surface = surface.expect("a surface");
+                    held.push((before, "view", Weak::from_retained(&window.view)));
+                    held.push((before, "layer", Weak::from_retained(&window.layer())));
+                    surface
+                })
+                .collect();
+            let device = Device::new(&instance, None, Some(&surfaces[0]), None, None, None);
+            let device = device.expect("a GPU that supports Vulkan 1.4");
+            let mut swapchains: Vec<Swapchain> = (surfaces.into_iter())
+                .map(|surface| Swapchain::new(&device, surface, 1, 1, true).expect("a swapchain"))
+                .collect();
+            let mut frames = Frames::new(&device).expect("frames");
+            let (graph, passes) = clearing(swapchains.len(), [0.0, 0.0, 0.0, 1.0]);
+            let mut frame = frames
+                .begin(swapchains.iter_mut().map(Target::Swapchain), &graph)
+                .expect("a frame")
+                .expect("images to present");
+            for ((pass, window), size) in passes.into_iter().zip(&windows).zip(sizes) {
+                let (_, scale) = size_and_scale(&window.layer());
+                let pixels = size.map(|points| (points * scale) as u32);
+                let pass = frame.render(pass).expect("the window's image");
+                assert_eq!(pass.size(), pixels);
+            }
+            frame.submit().expect("the frame's submission");
+            instance.validation()
+        });
+        // Core Animation holds the layers it has changes of until they're committed.
+        // SAFETY: CATransaction's `flush` takes and returns nothing.
+        let () = autoreleasepool(|_| unsafe { msg_send![class!(CATransaction), flush] });
+        let leaked: Vec<_> = (held.iter())
+            .filter(|(.., object)| object.load().is_some())
+            .map(|(before, what, _)| (before, what))
+            .collect();
+        assert!(leaked.is_empty(), "still held: {leaked:?}");
+        check(&validation);
+    }
+
+    /// The layer a surface makes follows its view's size and its window's scale. Another surface
+    /// for the window presents to the same layer.
+    pub fn layers_take_their_windows_size_and_scale() {
+        let validation = autoreleasepool(|_| {
+            let shown = TestWindow::new([64.0, 32.0], Before::Backed);
+            let instance = windowed_instance();
+            let surface = |window: &Arc<TestWindow>| {
+                Surface::new(&instance, window.clone(), "window").expect("a surface")
+            };
+            shown.show_view();
+            let first = surface(&shown);
+            let layer = shown.layer();
+            assert_eq!(size_and_scale(&layer), ([64.0, 32.0], shown.scale()));
+            let _second = surface(&shown);
+            drop(first);
+            assert_eq!(Retained::as_ptr(&shown.layer()), Retained::as_ptr(&layer));
+            shown.resize([80.0, 48.0]);
+            assert_eq!(size_and_scale(&layer), ([80.0, 48.0], shown.scale()));
+
+            // A view that goes into a window changes scale as one does whose window moves to
+            // another display, which a test can't do. No display's scale is 5.
+            for before in [Before::Backed, Before::NoLayer] {
+                let hidden = TestWindow::new([64.0, 32.0], before);
+                let _surface = surface(&hidden);
+                let layer = hidden.layer();
+                // SAFETY: CALayer's property is a CGFloat.
+                let () = unsafe { msg_send![&layer, setContentsScale: 5.0_f64] };
+                hidden.show_view();
+                assert_eq!(
+                    size_and_scale(&layer),
+                    ([64.0, 32.0], hidden.scale()),
+                    "{before:?}"
+                );
+            }
+            instance.validation()
+        });
+        check(&validation);
+    }
+
+    /// Only the main thread may use AppKit, so a surface is refused on another.
+    pub fn surfaces_are_refused_off_the_main_thread() {
+        let window = TestWindow::new([64.0, 32.0], Before::Backed);
+        let instance = windowed_instance();
+        let made = std::thread::scope(|scope| {
+            let making =
+                scope.spawn(|| Surface::new(&instance, window.clone(), "window").map(drop));
+            making.join().expect("no panic")
+        });
+        assert_eq!(made.expect_err("another thread").code(), "gpu.window");
+    }
 }

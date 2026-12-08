@@ -10,6 +10,10 @@ use crate::{Mesh, Sampler, Shader, Texture};
 /// `shaders/sprite.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite.spv"));
 
+/// The same for the canvas's pass ([`Added::canvas`](crate::shader::Added::canvas)).
+pub(crate) static CANVAS_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/sprite_canvas.spv"));
+
 /// `shaders/sprite_cut.slang`, compiled by the build: the cut sprite shader.
 pub(crate) static CUT_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sprite_cut.spv"));
 
@@ -271,6 +275,14 @@ pub(crate) struct Params {
     /// in its low 16 bits, as `shaders/sprite.slang` has them; the cutoff, 0 to 1 as 0 to 65,535,
     /// in its high 16.
     flags: u32,
+}
+
+/// Whether any of the sprites whose [`Params`] are `params`, one after another, is lit.
+pub(crate) fn any_lit(params: &[u8]) -> bool {
+    let at = std::mem::offset_of!(Params, flags);
+    let (sprites, _) = params.as_chunks::<{ size_of::<Params>() }>();
+    (sprites.iter())
+        .any(|sprite| bytemuck::pod_read_unaligned::<u32>(&sprite[at..at + 4]) & LIT != 0)
 }
 
 /// `Params::flags`: the sprite is lit.

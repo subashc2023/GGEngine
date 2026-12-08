@@ -10,11 +10,16 @@ use crate::Texture;
 /// `shaders/text.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text.spv"));
 
+/// The same for the canvas's pass ([`Added::canvas`](crate::shader::Added::canvas)).
+pub(crate) static CANVAS_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/text_canvas.spv"));
+
 /// A glyph of text, drawn from its font's multi-channel signed distance field.
 ///
 /// The field is a [data](crate::Texels::Data) texture. Its red, green and blue hold distances to
 /// the glyph's edges. Their median is the distance to the nearest edge, which keeps corners sharp.
-/// The median is 0.5 at the edge, rising inside and falling outside.
+/// The median is 0.5 at the edge, rising inside and falling outside. Its alpha holds the true
+/// distance, in the same way, which `grow` and `softness` read.
 ///
 /// A glyph is a unit square centered on its origin in its XY plane, facing +Z, like a sprite. It
 /// shows `rect` of the field (top left at its top left, +Y up), filled with `color` inside the
@@ -37,6 +42,17 @@ pub struct Glyph {
     /// How far the field's distances reach, in its texels. A field value of 0 is `-range / 2` and
     /// 1 is `range / 2`.
     pub range: f32,
+    /// How far past its edge it's filled, in the field's texels, with round corners. 0 for none.
+    ///
+    /// With `softness`, it reaches at most half a pixel short of `range / 2`, where the field ends.
+    pub grow: f32,
+    /// How far its edge fades to each side, in the field's texels. 0 is crisp.
+    pub softness: f32,
+    /// `Some` leaves the glyph itself out, so only what `grow` adds shows: an outline, to draw
+    /// under the same glyph in the alpha given.
+    ///
+    /// The two then meet with no gap and no overlap, so they fade together as one.
+    pub under: Option<f32>,
 }
 
 impl Glyph {
@@ -46,6 +62,9 @@ impl Glyph {
             rect: self.rect,
             field: self.field,
             range: self.range,
+            grow: self.grow,
+            softness: self.softness,
+            under: self.under.unwrap_or(-1.0),
         }
     }
 }
@@ -58,4 +77,8 @@ pub(crate) struct Params {
     rect: [Vec2; 2],
     field: Texture,
     range: f32,
+    grow: f32,
+    softness: f32,
+    /// Below 0 for none.
+    under: f32,
 }

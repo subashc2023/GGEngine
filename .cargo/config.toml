@@ -45,12 +45,9 @@ debug = "line-tables-only"
 [profile.dev.package.zune-jpeg]
 opt-level = 3
 
-# Debug builds bake a font's field as a layer adds it, Inter's in some 15 s unoptimized, at each of
-# their tests' and runs' starts. nalgebra's and image's code that it runs is generic, and builds in
-# fdsm, at fdsm's level; but fdsm's functions that fill a field are generic over its image, and build
-# unoptimized in gg-engine, where Inter still takes about a second on one thread, as tests bake it,
-# which a process takes once (gg-engine's font.rs).
-[profile.dev.package.fdsm]
+# Debug builds bake the field of each font a game brings as a layer adds it, at each run's start: on
+# one thread of an M5 Max, a font like Inter in about 2 s unoptimized, 0.04 s so.
+[profile.dev.package.gg-msdf]
 opt-level = 3
 
 # Debug builds make a mesh collider's BVH in the step its body is made, at each Play's first tick

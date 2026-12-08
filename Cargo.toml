@@ -45,7 +45,6 @@ gg-art = { path = "tools/art" }
 cook = { path = "tools/cook" }
 
 ash = "0.38.0"
-ash-window = "0.13.0"
 # The OS's clipboard, which a game's text fields and egui paste from and copy to, in every build.
 # Without its default `image-data`, which pulls in the image crate's TIFF codecs, as both copy text
 # alone; on Linux through X11, which Wayland's sessions serve through XWayland.
@@ -57,6 +56,10 @@ bcdec_rs = "0.2.1"
 # reference's port, in safe Rust alone, without std, its square roots and arccosines the engine's.
 bevy_mikktspace = { version = "1.0.0", default-features = false }
 bytemuck = "1.25.2"
+# The blocks GameController calls back, and the queue it calls them on, for gg-engine's gamepads on
+# macOS. The versions objc2's framework crates build there already.
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc", "objc2"] }
 # Unused: gg-engine, which every build of parry has, names it so that parry's byteorder, beneath
 # rstar, has std, as the cooker's ddsfile asks, in builds without the cooker too. Otherwise those,
 # such as `gg run`'s, build parry, and so gg-engine, apart from the workspace's.
@@ -65,28 +68,31 @@ cc = "1.9.0"
 # The cooker's compression of games' textures, into KTX2 supercompressed with zstd: bc7enc_rdo's
 # encoder for BC7, perceptual for colors, and Intel's ISPC Texture Compressor for normal maps'
 # BC5, as ISPC objects the crates ship built for each OS and architecture CI builds on, so that no
-# ISPC compiler is needed. Runs read what it writes with ktx2 and zstd.
+# ISPC compiler is needed. Runs read what it writes with gg-engine's own reader, and zstd.
 ctt = { version = "0.6.1", default-features = false, features = [
     "encoder-bc7enc",
     "encoder-intel",
     "ispc-prebuilt",
 ] }
+# The development UI, in no shipped game.
 egui = { version = "0.37.0", features = ["default_fonts"] }
 # Without its default `links`, which opens a clicked link in the browser: no UI shows one. Without
 # its `clipboard`, whose arboard asks for `image-data`: egui copies and pastes through the engine's
 # arboard (gg-engine's viewports.rs).
 egui-winit = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
+# Unused: gg-engine names either, smallvec and thiserror so that they have the features egui and the
+# crates beneath it ask for in builds without egui too. Otherwise those build parry, rapier and mlua
+# apart from development builds.
+either = { version = "1.19.0", features = ["use_std"] }
 epaint = { version = "0.37.0", features = ["bytemuck"] }
-# Fonts' multi-channel signed distance fields, in Rust alone: msdfgen's method, its error
-# correction among it, but not its handling of outlines that overlap themselves.
-fdsm = "0.8.0"
 # The OS's secure random numbers, for a relay's tickets and tokens, the code `gg run --peers 2`
 # gives its peers and the nonces of the tool API's `hello`, as std has no secure generator. snow's
 # version, through which gg-engine draws a session's code and the tool API's token.
 getrandom = "0.4.3"
-# Gamepads. On Windows its default backend, Windows.Gaming.Input, delivers input only to a
-# focused window of the process; on Linux it builds against libudev through pkg-config, so a
-# build needs pkg-config and libudev's headers, and a run libudev1.
+# Gamepads, and their rumble on Windows and Linux. On Windows its default backend,
+# Windows.Gaming.Input, delivers input only to a focused window of the process; on Linux it builds
+# against libudev through pkg-config, so a build needs pkg-config and libudev's headers, and a run
+# libudev1. On macOS it reads the pads Apple's GameController doesn't take.
 gilrs = "0.11.2"
 # bytemuck, so that glam's types can be the fields of vertices and shader parameters. scalar-math
 # and libm, so that its math gives the same bits on every platform, as the simulation needs:
@@ -96,19 +102,13 @@ gilrs = "0.11.2"
 # so that a build without kira, such as gg-renderer's alone, builds glam as the workspace does.
 # Pinned, as ARCHITECTURE.md's Determinism says.
 glam = { version = "=0.34.1", features = ["bytemuck", "scalar-math", "libm", "mint-05"] }
-# 16-bit floats, which skies' texels are as a development run decodes them. ctt's version, with
-# the features ctt asks for, so that builds without the cooker build it alike.
-half = { version = "2.7.1", features = ["bytemuck"] }
 # Shapes games' text. epaint's version, so that the two build once.
 harfrust = "0.12.0"
-# The images fdsm generates fonts' fields into, and its decoder of Radiance's `.hdr`, which skies
-# are. fdsm's version, without its defaults, its other codecs.
-image = { version = "0.25.10", default-features = false, features = ["hdr"] }
-# Sounds and music, decoded by symphonia and mixed on cpal's audio thread, which allocates nothing as
-# it plays.
-# Without its defaults, which raise that thread to a real-time priority, through D-Bus on Linux: its
-# decoders of WAV, Ogg Vorbis, FLAC and MP3 alone. On Linux cpal builds against ALSA through
-# pkg-config, so a build needs ALSA's headers, and a run libasound2.
+# Sounds and music, mixed on cpal's audio thread, which allocates nothing as it plays.
+# Without its defaults, which raise that thread to a real-time priority, through D-Bus on Linux. Its
+# own decoders, of WAV, Ogg Vorbis, FLAC and MP3 alone, are for tests, which hold the engine's to
+# them: a game links only their error type. On Linux cpal builds against ALSA through pkg-config, so
+# a build needs ALSA's headers, and a run libasound2.
 kira = { version = "0.12.6", default-features = false, features = [
     "cpal",
     "flac",
@@ -118,9 +118,6 @@ kira = { version = "0.12.6", default-features = false, features = [
     "vorbis",
     "wav",
 ] }
-# Reads the KTX2 files a game's package holds its textures in, which ctt writes as the cooker cooks
-# them.
-ktx2 = "0.5.0"
 # macOS's C functions that say how much memory the process holds, which gg-engine logs, and Unix's
 # handler of Ctrl+C's signal.
 libc = "0.2.191"
@@ -147,6 +144,56 @@ mlua = { version = "=0.12.2", features = ["luau", "luau-vector4"] }
 mlua-sys = { version = "=0.13.0", default-features = false }
 luau0-src = { version = "=0.22.0", default-features = false }
 nu-ansi-term = "0.50.3"
+# AppKit and Core Animation, for gg-gpu on macOS. It makes the layer a window's Vulkan surface
+# presents to, asks whether the window's screen shows HDR, and commits the layer as it goes to HDR.
+# For gg-engine, the frameworks below. The version arboard and cpal build there already.
+objc2 = "0.6.5"
+# macOS's alert, for the message box a game without a console shows. The version the crates below
+# build there already.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFDate",
+    "CFString",
+    "CFURL",
+    "CFUserNotification",
+] }
+# Apple's gamepads and their haptics, for gg-engine on macOS, where gilrs has no rumble. Each with
+# the classes it calls alone, and the Foundation they speak, at the release whose objc2 is the one
+# above.
+objc2-core-haptics = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "CHHapticEngine",
+    "CHHapticEvent",
+    "CHHapticParameter",
+    "CHHapticPattern",
+    "CHHapticPatternPlayer",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSDictionary",
+    "NSError",
+    "NSNotification",
+    "NSOperation",
+    "NSProcessInfo",
+    "NSSet",
+    "NSString",
+] }
+objc2-game-controller = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "block2",
+    "dispatch2",
+    "GCController",
+    "GCControllerAxisInput",
+    "GCControllerButtonInput",
+    "GCControllerDirectionPad",
+    "GCControllerElement",
+    "GCDevice",
+    "GCDeviceHaptics",
+    "GCPhysicalInputProfile",
+] }
 # Reads a game's executable and objects and writes a patch's stub, for gg's own patches on macOS:
 # Mach-O alone, unaligned for the symbol tables of executables read whole. dx's release.
 object = { version = "0.37.3", default-features = false, features = [
@@ -175,8 +222,8 @@ rapier3d = { package = "rapier3d-f64", version = "=0.36.1", default-features = f
 # Pinned beneath rapier, as ARCHITECTURE.md's Determinism says, gg-engine naming them for that
 # alone: what its arithmetic goes through. parry's collision detection, in each dimension;
 # nalgebra's vectors and glamx's, which are its glam's, named rapier-glam here, as the engine's glam
-# has the name; simba's scalars, and its four lanes, wide's, on safe_arch's intrinsics. Without their
-# defaults, so that naming them turns nothing on.
+# has the name; simba's scalars, and its four lanes, wide's, on safe_arch's intrinsics. Without
+# their defaults, so that naming them turns nothing on.
 parry2d-f64 = { version = "=0.31.1", default-features = false }
 parry3d-f64 = { version = "=0.31.1", default-features = false }
 nalgebra = { version = "=0.35.0", default-features = false }
@@ -195,8 +242,10 @@ rayon-core = "1.13.0"
 # zenity's without a portal. Its defaults, so that on Wayland the portal's dialog attaches to the
 # window it's shown over.
 rfd = "0.17.2"
-# integer128, for the 128-bit fields of rapier's bodies and colliders that snapshots hold.
-ron = { version = "0.12.2", features = ["integer128"] }
+# integer128, for the 128-bit fields of rapier's bodies and colliders that snapshots hold. 0.12.2
+# reads ranges, which no file here has, and to tell them it searches the rest of the text at each
+# number it skips: the square of a scene's length.
+ron = { version = "=0.12.1", features = ["integer128"] }
 # The release winit's Linux dependencies have, so that the two build once.
 rustix = "1.1.6"
 scoped-tls = "1.0.1"
@@ -209,6 +258,8 @@ skrifa = "0.44.0"
 # it would parse a model's transforms, which reach the world hash, to other bits than one where none
 # did.
 serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
+# Unused, as either is.
+smallvec = { version = "1.16.3", features = ["const_new"] }
 # The Noise Protocol Framework, whose handshake keys a session's links by its code, and whose
 # ciphers seal what they carry. Without its defaults, whose `std` turns on ring, C and assembly:
 # RustCrypto's X25519, ChaCha20-Poly1305 and BLAKE2s alone, and the OS's randomness through
@@ -235,6 +286,8 @@ symphonia = { version = "0.6.1", default-features = false, features = [
 ] }
 # serde_derive's version, so that the two build once.
 syn = "3.0.9"
+# Unused, as either is.
+thiserror = "2.0.21"
 # Reads TOML, for gg, which holds a game's clippy.toml and rust-toolchain.toml against its engine's,
 # and writes it, as `gg new` adds a game to the root manifest's members: cargo's own parser. gg-api
 # reads a game's `[patch]` tables with it, for the source digest.
@@ -267,12 +320,17 @@ tracy-client-sys = { version = "=0.30.1", default-features = false }
 # winit's version, so that the two build once.
 windows-sys = "0.52.0"
 winit = "0.30.13"
-# Decompresses the levels of a game's package's textures, which the cooker supercompresses through
-# ctt, whose version this is; and compresses a server's states for its clients. With its defaults,
-# zstd's legacy formats and dictionary building, which runs need neither of: ctt asks for them, so
-# without them a build that leaves out the cooker, such as `gg run`'s, builds zstd, and so
-# gg-engine, apart from the workspace's.
-zstd = "0.14.3"
+# Unused: gg-engine's `dev` names it so that epaint's zerocopy, beneath ahash, has its derives, as
+# the cooker's ctt asks through half, in builds without the cooker too. Otherwise those, such as
+# `gg run`'s, build epaint, and so gg-engine, apart from the workspace's.
+zerocopy = { version = "0.8.63", default-features = false, features = ["derive"] }
+# Compresses the files in a game's package, and a server's states for its clients. Decompresses the
+# levels of the package's textures too, which the cooker supercompresses through ctt, whose version
+# this is. Without its defaults, so a shipped game links no decoder of zstd's legacy formats, which
+# a server's bytes would reach. ctt asks for the defaults, and gg-engine's `dev` turns them on: else
+# a build that leaves out the cooker, such as `gg run`'s, would build zstd, and so gg-engine, apart
+# from the workspace's.
+zstd = { version = "0.14.3", default-features = false }
 # JPEGs, as textures and models' images may be: a decoder in Rust alone, the image crate's.
 zune-jpeg = "0.5.15"
 

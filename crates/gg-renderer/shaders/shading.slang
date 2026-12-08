@@ -498,6 +498,15 @@ float roughness_of(Material material, float4 surface) {
     return clamp(material.roughness * surface.g, LEAST_ROUGHNESS, 1.0);
 }
 
+// The alpha beside the normal of `material`, where its metallic-roughness map holds `surface`, for
+// the reflections' trace: `UNREFLECTING`, or 1 where it may show one. `most` is
+// `Reflected::max_roughness`. `filtered_roughness` only widens the roughness tested here, so
+// `reflection` shows nothing of what's marked.
+float normal_alpha(Material material, float4 surface, float most) {
+    bool reflects = roughness_of(material, surface) < most && (material.flags & UNLIT) == 0;
+    return reflects ? 1.0 : UNREFLECTING;
+}
+
 // Geometric specular antialiasing's screen-space variance of the pixel's filter, and the most it
 // adds to GGX's alpha squared, against its derivatives' error: Filament's defaults
 // (`specularAntiAliasingVariance` and `specularAntiAliasingThreshold`).
@@ -668,9 +677,10 @@ float4 reflection(Frame* frame, uint2 pixel, float roughness) {
         }
         spread = surfaces.SampleLevel(clamp_, uv, last).w / trust;
     }
-    // The trace's spread is a flat mirror's. On a curve, each pixel spans more of the lobe's tangent:
-    // twice the normal's turn more, as a mirror's rays turn twice as fast. The blur, round, takes the
-    // geometric mean of the spreads across and down, as wide as the lobe's footprint's area.
+    // The trace's spread is a flat mirror's. On a curve, each pixel spans more of the lobe's
+    // tangent: twice the normal's turn more, as a mirror's rays turn twice as fast. The blur,
+    // round, takes the geometric mean of the spreads across and down, as wide as the lobe's
+    // footprint's area.
     float2 spreads = 1.0 / (1.0 / spread + 2.0 * curve(surfaces, pixel, normal));
     spread = sqrt(spreads.x * spreads.y);
     float blur = BLUR_PER_ALPHA * roughness * roughness * spread;

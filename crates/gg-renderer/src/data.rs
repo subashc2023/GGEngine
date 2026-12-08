@@ -7,13 +7,13 @@ use std::path::Path;
 use gg_core::math::DVec3;
 
 use crate::{
-    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
-    Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Placed, Reflections, Scene,
-    Shaders, Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader,
-    texture,
+    AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
+    DisplayOutput, Draws, Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Placed,
+    Reflections, Scene, Shaders, Sky, Textures, Tonemapper, UploadPath, ViewMode, Viewpoint, mesh,
+    model, shader, texture,
 };
 #[cfg(doc)]
-use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer, ViewCallback};
+use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
 
 /// The `size` pixels of a frame whose top left is at `origin`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,18 +23,6 @@ pub struct Viewport {
 }
 
 impl Viewport {
-    /// The pixels of `rect`, in points of `pixels_per_point` pixels, rounded as egui rounds its
-    /// clip rectangles.
-    pub fn from_points(rect: epaint::Rect, pixels_per_point: f32) -> Self {
-        let min = (rect.min.to_vec2() * pixels_per_point).round();
-        let max = (rect.max.to_vec2() * pixels_per_point).round();
-        // Casts saturate, so a rect without an area has none in pixels either.
-        Self {
-            origin: [min.x as u32, min.y as u32],
-            size: [(max.x - min.x) as u32, (max.y - min.y) as u32],
-        }
-    }
-
     /// Width over height: the aspect ratio the game's view is projected with.
     pub fn aspect(&self) -> f32 {
         let [width, height] = self.size;
@@ -151,6 +139,16 @@ impl Uploads {
         textures.write_bytes.clear();
     }
 
+    /// Whether it changes nothing.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.meshes.is_empty()
+            && self.shaders.is_empty()
+            && self.textures.is_empty()
+            && self.writes.is_empty()
+            && self.materials.is_empty()
+            && self.scene.is_empty()
+    }
+
     /// Whether it adds or changes meshes or textures. A frame writes their uploads before drawing.
     pub fn uploads_assets(&self) -> bool {
         !self.meshes.is_empty() || !self.textures.is_empty()
@@ -195,9 +193,10 @@ impl Streaming {
 /// 3. Reflections keep the colors, and the exposure is metered.
 /// 4. Depth of field, then motion blur.
 /// 5. Bloom and color grading.
-/// 6. The lens.
+/// 6. The lens, then the view's blur.
 /// 7. Upscaling, if `render_scale` is below 1.
-/// 8. The tonemapper, then `canvas` over what it shows, then the outline.
+/// 8. The tonemapper, then `canvas` over what it shows, then `display`'s settings, then the
+///    outline.
 pub struct RenderData<'a> {
     /// What the view clears to, tonemapped with what it draws, and the frame around it, as it is.
     /// Linear RGBA.
@@ -205,8 +204,15 @@ pub struct RenderData<'a> {
     /// How the view's HDR colors map into 0 to 1.
     ///
     /// [`Tonemapper::None`] clamps, showing that range as drawn. The others dither against banding
-    /// in the view's 8 bits.
+    /// in the output's bits. Under `None`, only what the canvas covers and a blurred view are
+    /// dithered, and colors of 8 bits on an opaque canvas stay exact.
     pub tonemapper: Tonemapper,
+    /// How the view and its canvas show on the player's display: in SDR or HDR, and as the player
+    /// set them to see by.
+    ///
+    /// The view read back shows the player's settings too, but always in SDR. The UI and the frame
+    /// round the view show without them.
+    pub display: DisplayOutput,
     /// How the view is antialiased.
     ///
     /// [`Antialiasing::Taa`] resolves each frame against the frames before if the last resolved the
@@ -317,10 +323,21 @@ pub struct RenderData<'a> {
     pub motion_blur: Option<MotionBlur>,
     /// What a camera's lens and film do to the view ([`Lens`]). [`Lens::NONE`] costs nothing.
     pub lens: Lens,
+    /// How far the whole view is out of focus under its canvas, as behind a menu: 0 for none to 1.
+    ///
+    /// It widens evenly, as a soft defocus of one width rather than a glow round a sharp view. At 1
+    /// its standard deviation is a 40th of the view's shorter side. Out of range clamps, and NaN is
+    /// none. 0 costs nothing.
+    ///
+    /// A blurred view is kept once nothing it's drawn from has changed for 64 frames, as behind a
+    /// menu that holds the world. Later frames show it as it was, and draw only the canvas. They
+    /// draw it again from the first frame that changes something, picks, outlines, or shows a lit
+    /// sprite on the canvas.
+    pub view_blur: f32,
     /// Where the game's view shows in the frame.
     ///
     /// The meshes draw into the view's own image, at its size. The frame shows that image there
-    /// under the UI, or where the main window's UI paints a [`ViewCallback`].
+    /// under the UI, or where the main window's UI paints a `ViewCallback`.
     pub viewport: Viewport,
     /// What the view sees the world from.
     pub viewpoint: Viewpoint,
@@ -350,7 +367,8 @@ pub struct RenderData<'a> {
     ///
     /// Each transform takes a draw's space to the view's pixels, from its bottom left, +Y up, at
     /// its near plane. So each draw shows over everything before it. It isn't tonemapped: its
-    /// colors show as given, clamped to 0 to 1, under any `tonemapper`.
+    /// colors show as given, clamped to 0 to 1, under any `tonemapper`. Sprites, circles, glyphs
+    /// and panels draw here. Other draws don't show.
     pub canvas: &'a Draws,
     /// At most [`MAX_PICKS`], read and answered as [`Pick`] says.
     pub picks: &'a [Pick],
@@ -373,18 +391,19 @@ pub struct RenderData<'a> {
     /// it did.
     ///
     /// - A part of shading skips the passes after the view's draws (fog, depth of field, motion
-    ///   blur, bloom, color grading and lens). It also skips the sky, and is cleared to black. It's
-    ///   tonemapped only where it's light. The canvas draws over it.
+    ///   blur, bloom, color grading, lens and the view's blur). It also skips the sky, and is
+    ///   cleared to black. It's tonemapped only where it's light. The canvas draws over it.
     /// - An image comes from a frame drawn like the game's except for antialiasing, so those
     ///   passes make their images. The canvas doesn't draw over it.
+    /// - Either shows without `display`'s brightness and color vision, so its values stay.
     /// - The frames after antialias afresh, and reflect what the last frame showing the view's
     ///   light kept.
     pub view_mode: Option<ViewMode<'a>>,
     /// Pixels the view shows in place of `draws`, such as another process's game.
     ///
     /// They show where [`Pixels::at`] and [`Pixels::shown`] place them, as far as the view
-    /// reaches. The rest is the clear color. The frame then draws nothing in the view and answers its picks 0.
-    /// Pixels to show again that no frame wrote at their size show nothing.
+    /// reaches. The rest is the clear color. The frame then draws nothing in the view and answers
+    /// its picks 0. Pixels to show again that no frame wrote at their size show nothing.
     pub pixels: Option<Pixels<'a>>,
 }
 
@@ -415,10 +434,6 @@ impl Pixels<'_> {
 
 /// How to set up a renderer.
 pub struct Settings<'a> {
-    /// The app's name, which GPU tools such as RenderDoc show.
-    pub app_name: &'a str,
-    /// Run under Vulkan validation.
-    pub validation: bool,
     /// Use the GPU whose name contains this, ignoring case.
     pub gpu: Option<&'a str>,
     /// Present at the display's refresh rate, rather than as fast as frames are rendered.
@@ -456,6 +471,12 @@ pub struct Settings<'a> {
     ///   unfinished copies nothing. So what's in flight stays within three frames' budgets, however
     ///   far the frames outpace the copy engine.
     pub upload_budget: u64,
+    /// Make the pipelines of these engine shaders at the start, beside the renderer's own: those
+    /// the first frame is known to draw with, by [`Shaders::engine`]'s names.
+    ///
+    /// The sprite shader's are always made then. The frame that brings any other shader makes its
+    /// pipelines, and waits for them. A name that isn't an engine shader's panics.
+    pub shaders: &'a [&'a str],
     /// Make every pipeline through a pipeline cache holding this.
     ///
     /// If [`Renderer::pipeline_cache`] gave it on the same GPU and driver, its pipelines are made

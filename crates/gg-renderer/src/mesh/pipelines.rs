@@ -11,7 +11,7 @@ use tracing::warn;
 
 use super::{DepthOnly, GpuShader, MeshPass};
 use crate::parallel::{self, Making};
-use crate::{Uploads, shader, shadow};
+use crate::{Shaders, Uploads, shader, shadow};
 
 /// A shader's geometry for its pipelines.
 ///
@@ -171,15 +171,71 @@ fn visibility_pipeline(
     )
 }
 
-/// A shader's pipelines: its geometry's, its meshlets' and its visibility buffer's.
-///
-/// The geometry's and the meshlets' each come with their depth-only pipelines. A shader without
-/// meshlets has neither of the last two.
-type Made = (
-    (Pipeline, Option<DepthOnly>),
-    Option<(Pipeline, Option<DepthOnly>)>,
-    Option<Pipeline>,
-);
+/// Draws shader `added` on the canvas, from `spirv`, its [module](shader::Added::canvas) for that.
+fn canvas_pipeline(device: &Arc<Device>, added: &shader::Added, spirv: &[u8]) -> Result<Pipeline> {
+    Pipeline::graphics(
+        device,
+        &GraphicsDesc {
+            name: &format!("{} canvas", added.name),
+            spirv,
+            vertex: c"vertex_main",
+            mesh: None,
+            fragment: Some(c"canvas_main"),
+            format: Format::HDR.with_ids(),
+            blend: Blend::Through,
+            depth_write: false,
+            ids_write: added.ids,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        },
+    )
+}
+
+/// The pipelines of the engine's shaders made as the renderer starts, until a frame brings each
+/// shader.
+pub(super) struct Early(Vec<(shader::Added, Made)>);
+
+impl Early {
+    /// Makes the pipelines of the sprite shader, which every `Shaders` has, and of the engine's
+    /// shaders `names` names ([`Settings::shaders`](crate::Settings::shaders)).
+    pub(super) fn new(device: &Arc<Device>, names: &[&str]) -> Result<Self> {
+        let mut shaders = Shaders::default();
+        for name in names {
+            (shaders.add_engine(name)).expect("the engine has the shader");
+        }
+        let added: Vec<_> = (shaders.changes.into_iter())
+            .filter_map(|change| match change {
+                shader::Change::Added(added) => Some(added),
+                shader::Change::Removed(_) => None,
+            })
+            .collect();
+        let made: Result<Vec<_>> = thread::scope(|scope| {
+            let making = added.iter().map(|added| making(scope, device, added));
+            let making: Vec<_> = making.collect();
+            making.into_iter().map(Making::made).collect()
+        });
+        Ok(Self(added.into_iter().zip(made?).collect()))
+    }
+
+    /// Takes the pipelines made for `added`, if any were: of a shader of its name and code.
+    fn take(&mut self, added: &shader::Added) -> Option<Made> {
+        let same = |early: &shader::Added| {
+            (&early.name, &early.spirv, early.blend) == (&added.name, &added.spirv, added.blend)
+        };
+        let at = self.0.iter().position(|(early, _)| same(early))?;
+        Some(self.0.swap_remove(at).1)
+    }
+}
+
+/// A shader's pipelines.
+struct Made {
+    /// Its geometry's, with its depth-only ones.
+    view: (Pipeline, Option<DepthOnly>),
+    canvas: Option<Pipeline>,
+    /// Its meshlets', likewise, and its visibility buffer's. A shader without meshlets has neither.
+    meshlets: Option<(Pipeline, Option<DepthOnly>)>,
+    visibility: Option<Pipeline>,
+}
 
 /// Starts making `added`'s pipelines on `scope`'s threads, each group on a thread of its own.
 fn making<'scope>(
@@ -199,6 +255,8 @@ fn making<'scope>(
         };
         geometry.pipelines(device, added.blend, added.ids)
     });
+    let canvas = (added.canvas.as_deref())
+        .map(|spirv| parallel::make(scope, move || canvas_pipeline(device, added, spirv)));
     // A model shader's meshlets, through the device's mesh shaders if it has them, with the
     // shader's own fragment shaders.
     let meshlets = (added.meshlets.as_deref()).map(|meshlets| {
@@ -233,9 +291,12 @@ fn making<'scope>(
         })
     });
     parallel::make(scope, move || {
-        let view = view.made()?;
-        let meshlets = meshlets.map(Making::made).transpose()?;
-        Ok((view, meshlets, visibility.map(Making::made).transpose()?))
+        Ok(Made {
+            view: view.made()?,
+            canvas: canvas.map(Making::made).transpose()?,
+            meshlets: meshlets.map(Making::made).transpose()?,
+            visibility: visibility.map(Making::made).transpose()?,
+        })
     })
 }
 
@@ -245,47 +306,47 @@ impl MeshPass {
     /// A recompiled shader's new pipeline replaces the old one, which retires until the GPU is done
     /// with it. If the new one can't be made, it warns and keeps the old one. A removed shader
     /// stays removed. Then it takes the scene's changes as frame `frame`'s, the next to begin.
+    /// Returns whether any of that changes what's drawn.
     ///
     /// # Panics
     ///
     /// - If they come from another `Shaders` than earlier ones.
-    pub(crate) fn add_shaders(&mut self, uploads: &mut Uploads, frame: u64) -> Result<()> {
+    pub(crate) fn add_shaders(&mut self, uploads: &mut Uploads, frame: u64) -> Result<bool> {
         let _zone = gg_core::zone!();
+        let changed = !uploads.shaders.is_empty();
         // Threads start only for shaders to add, because starting a scope allocates, and frames
         // don't.
         if !uploads.shaders.is_empty() {
             let changes = mem::take(&mut uploads.shaders);
             let device = self.device.clone();
-            // Every added shader's pipelines on threads of their own, then each change in turn.
+            // Every added shader's pipelines on threads of their own, except those made at the
+            // start, then each change in turn.
             thread::scope(|scope| {
                 let making: Vec<_> = (changes.iter())
                     .map(|change| match change {
-                        shader::Change::Added(added) => Some(making(scope, &device, added)),
+                        shader::Change::Added(added) => {
+                            let early = self.early.take(added);
+                            Some(early.ok_or_else(|| making(scope, &device, added)))
+                        }
                         shader::Change::Removed(_) => None,
                     })
                     .collect();
                 for (change, making) in changes.iter().zip(making) {
-                    self.add_shader(change, making)?;
+                    self.add_shader(change, making.map(|early| early.or_else(Making::made)))?;
                 }
                 Ok::<_, Error>(())
             })?;
         }
-        self.scene.apply(&mut uploads.scene, frame);
-        Ok(())
+        Ok(self.scene.apply(&mut uploads.scene, frame) || changed)
     }
 
-    /// Takes `change`: drops a removed shader's pipelines, or takes an added one's as `making`
-    /// makes them.
+    /// Takes `change`: drops a removed shader's pipelines, or takes an added one's, `made` or not.
     ///
     /// # Panics
     ///
     /// - Like [`MeshPass::add_shaders`].
-    /// - If an added shader has nothing `making`.
-    fn add_shader(
-        &mut self,
-        change: &shader::Change,
-        making: Option<Making<'_, Made>>,
-    ) -> Result<()> {
+    /// - If an added shader has nothing `made`.
+    fn add_shader(&mut self, change: &shader::Change, made: Option<Result<Made>>) -> Result<()> {
         let added = match change {
             shader::Change::Added(added) => added,
             shader::Change::Removed(index) => {
@@ -296,9 +357,7 @@ impl MeshPass {
                 return Ok(());
             }
         };
-        let made = making
-            .expect("an added shader's pipelines are being made")
-            .made();
+        let made = made.expect("an added shader's pipelines are made");
         let index = added.index as usize;
         // A recompiled shader replaces one the pass has. Any other shader is its `Shaders`' next.
         let follows = if added.replacement {
@@ -324,9 +383,10 @@ impl MeshPass {
         let writes_depth = shader::writes_depth(added.blend);
         match self.shaders.get_mut(index) {
             Some(Some(old)) => match made {
-                Ok(((pipeline, depth_only), meshlets, visibility)) => {
-                    (old.pipeline, old.depth_only) = (pipeline, depth_only);
-                    (old.meshlets, old.visibility) = (meshlets, visibility);
+                Ok(made) => {
+                    (old.pipeline, old.depth_only) = made.view;
+                    old.canvas = made.canvas;
+                    (old.meshlets, old.visibility) = (made.meshlets, made.visibility);
                     old.writes_depth = writes_depth;
                 }
                 Err(error) => warn!(
@@ -337,9 +397,15 @@ impl MeshPass {
             },
             Some(None) => unreachable!("its `Shaders` drops a removed shader's replacement"),
             None => {
-                let ((pipeline, depth_only), meshlets, visibility) = made?;
+                let Made {
+                    view: (pipeline, depth_only),
+                    canvas,
+                    meshlets,
+                    visibility,
+                } = made?;
                 self.shaders.push(Some(GpuShader {
                     pipeline,
+                    canvas,
                     depth_only,
                     meshlets,
                     visibility,

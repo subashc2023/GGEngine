@@ -49,6 +49,8 @@ pub const MAX_BUFFER_READS: usize = 4;
 /// Its own buffers ([`Graph::buffer`]) last from frame to frame. The frames keep each buffer for
 /// the frames after that add one of its name no larger. The buffer holds what the last of those
 /// frames left there.
+///
+/// A frame that shows what an earlier one drew holds all of these ([`Graph::held`]).
 #[derive(Default)]
 pub struct Graph {
     pub(crate) images: Vec<ImageDecl>,
@@ -58,6 +60,8 @@ pub struct Graph {
     pub(crate) uses: Vec<(ImageId, Use)>,
     /// Each pass's buffer uses, likewise.
     pub(crate) buffer_uses: Vec<(BufferId, BufferUse)>,
+    /// The image it takes as the frames before left it ([`Graph::held`]), if any.
+    pub(crate) held: Option<ImageId>,
 }
 
 /// A buffer of a graph's own: its debug name and its bytes.
@@ -403,6 +407,7 @@ impl Graph {
         self.passes.clear();
         self.uses.clear();
         self.buffer_uses.clear();
+        self.held = None;
     }
 
     /// The frame's `target`th target, as [`Frames::begin`](crate::Frames::begin) takes them. It's
@@ -435,6 +440,29 @@ impl Graph {
     /// If a side is 0.
     pub fn hdr(&mut self, name: &'static str, size: [u32; 2]) -> ImageId {
         self.transient(name, ImageKind::Hdr, size)
+    }
+
+    /// The image of [`Graph::hdr`]'s that an earlier frame's graph named `name`, `size` pixels, as
+    /// that frame left it, for this frame to show again.
+    ///
+    /// The frame lets go of nothing the frames before it made. Every image keeps its memory, and
+    /// every buffer what it holds, though this graph doesn't declare it. So the next frame that
+    /// declares them all goes on as if the frames between hadn't been.
+    ///
+    /// Ask [`Frames::holds`](crate::Frames::holds) first whether the image is still there.
+    ///
+    /// # Panics
+    ///
+    /// - The graph has images of its own already, which could take the image's memory.
+    /// - As the frame begins, if the frames don't hold the image.
+    pub fn held(&mut self, name: &'static str, size: [u32; 2]) -> ImageId {
+        assert!(
+            self.images().next().is_none(),
+            "image {name:?} is held, so it's the first of the graph's own"
+        );
+        let image = self.hdr(name, size);
+        self.held = Some(image);
+        image
     }
 
     /// A graph image of IDs, `size` pixels, named `name`. A pass renders it beside its colors,
@@ -676,10 +704,12 @@ impl Graph {
                 "pass {label:?} uses image {}, which isn't the graph's",
                 image.0
             );
-            // A graph image is undefined until a pass writes it, so no pass may read it before then.
+            // A graph image is undefined until a pass writes it, so no pass may read it before
+            // then.
             let used = self.uses[..start].iter().any(|&(used, _)| used == image);
+            let written = used || self.held == Some(image);
             assert!(
-                self.kind(image).is_none() || used || use_.access().discards,
+                self.kind(image).is_none() || written || use_.access().discards,
                 "pass {label:?} uses image {} before any pass writes it, but it's the graph's own, \
                  undefined until then",
                 image.0
@@ -732,7 +762,8 @@ impl Graph {
         &self.buffer_uses[self.passes[pass.0 as usize].buffer_uses.clone()]
     }
 
-    /// The first and the last of the passes that use `image`, if any does.
+    /// The first and the last of the passes that use `image`, if any does. A held image is in use
+    /// from the first pass on.
     pub(crate) fn lifetime(&self, image: ImageId) -> Option<(usize, usize)> {
         let mut lifetime = None;
         for (i, pass) in self.passes.iter().enumerate() {
@@ -740,7 +771,8 @@ impl Graph {
                 .iter()
                 .any(|&(used, _)| used == image)
             {
-                let (first, _) = lifetime.unwrap_or((i, i));
+                let start = if self.held == Some(image) { 0 } else { i };
+                let (first, _) = lifetime.unwrap_or((start, i));
                 lifetime = Some((first, i));
             }
         }

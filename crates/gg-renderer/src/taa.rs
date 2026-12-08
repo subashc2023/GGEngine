@@ -216,6 +216,8 @@ impl History {
 /// over.
 pub(crate) struct Plan {
     pass: PassId,
+    /// The frame's number, as the last resolving frame's is told.
+    frame: u64,
     size: [u32; 2],
     drawn: [ImageId; 3],
     target: ImageId,
@@ -286,7 +288,7 @@ impl TaaPass {
     }
 
     /// Declares in `graph` the resolve of frame `frame`'s `drawn` colors, depth and motion, `size`
-    /// pixels.
+    /// pixels. Frames that showed a kept view don't count in `frame`.
     ///
     /// A [`History`]'s targets start at `first`, in pairs: colors, offsets' draws, flicker test's.
     ///
@@ -325,6 +327,7 @@ impl TaaPass {
         let pass = seen.into_iter().fold(pass, |pass, image| pass.write(image));
         Plan {
             pass: pass.add(),
+            frame,
             size,
             drawn,
             target,
@@ -344,7 +347,6 @@ impl TaaPass {
         plan: &Plan,
         drawn: Drawn,
     ) -> Result<()> {
-        let number = frame.number();
         let mut pass = frame.compute(plan.pass);
         let last = self.last.filter(|_| plan.history.is_some());
         let previous = last.map_or(drawn.unjittered, |last| last.clip_from_world);
@@ -384,7 +386,7 @@ impl TaaPass {
         pass.dispatch([across, down, 1]);
         self.resolved += 1;
         self.last = Some(Resolved {
-            frame: number,
+            frame: plan.frame,
             size: plan.size,
             clip_from_world: drawn.unjittered,
             exposure: drawn.exposure,

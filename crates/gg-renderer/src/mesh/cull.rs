@@ -974,6 +974,13 @@ impl MeshPass {
         (bounds.runs > 0).then_some(bounds)
     }
 
+    /// Whether any run of `draws` or the scene writes depth, so that it can cast a shadow.
+    pub(crate) fn casts(&self, draws: &Draws) -> bool {
+        let scene = self.scene.runs().iter().map(|run| run.shader);
+        let mut shaders = scene.chain(draws.runs.iter().map(|run| run.shader));
+        shaders.any(|shader| culled_shader(&self.shaders, shader).is_some())
+    }
+
     /// Culls the runs of `draws` and the scene for the first pass, as `plan` declared.
     ///
     /// It culls the runs with drawable meshes and opaque shaders, for the view (`seen`) and

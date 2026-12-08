@@ -196,6 +196,7 @@ pub struct Device {
     hung: AtomicBool,
     debug_utils: Option<ext::debug_utils::Device>,
     swapchain_fn: Option<khr::swapchain::Device>,
+    hdr_metadata_fn: Option<ext::hdr_metadata::Device>,
     /// Whether presents signal fences once done with their semaphores (swapchain maintenance).
     present_fences: bool,
     graphics: Queue,
@@ -360,6 +361,10 @@ impl Device {
         }
         if let Some(name) = present_fences {
             extensions.push(name.as_ptr());
+        }
+        let hdr_metadata = chosen.hdr_metadata && surface.is_some();
+        if hdr_metadata {
+            extensions.push(vk::EXT_HDR_METADATA_NAME.as_ptr());
         }
         if uploads == UploadPath::HostImageCopy {
             extensions.push(vk::EXT_HOST_IMAGE_COPY_NAME.as_ptr());
@@ -544,6 +549,8 @@ impl Device {
             },
             debug_utils,
             swapchain_fn: surface.map(|_| khr::swapchain::Device::new(instance.raw(), &raw)),
+            hdr_metadata_fn: hdr_metadata
+                .then(|| ext::hdr_metadata::Device::new(instance.raw(), &raw)),
             present_fences: present_fences.is_some(),
             instance: instance.clone(),
             physical,
@@ -1295,6 +1302,11 @@ impl Device {
     /// The swapchain functions. Only a device opened for a surface has them.
     pub(crate) fn swapchain_fn(&self) -> Option<&khr::swapchain::Device> {
         self.swapchain_fn.as_ref()
+    }
+
+    /// What tells a display what HDR frames hold, on a device that can.
+    pub(crate) fn hdr_metadata_fn(&self) -> Option<&ext::hdr_metadata::Device> {
+        self.hdr_metadata_fn.as_ref()
     }
 
     /// Whether presents can signal fences once done with their semaphores

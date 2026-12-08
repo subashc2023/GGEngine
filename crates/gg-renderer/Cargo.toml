@@ -7,17 +7,21 @@ publish.workspace = true
 
 [dependencies]
 # derive, for the plain data that shaders read: vertices, parameters and the texture handles in
-# them, and push constants.
-bytemuck = { workspace = true, features = ["derive"] }
-epaint.workspace = true
+# them, and push constants. min_const_generics, for arrays of any length among it.
+bytemuck = { workspace = true, features = ["derive", "min_const_generics"] }
+epaint = { workspace = true, optional = true }
 gg-core.workspace = true
 gg-gpu.workspace = true
 tracing.workspace = true
 
+[features]
+# egui's UI over the frame and in windows of its own, which gg-engine's `dev` turns on.
+egui = ["dep:epaint"]
+
 [dev-dependencies]
 egui.workspace = true
-# The tests' skies, of 16-bit floats.
-half.workspace = true
+# The crate itself, so that its tests have `egui` in a build of this package alone.
+gg-renderer = { workspace = true, features = ["egui"] }
 png.workspace = true
 
 # The GPU tests have a main of their own, like gg-gpu's: it sets the Vulkan loader's

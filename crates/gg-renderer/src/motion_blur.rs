@@ -183,7 +183,8 @@ impl MotionBlurPass {
         }
     }
 
-    /// Records `plan`'s passes and keeps this frame's view for the next.
+    /// Records `plan`'s passes in frame `number` and keeps this frame's view for the next. Frames
+    /// that showed a kept view don't count in `number`.
     ///
     /// The passes blur against the frame before's view if that frame blurred at this size and the
     /// view isn't `cut` to its viewpoint. Otherwise they blur as though the camera stood still.
@@ -192,9 +193,9 @@ impl MotionBlurPass {
         frame: &mut Frame<'_>,
         plan: &Plan,
         drawn: Drawn,
+        number: u64,
         cut: bool,
     ) -> Result<()> {
-        let number = frame.number();
         let previous = (self.last)
             .filter(|last| !cut && last.frame + 1 == number && last.size == plan.size)
             .map_or(drawn.unjittered, |last| last.clip_from_world);

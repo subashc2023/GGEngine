@@ -9,27 +9,24 @@ publish.workspace = true
 arboard.workspace = true
 bevy_mikktspace.workspace = true
 bytemuck.workspace = true
-egui.workspace = true
+egui = { workspace = true, optional = true }
 egui-winit = { workspace = true, optional = true }
-fdsm.workspace = true
 gilrs.workspace = true
 gg-api = { workspace = true, optional = true }
 gg-core.workspace = true
 gg-macros.workspace = true
+gg-msdf.workspace = true
 gg-relay.workspace = true
 gg-renderer.workspace = true
-half.workspace = true
+gg-ui.workspace = true
 harfrust.workspace = true
-image.workspace = true
 kira.workspace = true
-ktx2.workspace = true
 mlua.workspace = true
 png.workspace = true
 rapier2d.workspace = true
 rapier3d.workspace = true
 rayon-core.workspace = true
-# Development builds' file dialogs, and the message box a shipped game shows as it fails.
-rfd.workspace = true
+rfd = { workspace = true, optional = true }
 ron.workspace = true
 scoped-tls.workspace = true
 serde.workspace = true
@@ -43,8 +40,10 @@ winit.workspace = true
 zstd.workspace = true
 zune-jpeg.workspace = true
 # Unused: named so that the root Cargo.toml's pins of the crates beneath mlua and rapier hold.
-# byteorder's is for its features: see the root Cargo.toml.
+# byteorder, either, smallvec, thiserror and zerocopy are for their features: see the root
+# Cargo.toml.
 byteorder.workspace = true
+either.workspace = true
 glamx.workspace = true
 mlua-sys.workspace = true
 nalgebra.workspace = true
@@ -53,7 +52,10 @@ parry3d-f64.workspace = true
 rapier-glam.workspace = true
 safe_arch.workspace = true
 simba.workspace = true
+smallvec.workspace = true
+thiserror.workspace = true
 wide.workspace = true
+zerocopy = { workspace = true, optional = true }
 
 # Refuses C++ flags that would let Luau's scripts give other bits on one platform than on another,
 # and a Luau without the engine's patch.
@@ -72,11 +74,22 @@ tracing-subscriber.workspace = true
 tracy = ["gg-core/tracy"]
 # Development tooling, which development builds turn on and shipping builds never do: the tool API,
 # hot reload of games' shaders, textures, models, fonts, prefabs, sounds and music and patches of
-# their code, assets' ID files, the OS's file dialogs, for now, and the UI: egui's passes and its
-# input, through egui-winit, the dock, the title bars the UI draws, and the Inspector's and the
-# Performance panel's UI. A build without it keeps egui for its types alone, which `Ui`'s methods
-# name.
-dev = ["dep:gg-api", "dep:egui-winit", "dep:subsecond"]
+# their code, assets' ID files, the OS's file dialogs, and the UI: egui's passes and its input,
+# through egui-winit, the dock, the title bars the UI draws, and the Inspector's and the Performance
+# panel's UI. A build without it has no egui, and no `Layer::ui`.
+#
+# zstd's defaults and zerocopy only match what the cooker builds them with (the root Cargo.toml says
+# why).
+dev = [
+    "dep:egui",
+    "dep:egui-winit",
+    "dep:gg-api",
+    "dep:rfd",
+    "dep:subsecond",
+    "dep:zerocopy",
+    "gg-renderer/egui",
+    "zstd/default",
+]
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -86,6 +99,7 @@ windows-sys = { workspace = true, features = [
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
+    "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
     "Win32_UI_HiDpi",
@@ -98,6 +112,17 @@ windows-sys = { workspace = true, features = [
 # whose signal the interrupt module takes on every Unix.
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+# Apple's gamepads and their haptics, which the pads module reads and shakes. Also the display kept
+# on, AppKit's Quit, and the message box.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+dispatch2.workspace = true
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-haptics.workspace = true
+objc2-foundation.workspace = true
+objc2-game-controller.workspace = true
 
 # The Windows modules' tests make windows of their own, which need the process's module handle.
 [target.'cfg(target_os = "windows")'.dev-dependencies]

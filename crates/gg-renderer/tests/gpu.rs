@@ -20,17 +20,19 @@ use std::time::{Duration, Instant};
 
 use bytemuck::NoUninit;
 use gg_core::math::{self, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
+use gg_gpu::ColorSpace;
 use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
-    Channel, Circle, ColorGrading, DEFAULT_UPLOAD_BUDGET, DepthOfField, DrawCounts, Draws,
-    Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines, ImageKind, Lens, Light,
-    LightKind, Line, Lod, Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map, Material,
-    Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh, ModelVertex,
-    MotionBlur, Outline, PackedVertex, Particles, Pick, Pixels, Projection, Reflections,
-    RenderData, Renderer, Sampled, Sampler, Scene, Settings, Shader, Shaders, SkinVertex, Sky,
-    Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift, Tonemapper, Ui, UploadPath, Uploads,
-    ViewCallback, ViewMode, Viewpoint, Viewport, Workflow, Wrap,
+    Channel, Circle, ColorGrading, ColorVision, DEFAULT_UPLOAD_BUDGET, DepthOfField, DisplayOutput,
+    DrawCounts, Draws, Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines, Hdr,
+    ImageKind, Lens, Light, LightKind, Line, Lod, Lods, MAX_MESHLET_TRIANGLES,
+    MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets,
+    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles, Pick,
+    Pixels, Projection, Reflections, RenderData, Renderer, Sampled, Sampler, Scene, Settings,
+    Shader, Shaders, SkinVertex, Sky, Sprite, SpriteSheet, Texels, Texture, Textures, TiltShift,
+    Tonemapper, Ui, UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint, Viewport, Vulkan,
+    Workflow, Wrap,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -63,7 +65,10 @@ fn main() -> ExitCode {
         cut_sprites_write_depth_and_cut_out,
         batches_match_their_reference,
         circles_match_their_reference,
+        panels_match_their_reference,
+        a_panel_shows_through_its_mask_once_that_has_streamed,
         text_matches_its_reference,
+        text_effects_match_their_reference,
         the_canvas_matches_its_reference,
         the_canvas_shows_its_colors_under_any_tonemapper,
         outlines_match_their_reference,
@@ -73,6 +78,16 @@ fn main() -> ExitCode {
         a_lone_bright_pixel_blooms_less_than_a_square_of_its_light,
         color_grading_transforms_as_it_says,
         dithering_keeps_a_gradients_mean_and_breaks_its_bands,
+        a_translucent_canvas_is_dithered_without_a_tonemapper,
+        dark_shades_have_no_bands,
+        black_stays_0_whatever_the_display_is_set_to,
+        hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak,
+        color_visions_part_confused_colors_and_keep_grays,
+        brightness_bends_the_mid_tones_alone,
+        a_view_blur_is_a_soft_defocus,
+        a_still_blurred_view_is_kept_and_goes_on_as_if_drawn,
+        a_kept_view_is_drawn_again_once_it_would_differ,
+        an_hdr_output_shows_outlines_and_ui_and_reads_back_sdr,
         exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one,
         exposure_meters_between_its_percentiles,
         a_viewports_exposure_adapts_apart_from_the_games_own,
@@ -134,6 +149,7 @@ fn main() -> ExitCode {
         a_rough_reflection_slides_with_the_view,
         a_rough_balls_reflection_holds_still_as_the_view_turns,
         a_rough_reflection_takes_in_its_own_surface_alone,
+        a_reflection_keeps_its_light_beside_what_is_too_rough,
         normals_images_show_as_normals,
         the_back_depth_holds_closed_meshes_far_sides,
         a_balls_hidden_side_shows_in_the_floor,
@@ -160,6 +176,7 @@ fn main() -> ExitCode {
         surfaces_cast_no_shadows_on_themselves,
         shadowed_models_match_their_reference,
         sprites_cast_and_take_shadows,
+        shadow_maps_wait_for_a_caster,
         lines_match_their_reference,
         lines_show_whole_over_faces_they_lie_on,
         grids_match_their_reference,
@@ -170,6 +187,7 @@ fn main() -> ExitCode {
         a_view_in_the_ui_matches_its_reference,
         replaced_shaders_draw_from_the_next_frame,
         pipelines_go_through_the_cache,
+        pipelines_made_at_the_start_draw_alike,
         capturing_needs_renderdoc,
         depth_matches_its_reference,
         levels_of_detail_match_their_reference,
@@ -259,6 +277,7 @@ fn main() -> ExitCode {
         reflections_mirror_what_lights_light_under_a_dark_sky,
         reflections_leave_what_they_dont_take_as_it_is,
         reflections_mirror_about_the_shading_normal,
+        a_reflection_keeps_its_light_beside_what_is_too_rough,
         normals_images_show_as_normals,
         the_back_depth_holds_closed_meshes_far_sides,
         views_show_parts_of_shading_and_images_in_place_of_light,
@@ -267,6 +286,7 @@ fn main() -> ExitCode {
         fog_dims_and_lights_as_its_integral_says,
         fog_of_no_density_or_opacity_changes_nothing,
         fogged_scenes_match_their_reference,
+        a_still_blurred_view_is_kept_and_goes_on_as_if_drawn,
         auto_exposed_frames_match_their_reference,
         surfaces_cast_no_shadows_on_themselves,
         shadowed_models_match_their_reference,
@@ -318,11 +338,15 @@ const CLEAR: [f32; 4] = [0.02, 0.03, 0.05, 1.0];
 /// A small upload budget, in bytes a frame, so a test's larger assets take several frames.
 const SMALL_BUDGET: u64 = 64 << 10;
 
-/// Settings that validate and upload by `uploads` if given, else by the GPU's best way.
+/// Vulkan under validation, loading as a run loads it, for a test of a renderer's own start. Others
+/// share [`harness::instance`].
+fn vulkan() -> Vulkan {
+    Vulkan::load("renderer gpu tests", true, false)
+}
+
+/// Settings that upload by `uploads` if given, else by the GPU's best way.
 fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
     Settings {
-        app_name: "renderer gpu tests",
-        validation: true,
         gpu: None,
         vsync: false,
         uploads,
@@ -331,6 +355,7 @@ fn settings(uploads: Option<UploadPath>) -> Settings<'static> {
         visibility_buffer: true,
         half_size_occlusion: None,
         upload_budget: DEFAULT_UPLOAD_BUDGET,
+        shaders: &[],
         pipeline_cache: None,
         pipeline_cache_file: None,
         capture: None,
@@ -428,6 +453,7 @@ impl Stores {
         RenderData {
             clear_color: CLEAR,
             tonemapper: Tonemapper::None,
+            display: DisplayOutput::default(),
             antialiasing: Antialiasing::None,
             render_scale: 1.0,
             exposure: 1.0,
@@ -445,6 +471,7 @@ impl Stores {
             depth_of_field: None,
             motion_blur: None,
             lens: Lens::NONE,
+            view_blur: 0.0,
             viewport,
             viewpoint,
             origin: DVec3::ZERO,
@@ -624,7 +651,7 @@ fn ui_matches_its_reference() {
         };
         let data = stores.data(filling([WIDTH, HEIGHT]), Viewpoint::default(), &draws);
         assert!(
-            renderer.render(data, ui, &mut []).expect("a frame"),
+            renderer.render_with_ui(data, ui, &mut []).expect("a frame"),
             "an offscreen image can always be rendered into"
         );
     }
@@ -1346,23 +1373,137 @@ fn circles_match_their_reference() {
     check(renderer, "circles", WIDTH, HEIGHT);
 }
 
-/// Glyphs of a ring and a square against their reference.
+/// Panels against their reference.
 ///
-/// This test computes the glyphs' distance field.
+/// - a rounded panel with a border;
+/// - a shade from opaque to clear across, over a sprite;
+/// - a soft glow;
+/// - a panel half revealed from the left;
+/// - a panel with a band of light across it;
+/// - a pill, its radius past half its height, and a border thinner than a pixel.
 ///
-/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
-///   smoothed over a pixel.
-/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
-///
-/// Drawing the whole quad would change hundreds of pixels.
-fn text_matches_its_reference() {
-    const WIDTH: u32 = 320;
+/// Dropping the rounding, the easing or the softness changes hundreds of pixels.
+fn panels_match_their_reference() {
+    const WIDTH: u32 = 240;
     const HEIGHT: u32 = 160;
-    /// Each cell's texels across and down, and how far their distances reach.
-    const CELL: u32 = 32;
-    const RANGE: f32 = 8.0;
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let orange = Vec4::new(0.9, 0.35, 0.05, 1.0);
+    let size = Vec2::new(64.0, 56.0);
+    let under = Sprite {
+        color: orange,
+        ..Sprite::default()
+    };
+    let mut draws = Draws::default();
+    let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    draws.push_sprite(
+        at(0.0, 40.0) * Mat4::from_scale(Vec3::new(64.0, 24.0, 1.0)),
+        under,
+    );
+    let bordered = Panel {
+        radius: 14.0,
+        border: 4.0,
+        border_color: Vec4::ONE,
+        ..Panel::plain(size, blue)
+    };
+    let glow = Panel {
+        softness: 28.0,
+        ..Panel::plain(size, orange)
+    };
+    let revealed = Panel {
+        reveal: 0.5,
+        ..Panel::down(size, Vec4::ONE, blue)
+    };
+    let shining = Panel {
+        shine: Vec2::new(0.5, 0.2),
+        shine_color: Vec4::new(0.8, 0.8, 0.8, 0.0),
+        ..Panel::plain(size, blue)
+    };
+    let pill = Panel {
+        radius: 100.0,
+        border: 0.5,
+        border_color: Vec4::ONE,
+        ..Panel::plain(Vec2::new(64.0, 24.0), blue * 0.5)
+    };
+    for (x, y, panel) in [
+        (-78.0, 40.0, bordered),
+        (0.0, 40.0, Panel::across(size, blue, blue.with_w(0.0))),
+        (78.0, 40.0, glow),
+        (-78.0, -40.0, revealed),
+        (0.0, -40.0, shining),
+        (78.0, -40.0, pill),
+    ] {
+        draws.push_panel(&mut stores.shaders, at(x, y), &panel);
+    }
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "panels", WIDTH, HEIGHT);
+}
+
+/// A panel shows only where its mask has alpha. Until the mask has streamed nothing shows, not the
+/// whole panel through the white pixel that stands in for a texture.
+fn a_panel_shows_through_its_mask_once_that_has_streamed() {
+    const SIDE: u32 = 32;
+    let mut renderer = renderer(SIDE, SIDE);
+    let mut stores = Stores::default();
+    let mask = (stores.textures)
+        .reserve("mask", [4, 4], Mipmaps::AlphaWeighted)
+        .expect("a texture");
+    let panel = Panel {
+        mask: Some(mask),
+        ..Panel::plain(Vec2::splat(32.0), Vec4::ONE)
+    };
+    let mut draws = Draws::default();
+    draws.push_panel(&mut stores.shaders, Mat4::IDENTITY, &panel);
+    let (view, viewpoint) = (filling([SIDE; 2]), pixel_viewpoint(SIDE));
+    // The middles of its left half and its right one.
+    let mut halves = |stores: &mut Stores| {
+        settle(&mut renderer, stores, view, viewpoint, &draws);
+        // What was streamed last shows in the frame after.
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+        let frame = frame_pixels(&mut renderer);
+        [[6, 16], [26, 16]].map(|at| pixel_at(&frame, SIDE, at))
+    };
+    let waits = halves(&mut stores);
+    // Its left half covers, and its right doesn't.
+    let pixels = [
+        [255, 255, 255, 255],
+        [255; 4],
+        [255, 255, 255, 0],
+        [255, 255, 255, 0],
+    ];
+    let pixels: Vec<u8> = pixels.concat().repeat(4);
+    (stores.textures).fill(mask, pixels).expect("its pixels");
+    let shows = halves(&mut stores);
+    shut_down(renderer);
+    for pixel in waits {
+        assert!(close(pixel, CLEARED), "{pixel:?} before its mask came");
+    }
+    assert!(close(shows[0], [255; 4]), "{:?} where it covers", shows[0]);
+    assert!(close(shows[1], CLEARED), "{:?} where it doesn't", shows[1]);
+}
+
+/// How far the distances of [`ring_and_square`]'s field reach, in its texels.
+const FIELD_RANGE: f32 = 8.0;
+
+/// A field of two cells, a ring then a square, as a font's field holds glyphs.
+fn ring_and_square(stores: &mut Stores) -> Texture {
+    /// Each cell's texels across and down.
+    const CELL: u32 = 32;
     // Signed distances inward from the edges, in texels, at each texel's middle.
     let ring = |x: f32, y: f32| {
         let from = Vec2::new(x, y).length();
@@ -1383,21 +1524,44 @@ fn text_matches_its_reference() {
             for x in 0..CELL {
                 let middle = CELL as f32 / 2.0;
                 let distance = cell(x as f32 + 0.5 - middle, y as f32 + 0.5 - middle);
-                let byte = ((distance / RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                let byte = ((distance / FIELD_RANGE + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
                 pixels.extend_from_slice(&[byte; 4]);
             }
         }
     }
-    let field = stores
-        .textures
-        .add("field", [CELL * 2, CELL], pixels, Texels::Data);
-    let field = field.expect("a field");
-    let glyph = |cell: f32, color: [f32; 4]| Glyph {
-        color: Vec4::from(color),
+    let field = (stores.textures).add("field", [CELL * 2, CELL], pixels, Texels::Data);
+    field.expect("a field")
+}
+
+/// Cell `cell` of [`ring_and_square`]'s `field`: 0 for the ring, 1 for the square.
+fn glyph_of(field: Texture, cell: f32, color: Vec4) -> Glyph {
+    Glyph {
+        color,
         field,
         rect: [Vec2::new(cell / 2.0, 0.0), Vec2::new(cell / 2.0 + 0.5, 1.0)],
-        range: RANGE,
-    };
+        range: FIELD_RANGE,
+        grow: 0.0,
+        softness: 0.0,
+        under: None,
+    }
+}
+
+/// Glyphs of a ring and a square against their reference.
+///
+/// This test computes the glyphs' distance field.
+///
+/// - Rings are 8 to 120 pixels across, from a quarter of a pixel a texel to nearly four. Each is
+///   smoothed over a pixel.
+/// - Squares keep square corners: one plain, one turned, one half transparent and one small.
+///
+/// Drawing the whole quad would change hundreds of pixels.
+fn text_matches_its_reference() {
+    const WIDTH: u32 = 320;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    let glyph = |cell, color: [f32; 4]| glyph_of(field, cell, Vec4::from(color));
     // 40 pixels a unit, around the origin.
     let viewpoint = Viewpoint {
         projection: Projection::Orthographic {
@@ -1464,6 +1628,96 @@ fn text_matches_its_reference() {
         &draws,
     );
     check(renderer, "text", WIDTH, HEIGHT);
+}
+
+/// Outlines, shadows and glows under glyphs, against their reference.
+///
+/// Along the top, over an orange bar:
+///
+/// - a ring and a square, each outlined, the square's outline round at its corners;
+/// - the two half transparent, whose outlines must not show through them;
+/// - an outline alone, its square left out.
+///
+/// Along the bottom: a soft shadow set off from its square, a glow round a ring, an outline and a
+/// glow that ask for more than the field reaches, and a small outlined ring.
+///
+/// Drawing the half transparent square's outline whole changes over 1,000 pixels.
+fn text_effects_match_their_reference() {
+    const WIDTH: u32 = 400;
+    const HEIGHT: u32 = 160;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let field = ring_and_square(&mut stores);
+    // A pixel a unit, around the origin.
+    let viewpoint = Viewpoint {
+        projection: Projection::Orthographic {
+            height: HEIGHT as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    };
+    let at = |x: f32, y: f32, size: f32| {
+        Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_scale(Vec3::new(size, size, 1.0))
+    };
+    let mut draws = Draws::default();
+    let orange = Sprite {
+        color: Vec4::new(0.9, 0.4, 0.1, 1.0),
+        ..Sprite::default()
+    };
+    let bar = Mat4::from_scale(Vec3::new(380.0, 24.0, 1.0));
+    draws.push_sprite(
+        Mat4::from_translation(Vec3::new(0.0, 40.0, 0.0)) * bar,
+        orange,
+    );
+    let blue = Vec4::new(0.05, 0.2, 0.8, 1.0);
+    let plain = |cell, color| glyph_of(field, cell, color);
+    let outline = |cell, grow, color: Vec4, under| Glyph {
+        grow,
+        under: Some(under),
+        ..glyph_of(field, cell, color)
+    };
+    let soft = |cell, grow, softness, color| Glyph {
+        grow,
+        softness,
+        ..glyph_of(field, cell, color)
+    };
+    let half = Vec4::new(1.0, 1.0, 1.0, 0.5);
+    let glyphs = [
+        (at(-160.0, 40.0, 72.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(-160.0, 40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(-80.0, 40.0, 72.0), outline(1.0, 2.0, blue, 1.0)),
+        (at(-80.0, 40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (
+            at(0.0, 40.0, 72.0),
+            outline(0.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(0.0, 40.0, 72.0), plain(0.0, half)),
+        (
+            at(80.0, 40.0, 72.0),
+            outline(1.0, 2.0, blue.with_w(0.5), 0.5),
+        ),
+        (at(80.0, 40.0, 72.0), plain(1.0, half)),
+        (at(160.0, 40.0, 72.0), outline(1.0, 2.0, Vec4::ONE, 0.0)),
+        (at(-156.0, -44.0, 72.0), soft(1.0, 0.0, 3.0, blue)),
+        (at(-160.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(-80.0, -40.0, 72.0), soft(0.0, 1.0, 3.0, orange.color)),
+        (at(-80.0, -40.0, 72.0), plain(0.0, Vec4::ONE)),
+        (at(0.0, -40.0, 72.0), outline(1.0, 100.0, blue, 1.0)),
+        (at(0.0, -40.0, 72.0), plain(1.0, Vec4::ONE)),
+        (at(80.0, -40.0, 72.0), soft(0.0, 0.0, 100.0, orange.color)),
+        (at(150.0, -40.0, 16.0), outline(0.0, 2.0, blue, 1.0)),
+        (at(150.0, -40.0, 16.0), plain(0.0, Vec4::ONE)),
+    ];
+    let glyphs = glyphs.map(|(at, glyph)| (at, glyph, 0));
+    draws.extend_glyphs(&mut stores.shaders, glyphs.into_iter());
+    let view = filling([WIDTH, HEIGHT]);
+    // More frames than are in flight.
+    for _ in 0..3 {
+        render_without_ui(&mut renderer, stores.data(view, viewpoint, &draws));
+    }
+    settle(&mut renderer, &mut stores, view, viewpoint, &draws);
+    check(renderer, "text_effects", WIDTH, HEIGHT);
 }
 
 /// A view's canvas over its world, against its reference.
@@ -4968,7 +5222,7 @@ fn a_view_in_the_ui_matches_its_reference() {
             ..stores.data(filling(size), viewpoint, &draws)
         };
         assert!(
-            renderer.render(data, ui, &mut []).expect("a frame"),
+            renderer.render_with_ui(data, ui, &mut []).expect("a frame"),
             "an offscreen image can always be rendered into"
         );
         let pixels = (renderer.read_back())
@@ -5630,6 +5884,1299 @@ fn dithering_keeps_a_gradients_mean_and_breaks_its_bands() {
         rounding_strays > 0.2,
         "rounding keeps the mean within {rounding_strays}, which tells dithering nothing"
     );
+}
+
+/// A viewpoint of a unit to a pixel, from the middle of a view `height` pixels high.
+fn pixel_viewpoint(height: u32) -> Viewpoint {
+    Viewpoint {
+        projection: Projection::Orthographic {
+            height: height as f32,
+            near: -1.0,
+            far: 1.0,
+        },
+        ..Viewpoint::default()
+    }
+}
+
+/// Draws of `colors` as columns of even widths, left to right, over a view of `size` pixels seen
+/// from [`pixel_viewpoint`].
+fn columns(stores: &mut Stores, size: [u32; 2], colors: &[Vec3]) -> Draws {
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let [width, height] = size.map(|side| side as f32);
+    let column = width / colors.len() as f32;
+    let mut draws = Draws::default();
+    for (i, color) in colors.iter().enumerate() {
+        let middle = (i as f32 + 0.5) * column - width / 2.0;
+        let at = Mat4::from_scale_rotation_translation(
+            Vec3::new(column, height, 1.0),
+            Quat::IDENTITY,
+            Vec3::new(middle, 0.0, 0.0),
+        );
+        draws.push(square, flat, at, color.extend(1.0));
+    }
+    draws
+}
+
+/// A sprite of linear RGBA `color` on the canvas, over the pixels from `[x, y]`, the view's bottom
+/// left first, `size` across and up.
+fn canvas_sprite(canvas: &mut Draws, [x, y]: [f32; 2], size: [f32; 2], color: [f32; 4]) {
+    let middle = Vec3::new(x + size[0] / 2.0, y + size[1] / 2.0, 0.0);
+    let at = Mat4::from_translation(middle) * Mat4::from_scale(Vec3::new(size[0], size[1], 1.0));
+    let color = Vec4::from(color);
+    canvas.push_sprite(
+        at,
+        Sprite {
+            color,
+            ..Sprite::default()
+        },
+    );
+}
+
+/// A headless renderer's last frame in `space` as linear light, SDR's white at 1.
+///
+/// The frame showed `hdr`. ST 2084's and BT.2087's inverses decode HDR10.
+fn frame_light(renderer: &mut Renderer, space: ColorSpace, hdr: Hdr) -> Vec<Vec3> {
+    let pixels = frame_pixels(renderer);
+    match space {
+        ColorSpace::Srgb => {
+            let decoded = |byte: u8| {
+                let value = f32::from(byte) / 255.0;
+                if value <= 0.04045 {
+                    value / 12.92
+                } else {
+                    math::libm::powf((value + 0.055) / 1.055, 2.4)
+                }
+            };
+            let chunks = pixels.as_chunks::<4>().0.iter();
+            chunks
+                .map(|&[r, g, b, _]| Vec3::from([r, g, b].map(decoded)))
+                .collect()
+        }
+        ColorSpace::ScRgb => {
+            let white = hdr.paper_white / ColorSpace::SCRGB_ONE;
+            let chunks = pixels.as_chunks::<8>().0.iter();
+            chunks
+                .map(|pixel| {
+                    let at =
+                        |i: usize| math::from_half(u16::from_le_bytes([pixel[i], pixel[i + 1]]));
+                    Vec3::new(at(0), at(2), at(4)) / white
+                })
+                .collect()
+        }
+        ColorSpace::Hdr10 => {
+            // In nits.
+            let decoded = |code: u32| {
+                let p = math::libm::powf(code as f32 / 1023.0, 1.0 / 78.84375);
+                let ratio = (p - 0.835_937_5).max(0.0) / (18.851_563 - 18.6875 * p);
+                10_000.0 * math::libm::powf(ratio, 1.0 / 0.159_301_76)
+            };
+            let chunks = pixels.as_chunks::<4>().0.iter();
+            chunks
+                .map(|&pixel| {
+                    let word = u32::from_le_bytes(pixel);
+                    let [r, g, b] = [0, 10, 20].map(|shift| decoded((word >> shift) & 1023));
+                    let light = Vec3::new(
+                        1.660_491 * r - 0.587_641 * g - 0.072_850 * b,
+                        -0.124_550 * r + 1.132_9 * g - 0.008_349 * b,
+                        -0.018_151 * r - 0.100_579 * g + 1.118_73 * b,
+                    );
+                    light / hdr.paper_white
+                })
+                .collect()
+        }
+    }
+}
+
+/// Black is 0 to the bit, in SDR, scRGB and HDR10, whatever is set.
+///
+/// It's black in the view, under a half black canvas and under an opaque one, through each
+/// tonemapper, brightness and color vision, blurred or not. An OLED display then turns it off.
+fn black_stays_0_whatever_the_display_is_set_to() {
+    const SIZE: [u32; 2] = [32, 16];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let draws = columns(&mut stores, SIZE, &[Vec3::ZERO]);
+    let mut canvas = Draws::default();
+    canvas_sprite(&mut canvas, [0.0, 0.0], [8.0, 16.0], [0.0, 0.0, 0.0, 1.0]);
+    canvas_sprite(&mut canvas, [8.0, 0.0], [8.0, 16.0], [0.0, 0.0, 0.0, 0.5]);
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    for space in [ColorSpace::Srgb, ColorSpace::ScRgb, ColorSpace::Hdr10] {
+        renderer.set_offscreen_color_space(space);
+        for tonemapper in Tonemapper::ALL {
+            for brightness in [0.25, 1.0, 4.0] {
+                for color_vision in ColorVision::ALL {
+                    for view_blur in [0.0, 1.0] {
+                        let display = DisplayOutput {
+                            hdr: Some(Hdr::default()),
+                            brightness,
+                            color_vision,
+                        };
+                        let data = RenderData {
+                            clear_color: [0.0, 0.0, 0.0, 1.0],
+                            tonemapper,
+                            display,
+                            view_blur,
+                            canvas: &canvas,
+                            ..stores.data(viewport, viewpoint, &draws)
+                        };
+                        render_without_ui(&mut renderer, data);
+                        let pixels = frame_pixels(&mut renderer);
+                        let lit =
+                            match space {
+                                ColorSpace::Srgb => (pixels.as_chunks::<4>().0.iter())
+                                    .any(|pixel| pixel[..3] != [0; 3]),
+                                ColorSpace::ScRgb => (pixels.as_chunks::<8>().0.iter())
+                                    .any(|pixel| pixel[..6] != [0; 6]),
+                                // Alpha has the top 2 bits.
+                                ColorSpace::Hdr10 => (pixels.as_chunks::<4>().0.iter())
+                                    .any(|&pixel| u32::from_le_bytes(pixel) << 2 != 0),
+                            };
+                        assert!(
+                            !lit,
+                            "black isn't 0 in {space:?} through {tonemapper:?}, blurred by \
+                             {view_blur}, with {display:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    shut_down(renderer);
+}
+
+/// HDR shows SDR's mid-tones as SDR does, and rolls highlights off to the display's peak.
+///
+/// In scRGB and HDR10, at two paper whites and peaks:
+///
+/// - Up to each tonemapper's knee, gray shows as its SDR formula says, AgX's as its SDR frame.
+/// - Past the knee, it brightens with the light, over SDR's. The brightest light reaches the peak,
+///   and nothing passes it.
+/// - Without a tonemapper, light shows as drawn, up to the peak.
+/// - The canvas's white shows at the paper white, and so does what's brighter on it.
+fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
+    const GRAYS: [f32; 12] = [
+        0.02, 0.05, 0.18, 0.5, 0.75, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0, 65_504.0,
+    ];
+    const COLUMN: u32 = 8;
+    const SIZE: [u32; 2] = [COLUMN * GRAYS.len() as u32, 16];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let draws = columns(&mut stores, SIZE, &GRAYS.map(Vec3::splat));
+    // Along the bottom: white, then five times it.
+    let mut canvas = Draws::default();
+    canvas_sprite(&mut canvas, [0.0, 0.0], [16.0, 4.0], [1.0; 4]);
+    canvas_sprite(&mut canvas, [16.0, 0.0], [16.0, 4.0], [5.0, 5.0, 5.0, 1.0]);
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let mut shown = |space, tonemapper, hdr| {
+        renderer.set_offscreen_color_space(space);
+        let data = RenderData {
+            tonemapper,
+            display: DisplayOutput {
+                hdr: Some(hdr),
+                ..DisplayOutput::default()
+            },
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let light = frame_light(&mut renderer, space, hdr);
+        let at = |x: u32, y: u32| light[(y * SIZE[0] + x) as usize];
+        let grays: Vec<f32> = (0..GRAYS.len() as u32)
+            .map(|i| {
+                // The middle pixels' mean, as HDR10 is dithered.
+                let pixels = (2..6).flat_map(|x| (2..10).map(move |y| [x, y]));
+                let sum: f32 = pixels.map(|[x, y]| at(i * COLUMN + x, y).y).sum();
+                sum / 32.0
+            })
+            .collect();
+        (grays, [at(8, 14).y, at(24, 14).y])
+    };
+    let aces = |v: f32| {
+        (v * (v + 0.024_578_6) - 0.000_090_537) / (v * (0.983_729 * v + 0.432_951) + 0.238_081)
+    };
+    let dim = Hdr {
+        paper_white: 300.0,
+        peak: 600.0,
+    };
+    for hdr in [Hdr::default(), dim] {
+        let headroom = hdr.peak / hdr.paper_white;
+        for tonemapper in Tonemapper::ALL {
+            let (sdr, _) = shown(ColorSpace::Srgb, tonemapper, hdr);
+            for (space, tolerance) in [(ColorSpace::ScRgb, 0.002), (ColorSpace::Hdr10, 0.02)] {
+                let what = format!("{space:?} through {tonemapper:?} with {hdr:?}");
+                let (got, canvas) = shown(space, tonemapper, hdr);
+                for (gray, (&got, &sdr)) in GRAYS.into_iter().zip(got.iter().zip(&sdr)) {
+                    // What the tonemapper's formula shows the gray at, where this knows it.
+                    let want = match tonemapper {
+                        Tonemapper::PbrNeutral => {
+                            let less = if gray < 0.08 {
+                                gray - 6.25 * gray * gray
+                            } else {
+                                0.04
+                            };
+                            let (x, d) = (gray - less, headroom - 0.76);
+                            let rolled = headroom - d * d / (x + d - 0.76);
+                            Some(if x < 0.76 { x } else { rolled })
+                        }
+                        Tonemapper::Aces => (gray <= 1.0).then(|| aces(gray)),
+                        Tonemapper::Agx => None,
+                        Tonemapper::None => Some(gray.min(headroom)),
+                    };
+                    if let Some(want) = want {
+                        assert!(
+                            (got - want).abs() <= tolerance * want + 1e-4,
+                            "{what}: {gray} shows at {got} times white, not {want}"
+                        );
+                    } else if gray <= 1.0 {
+                        // SDR's frame is dithered in steps of 8 bits.
+                        assert!(
+                            (got - sdr).abs() <= 0.01 * sdr + 0.002,
+                            "{what}: {gray} shows at {got} times white, and at {sdr} in SDR"
+                        );
+                    } else {
+                        assert!(
+                            got > sdr,
+                            "{what}: {gray} shows at {got}, under SDR's {sdr}"
+                        );
+                    }
+                }
+                assert!(
+                    got.is_sorted_by(|a, b| a < b) || tonemapper == Tonemapper::None,
+                    "{what}: brighter light doesn't show brighter: {got:?}"
+                );
+                let most = got[GRAYS.len() - 1];
+                assert!(
+                    (0.99 * headroom..=1.005 * headroom).contains(&most),
+                    "{what}: the brightest light shows at {most} times white, not {headroom}"
+                );
+                for white in canvas {
+                    assert!(
+                        (white - 1.0).abs() <= tolerance,
+                        "{what}: the canvas's white shows at {white} times the paper white"
+                    );
+                }
+            }
+        }
+    }
+    shut_down(renderer);
+}
+
+/// Each color vision parts two colors its eye confuses, and leaves every gray as it is.
+///
+/// The colors are as far apart to that eye as Machado's matrices say. Grays stay to the bit in SDR
+/// and scRGB, past white too.
+fn color_visions_part_confused_colors_and_keep_grays() {
+    const SIZE: [u32; 2] = [128, 16];
+    // Machado, Oliveira and Fernandes's, as shaders/tonemap.slang has them, with a pair nearly
+    // alike to each eye.
+    let visions = [
+        (
+            ColorVision::Protanopia,
+            [
+                Vec3::new(0.152_286, 1.052_583, -0.204_868),
+                Vec3::new(0.114_503, 0.786_281, 0.099_216),
+                Vec3::new(-0.003_882, -0.048_116, 1.051_998),
+            ],
+            [Vec3::new(0.6, 0.15, 0.1), Vec3::new(0.25, 0.2, 0.1)],
+        ),
+        (
+            ColorVision::Deuteranopia,
+            [
+                Vec3::new(0.367_322, 0.860_646, -0.227_968),
+                Vec3::new(0.280_085, 0.672_501, 0.047_413),
+                Vec3::new(-0.011_820, 0.042_940, 0.968_881),
+            ],
+            [Vec3::new(0.6, 0.15, 0.1), Vec3::new(0.0, 0.4, 0.075)],
+        ),
+        (
+            ColorVision::Tritanopia,
+            [
+                Vec3::new(1.255_528, -0.076_749, -0.178_779),
+                Vec3::new(-0.078_411, 0.930_809, 0.147_602),
+                Vec3::new(0.004_733, 0.691_367, 0.303_900),
+            ],
+            [Vec3::new(0.1, 0.3, 0.7), Vec3::new(0.05, 0.375, 0.35)],
+        ),
+    ];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let viewport = filling(SIZE);
+    // 0 to twice white, so half of them are past it.
+    let grays: Vec<Vec3> = (0..64).map(|i| Vec3::splat(i as f32 / 31.5)).collect();
+    let gray_draws = columns(&mut stores, SIZE, &grays);
+    let pairs = visions.map(|(.., pair)| columns(&mut stores, SIZE, &pair));
+    let hdr = Hdr::default();
+    let mut show = |renderer: &mut Renderer, space, color_vision, draws: &Draws| {
+        renderer.set_offscreen_color_space(space);
+        settle(renderer, &mut stores, viewport, viewpoint, draws);
+        let data = RenderData {
+            display: DisplayOutput {
+                hdr: Some(hdr),
+                color_vision,
+                ..DisplayOutput::default()
+            },
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+    };
+    for space in [ColorSpace::Srgb, ColorSpace::ScRgb] {
+        show(&mut renderer, space, ColorVision::Off, &gray_draws);
+        let off = frame_pixels(&mut renderer);
+        for (vision, ..) in visions {
+            show(&mut renderer, space, vision, &gray_draws);
+            let on = frame_pixels(&mut renderer);
+            assert!(off == on, "{vision:?} changes grays in {space:?}");
+        }
+    }
+    for ((vision, sees, pair), draws) in visions.into_iter().zip(&pairs) {
+        let seen = |[a, b]: [Vec3; 2]| {
+            let eye = |color: Vec3| Vec3::from(sees.map(|row| row.dot(color)));
+            (eye(a) - eye(b)).length()
+        };
+        // The middles of the two columns.
+        let mut shown = |vision| {
+            show(&mut renderer, ColorSpace::Srgb, vision, draws);
+            let light = frame_light(&mut renderer, ColorSpace::Srgb, hdr);
+            [light[32], light[96]]
+        };
+        let off = shown(ColorVision::Off);
+        assert!(
+            (off[0] - pair[0]).length() < 0.01 && (off[1] - pair[1]).length() < 0.01,
+            "off, {pair:?} shows as {off:?}"
+        );
+        let (before, after) = (seen(off), seen(shown(vision)));
+        assert!(
+            before < 0.07 && after > 0.25,
+            "{vision:?}'s eye sees {pair:?} {before} apart uncorrected, and {after} corrected"
+        );
+    }
+    shut_down(renderer);
+}
+
+/// The player's brightness bends the mid-tones, the view's and the canvas's alike.
+///
+/// - Each color's brightest channel is raised to 1 over it, and the hue stays.
+/// - Black, white and HDR's light past white stay.
+/// - A brightness of 1, or none that's finite, changes no byte under any tonemapper.
+/// - A tool's view of an image shows without it.
+fn brightness_bends_the_mid_tones_alone() {
+    const SIZE: [u32; 2] = [128, 16];
+    const COLUMN: u32 = 32;
+    let brown = Vec3::new(0.4, 0.2, 0.1);
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let colors = [Vec3::ZERO, brown, Vec3::ONE, Vec3::splat(3.0)];
+    let draws = columns(&mut stores, SIZE, &colors);
+    // The view's brown, over the bottom of its black.
+    let mut canvas = Draws::default();
+    let [r, g, b] = brown.to_array();
+    canvas_sprite(&mut canvas, [0.0, 0.0], [32.0, 4.0], [r, g, b, 1.0]);
+    let viewport = filling(SIZE);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let hdr = Hdr::default();
+    let mut render = |renderer: &mut Renderer, brightness, tonemapper, view_mode| {
+        let data = RenderData {
+            tonemapper,
+            display: DisplayOutput {
+                hdr: Some(hdr),
+                brightness,
+                ..DisplayOutput::default()
+            },
+            canvas: &canvas,
+            view_mode,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        render_without_ui(renderer, data);
+    };
+    for (space, past) in [(ColorSpace::Srgb, 1.0), (ColorSpace::ScRgb, 3.0)] {
+        renderer.set_offscreen_color_space(space);
+        for brightness in [0.5, 1.0, 2.0] {
+            render(&mut renderer, brightness, Tonemapper::None, None);
+            let light = frame_light(&mut renderer, space, hdr);
+            let at = |x: u32, y: u32| light[(y * SIZE[0] + x) as usize];
+            let bent = brown * (math::libm::powf(0.4, 1.0 / brightness) / 0.4);
+            let wants = [Vec3::ZERO, bent, Vec3::ONE, Vec3::splat(past)];
+            let column = |i: usize| at(i as u32 * COLUMN + 16, 4);
+            let shown = (wants.into_iter().enumerate())
+                .map(|(i, want)| (column(i), want))
+                .chain([(at(16, 14), bent)]);
+            for (got, want) in shown {
+                assert!(
+                    (got - want).abs().max_element() <= 0.005 * past,
+                    "at a brightness of {brightness}, {space:?} shows {got}, not {want}"
+                );
+            }
+        }
+    }
+    renderer.set_offscreen_color_space(ColorSpace::Srgb);
+    for tonemapper in Tonemapper::ALL {
+        render(&mut renderer, 1.0, tonemapper, None);
+        let unset = frame_pixels(&mut renderer);
+        render(&mut renderer, f32::NAN, tonemapper, None);
+        let nan = frame_pixels(&mut renderer);
+        assert!(unset == nan, "{tonemapper:?} shows NaN's brightness");
+        render(&mut renderer, 2.0, tonemapper, None);
+        let brighter = frame_pixels(&mut renderer);
+        assert!(unset != brighter, "{tonemapper:?} shows no brightness");
+    }
+    let image = Some(ViewMode::Image("view colors"));
+    render(&mut renderer, 1.0, Tonemapper::None, image);
+    let unset = frame_pixels(&mut renderer);
+    render(&mut renderer, 2.0, Tonemapper::None, image);
+    assert!(
+        unset == frame_pixels(&mut renderer),
+        "an image a tool reads shows the player's brightness"
+    );
+    shut_down(renderer);
+}
+
+/// A blurred view is out of focus: an edge spreads as a Gaussian does, as wide as asked.
+///
+/// - At each blur, the edge's spread is that share of a 40th of the view's shorter side, 6 pixels.
+///   At 1, its profile is the Gaussian's, rising pixel by pixel without a step or a kink.
+/// - Detail is gone rather than glowing: stripes of 4 pixels are even.
+/// - An even color stays, and so does the canvas, sharp.
+/// - 0, less and NaN change no byte, and make none of the blur's images.
+/// - It holds under TAA at half the render scale, and is dithered without a tonemapper.
+fn a_view_blur_is_a_soft_defocus() {
+    const SIZE: [u32; 2] = [320, 240];
+    const WIDEST: f32 = 6.0;
+    // scRGB then holds light as it is.
+    let hdr = Hdr {
+        paper_white: ColorSpace::SCRGB_ONE,
+        peak: 1_000.0,
+    };
+    let display = DisplayOutput {
+        hdr: Some(hdr),
+        ..DisplayOutput::default()
+    };
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let viewport = filling(SIZE);
+    let edge = columns(&mut stores, SIZE, &[Vec3::ZERO, Vec3::splat(0.8)]);
+    let stripes: Vec<Vec3> = (0..80).map(|i| Vec3::splat((i % 2) as f32)).collect();
+    let stripes = columns(&mut stores, SIZE, &stripes);
+    let even = columns(&mut stores, SIZE, &[Vec3::new(0.3, 0.5, 0.05)]);
+    // Over the view's middle 8 pixels, along its bottom.
+    let mut canvas = Draws::default();
+    canvas_sprite(&mut canvas, [156.0, 0.0], [8.0, 8.0], [1.0; 4]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &even);
+    renderer.set_offscreen_color_space(ColorSpace::ScRgb);
+    let mut row = |renderer: &mut Renderer, draws: &Draws, view_blur, y: u32| -> Vec<Vec3> {
+        let data = RenderData {
+            display,
+            view_blur,
+            canvas: &canvas,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(renderer, data);
+        let start = (y * SIZE[0]) as usize;
+        frame_light(renderer, ColorSpace::ScRgb, hdr)[start..start + SIZE[0] as usize].to_vec()
+    };
+    // The blur weighs light by 1 over 1 plus its brightest channel, so the edge is even in that.
+    let weighed = |light: f32| light / (1.0 + light);
+    for blur in [0.1, 0.25, 0.5, 0.75, 1.0] {
+        let shown = row(&mut renderer, &edge, blur, 100);
+        let profile: Vec<f32> = shown
+            .iter()
+            .map(|light| weighed(light.y) / weighed(0.8))
+            .collect();
+        // Each step's share of the rise, at the boundary between two pixels.
+        let steps: Vec<(f32, f32)> = (1..)
+            .zip(profile.windows(2))
+            .map(|(x, pair)| (x as f32, pair[1] - pair[0]))
+            .collect();
+        let risen: f32 = steps.iter().map(|(_, step)| step).sum();
+        let middle: f32 = steps.iter().map(|(x, step)| x * step).sum::<f32>() / risen;
+        let variance: f32 = (steps.iter())
+            .map(|(x, step)| (x - middle) * (x - middle) * step)
+            .sum::<f32>()
+            / risen;
+        let (got, want) = (math::libm::sqrtf(variance), blur * WIDEST);
+        assert!(
+            (got - want).abs() < 0.05 * want + 0.05 && (middle - 160.0).abs() < 0.05,
+            "a blur of {blur} spreads the edge at {middle} by {got} pixels, not {want}"
+        );
+        assert!(
+            steps.iter().all(|&(_, step)| step > -1e-3),
+            "a blur of {blur} doesn't rise across the edge"
+        );
+        if blur == 1.0 {
+            for (x, &got) in (0..).zip(&profile) {
+                let deviations = (x as f32 + 0.5 - 160.0) / WIDEST;
+                let want = 0.5 * (1.0 + math::libm::erff(deviations / SQRT_2));
+                // Two levels' mix, which is near a Gaussian but not one.
+                assert!(
+                    (got - want).abs() < 0.03,
+                    "the edge is {got} risen at {x}, not a Gaussian's {want}"
+                );
+            }
+            // The Gaussian's slope turns by at most 0.24 over its variance, a pixel.
+            let kink = (steps.windows(2))
+                .map(|pair| (pair[1].1 - pair[0].1).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                kink < 0.02,
+                "the edge's slope turns by {kink} within a pixel"
+            );
+        }
+    }
+    let striped = row(&mut renderer, &stripes, 1.0, 100);
+    let inner = striped[40..280].iter().map(|light| light.y);
+    let (least, most) = inner.fold((f32::MAX, f32::MIN), |(least, most), light| {
+        (least.min(light), most.max(light))
+    });
+    assert!(
+        most - least < 0.01,
+        "blurred, stripes still range from {least} to {most}"
+    );
+    for (x, light) in row(&mut renderer, &even, 1.0, 100).into_iter().enumerate() {
+        let want = Vec3::new(0.3, 0.5, 0.05);
+        assert!(
+            (light - want).abs().max_element() < 0.002,
+            "blurred, {want} shows as {light} at {x}"
+        );
+    }
+    let over = row(&mut renderer, &edge, 1.0, 236);
+    for (x, light) in (150..170).zip(&over[150..170]) {
+        let on_canvas = (156..164).contains(&x);
+        assert_eq!(light.y == 1.0, on_canvas, "{light} on the canvas at {x}");
+    }
+
+    renderer.set_offscreen_color_space(ColorSpace::Srgb);
+    let mut render = |renderer: &mut Renderer, view_blur, antialiasing, render_scale| {
+        let data = RenderData {
+            view_blur,
+            antialiasing,
+            render_scale,
+            canvas: &canvas,
+            list_images: true,
+            ..stores.data(viewport, viewpoint, &edge)
+        };
+        render_without_ui(renderer, data);
+        let blurs = (renderer.images().iter()).any(|image| image.name.starts_with("view blur"));
+        (frame_pixels(renderer), blurs)
+    };
+    let (sharp, made) = render(&mut renderer, 0.0, Antialiasing::None, 1.0);
+    assert!(!made, "a view without a blur makes the blur's images");
+    for none in [-1.0, f32::NAN] {
+        let (pixels, made) = render(&mut renderer, none, Antialiasing::None, 1.0);
+        assert!(
+            pixels == sharp && !made,
+            "a blur of {none} changes the view"
+        );
+    }
+    let (blurred, made) = render(&mut renderer, 1.0, Antialiasing::None, 1.0);
+    assert!(made, "a blurred view makes the blur's images");
+    let rows = |pixels: &[u8], y: u32| region(pixels, SIZE[0], [0, y], [SIZE[0], 1]);
+    assert!(
+        (100..104).any(|y| rows(&blurred, y) != rows(&blurred, y + 1)),
+        "a blurred view isn't dithered without a tonemapper"
+    );
+    // At half the scale, the blur is the same share of the view.
+    for _ in 0..8 {
+        let (scaled, _) = render(&mut renderer, 1.0, Antialiasing::Taa, 0.5);
+        for x in [100, 150, 160, 170, 220] {
+            let (got, want) = (
+                pixel_at(&scaled, SIZE[0], [x, 100]),
+                pixel_at(&blurred, SIZE[0], [x, 100]),
+            );
+            assert!(
+                got[1].abs_diff(want[1]) <= 6,
+                "at half the scale, {got:?} at {x}, not {want:?}"
+            );
+        }
+    }
+    shut_down(renderer);
+}
+
+/// Without a tonemapper, what a translucent canvas covers is dithered, and flat colors aren't.
+///
+/// A gradient of the canvas's alpha over black, 13 steps of 8 bits wide, changes many times a row
+/// rather than at its bands' edges, and keeps its mean. The bare view keeps its colors, and so does
+/// an opaque canvas those of 8 bits.
+fn a_translucent_canvas_is_dithered_without_a_tonemapper() {
+    const SIZE: [u32; 2] = [256, 64];
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let viewport = filling(SIZE);
+    // Black above, where the gradient is. Gray along the bottom 16 rows.
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let mut draws = Draws::default();
+    let gray = Vec4::new(0.2, 0.2, 0.2, 1.0);
+    let bottom = Mat4::from_scale_rotation_translation(
+        Vec3::new(256.0, 16.0, 1.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, -24.0, 0.0),
+    );
+    draws.push(square, flat, bottom, gray);
+    let alpha = |x: u32| 0.01 + 0.01 * (x as f32 + 0.5) / SIZE[0] as f32;
+    let mut canvas = Draws::default();
+    for x in 0..SIZE[0] {
+        let color = [1.0, 1.0, 1.0, alpha(x)];
+        canvas_sprite(&mut canvas, [x as f32, 32.0], [1.0, 32.0], color);
+    }
+    let light = math::libm::powf((124.0 / 255.0 + 0.055) / 1.055, 2.4);
+    let opaque = [light, light, light, 1.0];
+    canvas_sprite(&mut canvas, [0.0, 16.0], [256.0, 16.0], opaque);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let data = RenderData {
+        clear_color: [0.0, 0.0, 0.0, 1.0],
+        canvas: &canvas,
+        ..stores.data(viewport, viewpoint, &draws)
+    };
+    render_without_ui(&mut renderer, data);
+    let pixels = frame_pixels(&mut renderer);
+    shut_down(renderer);
+    let at = |x, y| pixel_at(&pixels, SIZE[0], [x, y]);
+    // Rows count from the top.
+    for y in 0..32 {
+        let changes = (1..SIZE[0]).filter(|&x| at(x, y) != at(x - 1, y)).count();
+        assert!(changes > 64, "row {y} changes only {changes} times");
+    }
+    for start in (0..SIZE[0]).step_by(16) {
+        let columns = start..start + 16;
+        let exact = |x: u32| 255.0 * (1.055 * math::libm::powf(alpha(x), 1.0 / 2.4) - 0.055);
+        let want = columns.clone().map(exact).sum::<f32>() / 16.0;
+        let sum: f32 = (columns.clone())
+            .flat_map(|x| (0..32).map(move |y| [x, y]))
+            .map(|[x, y]| f32::from(at(x, y)[1]))
+            .sum();
+        let got = sum / (16.0 * 32.0);
+        assert!(
+            (got - want).abs() < 0.1,
+            "columns {columns:?} average {got}, not {want}"
+        );
+    }
+    for y in 32..SIZE[1] {
+        for x in 0..SIZE[0] {
+            assert_eq!(at(x, y), [124, 124, 124, 255], "at ({x}, {y})");
+        }
+    }
+}
+
+/// A UI's dark shades have no bands: a panel's shade, a glow and a shadow, over daylight and over a
+/// page that covers the view, in 8 bits and in HDR10, with a tonemapper and without.
+///
+/// - Each 8 columns average what the shade is there: to a tenth of a step in 8 bits, and to a fifth
+///   in HDR10, which GPUs encode less exactly. A band is half a step off at its edges.
+/// - The same page again is the same to the bit, so a still one doesn't crawl.
+fn dark_shades_have_no_bands() {
+    const SIZE: [u32; 2] = [1024, 256];
+    const ACROSS: u32 = 8;
+    const DAYLIGHT: f32 = 0.79;
+    const PAGE: f32 = 0.006;
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let viewport = filling(SIZE);
+    let draws = columns(&mut stores, SIZE, &[Vec3::splat(DAYLIGHT)]);
+    let eased = |t: f32| {
+        let t = t.clamp(0.0, 1.0);
+        t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    };
+    let gray = |light: f32, alpha: f32| Vec3::splat(light).extend(alpha);
+    let size = SIZE.map(|side| side as f32);
+    // Taller than the view, so only its sides fade.
+    let soft = |color: Vec4| Panel {
+        softness: size[0] / 2.0,
+        ..Panel::plain(Vec2::new(size[0], 8.0 * size[0]), color)
+    };
+    let across = |left: Vec4, right: Vec4| Panel::across(size.into(), left, right);
+    let page = |light: f32| across(gray(light, 1.0), gray(light, 1.0));
+    // How far in from the nearer side, of half the width.
+    let inward = |x: f32| eased(2.0 * x.min(1.0 - x));
+    // The panels of each shade, and its light a share of the way across, over daylight.
+    type Light<'a> = &'a dyn Fn(f32, f32) -> f32;
+    let shades: [(&str, Vec<Panel>, Light<'_>); 4] = [
+        (
+            "a shade over daylight",
+            vec![across(gray(0.0, 1.0), gray(0.0, 0.9))],
+            &|x, day| day * 0.1 * eased(x),
+        ),
+        (
+            "a page's own shade",
+            vec![across(gray(0.0, 1.0), gray(PAGE, 1.0))],
+            &|x, _| PAGE * eased(x),
+        ),
+        (
+            "a glow on a black page",
+            vec![page(0.0), soft(gray(1.0, PAGE))],
+            &|x, _| PAGE * inward(x),
+        ),
+        (
+            "a shadow on a page",
+            vec![page(PAGE), soft(gray(0.0, 1.0))],
+            &|x, _| PAGE * (1.0 - inward(x)),
+        ),
+    ];
+    let canvases: Vec<Draws> = (shades.iter())
+        .map(|(_, panels, _)| {
+            let mut canvas = Draws::default();
+            let middle = Vec3::new(size[0] / 2.0, size[1] / 2.0, 0.0);
+            for panel in panels {
+                let at = Mat4::from_translation(middle);
+                canvas.push_panel(&mut stores.shaders, at, panel);
+            }
+            canvas
+        })
+        .collect();
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let hdr = Hdr::default();
+    let spaces = [
+        (ColorSpace::Srgb, 255.0, 0.1),
+        (ColorSpace::Hdr10, 1023.0, 0.2),
+    ];
+    for (space, steps, tolerance) in spaces {
+        renderer.set_offscreen_color_space(space);
+        // What the output holds `light` as, in its steps.
+        let encoded = |light: f32| match space {
+            ColorSpace::Hdr10 => {
+                let p = math::libm::powf(light * hdr.paper_white / 10_000.0, 0.159_301_76);
+                let ratio = (0.835_937_5 + 18.851_563 * p) / (1.0 + 18.6875 * p);
+                steps * math::libm::powf(ratio, 78.84375)
+            }
+            _ if light <= 0.003_130_8 => steps * light * 12.92,
+            _ => steps * (1.055 * math::libm::powf(light, 1.0 / 2.4) - 0.055),
+        };
+        for tonemapper in [Tonemapper::None, Tonemapper::PbrNeutral] {
+            let day = match tonemapper {
+                Tonemapper::None => DAYLIGHT,
+                _ => DAYLIGHT - 0.04,
+            };
+            for ((name, _, light), canvas) in shades.iter().zip(&canvases) {
+                let mut render = || {
+                    let data = RenderData {
+                        tonemapper,
+                        display: DisplayOutput {
+                            hdr: Some(hdr),
+                            ..DisplayOutput::default()
+                        },
+                        canvas,
+                        ..stores.data(viewport, viewpoint, &draws)
+                    };
+                    render_without_ui(&mut renderer, data);
+                    frame_pixels(&mut renderer)
+                };
+                let pixels = render();
+                let what = format!("{name} in {space:?} through {tonemapper:?}");
+                assert!(pixels == render(), "{what} changes as it rests");
+                let held = |x: u32, y: u32| {
+                    let pixel = pixel_at(&pixels, SIZE[0], [x, y]);
+                    match space {
+                        ColorSpace::Hdr10 => (u32::from_le_bytes(pixel) >> 10) & 1023,
+                        _ => u32::from(pixel[1]),
+                    }
+                };
+                let wanted = |x: u32| encoded(light((x as f32 + 0.5) / size[0], day));
+                for start in (0..SIZE[0]).step_by(ACROSS as usize) {
+                    let columns = start..start + ACROSS;
+                    let want = columns.clone().map(wanted).sum::<f32>() / ACROSS as f32;
+                    let at = columns.flat_map(|x| (0..SIZE[1]).map(move |y| (x, y)));
+                    let sum: u32 = at.map(|(x, y)| held(x, y)).sum();
+                    let got = sum as f32 / (ACROSS * SIZE[1]) as f32;
+                    assert!(
+                        (got - want).abs() < tolerance,
+                        "{what} averages step {got} from column {start}, not {want}"
+                    );
+                }
+            }
+        }
+    }
+    shut_down(renderer);
+}
+
+/// How many frames draw a still blurred view before it's kept: `SETTLED` in src/kept_view.rs.
+const SETTLED: u64 = 64;
+
+/// A world for the tests of kept views: a ball over a floor of mirrors, in a sun's shadow, with a
+/// burst of particles, and everything that accumulates over frames.
+struct Held {
+    renderer: Renderer,
+    stores: Stores,
+    ball: MeshDraw,
+    /// What every frame picks.
+    picks: &'static [Pick],
+}
+
+/// What a frame of [`Held`] shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HeldFrame {
+    size: [u32; 2],
+    /// The frame of the world's it's at, which moves the ball, the view and the particles.
+    at: u32,
+    view_blur: f32,
+    render_scale: f32,
+    display: DisplayOutput,
+}
+
+impl HeldFrame {
+    fn first() -> Self {
+        Self {
+            size: [192, 128],
+            at: 0,
+            view_blur: 0.0,
+            render_scale: 1.0,
+            display: DisplayOutput::default(),
+        }
+    }
+}
+
+impl Held {
+    fn new(picks: &'static [Pick]) -> Self {
+        let [width, height] = HeldFrame::first().size;
+        let mut stores = Stores::default();
+        let sky = sky_texture(&mut stores.textures, [128, 64], |x, y| {
+            let shade = 0.2 + 0.6 * (x / 8 % 2) as f32;
+            [shade, 0.5 * shade, 1.0 - y as f32 / 64.0]
+        });
+        stores.sky = Some(Sky {
+            texture: sky,
+            luminance: 1.0,
+            rotation: 0.0,
+        });
+        stores.lights = vec![Light {
+            kind: LightKind::Directional,
+            position: Vec3::ZERO,
+            direction: Vec3::new(-0.4, -1.0, -0.3).normalize(),
+            color: Vec3::splat(PI),
+            range: None,
+            shadow_distance: Some(20.0),
+        }];
+        let square = model_square(&mut stores.meshes);
+        let sphere = sphere(&mut stores.meshes, 0.5, 24, 48);
+        let mut draw = |mesh, color, workflow| {
+            let material = stores.materials.add(&Material {
+                base_color: color,
+                workflow,
+                ..Material::default()
+            });
+            MeshDraw::with_material(mesh, material, &stores.materials, &mut stores.shaders)
+        };
+        let floor = draw(square, Vec4::new(0.9, 0.9, 0.9, 1.0), metallic(1.0, 0.1));
+        let wall = draw(square, Vec4::new(0.1, 0.2, 0.85, 1.0), metallic(0.0, 0.5));
+        let ball = draw(sphere, Vec4::new(0.8, 0.1, 0.1, 1.0), metallic(0.0, 0.4));
+        let lying = Quat::from_rotation_x(-FRAC_PI_2);
+        let lying =
+            Mat4::from_scale_rotation_translation(Vec3::new(8.0, 8.0, 1.0), lying, Vec3::ZERO);
+        stores.scene.set(0, lying, &floor, 1);
+        let standing = Mat4::from_translation(Vec3::new(1.6, 0.8, -1.2));
+        let standing = standing * Mat4::from_scale(Vec3::new(1.0, 1.6, 1.0));
+        stores.scene.set(1, standing, &wall, 2);
+        Self {
+            renderer: renderer(width, height),
+            stores,
+            ball,
+            picks,
+        }
+    }
+
+    /// Renders `frame` under `canvas`, or a square, and picks `picks` besides its own.
+    fn render_over(&mut self, frame: HeldFrame, canvas: Option<&Draws>, picks: &[Pick]) {
+        let HeldFrame {
+            size,
+            at,
+            view_blur,
+            render_scale,
+            display,
+        } = frame;
+        let time = at as f32 / 60.0;
+        let mut draws = Draws::default();
+        draws.draw_scene();
+        let rolling = Vec3::new(-1.2 + time, 0.5, -1.0);
+        draws.push_draw(Mat4::from_translation(rolling), &self.ball, 3);
+        let place = Mat4::from_translation(Vec3::new(0.6, 1.4, -0.5));
+        draws.push_particles(Particles {
+            id: 9,
+            fresh: false,
+            most: 64,
+            now: f64::from(at),
+            tick: 1.0 / 60.0,
+            births: Births::none(place),
+            bursts: Bursts {
+                count: u32::from(at == 1),
+                size: 40,
+                time: 1.0,
+                ..Bursts::none(place)
+            },
+            emission: Emission {
+                shape: EmitterShape::Sphere { radius: 0.6 },
+                speed: [0.1, 0.3],
+                lifetime: [4.0; 2],
+                spin: [0.0; 2],
+                acceleration: Vec3::ZERO,
+                drag: 0.0,
+                size: [0.3; 2],
+                color: [Vec4::new(0.9, 0.7, 0.1, 0.9); 2],
+                texture: None,
+                cells: [1, 1],
+                additive: false,
+            },
+        });
+        let mut square = Draws::default();
+        canvas_sprite(
+            &mut square,
+            [20.0, 20.0],
+            [40.0, 24.0],
+            [0.9, 0.5, 0.1, 0.5],
+        );
+        let picks = [self.picks, picks].concat();
+        let viewpoint = Viewpoint {
+            position: DVec3::new(f64::from(time) * 0.5, 1.2, 4.0),
+            rotation: Quat::from_rotation_x(-0.2),
+            projection: Projection::Perspective {
+                fov: PI / 3.0,
+                near: 0.1,
+            },
+        };
+        let data = RenderData {
+            tonemapper: Tonemapper::PbrNeutral,
+            antialiasing: Antialiasing::Taa,
+            auto_exposure: Some(AutoExposure {
+                min: -4.0,
+                ..AutoExposure::default()
+            }),
+            ambient_occlusion: Some(AmbientOcclusion::default()),
+            reflections: Some(Reflections::default()),
+            motion_blur: Some(MotionBlur::default()),
+            bloom: 0.1,
+            time,
+            view_blur,
+            render_scale,
+            display,
+            canvas: canvas.unwrap_or(&square),
+            picks: &picks,
+            ..self.stores.data(filling(size), viewpoint, &draws)
+        };
+        render_without_ui(&mut self.renderer, data);
+    }
+
+    fn render(&mut self, frame: HeldFrame) {
+        self.render_over(frame, None, &[]);
+    }
+
+    /// Renders `frame`, and returns whether the view was kept for it.
+    fn keeps(&mut self, frame: HeldFrame) -> bool {
+        let before = self.renderer.frames_kept();
+        self.render(frame);
+        self.renderer.frames_kept() > before
+    }
+
+    fn pixels(&mut self) -> Vec<u8> {
+        frame_pixels(&mut self.renderer)
+    }
+}
+
+/// The most any channel of two frames' pixels differ by.
+fn apart(a: &[u8], b: &[u8]) -> u8 {
+    assert_eq!(a.len(), b.len());
+    (a.iter().zip(b))
+        .map(|(&a, &b)| a.abs_diff(b))
+        .max()
+        .unwrap_or(0)
+}
+
+/// A blurred view whose inputs stay is kept, and shows as one that frames go on drawing.
+///
+/// Three renderers play [`Held`]'s world. Then it holds behind a blur. One renderer keeps the view
+/// after [`SETTLED`] frames. The others never do, because they pick every frame. One of them goes
+/// on drawing the held world. The other holds it only for the frames the first drew.
+///
+/// - Each frame kept shows within 3 levels of the one drawn.
+/// - Once the world goes on, sharp, the first frame and those after are within 1 level of the
+///   shorter pause's. So what accumulates over frames goes on as if the frames kept hadn't been.
+/// - The frames kept let go of no memory, and those after take no more.
+fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
+    const PLAYED: u32 = 24;
+    // Past the frames after which a graph frees images left undeclared. Odd, because the images
+    // that frames write and read by turns must go on in turn.
+    const KEPT: u64 = 129;
+    const PICK: &[Pick] = &[Pick {
+        tag: 1,
+        pixel: [0, 0],
+    }];
+    let (mut keeping, mut drawing) = (Held::new(&[]), Held::new(PICK));
+    let mut shorter = Held::new(PICK);
+    let mut frame = HeldFrame::first();
+    for world in [&mut keeping, &mut drawing, &mut shorter] {
+        for _ in 0..8 {
+            world.render(frame);
+        }
+        assert!(world.renderer.streaming().is_empty());
+        for at in 1..=PLAYED {
+            world.render(HeldFrame { at, ..frame });
+        }
+    }
+    (frame.at, frame.view_blur) = (PLAYED, 1.0);
+    // The first frame finds that the blur changed, and the next copies the draws to compare with.
+    for held in 0..=SETTLED {
+        assert!(!keeping.keeps(frame), "kept after {held} frames");
+        drawing.render(frame);
+        shorter.render(frame);
+    }
+    let bytes = keeping.renderer.transient_bytes();
+    for held in 0..KEPT {
+        assert!(keeping.keeps(frame), "drawn after {held} frames kept");
+        drawing.render(frame);
+        let most = apart(&keeping.pixels(), &drawing.pixels());
+        assert!(most <= 3, "{most} levels off after {held} frames kept");
+        assert_eq!(keeping.renderer.transient_bytes(), bytes, "memory held");
+    }
+    assert_eq!(drawing.renderer.frames_kept(), 0, "a pick needs the IDs");
+    frame.view_blur = 0.0;
+    for after in 1..=24 {
+        frame.at += 1;
+        assert!(!keeping.keeps(frame), "kept, though the world goes on");
+        shorter.render(frame);
+        let most = apart(&keeping.pixels(), &shorter.pixels());
+        assert!(most <= 1, "{most} levels off in frame {after} after");
+        assert_eq!(keeping.renderer.transient_bytes(), bytes, "memory");
+    }
+    for world in [keeping, drawing, shorter] {
+        shut_down(world.renderer);
+    }
+}
+
+/// A kept view is drawn again for what would show otherwise, and only then.
+///
+/// src/kept_view.rs tests each input it compares. Here a renderer that keeps the view shows what
+/// one that always draws it shows, within 3 levels, as these change behind the pause:
+///
+/// - the canvas, the display's brightness, and HDR: the view stays kept;
+/// - a pick: one frame draws the view, answers as it should, and the next keeps it at once;
+/// - the window's size, and the render scale: the view is drawn until it settles;
+/// - a blur of 0, as a page of graphics settings asks for: every frame draws it.
+fn a_kept_view_is_drawn_again_once_it_would_differ() {
+    const PICK: Pick = Pick {
+        tag: 1,
+        pixel: [0, 0],
+    };
+    let hdr = Hdr::default();
+    let (mut keeping, mut drawing) = (Held::new(&[]), Held::new(&[PICK]));
+    let mut frame = HeldFrame {
+        at: 8,
+        view_blur: 1.0,
+        ..HeldFrame::first()
+    };
+    for world in [&mut keeping, &mut drawing] {
+        for at in 0..8 {
+            world.render(HeldFrame { at, ..frame });
+        }
+    }
+    // Renders the same in both until the first keeps the view, which takes `drawn` frames.
+    let settle = |keeping: &mut Held, drawing: &mut Held, frame: HeldFrame, drawn: u64| {
+        for i in 0..drawn {
+            assert!(!keeping.keeps(frame), "{frame:?} kept after {i} frames");
+            drawing.render(frame);
+        }
+        assert!(keeping.keeps(frame), "{frame:?} drawn after {drawn} frames");
+        drawing.render(frame);
+        let most = apart(&keeping.pixels(), &drawing.pixels());
+        assert!(most <= 3, "{frame:?} is {most} levels off");
+    };
+    settle(&mut keeping, &mut drawing, frame, SETTLED + 1);
+    let shown = keeping.pixels();
+
+    // What's over the view.
+    let mut canvas = Draws::default();
+    canvas_sprite(&mut canvas, [0.0, 0.0], [96.0, 128.0], [0.1, 0.2, 0.7, 0.5]);
+    let before = keeping.renderer.frames_kept();
+    for world in [&mut keeping, &mut drawing] {
+        world.render_over(frame, Some(&canvas), &[]);
+    }
+    assert_eq!(keeping.renderer.frames_kept(), before + 1, "another canvas");
+    let most = apart(&keeping.pixels(), &drawing.pixels());
+    assert!(most <= 3, "under another canvas, {most} levels off");
+    assert!(apart(&keeping.pixels(), &shown) > 20, "the canvas shows");
+
+    // The display.
+    frame.display.brightness = 1.5;
+    settle(&mut keeping, &mut drawing, frame, 0);
+    frame.display.hdr = Some(hdr);
+    for world in [&mut keeping, &mut drawing] {
+        (world.renderer).set_offscreen_color_space(ColorSpace::ScRgb);
+    }
+    assert!(keeping.keeps(frame), "drawn again for HDR");
+    drawing.render(frame);
+    let [kept, drawn] = [&mut keeping, &mut drawing]
+        .map(|world| frame_light(&mut world.renderer, ColorSpace::ScRgb, hdr));
+    let most = (kept.iter().zip(&drawn))
+        .map(|(kept, drawn)| (kept - drawn).abs().max_element())
+        .fold(0.0, f32::max);
+    assert!(most < 0.02, "in HDR, {most} of white off");
+    assert!(
+        kept.iter().any(|light| light.max_element() > 0.2),
+        "the view shows"
+    );
+    frame.display = DisplayOutput::default();
+    for world in [&mut keeping, &mut drawing] {
+        (world.renderer).set_offscreen_color_space(ColorSpace::Srgb);
+    }
+    settle(&mut keeping, &mut drawing, frame, 0);
+
+    // A pick on the canvas's sprite, and one on the floor.
+    let before = keeping.renderer.frames_kept();
+    let picks = [([30, 90], 0), ([96, 120], 1)];
+    let picks: Vec<(Pick, u64)> = (1..)
+        .zip(picks)
+        .map(|(tag, (pixel, id))| (Pick { tag, pixel }, id))
+        .collect();
+    let asked: Vec<Pick> = picks.iter().map(|&(pick, _)| pick).collect();
+    keeping.render_over(frame, None, &asked);
+    assert_eq!(keeping.renderer.frames_kept(), before, "a pick draws");
+    assert!(keeping.keeps(frame), "drawn again after a pick");
+    assert!(keeping.keeps(frame), "drawn again after a pick");
+    let expected: Vec<(u64, u64)> = picks.iter().map(|&(pick, id)| (pick.tag, id)).collect();
+    assert_eq!(keeping.renderer.picked(), expected);
+
+    // The view's size, and the size it renders at.
+    for size in [[160, 120], [200, 140]] {
+        frame.size = size;
+        for world in [&mut keeping, &mut drawing] {
+            world.renderer.resize(size[0], size[1]);
+        }
+        settle(&mut keeping, &mut drawing, frame, SETTLED + 1);
+    }
+    frame.render_scale = 0.5;
+    settle(&mut keeping, &mut drawing, frame, SETTLED + 1);
+    settle(&mut keeping, &mut drawing, frame, 0);
+
+    // A page that shows the view sharp, then back.
+    let sharp = HeldFrame {
+        view_blur: 0.0,
+        ..frame
+    };
+    for _ in 0..SETTLED + 8 {
+        assert!(!keeping.keeps(sharp), "a sharp view kept");
+    }
+    for _ in 0..=SETTLED {
+        assert!(!keeping.keeps(frame), "kept as soon as it's blurred");
+    }
+    assert!(keeping.keeps(frame));
+    shut_down(keeping.renderer);
+    shut_down(drawing.renderer);
+}
+
+/// An HDR output keeps its highlights under an outline, in a UI that paints the view and as the
+/// view is read back, and shows the UI at the paper white.
+///
+/// The view read back is SDR's, to the byte, outline and all.
+fn an_hdr_output_shows_outlines_and_ui_and_reads_back_sdr() {
+    const SIZE: [u32; 2] = [96, 64];
+    let hdr = Hdr::default();
+    let mut renderer = renderer(SIZE[0], SIZE[1]);
+    let mut stores = Stores::default();
+    let viewpoint = pixel_viewpoint(SIZE[1]);
+    let viewport = filling(SIZE);
+    let mut draws = columns(&mut stores, SIZE, &[Vec3::splat(8.0), Vec3::splat(0.1)]);
+    let sprite = Sprite {
+        color: Vec4::new(0.1, 0.3, 0.2, 1.0),
+        ..Sprite::default()
+    };
+    let place = Mat4::from_translation(Vec3::new(24.0, 0.0, 0.0))
+        * Mat4::from_scale(Vec3::new(16.0, 16.0, 1.0));
+    draws.extend_sprites([(place, sprite, 7)].into_iter());
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let outline = Outline {
+        ids: &[7],
+        color: Vec4::new(1.0, 1.0, 1.0, 1.0),
+        width: 3.0,
+    };
+    // The view painted by the UI, then a white square over its right.
+    let egui = egui::Context::default();
+    let all = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(96.0, 64.0));
+    let input = egui::RawInput {
+        screen_rect: Some(all),
+        ..Default::default()
+    };
+    let mut output = egui.run_ui(input, |ui| {
+        let painter = ui.painter();
+        painter.add(egui::PaintCallback {
+            rect: all,
+            callback: Arc::new(ViewCallback),
+        });
+        let square = egui::Rect::from_min_size(egui::pos2(80.0, 0.0), egui::vec2(16.0, 16.0));
+        painter.rect_filled(square, 0.0, egui::Color32::WHITE);
+    });
+    let primitives = egui.tessellate(output.shapes, output.pixels_per_point);
+    let pixels_per_point = output.pixels_per_point;
+    let mut render = |renderer: &mut Renderer, outlined: bool, painted: bool, read_view| {
+        let data = RenderData {
+            tonemapper: Tonemapper::PbrNeutral,
+            display: DisplayOutput {
+                hdr: Some(hdr),
+                ..DisplayOutput::default()
+            },
+            outline: outlined.then_some(outline),
+            read_view,
+            ..stores.data(viewport, viewpoint, &draws)
+        };
+        let ui = Ui {
+            primitives: if painted { &primitives } else { &[] },
+            textures: &mut output.textures_delta,
+            pixels_per_point,
+        };
+        assert!(
+            renderer.render_with_ui(data, ui, &mut []).expect("a frame"),
+            "an offscreen image can always be rendered into"
+        );
+    };
+    render(&mut renderer, true, false, false);
+    let sdr = frame_pixels(&mut renderer);
+    // PBR Neutral rolls 7.96 off toward the headroom.
+    let headroom = hdr.peak / hdr.paper_white;
+    let d = headroom - 0.76;
+    let highlight = headroom - d * d / (7.96 + d - 0.76);
+    for (space, tolerance) in [(ColorSpace::ScRgb, 0.002), (ColorSpace::Hdr10, 0.03)] {
+        renderer.set_offscreen_color_space(space);
+        for outlined in [false, true] {
+            for painted in [false, true] {
+                for read_view in [false, true] {
+                    let what = format!(
+                        "{space:?}, outlined {outlined}, painted {painted}, read {read_view}"
+                    );
+                    render(&mut renderer, outlined, painted, read_view);
+                    let light = frame_light(&mut renderer, space, hdr);
+                    let at = |x: u32, y: u32| light[(y * SIZE[0] + x) as usize].y;
+                    let near = |got: f32, want: f32| (got - want).abs() <= tolerance * want + 1e-3;
+                    let got = at(16, 32);
+                    assert!(
+                        near(got, highlight),
+                        "{what}: the highlight shows at {got} times white, not {highlight}"
+                    );
+                    // The outline's band, 2 pixels above the sprite.
+                    let got = at(72, 22);
+                    let want = if outlined { 1.0 } else { 0.06 };
+                    assert!(near(got, want), "{what}: {got} in the outline, not {want}");
+                    if painted {
+                        let got = at(88, 8);
+                        assert!(near(got, 1.0), "{what}: the UI's white shows at {got}");
+                    }
+                    let read = view_read(&renderer);
+                    assert_eq!(read.is_some(), read_view, "{what}");
+                    if let Some((size, pixels)) = read
+                        && outlined
+                    {
+                        assert!(
+                            size == SIZE && pixels == sdr,
+                            "{what}: the view reads back other than SDR's"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    shut_down(renderer);
 }
 
 /// A uniform sky's exposure adapts frame by frame, with frames 0.1 s apart.
@@ -7719,7 +9266,7 @@ fn sky_pixels(size: [u32; 2], texel: impl Fn(u32, u32) -> [f32; 3]) -> Vec<u8> {
         for x in 0..size[0] {
             let [r, g, b] = texel(x, y);
             for channel in [r, g, b, 1.0] {
-                pixels.extend(half::f16::from_f32(channel).to_ne_bytes());
+                pixels.extend(math::to_half(channel).to_ne_bytes());
             }
         }
     }
@@ -7839,7 +9386,7 @@ fn a_uniform_sky_lights_white_as_itself() {
         assert!(near, "square {i} shows {got:?}, not {rgb:?} encoded");
     }
     // The sky is prefiltered again once its texture's new image, of half the light, shows.
-    let dimmer = [[1.0_f32, 1.0, 1.0, 1.0].map(|value| half::f16::from_f32(value).to_ne_bytes())];
+    let dimmer = [[math::to_half(1.0).to_ne_bytes(); 4]];
     let dimmer = dimmer.as_flattened().as_flattened().repeat(128 * 64);
     let replaced = stores
         .textures
@@ -7951,7 +9498,7 @@ fn the_sky_shows_each_way_behind_the_world() {
     };
     render_without_ui(&mut renderer, data);
     let frame = frame_pixels(&mut renderer);
-    let color = [r, g, b].map(|endpoint| half::f16::from_bits(31 * endpoint as u16 + 15).to_f32());
+    let color = [r, g, b].map(|endpoint| math::from_half(31 * endpoint as u16 + 15));
     let [r, g, b] = color.map(|channel| encoded(channel * 4.0));
     let got = pixel_at(&frame, SIZE, [1, 1]);
     assert!(
@@ -10770,6 +12317,53 @@ fn a_rough_reflection_takes_in_its_own_surface_alone() {
     shut_down(renderer);
 }
 
+/// A reflection keeps its light beside a surface too rough to show one.
+///
+/// [`backdrop_scene`]'s floor mirrors the wall. A patch of roughness 0.9, past the 0.6 that
+/// reflections reach, lies on the floor's right, facing the same way. It traces no rays and shows
+/// no reflection. The floor's mirror is as bright 3 pixels beside it as 60 pixels further off. The
+/// blur there leaves the patch out, rather than taking it in as a mirror that found nothing.
+fn a_reflection_keeps_its_light_beside_what_is_too_rough() {
+    const WIDTH: u32 = 380;
+    const HEIGHT: u32 = 256;
+    let mut renderer = renderer(WIDTH, HEIGHT);
+    let mut stores = Stores::default();
+    let viewport = filling([WIDTH, HEIGHT]);
+    let blue = Vec4::new(0.2, 0.4, 0.9, 1.0);
+    let post = Vec3::new(-6.0, 0.0, -1.0);
+    let (mut draws, viewpoint) =
+        backdrop_scene(&mut stores, 0.4, blue, post, Vec2::splat(0.1), blue);
+    let rough = stores.materials.add(&Material {
+        base_color: Vec4::new(0.9, 0.9, 0.9, 1.0),
+        workflow: metallic(1.0, 0.9),
+        ..Material::default()
+    });
+    let square = model_square(&mut stores.meshes);
+    let rough = MeshDraw::with_material(square, rough, &stores.materials, &mut stores.shaders);
+    let lying = Quat::from_rotation_x(-FRAC_PI_2);
+    let at = Vec3::new(2.5, 0.002, 0.0);
+    let patch = Mat4::from_scale_rotation_translation(Vec3::new(4.0, 2.0, 1.0), lying, at);
+    draws.push_draw(patch, &rough, 0);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
+    let shown = reflection_alone(
+        &mut renderer,
+        &mut stores,
+        viewport,
+        viewpoint,
+        &draws,
+        Channel::Reflection,
+    );
+    let [x, y] = pixel_of(viewpoint, [WIDTH, HEIGHT], Vec3::new(0.5, 0.002, -0.5));
+    let blue = |x: u32| shown[(y * WIDTH + x) as usize][2];
+    let (beside, off, on) = (blue(x - 3), blue(x - 63), blue(x + 6));
+    assert!(
+        off > 0.1 && beside > 0.95 * off,
+        "the wall's mirror shows {beside} blue beside the patch, {off} further off"
+    );
+    assert_eq!(on, 0.0, "the patch shows a reflection");
+    shut_down(renderer);
+}
+
 /// Normals images show like normals.
 ///
 /// [`backdrop_scene`]'s floor and wall show in the normals reflections trace from, the visibility
@@ -11553,6 +13147,9 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         field,
         rect: [Vec2::ZERO, Vec2::ONE],
         range: 4.0,
+        grow: 0.0,
+        softness: 0.0,
+        under: None,
     };
     draws.extend_glyphs(&mut stores.shaders, std::iter::once((placed(2), glyph, 0)));
     let at = placed(3);
@@ -12658,6 +14255,9 @@ fn fog_dims_and_lights_as_its_integral_says() {
             field,
             rect: [Vec2::ZERO, Vec2::ONE],
             range: 4.0,
+            grow: 0.0,
+            softness: 0.0,
+            under: None,
         };
         let glyphs = std::iter::once((placed(quads[2]), glyph, 0));
         draws.extend_glyphs(&mut stores.shaders, glyphs);
@@ -13776,6 +15376,56 @@ fn shadows_fall_where_their_casters_put_them() {
     shut_down(renderer);
 }
 
+/// A view with nothing that casts makes no shadow maps, though its light would cast, and shades as
+/// with them.
+///
+/// Lit sprites that blend take the light's shadows but cast none. An opaque square far past the
+/// view's side brings the maps, and changes no pixel. Removed, the maps go again.
+fn shadow_maps_wait_for_a_caster() {
+    const SIZE: u32 = 64;
+    let mut renderer = renderer(SIZE, SIZE);
+    let mut stores = Stores::default();
+    let flat = flat_shader(&mut stores.shaders);
+    let square = square(&mut stores.meshes);
+    let lit = Sprite {
+        lit: true,
+        ..Sprite::default()
+    };
+    let lying = Mat4::from_rotation_x(-FRAC_PI_2);
+    let mut without = Draws::default();
+    without.push_sprite(lying, lit);
+    let mut with = Draws::default();
+    with.push_sprite(lying, lit);
+    let aside = Mat4::from_translation(Vec3::new(50.0, 0.0, 0.0));
+    with.push(square, flat, aside, Vec4::ONE);
+    stores.lights = vec![sun(Vec3::new(0.2, -1.0, 0.0), Some(20.0))];
+    let viewpoint = looking_down(Vec3::new(0.0, 5.0, 0.0), 2.0, 21.0);
+    let viewport = filling([SIZE, SIZE]);
+    settle(&mut renderer, &mut stores, viewport, viewpoint, &with);
+    let mut frame = |draws| {
+        let data = RenderData {
+            list_images: true,
+            ..stores.data(viewport, viewpoint, draws)
+        };
+        render_without_ui(&mut renderer, data);
+        let maps = (renderer.images().iter())
+            .filter(|image| image.name.starts_with("shadow cascade"))
+            .count();
+        (frame_pixels(&mut renderer), maps)
+    };
+    let (shadowed, maps) = frame(&with);
+    assert_eq!(maps, 4, "a caster has maps");
+    let middle = pixel_at(&shadowed, SIZE, [SIZE / 2; 2]);
+    assert!(middle[0] > 100, "the sprite is lit: {middle:?}");
+    let (alone, maps) = frame(&without);
+    assert_eq!(maps, 0, "nothing casts");
+    assert!(
+        alone == shadowed,
+        "the sprite shades otherwise without maps"
+    );
+    shut_down(renderer);
+}
+
 /// Cut sprites cast shadows cut out like them, and lit sprites take shadows, under a light down 2
 /// for each 1 along +X, seen from above.
 ///
@@ -14068,8 +15718,8 @@ fn the_scene_draws_as_draws_do() {
     }
 }
 
-/// A frame culls at most 2^19 instances, and 68 MiB of them a view, the scene's runs first. Each cap
-/// is warned of once. The culling's buffers stay sized for what it culls.
+/// A frame culls at most 2^19 instances, and 68 MiB of them a view, the scene's runs first. Each
+/// cap is warned of once. The culling's buffers stay sized for what it culls.
 ///
 /// A green square of the scene is culled. A run of the draws then passes the budget: a gray square
 /// and squares out of view. It draws unculled, after what's culled. Then a run of 2^16 draws, of
@@ -14176,7 +15826,8 @@ fn draws_past_the_cap_of_parameters_draw_up_to_it(log: &Path) {
     shut_down(renderer);
 }
 
-/// A frame of more lights than the renderer keeps shades by the sun and the nearest, warned of once.
+/// A frame of more lights than the renderer keeps shades by the sun and the nearest, warned of
+/// once.
 ///
 /// A white square faces a green sun and a red light just in front of it. 40,000 blue lights far
 /// off come before the red one, and the sun comes last. All of them would take the lights'
@@ -14699,14 +16350,8 @@ fn frames_skipped_past_the_limit_end_the_renderer() {
     }
     for code in ["gpu.out_of_memory", "renderer.failed"] {
         let (viewport, viewpoint) = (filling([MISFIT_SIDE; 2]), Viewpoint::default());
-        let mut textures = egui::TexturesDelta::default();
-        let ui = Ui {
-            primitives: &[],
-            textures: &mut textures,
-            pixels_per_point: 1.0,
-        };
         let data = stores.data(viewport, viewpoint, &draws);
-        let error = renderer.render(data, ui, &mut []).expect_err(code);
+        let error = renderer.render(data).expect_err(code);
         assert_eq!(error.code(), code, "{error:#}");
     }
     shut_down(renderer);
@@ -14850,13 +16495,7 @@ fn render_or_skip(renderer: &mut Renderer, stores: &mut Stores, draws: &Draws) -
 
 /// Renders a frame of `data` without UI, or none: `false` if it was skipped.
 fn rendered(renderer: &mut Renderer, data: RenderData<'_>) -> bool {
-    let mut textures = egui::TexturesDelta::default();
-    let ui = Ui {
-        primitives: &[],
-        textures: &mut textures,
-        pixels_per_point: 1.0,
-    };
-    renderer.render(data, ui, &mut []).expect("a frame or none")
+    renderer.render(data).expect("a frame or none")
 }
 
 /// A mesh whose buffer would pass the device's buffer limit, here lowered to 4 MiB, never draws.
@@ -17133,14 +18772,8 @@ fn drawn_again(
 
 /// Renders a frame of `data`, without UI.
 fn render_without_ui(renderer: &mut Renderer, data: RenderData<'_>) {
-    let mut textures = egui::TexturesDelta::default();
-    let ui = Ui {
-        primitives: &[],
-        textures: &mut textures,
-        pixels_per_point: 1.0,
-    };
     assert!(
-        renderer.render(data, ui, &mut []).expect("a frame"),
+        renderer.render(data).expect("a frame"),
         "an offscreen image can always be rendered into"
     );
 }
@@ -17438,7 +19071,7 @@ fn pipelines_go_through_the_cache() {
             pipeline_cache: Some(data),
             ..settings(None)
         };
-        Renderer::headless(&settings, SIZE, SIZE).expect("a renderer")
+        Renderer::headless(vulkan(), &settings, SIZE, SIZE).expect("a renderer")
     };
     // A triangle, which takes a pipeline of its own.
     let frame = |renderer: &mut Renderer| {
@@ -17479,6 +19112,77 @@ fn pipelines_go_through_the_cache() {
     shut_down(second);
 }
 
+/// Engine shaders whose pipelines the renderer makes at its start draw as those a frame makes.
+///
+/// The frame brings them in another order than the start named them, with a game's shader among
+/// them, and one the start made never comes.
+fn pipelines_made_at_the_start_draw_alike() {
+    const SIZE: u32 = 48;
+    let drawn = |shaders: &[&str]| {
+        let settings = Settings {
+            shaders,
+            ..settings(None)
+        };
+        let mut renderer =
+            Renderer::headless_on(&harness::instance(), &settings, SIZE, SIZE).expect("a renderer");
+        let mut stores = Stores::default();
+        let square = model_square(&mut stores.meshes);
+        let flat = flat_shader(&mut stores.shaders);
+        let triangle = [[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]];
+        let triangle = (stores.meshes)
+            .add("triangle", &triangle, &[0, 1, 2])
+            .expect("a mesh");
+        let mut draws = Draws::default();
+        let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let modes = [
+            AlphaMode::Blend,
+            AlphaMode::Opaque,
+            AlphaMode::Mask { cutoff: 0.5 },
+        ];
+        for (alpha, x) in modes.into_iter().zip([-1.0, 0.0, 1.0]) {
+            let material = stores.materials.add(&Material {
+                base_color: Vec4::new(0.9, 0.5, 0.2, 0.7),
+                alpha,
+                unlit: true,
+                ..Material::default()
+            });
+            let (materials, shaders) = (&stores.materials, &mut stores.shaders);
+            let draw = MeshDraw::with_material(square, material, materials, shaders);
+            draws.push_draw(at(x, 0.5), &draw, 0);
+        }
+        draws.push(
+            triangle,
+            flat,
+            at(-0.5, -0.5),
+            Vec4::new(0.1, 0.4, 0.9, 1.0),
+        );
+        draws.push_sprite(at(0.5, -0.5), Sprite::default());
+        let viewpoint = Viewpoint {
+            projection: Projection::Orthographic {
+                height: 3.0,
+                near: -1.0,
+                far: 1.0,
+            },
+            ..Viewpoint::default()
+        };
+        settle(
+            &mut renderer,
+            &mut stores,
+            filling([SIZE, SIZE]),
+            viewpoint,
+            &draws,
+        );
+        let pixels = frame_pixels(&mut renderer);
+        shut_down(renderer);
+        pixels
+    };
+    let late = drawn(&[]);
+    let (pixels, _) = late.as_chunks::<4>();
+    assert!(pixels.iter().any(|&pixel| pixel != pixels[0]), "drawn");
+    let early = drawn(&["panel", "model", "model masked", "model blended"]);
+    assert!(early == late, "the frames differ");
+}
+
 /// A renderer asked to capture doesn't start without RenderDoc's layer.
 ///
 /// The tests turn that layer off with every implicit layer.
@@ -17487,7 +19191,7 @@ fn capturing_needs_renderdoc() {
         capture: NonZeroU64::new(1),
         ..settings(None)
     };
-    let error = (Renderer::headless(&settings, 16, 16).err())
+    let error = (Renderer::headless(vulkan(), &settings, 16, 16).err())
         .expect("a renderer that can't capture doesn't start");
     assert_eq!(error.code(), "renderer.no_renderdoc", "{error:#}");
 }

@@ -591,7 +591,7 @@ impl Frames {
         // the frame for want of memory: acquiring, a swapchain made again as it acquires, the
         // command pool it resets, or the command buffers it allocates and begins. A frame that
         // failed above kept it for the next.
-        self.transients.let_go();
+        self.transients.let_go(graph);
         // What the frame leaves of the buffers and the timelines takes effect only once it begins.
         let transients = &self.transients;
         let computes = self.device.compute_family().is_some();
@@ -870,6 +870,15 @@ impl Frames {
     /// kept them. Images whose uses in a frame don't overlap share memory.
     pub fn transient_bytes(&self) -> u64 {
         self.transients.bytes()
+    }
+
+    /// Whether the last frame's graph left its HDR image named `name`, `size` pixels, for the next
+    /// frame's graph to hold ([`Graph::held`]).
+    ///
+    /// It left none once another of its images used the same memory after, or if a frame has failed
+    /// to begin since with a graph that didn't hold it.
+    pub fn holds(&self, name: &str, size: [u32; 2]) -> bool {
+        self.transients.holds(name, size)
     }
 
     /// How many frames have been submitted. Frames count from 1, so it's the number of the last.

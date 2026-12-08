@@ -11,6 +11,11 @@ static const float BRIGHTEST = 65504.0;
 // enough short of a float's largest that its points and their differences stay finite.
 static const float FARTHEST = 1.0e30;
 
+// The alpha beside a normal for the reflections' trace, where the surface shows no reflection: it's
+// unlit, or rougher than reflections reach. It's 1 where the surface may show one, and 0 where
+// there's no normal.
+static const float UNREFLECTING = 0.5;
+
 // `Sampler::LinearClamp`'s index in the bindless set.
 static const uint LINEAR_CLAMP = 0;
 
@@ -35,6 +40,12 @@ float3 finite(float3 color) {
 float3 stored_as(float3 value) {
     float3 v = saturate(value);
     return select(v <= 0.04045, v / 12.92, pow((v + 0.055) / 1.055, 2.4));
+}
+
+// `t` eased from 0 to 1, with no change of slope at either end that an eye finds as a line.
+float eased(float t) {
+    t = saturate(t);
+    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
 // PCG2D, a hash of two numbers into two (Jarzynski and Olano, "Hash Functions for GPU Rendering",

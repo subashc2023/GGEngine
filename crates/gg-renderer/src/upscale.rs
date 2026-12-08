@@ -37,45 +37,58 @@ struct UpscalePush {
     size: [u32; 2],
 }
 
+/// Upscales the view's colors and IDs, or its colors alone where nothing reads the IDs.
 pub(crate) struct UpscalePass {
-    pipeline: Pipeline,
+    with_ids: Pipeline,
+    colors: Pipeline,
 }
 
 impl UpscalePass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
-        let pipeline = Pipeline::graphics(
-            device,
-            &GraphicsDesc {
-                name: "upscale",
-                spirv: SPIRV,
-                vertex: c"vertex_main",
-                mesh: None,
-                fragment: Some(c"fragment_main"),
-                format: Format::HDR.with_ids().with_motion().with_depth(),
-                blend: Blend::Opaque,
-                depth_write: false,
-                ids_write: true,
-                depth_bias: 0.0,
-                depth_clamp: false,
-            },
-        )?;
-        Ok(Self { pipeline })
+        let pipeline = |name, fragment, format, ids_write| {
+            Pipeline::graphics(
+                device,
+                &GraphicsDesc {
+                    name,
+                    spirv: SPIRV,
+                    vertex: c"vertex_main",
+                    mesh: None,
+                    fragment: Some(fragment),
+                    format,
+                    blend: Blend::Opaque,
+                    depth_write: false,
+                    ids_write,
+                    depth_bias: 0.0,
+                    depth_clamp: false,
+                },
+            )
+        };
+        let with_ids = Format::HDR.with_ids();
+        Ok(Self {
+            with_ids: pipeline("upscale", c"fragment_main", with_ids, true)?,
+            colors: pipeline("upscale colors", c"colors_main", Format::HDR, false)?,
+        })
     }
 
-    /// Draws the rendered `colors` and `ids` over the whole of `pass`'s targets, `size` pixels.
+    /// Draws the rendered `colors`, and `ids` if the pass draws them, over the whole of `pass`'s
+    /// targets, `size` pixels.
     ///
     /// They are sampled through those indices and `rendered` pixels.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
-        [colors, ids]: [u32; 2],
+        colors: u32,
+        ids: Option<u32>,
         rendered: [u32; 2],
         size: [u32; 2],
     ) {
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(match ids {
+            Some(_) => &self.with_ids,
+            None => &self.colors,
+        });
         let push = UpscalePush {
             colors,
-            ids,
+            ids: ids.unwrap_or(0),
             rendered,
             size,
         };

@@ -1,4 +1,5 @@
-//! Compiles `shaders/` to SPIR-V with `slangc`, running as many compiles at once as cargo runs jobs.
+//! Compiles `shaders/` to SPIR-V with `slangc`, running as many compiles at once as cargo runs
+//! jobs.
 //!
 //! The `slangc` is `SLANGC` if set, else the Vulkan SDK's under `VULKAN_SDK`, else the first on the
 //! path. The crate gets the same one as `GG_SLANGC` and compiles games' shaders with it.
@@ -19,18 +20,18 @@ const SHADERS: [&str; 16] = [
     "model_masked",
     "model_opaque",
     "outline",
+    "panel",
     "particles",
     "sky",
     "sprite",
     "sprite_cut",
     "text",
     "tonemap",
-    "upscale",
     "view",
 ];
 
 /// Shaders that compute, with their entry points.
-const COMPUTE: [(&str, &[&str]); 23] = [
+const COMPUTE: [(&str, &[&str]); 24] = [
     (
         "ao",
         &[
@@ -97,6 +98,7 @@ const COMPUTE: [(&str, &[&str]); 23] = [
             "keep_main",
         ],
     ),
+    ("view_blur", &["first_main", "last_main"]),
     ("view_mode", &["view_mode_main"]),
     ("skin", &["skin_main"]),
     ("smaa", &["edges_main", "weights_main", "blend_main"]),
@@ -136,6 +138,9 @@ fn main() {
     for shader in SHADERS {
         jobs.add(shader, shader, drawing);
     }
+    // The upscaling, with and without the IDs.
+    let upscaling = [drawing, &[("colors_main", "fragment")]].concat();
+    jobs.add("upscale", "upscale", &upscaling);
     // The atmosphere's drawn sky, compiled apart from its tables' compute shaders.
     jobs.add("atmosphere", "atmosphere_sky", drawing);
     // The masked model shader's cut-out shadows, compiled apart from it. So the masked model shader
@@ -144,6 +149,11 @@ fn main() {
     jobs.add("model_masked", "model_masked_shadow", shadow);
     // The cut sprite shader's shadows, likewise.
     jobs.add("sprite_cut", "sprite_cut_shadow", shadow);
+    // What draws on the canvas, for that pass, whose target holds what shows through it.
+    let canvas = &[("vertex_main", "vertex"), ("canvas_main", "fragment")];
+    for name in ["circle", "panel", "sprite", "text"] {
+        jobs.add(name, &format!("{name}_canvas"), canvas);
+    }
     // The opaque and masked model shaders' meshlets, through vertex shaders or a mesh shader. Each
     // compiles apart, so a device without mesh shaders takes no mesh shader's SPIR-V. The mesh
     // shader compiles only by itself: gg-gpu's `GraphicsDesc::mesh` says why.

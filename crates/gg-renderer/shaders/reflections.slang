@@ -31,6 +31,10 @@
 // shaders drew depth alone. Elsewhere, as under a game's shader, they come from the depth: a
 // curved mesh's flat facets, whose rays step at their edges.
 //
+// Those passes mark the surfaces that show no reflection (`UNREFLECTING`): too rough, or unlit. The
+// trace casts no ray from them, and leaves them out of the surfaces' image, so the blur of what's
+// round them leaves them out too. Rays still hit them.
+//
 // The pyramid is a pointer the push constants hold, indexed, and each entry point reads through
 // functions of its own, as pyramid.slang says why. `Push` and `Trace` match `Push` and `Trace` in
 // src/reflections.rs field for field.
@@ -76,7 +80,7 @@ struct Trace {
     // Takes the kept colors to this frame's light: this frame's exposure over theirs.
     float scale;
     // Bindless textures, or 0 for none: world-space normals of what drew each of `Push`'s two
-    // depths, alpha 1 where there's one.
+    // depths, alpha 1 or `UNREFLECTING` where there's one.
     uint normals[2];
     // Not 0: the first level holds each ray's outcome, `trace_main` says how, for
     // `Channel::ReflectionRays`.
@@ -253,14 +257,17 @@ float3 normal_at(Trace trace, int2 pixel, float3 center) {
 }
 
 // The normal at `pixel`, in the view, whose point is `center` and nearer depth `z`: the shading's,
-// where what drew that depth has normals and drew one there; else `normal_at`'s.
-float3 surface_normal(Trace trace, int2 pixel, float3 center, float z) {
+// where what drew that depth has normals and drew one there; else `normal_at`'s. `reflects`:
+// whether the surface there may show a reflection, as one of unknown roughness may.
+float3 surface_normal(Trace trace, int2 pixel, float3 center, float z, out bool reflects) {
+    reflects = true;
     int3 at = int3(pixel, 0);
     [unroll]
     for (uint i = 0; i < 2; i++) {
         if (trace.normals[i] != 0 && depths[push.depths[i]].Load(at) == z) {
             float4 shaded = textures[trace.normals[i]].Load(at);
             if (shaded.a > 0.0) {
+                reflects = shaded.a > UNREFLECTING;
                 return normalize(mul(trace.view_from_world, float4(shaded.xyz, 0.0)).xyz);
             }
         }
@@ -317,11 +324,12 @@ bool all_finite(float3 v) {
 }
 
 // Each pixel's mirror ray, into the reflections' first level: the colors found times their trust,
-// and that trust; 0 where nothing was found or nothing opaque is. And into their surfaces' first
-// level: the pixel's normal in the view, and its ray's spread times that trust, 0 where nothing
-// opaque is. The spread is in pixels per unit of a lobe's angle's tangent: `t / (d + t)` of the
-// pixels a unit spans a unit ahead, for a point `d` from the eye and its hit `t` from the point, as
-// a flat mirror shows what it reflects `d + t` away; shading narrows it where the surface curves.
+// and that trust; 0 where nothing was found, or nothing opaque that reflects is. And into their
+// surfaces' first level: the pixel's normal in the view, and its ray's spread times that trust, 0
+// where nothing opaque that reflects is. The spread is in pixels per unit of a lobe's angle's
+// tangent: `t / (d + t)` of the pixels a unit spans a unit ahead, for a point `d` from the eye and
+// its hit `t` from the point, as a flat mirror shows what it reflects `d + t` away; shading narrows
+// it where the surface curves.
 //
 // Where `Trace::rays` asks, the first level holds each ray's outcome instead, by `stored_as`, as
 // `Channel::ReflectionRays` lists them: red how far behind what's there it passed, green its trust,
@@ -342,14 +350,14 @@ void trace_main(uint3 thread: SV_DispatchThreadID) {
     float z = nearest_at(trace, 0, int2(pixel));
     float2 size = float2(trace.size);
     float3 center = position(trace, (float2(pixel) + 0.5) / size, view_depth(trace, z));
-    bool opaque = z > 0.0;
+    bool reflects = false;
     float3 normal = float3(0.0);
-    if (opaque) {
-        normal = surface_normal(trace, int2(pixel), center, z);
+    if (z > 0.0) {
+        normal = surface_normal(trace, int2(pixel), center, z, reflects);
     }
-    // Nothing where nothing opaque is, nor where its normal is no number, as with sky on both
-    // sides.
-    if (!opaque || !all_finite(normal)) {
+    // Nothing where nothing opaque is or it shows no reflection, nor where its normal is no number,
+    // as with sky on both sides.
+    if (!reflects || !all_finite(normal)) {
         storage[trace.target][to] = float4(0.0);
         storage[trace.surfaces][to] = float4(0.0);
         return;
@@ -383,9 +391,9 @@ void trace_main(uint3 thread: SV_DispatchThreadID) {
     bool apart = any(abs(stopped.xy - origin.xy) >= 2.0);
     // A ray that came into a closed mesh behind its front came in from the side, at its outline,
     // whose colors mix the mesh's with what's behind it, by the antialiasing and the colors'
-    // filter. So they're taken at the middle of a pixel as far as `INSET` on, while the ray is still
-    // inside, and in the same mesh, as far as its intervals overlap. One that came in through the
-    // front takes them where it did.
+    // filter. So they're taken at the middle of a pixel as far as `INSET` on, while the ray is
+    // still inside, and in the same mesh, as far as its intervals overlap. One that came in through
+    // the front takes them where it did.
     float2 from = stopped.xy;
     if (found && apart && closed && stopped.z < surface * (1.0 - SAME_SURFACE)) {
         // A pixel a step. Apart, the ray moved 2 pixels at least, so its whole way spans 2 or more.
@@ -423,7 +431,8 @@ void trace_main(uint3 thread: SV_DispatchThreadID) {
     if (found && apart && surface > 0.0) {
         float3 seen = position(trace, from / size, view_depth(trace, surface));
         float3 facing = surface_normal(trace, hit, position(trace, (float2(hit) + 0.5) / size,
-                                                            view_depth(trace, surface)), surface);
+                                                            view_depth(trace, surface)), surface,
+                                       reflects);
         outcome = float3(1.0, 0.0, 1.0);
         if (closed || dot(facing, ray) <= 0.0) {
             // Trusted less toward the view's edges and toward the ray's reach. Where no back face

@@ -8,13 +8,15 @@ use epaint::textures::{TextureFilter, TextureWrapMode, TexturesDelta};
 use epaint::{ClippedPrimitive, ColorImage, ImageData, ImageDelta, Primitive, TextureId};
 use gg_core::Result;
 use gg_gpu::{
-    Blend, Device, Format, Frame, GraphicsDesc, MAX_TEXTURE_SIZE, Pass, Pipeline, Sampler, Texture,
+    Blend, Device, Format, Frame, GraphicsDesc, MAX_TEXTURE_SIZE, Pass, Sampler, Texture,
     TextureFormat,
 };
 use tracing::warn;
 
 use crate::Viewport;
-use crate::view::{Placed, ViewCallback, ViewPass};
+use crate::display::OutputLight;
+use crate::pipelines::Pipelines;
+use crate::view::View;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui.spv"));
 
@@ -27,31 +29,45 @@ pub struct Ui<'a> {
     pub pixels_per_point: f32,
 }
 
-/// The game's view, for the main window's UI to draw where the UI paints a [`ViewCallback`].
-///
-/// It holds the view's pass, its image's index this frame, the view's size, and where the image
-/// shows in the view.
-pub(crate) struct View<'a> {
-    pub(crate) pass: &'a ViewPass,
-    pub(crate) image: u32,
-    pub(crate) size: [u32; 2],
-    pub(crate) placed: Placed,
+impl Ui<'_> {
+    /// Whether it paints a [`ViewCallback`].
+    pub(crate) fn draws_view(&self) -> bool {
+        (self.primitives.iter()).any(|clipped| match &clipped.primitive {
+            Primitive::Callback(callback) => callback.callback.is::<ViewCallback>(),
+            Primitive::Mesh(_) => false,
+        })
+    }
 }
 
-/// Whether `primitives` paint a [`ViewCallback`].
-pub(crate) fn draws_view(primitives: &[ClippedPrimitive]) -> bool {
-    primitives.iter().any(|clipped| match &clipped.primitive {
-        Primitive::Callback(callback) => callback.callback.is::<ViewCallback>(),
-        Primitive::Mesh(_) => false,
-    })
+/// Shows the game's view where the main window's UI paints it, as an egui `PaintCallback`.
+///
+/// The view sits at the callback's rect's top left, at the view's size. It is clipped like the UI
+/// clips the callback, and drawn in the UI's order. So the view can be a panel among the UI's,
+/// under some and over others, rather than at [`RenderData::viewport`]'s origin under the whole UI.
+///
+/// [`RenderData::viewport`]: crate::RenderData::viewport
+#[derive(Debug)]
+pub struct ViewCallback;
+
+impl Viewport {
+    /// The pixels of `rect`, in points of `pixels_per_point` pixels, rounded as egui rounds its
+    /// clip rectangles.
+    pub fn from_points(rect: epaint::Rect, pixels_per_point: f32) -> Self {
+        let min = (rect.min.to_vec2() * pixels_per_point).round();
+        let max = (rect.max.to_vec2() * pixels_per_point).round();
+        // Casts saturate, so a rect without an area has none in pixels either.
+        Self {
+            origin: [min.x as u32, min.y as u32],
+            size: [(max.x - min.x) as u32, (max.y - min.y) as u32],
+        }
+    }
 }
 
 /// Draws egui's meshes and keeps the textures they sample, shared by every window's UI.
 pub(crate) struct UiPass {
     device: Arc<Device>,
-    /// One per format of target a UI has drawn into, made before the first frame that draws one
-    /// there. So a build without UI, such as one without gg-engine's `dev`, makes none.
-    pipelines: Vec<(Format, Pipeline)>,
+    /// Each is made before the first frame that draws a UI into its format.
+    pipelines: Pipelines,
     textures: HashMap<TextureId, (Texture, Sampler)>,
     /// Texture changes not yet applied, in order. egui sends each change once.
     to_set: Vec<(TextureId, ImageDelta)>,
@@ -63,7 +79,19 @@ impl UiPass {
     pub(crate) fn new(device: &Arc<Device>) -> Self {
         Self {
             device: device.clone(),
-            pipelines: Vec::new(),
+            pipelines: Pipelines::new(device, |format| GraphicsDesc {
+                name: "egui",
+                spirv: SPIRV,
+                vertex: c"vertex_main",
+                mesh: None,
+                fragment: Some(c"fragment_main"),
+                format,
+                blend: Blend::PremultipliedAlpha,
+                depth_write: false,
+                ids_write: false,
+                depth_bias: 0.0,
+                depth_clamp: false,
+            }),
             textures: HashMap::new(),
             to_set: Vec::new(),
             to_free: Vec::new(),
@@ -75,47 +103,22 @@ impl UiPass {
         self.pipelines.len()
     }
 
-    /// Makes the pipeline that draws `primitives` into a target of `format`, if they draw anything
-    /// and it isn't made yet. Must precede the frame that draws them.
-    pub(crate) fn prepare(
-        &mut self,
-        format: Format,
-        primitives: &[ClippedPrimitive],
-    ) -> Result<()> {
-        if !primitives.is_empty()
-            && self
-                .pipelines
-                .iter()
-                .all(|&(made_for, _)| made_for != format)
-        {
-            let pipeline = Pipeline::graphics(
-                &self.device,
-                &GraphicsDesc {
-                    name: "egui",
-                    spirv: SPIRV,
-                    vertex: c"vertex_main",
-                    mesh: None,
-                    fragment: Some(c"fragment_main"),
-                    format,
-                    blend: Blend::PremultipliedAlpha,
-                    depth_write: false,
-                    ids_write: false,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                },
-            )?;
-            self.pipelines.push((format, pipeline));
+    /// Makes the pipeline that draws `ui` into a target of `format`, if it draws anything and the
+    /// pipeline isn't made yet. Must precede the frame that draws it.
+    pub(crate) fn prepare(&mut self, format: Format, ui: &Ui<'_>) -> Result<()> {
+        if ui.primitives.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        self.pipelines.prepare(format)
     }
 
-    /// Takes a frame's texture changes, for the next frame that renders.
-    pub(crate) fn queue(&mut self, textures: &mut TexturesDelta) {
-        for (id, deltas) in textures.set.drain() {
+    /// Takes `ui`'s texture changes, for the next frame that renders.
+    pub(crate) fn queue(&mut self, ui: &mut Ui<'_>) {
+        for (id, deltas) in ui.textures.set.drain() {
             self.to_set
                 .extend(deltas.into_iter().map(|delta| (id, delta)));
         }
-        self.to_free.extend(textures.free.drain());
+        self.to_free.extend(ui.textures.free.drain());
     }
 
     /// Applies the queued texture changes. Must precede the frame's passes.
@@ -170,40 +173,37 @@ impl UiPass {
         Ok(())
     }
 
-    /// Draws egui's meshes at `ppp` physical pixels per point.
+    /// Draws `ui`'s meshes into a target that shows `light`.
     ///
     /// `view` is given only for the main window's UI, while it has an area. The view is drawn where
     /// the UI paints a [`ViewCallback`].
     ///
     /// # Panics
     ///
-    /// - If `primitives` draw anything, and [`prepare`](Self::prepare) wasn't given them and the
-    ///   pass's target's format.
+    /// - If `ui` draws anything, and [`prepare`](Self::prepare) wasn't given it and the pass's
+    ///   target's format.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
-        primitives: &[ClippedPrimitive],
-        ppp: f32,
-        view: Option<View<'_>>,
+        ui: &Ui<'_>,
+        light: OutputLight,
+        view: Option<&View<'_>>,
     ) -> Result<()> {
         let _zone = gg_core::zone!();
-        if primitives.is_empty() {
+        if ui.primitives.is_empty() {
             return Ok(());
         }
+        let ppp = ui.pixels_per_point;
         let [width, height] = pass.size();
         let screen = [width as f32 / ppp, height as f32 / ppp];
-        let (_, pipeline) = self
-            .pipelines
-            .iter()
-            .find(|&&(made_for, _)| made_for == pass.format())
-            .expect("a pipeline for each format of target");
+        let pipeline = self.pipelines.of(pass.format());
         // The whole target, whichever viewport drew before.
         pass.set_viewport([0, 0], [width, height]);
         pass.set_pipeline(pipeline);
         for ClippedPrimitive {
             clip_rect,
             primitive,
-        } in primitives
+        } in ui.primitives
         {
             // The clip rectangle in pixels, rounded as egui's own renderers round it.
             let min_x = (clip_rect.min.x * ppp).round().clamp(0.0, width as f32) as u32;
@@ -221,19 +221,13 @@ impl UiPass {
                 Primitive::Mesh(mesh) => mesh,
                 // Other callbacks need their own renderer, which the engine doesn't offer.
                 Primitive::Callback(callback) => {
-                    if let Some(view) = &view
+                    if let Some(view) = view
                         && callback.callback.is::<ViewCallback>()
                     {
                         // From the callback's top left, rounded like the engine rounds the view's
                         // rect to size its image.
-                        let viewport = Viewport {
-                            size: view.size,
-                            ..Viewport::from_points(callback.rect, ppp)
-                        };
-                        pass.begin_label(c"view");
-                        view.pass
-                            .draw(pass, viewport, view.image, view.placed, Some(clip));
-                        pass.end_label();
+                        let Viewport { origin, .. } = Viewport::from_points(callback.rect, ppp);
+                        view.draw(pass, origin, light, Some(clip));
                         pass.set_viewport([0, 0], [width, height]);
                         pass.set_pipeline(pipeline);
                     }
@@ -254,6 +248,8 @@ impl UiPass {
                 screen_size: screen,
                 texture: texture.index(),
                 sampler: sampler.index(),
+                space: light.space,
+                white: light.white,
             };
             pass.push_constants(bytemuck::bytes_of(&push));
             pass.draw_indexed(indices, 0, mesh.indices.len() as u32, 0, 1);
@@ -280,6 +276,9 @@ struct Push {
     /// In the bindless set, like `sampler`.
     texture: u32,
     sampler: u32,
+    /// The target's [`OutputLight`].
+    space: u32,
+    white: f32,
 }
 
 /// Whether a whole image of `size` pixels holding `pixels` makes egui's texture `id`.
@@ -367,6 +366,23 @@ fn sampler(magnification: TextureFilter, wrap: TextureWrapMode) -> Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The game's view is the central area in pixels, and has no area where the dock has the view
+    /// nowhere.
+    #[test]
+    fn the_games_view_is_the_central_area_in_pixels() {
+        let central =
+            epaint::Rect::from_min_max(epaint::pos2(10.2, 31.0), epaint::pos2(400.6, 300.0));
+        assert_eq!(
+            Viewport::from_points(central, 1.25),
+            Viewport {
+                origin: [13, 39],
+                size: [488, 336],
+            }
+        );
+        let nowhere = Viewport::from_points(epaint::Rect::NOTHING, 1.5);
+        assert_eq!(nowhere.size, [0, 0]);
+    }
 
     /// An image without pixels, with a side past the largest texture, or whose pixels don't fill
     /// it, makes no texture.

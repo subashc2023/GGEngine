@@ -42,8 +42,7 @@ Varyings vertex_main(uint index: SV_VulkanVertexID, uint instance: SV_VulkanInst
     return out;
 }
 
-[shader("fragment")]
-MarkedTargets fragment_main(Varyings input) {
+MarkedTargets shown(Varyings input) {
     Circle circle = push.params[input.instance];
     // How far in from the edge, a fraction of the radius: 0 on the edge, 1 in the middle.
     float inside = 1.0 - length(input.local);
@@ -63,4 +62,14 @@ MarkedTargets fragment_main(Varyings input) {
     }
     // Marked by its alpha, so TAA follows what it shows as it moves or animates.
     return marked(unlit_in_mode(push.frame.view_mode, fogged(input.fog, color)), input.id);
+}
+
+[shader("fragment")]
+MarkedTargets fragment_main(Varyings input) {
+    return shown(input);
+}
+
+[shader("fragment")]
+Targets canvas_main(Varyings input) {
+    return through(shown(input));
 }

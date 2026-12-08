@@ -15,7 +15,7 @@
 [[vk::binding(1, 0)]] SamplerState samplers[];
 
 struct Push {
-    // Bindless textures: the rendered colors and IDs.
+    // Bindless textures: the rendered colors, and the IDs if they're drawn.
     uint colors;
     uint ids;
     // Their size, and the view's, in pixels.
@@ -27,9 +27,6 @@ struct Push {
 struct Targets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
-    // The pipeline writes no motion, but lavapipe needs a value here: `GraphicsDesc::format` says
-    // why.
-    float4 motion : SV_Target2;
 };
 
 [shader("vertex")]
@@ -38,12 +35,12 @@ float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
     return float4(corner * 2.0 - 1.0, 0.0, 1.0);
 }
 
-[shader("fragment")]
-Targets fragment_main(float4 position: SV_Position) {
+// The rendered colors at the pixel round `position`.
+float4 upscaled(float2 position) {
     Texture2D colors = textures[push.colors];
     SamplerState filter = samplers[LINEAR_CLAMP];
     float2 texels = float2(push.rendered);
-    float2 uv = position.xy / float2(push.size);
+    float2 uv = position / float2(push.size);
     // The Catmull-Rom weights along each axis at the pixel's position among the texels' centers.
     float2 at = uv * texels;
     float2 center = floor(at - 0.5) + 0.5;
@@ -77,11 +74,21 @@ Targets fragment_main(float4 position: SV_Position) {
             most = max(most, c);
         }
     }
+    return float4(clamp(sum / weights, least, most), colors.SampleLevel(filter, uv, 0.0).a);
+}
+
+[shader("fragment")]
+Targets fragment_main(float4 position: SV_Position) {
     Targets out;
-    out.color.rgb = clamp(sum / weights, least, most);
-    out.color.a = colors.SampleLevel(filter, uv, 0.0).a;
-    int2 nearest = min(int2(at), last);
+    out.color = upscaled(position.xy);
+    float2 at = position.xy / float2(push.size) * float2(push.rendered);
+    int2 nearest = min(int2(at), int2(push.rendered) - 1);
     out.id = pairs[push.ids].Load(int3(nearest, 0));
-    out.motion = float4(0.0);
     return out;
+}
+
+// The colors alone, for a frame that reads no IDs.
+[shader("fragment")]
+float4 colors_main(float4 position: SV_Position) : SV_Target0 {
+    return upscaled(position.xy);
 }

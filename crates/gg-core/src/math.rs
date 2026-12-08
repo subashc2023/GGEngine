@@ -69,6 +69,45 @@ pub fn hex(text: &str) -> Option<Vec4> {
     Some(srgb(value(0)?, value(1)?, value(2)?, alpha))
 }
 
+/// The bits of the 16-bit float nearest `value`, and of two as near, the one whose last bit is 0.
+///
+/// From 65,520 on it's infinity, because the most a 16-bit float holds is 65,504.
+pub fn to_half(value: f32) -> u16 {
+    let sign = (value.to_bits() >> 16) as u16 & 0x8000;
+    let value = value.abs();
+    let half = if value.is_nan() {
+        0x7e00
+    } else if value >= 65520.0 {
+        0x7c00
+    } else if value < 1.0 / 16384.0 {
+        // Subnormal, a count of 2^-24. That's what 0.5's last bit is worth, so the sum rounds to
+        // it.
+        ((value + 0.5).to_bits() - 0.5_f32.to_bits()) as u16
+    } else {
+        // The exponent counts from -15, not -127, and 13 bits of the mantissa go. Over half of the
+        // last bit kept rounds up. Just half rounds up where that bit is 1.
+        let bits = value.to_bits() - (112 << 23);
+        ((bits + 0xfff + (bits >> 13 & 1)) >> 13) as u16
+    };
+    sign | half
+}
+
+/// The value of the 16-bit float whose bits are `half`.
+pub fn from_half(half: u16) -> f32 {
+    let magnitude = match half & 0x7fff {
+        // Subnormal, a count of 2^-24.
+        count @ ..0x400 => f32::from(count) / 16_777_216.0,
+        0x7c00 => f32::INFINITY,
+        0x7c01.. => f32::NAN,
+        bits => f32::from_bits((u32::from(bits) << 13) + (112 << 23)),
+    };
+    if half & 0x8000 == 0 {
+        magnitude
+    } else {
+        -magnitude
+    }
+}
+
 /// Chris Wellons's lowbias32 hash: each bit of `x` flips about half the result's.
 ///
 /// Tests, probes and demos scatter things with it, the same on every platform.
@@ -83,6 +122,41 @@ pub fn lowbias32(mut x: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each 16-bit float comes back from its value. A value between two goes to the nearer, or to
+    /// the even one from halfway.
+    #[test]
+    fn values_go_to_the_nearest_16_bit_float() {
+        for half in 0..0x7c00 {
+            let (value, next) = (from_half(half), from_half(half + 1));
+            assert_eq!((to_half(value), to_half(-value)), (half, half | 0x8000));
+            // Past the last comes 65,536, which is infinity.
+            let next = next.min(65536.0);
+            assert!(value < next, "{half:#x}");
+            let halfway = (value + next) / 2.0;
+            let even = half + (half & 1);
+            let around = [halfway.next_down(), halfway, halfway.next_up()];
+            assert_eq!(
+                around.map(to_half),
+                [half, even, half + 1],
+                "{value} to {next}"
+            );
+        }
+        let known = [
+            (1.0, 0x3c00),
+            (-2.0, 0xc000),
+            (65504.0, 0x7bff),
+            (0.333_251_95, 0x3555),
+        ];
+        for (value, half) in known {
+            assert_eq!((to_half(value), from_half(half)), (half, value));
+        }
+        assert_eq!(
+            (to_half(f32::MAX), to_half(f32::NEG_INFINITY)),
+            (0x7c00, 0xfc00)
+        );
+        assert!(from_half(to_half(f32::NAN)).is_nan());
+    }
 
     /// Hex colors decode by sRGB's transfer function, in all four forms, and alpha as given.
     #[test]

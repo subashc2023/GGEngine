@@ -5,8 +5,8 @@
 //!
 //! What it draws, in the game's view as its camera sees it:
 //!
-//! - Meshes, sprites, circles, lines, grids and text, with games' shaders and textures and the
-//!   engine's.
+//! - Meshes, sprites, circles, panels, lines, grids and text, with games' shaders and textures and
+//!   the engine's.
 //! - Emitters' particles, born on the GPU into a pool of birth records. Only age carries a particle
 //!   on from its record.
 //! - Models, by glTF's metallic-roughness materials or KHR_materials_pbrSpecularGlossiness's, under
@@ -19,11 +19,13 @@
 //! - Opaque and masked meshes by their meshlets, shaded from a visibility buffer.
 //! - Paths traced through the view's models in place of the view's light, as a reference for it, on
 //!   GPUs with ray queries.
-//! - Height fog, a game's UI in the view's space, and the UI over the view.
+//! - Height fog, and a game's UI in the view's space.
+//! - With the `egui` feature, egui's UI over the view and in windows of its own.
 //!
 //! The view is drawn in HDR, its exposure adapting to the light it meters. It's antialiased against
 //! the frames before it or by SMAA, blurred by depth of field and motion, bloomed, graded, put
-//! through a lens's vignette, chromatic aberration and grain, and tonemapped.
+//! through a lens's vignette, chromatic aberration and grain, and tonemapped for an SDR or HDR
+//! display. A menu can have it all out of focus behind it.
 //!
 //! Picks read back the ID of the draw at a pixel. An outline rings what the view shows of a set of
 //! IDs. Each frame's passes are a render graph, which places their barriers and makes the view's
@@ -37,11 +39,13 @@ mod cluster;
 mod color_grading;
 mod data;
 mod depth_of_field;
+mod display;
 mod draws;
 mod exposure;
 mod fog;
 mod frame;
 mod grid;
+mod kept_view;
 mod lens;
 mod light;
 mod line;
@@ -49,9 +53,11 @@ mod mesh;
 mod model;
 mod motion_blur;
 mod packed;
+mod panel;
 mod parallel;
 mod particles;
 mod pick;
+mod pipelines;
 mod reflections;
 mod shader;
 mod shadow;
@@ -64,11 +70,18 @@ mod text;
 mod texture;
 mod tonemap;
 mod trace;
+// Without `egui`, `none.rs` holds a UI's pass that draws none.
+#[cfg(feature = "egui")]
+mod ui;
+#[cfg(not(feature = "egui"))]
+#[path = "ui/none.rs"]
 mod ui;
 mod upscale;
 mod view;
+mod view_blur;
 mod view_mode;
 mod viewpoint;
+mod vulkan;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -78,7 +91,7 @@ use std::time::Duration;
 use gg_core::math::DVec3;
 use gg_core::{Error, Result};
 use gg_gpu::{
-    ColorImage, Device, Format, Frames, Graph, Instance, InstanceDesc, PassId, Surface, Swapchain,
+    ColorImage, ColorSpace, Device, Format, Frames, Graph, Instance, PassId, Surface, Swapchain,
     Texture as GpuTexture,
 };
 use tracing::info;
@@ -91,6 +104,7 @@ pub use data::{
     DEFAULT_UPLOAD_BUDGET, DrawCounts, Pixels, RenderData, Settings, Streaming, Uploads, Viewport,
 };
 pub use depth_of_field::{DepthOfField, TiltShift};
+pub use display::{ColorVision, DisplayOutput, Hdr};
 pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, SpriteSlots};
 pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
@@ -113,6 +127,7 @@ pub use packed::{
     MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Meshlet, Meshlets, ModelMesh, PackedVertex,
     Packing, SkinVertex,
 };
+pub use panel::Panel;
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
 pub use pick::{MAX_PICKS, Pick};
 pub use reflections::Reflections;
@@ -125,11 +140,13 @@ pub use texture::{Map, Mipmaps, Texels, Texture, Textures};
 #[doc(hidden)]
 pub use texture::{add_levels, add_map_mipmaps, widen_by_normals};
 pub use tonemap::Tonemapper;
-pub use ui::Ui;
+#[cfg(feature = "egui")]
+pub use ui::{Ui, ViewCallback};
 pub use upscale::MIN_RENDER_SCALE;
-pub use view::{Outline, Placed, ViewCallback};
+pub use view::{Outline, Placed};
 pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
+pub use vulkan::Vulkan;
 
 use ao::AoPass;
 use atmosphere::AtmospherePass;
@@ -138,6 +155,7 @@ use cluster::Lighting;
 use depth_of_field::DepthOfFieldPass;
 use exposure::{Adapting, ExposurePass};
 use fog::FogPass;
+use kept_view::KeptView;
 use lens::LensPass;
 use mesh::MeshPass;
 use motion_blur::MotionBlurPass;
@@ -153,6 +171,7 @@ use trace::TracePass;
 use ui::UiPass;
 use upscale::UpscalePass;
 use view::{OutlinePass, ViewPass};
+use view_blur::ViewBlurPass;
 use view_mode::ViewModePass;
 
 /// A headless renderer's image's debug name.
@@ -163,7 +182,7 @@ fn halves(id: u64) -> [u32; 2] {
     [id as u32, (id >> 32) as u32]
 }
 
-/// Renders frames into a window or an offscreen image, and UI into the app's other windows.
+/// Renders frames into a window or an offscreen image, and egui's UI into the app's other windows.
 pub struct Renderer {
     frames: Frames,
     output: Output,
@@ -271,12 +290,15 @@ pub struct Renderer {
     depth_of_field: DepthOfFieldPass,
     motion_blur: MotionBlurPass,
     lens: LensPass,
+    view_blur: ViewBlurPass,
+    kept_view: KeptView,
 }
 
 enum Output {
     Window(Swapchain),
-    /// The image, and the size it's to have. The next frame remakes the image if they differ.
-    Offscreen(ColorImage, [u32; 2]),
+    /// The image, and the size and color space it's to have. The next frame remakes the image if
+    /// they differ.
+    Offscreen(ColorImage, [u32; 2], ColorSpace),
 }
 
 impl Output {
@@ -284,7 +306,15 @@ impl Output {
     fn format(&self) -> Format {
         match self {
             Self::Window(swapchain) => swapchain.format(),
-            Self::Offscreen(..) => ColorImage::FORMAT,
+            Self::Offscreen(image, ..) => image.format(),
+        }
+    }
+
+    /// How the pixels rendered into it stand for light.
+    fn color_space(&self) -> ColorSpace {
+        match self {
+            Self::Window(swapchain) => swapchain.color_space(),
+            Self::Offscreen(image, ..) => image.color_space(),
         }
     }
 }
@@ -297,19 +327,17 @@ const _: () = {
 };
 
 impl Renderer {
-    /// A renderer presenting to `window`, of `width` by `height` drawable pixels.
+    /// A renderer on `vulkan`, loaded for windows, presenting to `window`, of `width` by `height`
+    /// drawable pixels.
     pub fn windowed(
+        vulkan: Vulkan,
         settings: &Settings<'_>,
         window: Arc<dyn Window>,
         width: u32,
         height: u32,
     ) -> Result<Self> {
         let _zone = gg_core::zone!();
-        let instance = Instance::new(&InstanceDesc {
-            app_name: settings.app_name,
-            validation: settings.validation,
-            window: Some(&*window),
-        })?;
+        let instance = vulkan.loaded()?;
         let surface = Surface::new(&instance, window, "main window")?;
         let device = Device::new(
             &instance,
@@ -323,23 +351,22 @@ impl Renderer {
         Self::new(&instance, &device, Output::Window(swapchain), settings)
     }
 
-    /// A renderer into an offscreen image of `width` by `height` pixels.
+    /// A renderer on `vulkan` into an offscreen image of `width` by `height` pixels.
     ///
     /// # Panics
     ///
     /// - If a side is 0.
-    pub fn headless(settings: &Settings<'_>, width: u32, height: u32) -> Result<Self> {
+    pub fn headless(
+        vulkan: Vulkan,
+        settings: &Settings<'_>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
         let _zone = gg_core::zone!();
-        let instance = Instance::new(&InstanceDesc {
-            app_name: settings.app_name,
-            validation: settings.validation,
-            window: None,
-        })?;
-        Self::headless_on(&instance, settings, width, height)
+        Self::headless_on(&vulkan.loaded()?, settings, width, height)
     }
 
-    /// [`Renderer::headless`] on `instance`, in place of the one `settings.app_name` and
-    /// `settings.validation` would make. For the GPU tests, which share one instance.
+    /// [`Renderer::headless`] on `instance`. For the GPU tests, which share one.
     ///
     /// # Panics
     ///
@@ -360,7 +387,7 @@ impl Renderer {
             settings.ray_query,
         )?;
         let image = ColorImage::new(&device, width, height, OFFSCREEN)?;
-        let output = Output::Offscreen(image, [width, height]);
+        let output = Output::Offscreen(image, [width, height], ColorSpace::Srgb);
         Self::new(instance, &device, output, settings)
     }
 
@@ -389,11 +416,12 @@ impl Renderer {
         // Each pass makes its pipelines on a thread of its own, because drivers compile shaders as
         // pipelines are made. On macOS, that's seconds of a first start.
         thread::scope(|scope| {
-            let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget));
+            let shaders = settings.shaders;
+            let meshes = parallel::make(scope, || MeshPass::new(device, upload_budget, shaders));
             let view = parallel::make(scope, || ViewPass::new(device, format));
             let bloom = parallel::make(scope, || BloomPass::new(device));
             let tonemap = parallel::make(scope, || TonemapPass::new(device, format));
-            let outline = parallel::make(scope, || OutlinePass::new(device));
+            let outline = parallel::make(scope, || OutlinePass::new(device, ColorImage::FORMAT));
             let fog = parallel::make(scope, || FogPass::new(device));
             let taa = parallel::make(scope, || TaaPass::new(device));
             let lighting = parallel::make(scope, || Lighting::new(device));
@@ -405,6 +433,7 @@ impl Renderer {
             let depth_of_field = parallel::make(scope, || DepthOfFieldPass::new(device));
             let motion_blur = parallel::make(scope, || MotionBlurPass::new(device));
             let lens = parallel::make(scope, || LensPass::new(device));
+            let view_blur = parallel::make(scope, || ViewBlurPass::new(device));
             Ok(Self {
                 frames: Frames::new(device)?,
                 output,
@@ -465,6 +494,8 @@ impl Renderer {
                 depth_of_field: depth_of_field.made()?,
                 motion_blur: motion_blur.made()?,
                 lens: lens.made()?,
+                view_blur: view_blur.made()?,
+                kept_view: KeptView::default(),
             })
         })
     }
@@ -478,20 +509,22 @@ impl Renderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         match &mut self.output {
             Output::Window(swapchain) => swapchain.resize(width, height),
-            Output::Offscreen(_, size) => {
+            Output::Offscreen(_, size, _) => {
                 assert!(width > 0 && height > 0, "an offscreen image has an area");
                 *size = [width, height];
             }
         }
     }
 
-    /// Starts presenting to another of the app's windows, named `key` in [`Renderer::render`], of
-    /// `width` by `height` drawable pixels. Its Vulkan objects are named after `title`. A headless
-    /// renderer can't start presenting, because its GPU was opened without a window.
+    /// Starts presenting to another of the app's windows, named `key` in
+    /// [`Renderer::render_with_ui`], of `width` by `height` drawable pixels. Its Vulkan objects are
+    /// named after `title`. A headless renderer can't start presenting, because its GPU was opened
+    /// without a window.
     ///
     /// # Panics
     ///
     /// - If window `key` is already open.
+    #[cfg(feature = "egui")]
     pub fn open_window(
         &mut self,
         key: u64,
@@ -512,6 +545,7 @@ impl Renderer {
     }
 
     /// Stops presenting to window `key`, if it's open, once the GPU is done with it.
+    #[cfg(feature = "egui")]
     pub fn close_window(&mut self, key: u64) {
         if let Some(i) = self.window_keys.iter().position(|&open| open == key) {
             self.window_keys.swap_remove(i);
@@ -520,6 +554,7 @@ impl Renderer {
     }
 
     /// Tells the renderer that window `key`'s drawable area changed size.
+    #[cfg(feature = "egui")]
     pub fn resize_window(&mut self, key: u64, width: u32, height: u32) {
         if let Some(i) = self.window_keys.iter().position(|&open| open == key) {
             self.windows[i].resize(width, height);
@@ -545,19 +580,43 @@ impl Renderer {
         }
     }
 
-    /// Renders a frame from `data` with `ui` over it, draws each other window's UI from `windows`
-    /// over black, and presents them all.
+    /// Whether the main window's display takes HDR ([`RenderData::display`]), as of the last
+    /// [`Renderer::check_display`]. False headless.
+    pub fn hdr_supported(&self) -> bool {
+        match &self.output {
+            Output::Window(swapchain) => swapchain.hdr_supported(),
+            Output::Offscreen(..) => false,
+        }
+    }
+
+    /// Asks again whether the main window's display takes HDR.
     ///
-    /// `windows` is in the order egui ran their passes, before `ui`'s: the order of their texture
-    /// changes. A window not open, or with no swapchain image free yet, is left as it was.
+    /// Call it as the window may have come to another display, or the player may have changed the
+    /// display's settings. On macOS, call it on the main thread, which alone can ask. Headless, it
+    /// does nothing.
+    pub fn check_display(&mut self) {
+        if let Output::Window(swapchain) = &mut self.output {
+            swapchain.check_display();
+        }
+    }
+
+    /// Has a headless renderer's later frames be in `color_space`, as an HDR window's would. For
+    /// the GPU tests.
+    #[doc(hidden)]
+    pub fn set_offscreen_color_space(&mut self, color_space: ColorSpace) {
+        if let Output::Offscreen(_, _, space) = &mut self.output {
+            *space = color_space;
+        }
+    }
+
+    /// Renders a frame from `data` and presents it.
     ///
     /// It reads `data.picks`, unless `data.read_picks` is false, and answers picks as [`Pick`]
     /// says. Then it outlines what `data.outline` says from this frame's IDs.
     ///
     /// Returns `false` when there was nothing to render into, such as when the window is minimized.
     /// It does so too when GPU memory has no room for the frame's buffers. The meshes and textures
-    /// then stay in `data.uploads`. The UIs' texture changes and the picks wait for the next frame
-    /// that renders.
+    /// then stay in `data.uploads`, and the picks wait for the next frame that renders.
     ///
     /// The frame finds memory for what the world can grow before it acquires an image. That is its
     /// graph's buffers and images, the scene's table, and room for its uploads. A frame that
@@ -623,11 +682,32 @@ impl Renderer {
     /// - If `data.draws` draws a mesh, or with a shader, whose handle no upload has brought yet.
     /// - If its viewpoint's projection can't project, as [`Projection`] says.
     /// - If it asks more than [`MAX_PICKS`] picks.
-    pub fn render(
+    pub fn render(&mut self, data: RenderData<'_>) -> Result<bool> {
+        self.render_any(data, None, &mut [])
+    }
+
+    /// Like [`Renderer::render`], with `ui` over the frame. It also draws each other window's UI
+    /// from `windows` over black, and presents them all.
+    ///
+    /// `windows` is in the order egui ran their passes, before `ui`'s: the order of their texture
+    /// changes. A window not open, or with no swapchain image free yet, is left as it was. A frame
+    /// with nothing to render into leaves the texture changes to the next that renders.
+    #[cfg(feature = "egui")]
+    pub fn render_with_ui(
         &mut self,
         data: RenderData<'_>,
         ui: Ui<'_>,
         windows: &mut [(u64, Ui<'_>)],
+    ) -> Result<bool> {
+        self.render_any(data, Some(ui), windows)
+    }
+
+    /// The body of [`Renderer::render`], and of `render_with_ui`, which gives a UI.
+    fn render_any(
+        &mut self,
+        data: RenderData<'_>,
+        ui: Option<ui::Ui<'_>>,
+        windows: &mut [(u64, ui::Ui<'_>)],
     ) -> Result<bool> {
         self.waited = Duration::ZERO;
         self.drawn = DrawCounts::default();
@@ -667,7 +747,8 @@ impl Renderer {
     /// rendered one, as its opaque runs' culling counted on the GPU.
     ///
     /// Zero if the last call rendered no frame, before then, and for a frame without the view or
-    /// whose view had no area. Not counted: the UI's draws, and draws of meshes not yet drawable or
+    /// whose view had no area. A frame that kept the view ([`RenderData::view_blur`]) counts its
+    /// canvas alone. Not counted: the UI's draws, and draws of meshes not yet drawable or
     /// removed, or with shaders removed.
     pub fn drawn(&self) -> DrawCounts {
         self.drawn
@@ -728,9 +809,17 @@ impl Renderer {
 
     /// How many pipelines the UI's pass has made: one per format of target a UI has drawn into.
     /// For the GPU tests.
+    #[cfg(feature = "egui")]
     #[doc(hidden)]
     pub fn ui_pipelines(&self) -> usize {
         self.ui.pipelines()
+    }
+
+    /// How many frames have shown a blurred view as an earlier frame left it
+    /// ([`RenderData::view_blur`]), rather than drawn it. For the GPU tests.
+    #[doc(hidden)]
+    pub fn frames_kept(&self) -> u64 {
+        self.kept_view.shown()
     }
 
     /// Has the device make buffers of at most `bytes`, as a GPU of a smaller `maxBufferSize` or
@@ -786,7 +875,7 @@ impl Renderer {
     pub fn read_back(&mut self) -> Result<Option<Vec<u8>>> {
         match &mut self.output {
             Output::Window(_) => Ok(None),
-            Output::Offscreen(image, _) => image.read_back().map(Some),
+            Output::Offscreen(image, ..) => image.read_back().map(Some),
         }
     }
 

@@ -9,10 +9,9 @@ use std::sync::{Arc, Once};
 
 use ash::{ext, khr, vk};
 use gg_core::{Error, Result};
-use raw_window_handle::HasDisplayHandle;
 use tracing::{debug, info, trace, warn};
 
-use crate::{Device, Version, capture, vk_error, vk_failed};
+use crate::{Device, Version, capture, vk_error, vk_failed, window_system};
 
 const VALIDATION_LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 
@@ -22,8 +21,9 @@ pub struct InstanceDesc<'a> {
     pub app_name: &'a str,
     /// Run under the Khronos validation layer, with synchronization validation.
     pub validation: bool,
-    /// A window on the display to present to, or `None` to render offscreen only.
-    pub window: Option<&'a dyn HasDisplayHandle>,
+    /// Present to windows too, of any window system the engine runs on here, rather than only
+    /// render offscreen.
+    pub windows: bool,
 }
 
 /// `VK_KHR_surface_maintenance1`'s name, which ash 0.38's headers predate.
@@ -34,6 +34,8 @@ pub struct Instance {
     entry: ash::Entry,
     raw: ash::Instance,
     surface_fn: Option<khr::surface::Instance>,
+    /// The window systems' extensions it has, of [`window_system::EXTENSIONS`].
+    window_systems: Vec<&'static CStr>,
     debug_utils: Option<ext::debug_utils::Instance>,
     messenger: vk::DebugUtilsMessengerEXT,
     validation: Validation,
@@ -87,7 +89,11 @@ impl Validation {
 }
 
 impl Instance {
-    /// Loads the Vulkan loader and makes an instance that can present to `desc.window`'s display.
+    /// Loads the Vulkan loader and its drivers, and makes an instance.
+    ///
+    /// Any thread may make it, before there's a window. So for windows, it presents to those of
+    /// every window system the loader offers, which on Linux can be three. A window of any other
+    /// system fails as its [`Surface`](crate::Surface) is made.
     ///
     /// The instance runs under the validation layer if `desc.validation` is set and the layer is
     /// installed. [`Instance::validation`] tells whether it does.
@@ -100,7 +106,6 @@ impl Instance {
     ///
     /// Fails with:
     /// - `gpu.no_loader` without a loader.
-    /// - `gpu.window` if the window can't give its display.
     /// - `gpu.vulkan` or `gpu.out_of_memory` if a Vulkan call fails.
     pub fn new(desc: &InstanceDesc<'_>) -> Result<Arc<Self>> {
         let _zone = gg_core::zone!();
@@ -196,9 +201,17 @@ impl Instance {
         if layer_settings {
             enabled.push(vk::EXT_LAYER_SETTINGS_NAME);
         }
+        let window_systems: Vec<_> = (window_system::EXTENSIONS.into_iter())
+            .filter(|name| desc.windows && has(khr::surface::NAME) && has(name))
+            .collect();
+        let presents = !window_systems.is_empty();
+        if presents {
+            enabled.push(khr::surface::NAME);
+            enabled.extend(&window_systems);
+        }
         // Present fences (swapchain maintenance) need surface maintenance, which needs surface
         // capabilities 2. The KHR extensions alias the EXT ones' structures.
-        let surface_maintenance = desc.window.is_some()
+        let surface_maintenance = presents
             && has(vk::KHR_GET_SURFACE_CAPABILITIES2_NAME)
             && [
                 KHR_SURFACE_MAINTENANCE1_NAME,
@@ -208,17 +221,9 @@ impl Instance {
             .find(|&name| has(name))
             .inspect(|&name| enabled.extend([vk::KHR_GET_SURFACE_CAPABILITIES2_NAME, name]))
             .is_some();
-        if let Some(window) = desc.window {
-            let display = window.display_handle().map_err(|error| {
-                Error::new("gpu.window", "can't get the window's display handle").with_source(error)
-            })?;
-            let required =
-                ash_window::enumerate_required_extensions(display.as_raw()).map_err(vk_failed(
-                    "ash_window::enumerate_required_extensions",
-                    "the window's display",
-                ))?;
-            // SAFETY: ash-window returns pointers to its static, null-terminated extension names.
-            enabled.extend(required.iter().map(|&name| unsafe { CStr::from_ptr(name) }));
+        // Without it, surfaces offer only sRGB. With it, they also offer HDR's color spaces.
+        if presents && has(vk::EXT_SWAPCHAIN_COLORSPACE_NAME) {
+            enabled.push(vk::EXT_SWAPCHAIN_COLORSPACE_NAME);
         }
         let extension_pointers: Vec<*const c_char> =
             enabled.iter().map(|name| name.as_ptr()).collect();
@@ -297,9 +302,8 @@ impl Instance {
         }
 
         let mut instance = Self {
-            surface_fn: desc
-                .window
-                .map(|_| khr::surface::Instance::new(&entry, &raw)),
+            surface_fn: (desc.windows).then(|| khr::surface::Instance::new(&entry, &raw)),
+            window_systems,
             debug_utils: debug_utils.then(|| ext::debug_utils::Instance::new(&entry, &raw)),
             messenger: vk::DebugUtilsMessengerEXT::null(),
             validation,
@@ -344,9 +348,14 @@ impl Instance {
         &self.raw
     }
 
-    /// The surface functions, which an instance made for a window has.
+    /// The surface functions, which an instance made for windows has.
     pub(crate) fn surface_fn(&self) -> Option<&khr::surface::Instance> {
         self.surface_fn.as_ref()
+    }
+
+    /// Whether it has `extension`, a window system's, so it makes that system's surfaces.
+    pub(crate) fn has_window_system(&self, extension: &CStr) -> bool {
+        self.window_systems.contains(&extension)
     }
 
     /// Whether surface maintenance is on, which devices' present fences need.

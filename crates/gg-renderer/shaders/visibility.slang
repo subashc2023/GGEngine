@@ -12,7 +12,8 @@
 // corners as placed the frame before, they give the view's motion; 0 where nothing drew.
 //
 // Where the view reflects, `normal_main` first finds each pixel's smooth shading normal the same
-// way, for reflections.slang's rays: a curved mesh's depth facets aren't smooth.
+// way, for reflections.slang's rays: a curved mesh's depth facets aren't smooth. It marks the
+// pixels that show no reflection, which then trace none.
 //
 // `ShadePush` and `Shading` match their namesakes in src/mesh/visibility.rs field for field. A
 // change here needs AMD's ISA checked again, under both slangc releases the build may use, as
@@ -239,7 +240,7 @@ void shade_main(uint3 pixel: SV_DispatchThreadID) {
 }
 
 // Each pixel's unit normal in the world, as shading turns it, with its normal map's bumps, in RGB,
-// and 1 in alpha, where a meshlet's triangle drew; 0 elsewhere.
+// and `normal_alpha` in alpha, where a meshlet's triangle drew; 0 elsewhere.
 [shader("compute")]
 [numthreads(GROUP, GROUP, 1)]
 void normal_main(uint3 pixel: SV_DispatchThreadID) {
@@ -261,5 +262,7 @@ void normal_main(uint3 pixel: SV_DispatchThreadID) {
     float3 vertex_normal;
     float3 normal = shading_normal(shown.material, shown.normal, shown.tangent, shown.front, mapped,
                                    vertex_normal);
-    storage[push.target][at] = float4(normal, 1.0);
+    float4 surface = sampled_by(shown.material, 1, shown.uv, shown.uv_across, shown.uv_down);
+    float alpha = normal_alpha(shown.material, surface, frame.reflections.max_roughness);
+    storage[push.target][at] = float4(normal, alpha);
 }

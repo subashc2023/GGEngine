@@ -1,6 +1,9 @@
-// egui's meshes over the frame, into an sRGB target: egui-wgpu's shader for egui 0.37
-// (`fs_main_linear_framebuffer`), without dithering. Colors and textures are sRGB, premultiplied:
-// multiplied encoded, as egui expects, then decoded for the target to encode.
+// egui's meshes over the frame: egui-wgpu's shader for egui 0.37 (`fs_main_linear_framebuffer`),
+// without dithering. Colors and textures are sRGB, premultiplied: multiplied encoded, as egui
+// expects, then decoded, and written as the target takes them. An HDR target shows egui's white at
+// SDR's.
+
+#include "output.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(1, 0)]] SamplerState samplers[];
@@ -12,6 +15,9 @@ struct Push {
     float2 screen_size;
     uint texture;
     uint sampler;
+    // The target's color space, and what it shows SDR's white at, as output.slang takes them.
+    uint space;
+    float white;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -44,5 +50,11 @@ float3 linear_from_srgb(float3 srgb) {
 float4 fragment_main(Varyings input) : SV_Target {
     float4 texel = textures[push.texture].Sample(samplers[push.sampler], input.uv);
     float4 color = input.color * texel;
-    return float4(linear_from_srgb(color.rgb), color.a);
+    if (push.space == OUTPUT_HDR10 && color.a > 0.0) {
+        // The target blends encoded values, so the color is encoded as it is uncovered, then
+        // multiplied by its alpha again.
+        float3 uncovered = linear_from_srgb(saturate(color.rgb / color.a));
+        return float4(output_encoded(uncovered, push.space, push.white) * color.a, color.a);
+    }
+    return float4(output_encoded(linear_from_srgb(color.rgb), push.space, push.white), color.a);
 }

@@ -7,12 +7,16 @@ publish.workspace = true
 
 [dependencies]
 ash.workspace = true
-ash-window.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 gg-core.workspace = true
 libloading.workspace = true
 raw-window-handle.workspace = true
 tracing.workspace = true
+
+# A window's layer, which its Vulkan surface presents to (window_system/appkit.rs), and what HDR
+# needs of the window past that surface (surface.rs).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
 
 [build-dependencies]
 cc.workspace = true

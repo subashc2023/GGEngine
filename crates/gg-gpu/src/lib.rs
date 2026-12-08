@@ -14,6 +14,7 @@ mod accel;
 mod bindless;
 mod buffer;
 mod capture;
+mod color_space;
 mod device;
 mod frame;
 // Public only for the GPU tests' mains, gg-gpu's and gg-renderer's. A feature would have to be on
@@ -30,6 +31,7 @@ mod swapchain;
 mod texture;
 mod vma;
 mod wait;
+mod window_system;
 
 use std::fmt;
 
@@ -40,6 +42,7 @@ pub use accel::{Blas, Tlas, TlasInstance, Triangles};
 pub use bindless::{COMPARISON_SAMPLER, PLACED_TEXTURES, SAMPLERS, Sampler, TEXTURES, Wrap};
 pub use buffer::GpuBuffer;
 pub use capture::Capture;
+pub use color_space::{ColorSpace, HdrLight};
 pub use device::{Device, MemoryBudget, SHADER_CAPABILITIES, UploadPath};
 pub use frame::{
     Arenas, BufferId, Compute, ComputePass, Frame, Frames, Graph, ImageId, ImageKind, ImageRead,

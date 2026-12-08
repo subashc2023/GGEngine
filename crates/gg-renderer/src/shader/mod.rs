@@ -26,7 +26,7 @@ use tracing::{debug, warn};
 use crate::model::{self, AlphaMode};
 use crate::packed::PackedVertex;
 use crate::sprite::{self, Corner, Params};
-use crate::{circle, grid, line, text};
+use crate::{circle, grid, line, panel, text};
 
 /// The slangc the build found and compiled the renderer's shaders with.
 const SLANGC: &str = env!("GG_SLANGC");
@@ -98,8 +98,8 @@ pub struct Shaders {
 }
 
 /// The names of the engine's shaders added when first asked for, by slot: the model shaders, then
-/// circle, line, grid, text and the cut sprite shader.
-const LAZY: [&str; 8] = [
+/// circle, line, grid, text, the cut sprite shader and panel.
+const LAZY: [&str; 9] = [
     "model",
     "model masked",
     "model blended",
@@ -108,6 +108,7 @@ const LAZY: [&str; 8] = [
     "grid",
     "text",
     "sprite cut",
+    "panel",
 ];
 
 /// A change to a renderer's shaders, carried by [`Uploads::take`](crate::Uploads::take).
@@ -139,6 +140,11 @@ pub(crate) struct Added {
     /// the shader does. The engine's masked model shader has one. Other depth-writing shaders'
     /// shadows are whole triangles, drawn only by their vertex shaders.
     pub(crate) shadow: Option<Vec<u8>>,
+    /// The module that draws it on the canvas: its vertex shader and `canvas_main`, whose output
+    /// blends by [`Blend::Through`].
+    ///
+    /// The engine's sprites, circles, glyphs and panels have one. No other shader draws there.
+    pub(crate) canvas: Option<Vec<u8>>,
     /// What draws the meshlets a view keeps of a mesh. Only the engine's opaque and masked model
     /// shaders have it, because views draw meshlet meshes with them.
     pub(crate) meshlets: Option<Box<Meshlets>>,
@@ -168,6 +174,34 @@ pub(crate) struct Meshlets {
     pub(crate) visibility_primitive: Vec<u8>,
     pub(crate) normals: Vec<u8>,
     pub(crate) vertices_normals: Vec<u8>,
+}
+
+/// A shader's modules, as [`Added`] keeps them.
+struct Modules<'a> {
+    spirv: &'a [u8],
+    shadow: Option<&'a [u8]>,
+    canvas: Option<&'a [u8]>,
+    meshlets: Option<&'a model::MeshletSpirv>,
+}
+
+impl<'a> Modules<'a> {
+    /// Only its own.
+    fn of(spirv: &'a [u8]) -> Self {
+        Self {
+            spirv,
+            shadow: None,
+            canvas: None,
+            meshlets: None,
+        }
+    }
+
+    /// Its own, and `canvas` for the canvas.
+    fn with_canvas(spirv: &'a [u8], canvas: &'a [u8]) -> Self {
+        Self {
+            canvas: Some(canvas),
+            ..Self::of(spirv)
+        }
+    }
 }
 
 /// The sizes and names of a shader's vertex and parameter types. The contract's check compares the
@@ -343,7 +377,7 @@ impl Shaders {
         let compiled_at = SystemTime::now();
         let (spirv, files) = compile(Path::new(SLANGC), name, path)?;
         let spirv = checked(name, path, spirv, &types)?;
-        let index = self.push(name, spirv, None, None, blend, true, types);
+        let index = self.push(name, Modules::of(&spirv), blend, true, types);
         self.sources.push(ShaderSource {
             index,
             name: name.to_owned(),
@@ -375,7 +409,7 @@ impl Shaders {
     ) -> Result<Shader<V, P>> {
         let types = Types::of::<V, P>();
         let spirv = checked(name, path, spirv, &types)?;
-        let index = self.push(name, spirv, None, None, blend, true, types);
+        let index = self.push(name, Modules::of(&spirv), blend, true, types);
         self.sources.push(ShaderSource {
             index,
             name: name.to_owned(),
@@ -448,6 +482,7 @@ impl Shaders {
             blend: source.blend,
             ids: true,
             shadow: None,
+            canvas: None,
             meshlets: None,
         }));
     }
@@ -477,37 +512,32 @@ impl Shaders {
 
     /// Takes shader `name` and gives its handle's index.
     ///
-    /// `spirv` draws meshes of `types` and is made [`prepared`]. `shadow` ([`Added::shadow`]) and
-    /// `meshlets` get their sampled images decorated per [`spirv::decorate_non_uniform`]. It also
-    /// takes `blend` and `ids` ([`Added::ids`]).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "each says what one of the shaders is"
-    )]
+    /// Its own module draws meshes of `types` and is made [`prepared`]. The others get their
+    /// sampled images decorated per [`spirv::decorate_non_uniform`]. It also takes `blend` and
+    /// `ids` ([`Added::ids`]).
     fn push(
         &mut self,
         name: &str,
-        spirv: Vec<u8>,
-        shadow: Option<Vec<u8>>,
-        meshlets: Option<&model::MeshletSpirv>,
+        modules: Modules<'_>,
         blend: Blend,
         ids: bool,
         types: Types,
     ) -> u32 {
+        let module = |spirv: &[u8]| spirv::decorate_non_uniform(spirv.to_vec());
         let index = self.count;
         self.count += 1;
         self.changes.push(Change::Added(Added {
             index,
             replacement: false,
             name: name.to_owned(),
-            spirv: prepared(spirv),
+            spirv: prepared(modules.spirv.to_vec()),
             vertex_size: types.vertex_size,
             params_size: types.params_size,
             blend,
             ids,
-            shadow: shadow.map(spirv::decorate_non_uniform),
-            meshlets: meshlets.map(|meshlets| {
-                let module = |spirv: &[u8]| spirv::decorate_non_uniform(spirv.to_vec());
+            shadow: modules.shadow.map(module),
+            canvas: modules.canvas.map(module),
+            meshlets: modules.meshlets.map(|meshlets| {
                 let shadow = meshlets.vertices_shadow;
                 Box::new(Meshlets {
                     vertices: module(meshlets.vertices),
@@ -560,7 +590,12 @@ impl Shaders {
             }),
             AlphaMode::Blend => None,
         };
-        self.lazy(slot, spirv, shadow, meshlets.as_ref(), blend, true)
+        let modules = Modules {
+            shadow,
+            meshlets: meshlets.as_ref(),
+            ..Modules::of(spirv)
+        };
+        self.lazy(slot, modules, blend, true)
     }
 
     /// Whether shader `index` is one of the engine's model shaders, whose draws take
@@ -600,29 +635,40 @@ impl Shaders {
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn circle(&mut self) -> Shader<Corner, circle::Params> {
-        self.lazy(3, circle::SPIRV, None, None, Blend::Alpha, true)
+        let modules = Modules::with_canvas(circle::SPIRV, circle::CANVAS_SPIRV);
+        self.lazy(3, modules, Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn line(&mut self) -> Shader<Corner, line::Params> {
-        self.lazy(4, line::SPIRV, None, None, Blend::Alpha, true)
+        self.lazy(4, Modules::of(line::SPIRV), Blend::Alpha, true)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn grid(&mut self) -> Shader<Vec2, grid::Params> {
-        self.lazy(5, grid::SPIRV, None, None, Blend::Alpha, false)
+        self.lazy(5, Modules::of(grid::SPIRV), Blend::Alpha, false)
     }
 
     /// Added when first asked for, as the model shaders are.
     pub(crate) fn text(&mut self) -> Shader<Corner, text::Params> {
-        self.lazy(6, text::SPIRV, None, None, Blend::Alpha, true)
+        let modules = Modules::with_canvas(text::SPIRV, text::CANVAS_SPIRV);
+        self.lazy(6, modules, Blend::Alpha, true)
     }
 
     /// The sprite shader for sprites drawn opaque, cut out below their cutoffs, with their shadows
     /// cut out alike. Added when first asked for, as the model shaders are.
     pub(crate) fn sprite_cut(&mut self) -> Shader<Corner, Params> {
-        let shadow = Some(sprite::CUT_SHADOW_SPIRV);
-        self.lazy(7, sprite::CUT_SPIRV, shadow, None, Blend::Opaque, true)
+        let modules = Modules {
+            shadow: Some(sprite::CUT_SHADOW_SPIRV),
+            ..Modules::of(sprite::CUT_SPIRV)
+        };
+        self.lazy(7, modules, Blend::Opaque, true)
+    }
+
+    /// Added when first asked for, as the model shaders are.
+    pub(crate) fn panel(&mut self) -> Shader<Corner, panel::Params> {
+        let modules = Modules::with_canvas(panel::SPIRV, panel::CANVAS_SPIRV);
+        self.lazy(8, modules, Blend::Alpha, true)
     }
 
     /// The engine's shaders added so far when first asked for, each with its name and index.
@@ -652,30 +698,27 @@ impl Shaders {
             4 => self.line().index,
             5 => self.grid().index,
             6 => self.text().index,
-            _ => self.sprite_cut().index,
+            7 => self.sprite_cut().index,
+            _ => self.panel().index,
         };
         Some(shader)
     }
 
     /// The engine's shader in `lazy`'s `slot`, added when first asked for and the same after.
     ///
-    /// `shadow` draws its shadows cut out and `meshlets` draws its meshlets, if it has them. `ids`
-    /// is as [`Added::ids`] says.
+    /// `ids` is as [`Added::ids`] says.
     fn lazy<V, P>(
         &mut self,
         slot: usize,
-        spirv: &[u8],
-        shadow: Option<&[u8]>,
-        meshlets: Option<&model::MeshletSpirv>,
+        modules: Modules<'_>,
         blend: Blend,
         ids: bool,
     ) -> Shader<V, P> {
         let index = match self.lazy[slot] {
             Some(index) => index,
             None => {
-                let (spirv, shadow) = (spirv.to_vec(), shadow.map(<[u8]>::to_vec));
                 let types = Types::of::<V, P>();
-                let index = self.push(LAZY[slot], spirv, shadow, meshlets, blend, ids, types);
+                let index = self.push(LAZY[slot], modules, blend, ids, types);
                 *self.lazy[slot].insert(index)
             }
         };
@@ -695,9 +738,7 @@ impl Default for Shaders {
         let types = Types::of::<Corner, Params>();
         let index = shaders.push(
             "sprite",
-            sprite::SPIRV.to_vec(),
-            None,
-            None,
+            Modules::with_canvas(sprite::SPIRV, sprite::CANVAS_SPIRV),
             Blend::Alpha,
             true,
             types,
@@ -1192,6 +1233,7 @@ mod tests {
             (line::SPIRV, Types::of::<Corner, line::Params>()),
             (grid::SPIRV, Types::of::<Vec2, grid::Params>()),
             (text::SPIRV, Types::of::<Corner, text::Params>()),
+            (panel::SPIRV, Types::of::<Corner, panel::Params>()),
             (model::OPAQUE_SPIRV, models),
             (model::MASKED_SPIRV, models),
             (model::BLENDED_SPIRV, models),

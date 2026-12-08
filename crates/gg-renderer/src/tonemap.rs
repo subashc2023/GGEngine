@@ -1,20 +1,29 @@
-//! Tonemapping: maps the view's HDR colors into 0 to 1, and lays the canvas over them.
+//! Tonemapping: maps the view's HDR colors into what the display shows, and lays the canvas over
+//! them.
 //!
-//! It dithers against banding in the target's 8 bits. The canvas isn't tonemapped, so a game's UI
-//! shows its colors as given, under any tonemapper.
+//! It then applies what the player set to see by ([`DisplayOutput`]), and dithers against banding
+//! in the target's bits. The canvas isn't tonemapped, so a game's UI shows its colors as given,
+//! under any tonemapper.
 
 use std::sync::Arc;
 
 use bytemuck::NoUninit;
 use gg_core::Result;
-use gg_gpu::{Blend, ColorImage, Device, Format, GraphicsDesc, Pass, Pipeline};
+use gg_gpu::{Blend, ColorImage, Device, Format, GraphicsDesc, Pass};
 
 use crate::Viewport;
+use crate::display::{DisplayOutput, OutputLight};
+use crate::pipelines::Pipelines;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tonemap.spv"));
 
 /// How the view's HDR linear RGB maps into 0 to 1, as
 /// [`RenderData::tonemapper`](crate::RenderData::tonemapper) picks.
+///
+/// On an HDR display, 1 shows at the paper white, and highlights roll off to the display's peak
+/// rather than to 1 ([`Hdr`](crate::Hdr)). Darker light maps as in SDR: up to 0.76 for
+/// [`PbrNeutral`](Self::PbrNeutral), and up to about 0.6 for [`Aces`](Self::Aces) and
+/// [`Agx`](Self::Agx), where light of 1 maps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tonemapper {
     /// Khronos PBR Neutral: base colors up to about 0.76 show as they are, less a dielectric's 0.04
@@ -28,7 +37,11 @@ pub enum Tonemapper {
     /// AgX, Blender's default since 4.0, like three.js has it. Very bright saturated light doesn't
     /// clip to its primaries, but every color shifts a little.
     Agx,
-    /// Each channel clamped to 0 to 1, undithered. A world without an environment shows this.
+    /// Each channel clamped to 0 to 1. A world without an environment shows this.
+    ///
+    /// It dithers only what the canvas covers and a blurred view. Colors of 8 bits stay exact where
+    /// an opaque canvas shows them, so flat UI and pixel art do. An HDR display clamps at its peak
+    /// instead: colors up to 1 show as in SDR, and light past 1 shows brighter than white.
     None,
 }
 
@@ -50,103 +63,90 @@ impl Tonemapper {
 /// The canvas's index when there's none: `NO_CANVAS` in `shaders/tonemap.slang`.
 const NO_CANVAS: u32 = u32::MAX;
 
-/// Maps the view's HDR colors into 0 to 1, pixel for pixel, and lays its canvas over them.
+/// How the view's colors and canvas show, in any target.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Look {
+    pub(crate) tonemapper: Tonemapper,
+    /// Whether the view is blurred, so it's dithered under [`Tonemapper::None`] too.
+    pub(crate) blurred: bool,
+    /// What the player set. The target says whether it shows HDR.
+    pub(crate) display: DisplayOutput,
+}
+
+/// Maps the view's HDR colors into a target's light, pixel for pixel, and lays its canvas over
+/// them.
 ///
-/// It draws into the view's image, of [`ColorImage::FORMAT`], or straight into the frame's output,
-/// where the view shows. The second saves writing and reading the image where nothing else reads
-/// it.
+/// It draws into an image of the view's, or straight into the frame's output, where the view shows.
+/// The second saves writing and reading the image where nothing else reads it.
 pub(crate) struct TonemapPass {
-    pipeline: Pipeline,
-    /// Into the output, unless the output's format is the image's.
-    output: Option<Pipeline>,
+    pipelines: Pipelines,
 }
 
 impl TonemapPass {
-    /// A pass into the view's image and into an output of `format`.
+    /// A pass into the view's image, of [`ColorImage::FORMAT`], and into an output of `format`.
+    /// [`prepare`](Self::prepare) readies it for others.
     pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let made = |name, format| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
-                    spirv: SPIRV,
-                    vertex: c"vertex_main",
-                    mesh: None,
-                    fragment: Some(c"fragment_main"),
-                    format,
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write: false,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                },
-            )
-        };
-        let pipeline = made("tonemap", ColorImage::FORMAT)?;
-        let output = (format != ColorImage::FORMAT)
-            .then(|| made("tonemap into output", format))
-            .transpose()?;
-        Ok(Self { pipeline, output })
+        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
+            name: "tonemap",
+            spirv: SPIRV,
+            vertex: c"vertex_main",
+            mesh: None,
+            fragment: Some(c"fragment_main"),
+            format,
+            blend: Blend::Opaque,
+            depth_write: false,
+            ids_write: false,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        });
+        pipelines.prepare(ColorImage::FORMAT)?;
+        pipelines.prepare(format)?;
+        Ok(Self { pipelines })
     }
 
-    /// Draws the view's colors over the whole target, mapped by `tonemapper`, with the canvas's
-    /// colors over them.
+    /// Readies it to draw into targets of `format`, before the frame that does.
+    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
+        self.pipelines.prepare(format)
+    }
+
+    /// Draws the view's colors, with the canvas's over them, as `look` says, each of the view's
+    /// pixels onto one of the target's, which shows `light`.
     ///
-    /// `colors` and `canvas` are bindless indices, from [`Pass::sampled`]. The colors are
-    /// dithered unless `tonemapper` is [`Tonemapper::None`].
+    /// They go into `viewport` of the target, or over all of it without one. `colors` and `canvas`
+    /// are bindless indices, from [`Pass::sampled`].
     ///
     /// # Panics
     ///
-    /// - If the pass's target isn't of [`ColorImage::FORMAT`], without IDs or a depth image.
+    /// - If it wasn't readied for the target's format.
+    /// - If `viewport` has no area.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
+        viewport: Option<Viewport>,
         colors: u32,
         canvas: Option<u32>,
-        tonemapper: Tonemapper,
+        look: Look,
+        light: OutputLight,
     ) {
-        pass.set_pipeline(&self.pipeline);
-        push(pass, [0, 0], colors, canvas, tonemapper);
+        if let Some(viewport) = viewport {
+            pass.set_viewport(viewport.origin, viewport.size);
+        }
+        pass.set_pipeline(self.pipelines.of(pass.format()));
+        let push = TonemapPush {
+            origin: viewport.map_or([0, 0], |viewport| viewport.origin),
+            image: colors,
+            tonemapper: look.tonemapper.index(),
+            canvas: canvas.unwrap_or(NO_CANVAS),
+            blurred: look.blurred.into(),
+            space: light.space,
+            white: light.white,
+            headroom: light.headroom,
+            exponent: look.display.exponent(),
+            color_vision: look.display.color_vision.index(),
+        };
+        pass.push_constants(bytemuck::bytes_of(&push));
+        pass.draw(3, 1);
     }
-
-    /// Draws as [`draw`](Self::draw) does, into `viewport` of the frame's output, each of the
-    /// view's pixels onto one of the output's.
-    ///
-    /// # Panics
-    ///
-    /// - If the pass's target isn't of the output's format.
-    /// - If `viewport` has no area.
-    pub(crate) fn draw_view(
-        &self,
-        pass: &mut Pass<'_, '_>,
-        viewport: Viewport,
-        colors: u32,
-        canvas: Option<u32>,
-        tonemapper: Tonemapper,
-    ) {
-        pass.set_viewport(viewport.origin, viewport.size);
-        pass.set_pipeline(self.output.as_ref().unwrap_or(&self.pipeline));
-        push(pass, viewport.origin, colors, canvas, tonemapper);
-    }
-}
-
-/// Pushes the tonemapping's constants, for a view whose top left is at `origin` in the target,
-/// and draws.
-fn push(
-    pass: &mut Pass<'_, '_>,
-    origin: [u32; 2],
-    colors: u32,
-    canvas: Option<u32>,
-    tonemapper: Tonemapper,
-) {
-    let push = TonemapPush {
-        origin,
-        image: colors,
-        tonemapper: tonemapper.index(),
-        canvas: canvas.unwrap_or(NO_CANVAS),
-    };
-    pass.push_constants(bytemuck::bytes_of(&push));
-    pass.draw(3, 1);
 }
 
 /// `Push` in `shaders/tonemap.slang`, field for field.
@@ -160,4 +160,13 @@ struct TonemapPush {
     tonemapper: u32,
     /// The canvas's colors' index, or [`NO_CANVAS`].
     canvas: u32,
+    blurred: u32,
+    /// The target's [`OutputLight`].
+    space: u32,
+    white: f32,
+    headroom: f32,
+    /// The player's [`exponent`](DisplayOutput::exponent) and
+    /// [color vision](crate::ColorVision::index).
+    exponent: f32,
+    color_vision: u32,
 }

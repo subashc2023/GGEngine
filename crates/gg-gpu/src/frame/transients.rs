@@ -25,6 +25,7 @@
 //! What a frame leaves undeclared goes only once the frame begins ([`Transients::let_go`]). So a
 //! frame that fails to begin, such as for want of memory, keeps every buffer the frames before it
 //! had, and every image it leaves undeclared. Only images it replaces or makes again go at once.
+//! A frame that holds an image ([`Graph::held`]) lets go of nothing.
 
 use std::sync::Arc;
 
@@ -106,7 +107,8 @@ pub(crate) struct Made {
     pub(crate) storage: Option<(vk::ImageView, u32)>,
     /// The block it's in, in `Transients::blocks`.
     block: usize,
-    /// The layout the frame's commands so far leave it in: undefined as each frame begins.
+    /// The layout the frame's commands so far leave it in: undefined as each frame begins, unless
+    /// the frame holds it.
     pub(crate) layout: vk::ImageLayout,
     /// What the image's own last use left.
     ///
@@ -118,6 +120,13 @@ pub(crate) struct Made {
     undeclared: u32,
 }
 
+impl Made {
+    /// Whether it's as a frame left it, in its block of `blocks`.
+    fn holds(&self, blocks: &[Block]) -> bool {
+        self.layout != vk::ImageLayout::UNDEFINED && blocks[self.block].last == self.raw
+    }
+}
+
 /// Memory that images are made in.
 struct Block {
     /// Taken when the block is retired.
@@ -127,6 +136,8 @@ struct Block {
     requirements: vk::MemoryRequirements,
     /// What the last use of any image in it left.
     hazard: Hazard,
+    /// The image that use was of, whose contents the memory holds.
+    last: vk::Image,
 }
 
 impl Block {
@@ -185,10 +196,28 @@ impl Transients {
         if !matched || self.overlap() {
             self.remake(graph)?;
         }
-        for made in &mut self.made {
-            made.layout = vk::ImageLayout::UNDEFINED;
+        let held = graph.held.map(|held| self.made_for(held));
+        for (i, made) in self.made.iter_mut().enumerate() {
+            if held != Some(i) {
+                made.layout = vk::ImageLayout::UNDEFINED;
+                continue;
+            }
+            assert!(
+                made.holds(&self.blocks),
+                "a graph holds image {:?}, but no frame before left it",
+                made.name
+            );
         }
         self.prepare_buffers(graph)
+    }
+
+    /// Whether the HDR image a graph named `name`, `size` pixels, is as a frame left it.
+    ///
+    /// It isn't once another image has used its memory, or a frame that didn't hold it was readied.
+    pub(crate) fn holds(&self, name: &str, size: [u32; 2]) -> bool {
+        (self.made.iter())
+            .filter(|made| (made.name, made.kind, made.size) == (name, ImageKind::Hdr, size))
+            .any(|made| made.holds(&self.blocks))
     }
 
     /// Readies the buffers for `graph`'s own.
@@ -239,13 +268,16 @@ impl Transients {
         Ok(())
     }
 
-    /// Lets go of what the graph last [prepared](Transients::prepare) leaves undeclared, once its
-    /// frame has begun.
+    /// Lets go of what `graph`, the last [prepared](Transients::prepare), leaves undeclared, once
+    /// its frame has begun. A graph that holds an image lets go of nothing.
     ///
     /// Images left undeclared by [`UNDECLARED_FRAMES`] frames begun in a row retire, with the
     /// blocks they leave empty. So do the buffers that no buffer of the graph's took. They retire
     /// until the frames using them have finished.
-    pub(crate) fn let_go(&mut self) {
+    pub(crate) fn let_go(&mut self, graph: &Graph) {
+        if graph.held.is_some() {
+            return;
+        }
         let mut i = 0;
         let mut retired = false;
         while i < self.made.len() {
@@ -380,6 +412,7 @@ impl Transients {
                 allocation: Some(allocation),
                 requirements: *requirements,
                 hazard: Hazard::default(),
+                last: vk::Image::null(),
             });
         }
         let homed = (homeless.iter().zip(block_of)).map(|(&(i, ..), block)| (i, first + block));
@@ -562,7 +595,12 @@ impl Transients {
     /// If `image` isn't one of the graph's own.
     pub(crate) fn follow(&mut self, image: ImageId, access: Access) -> Option<Barrier> {
         let made = &mut self.made[self.of[image.0 as usize].expect("one of the graph's own")];
-        let block = &mut self.blocks[made.block].hazard;
+        let Block {
+            hazard: block,
+            last,
+            ..
+        } = &mut self.blocks[made.block];
+        *last = made.raw;
         // Within a frame, the image's hazard and its block's are the same once the image's first
         // use has left them. No other image uses the block between the image's uses.
         let mut hazard = made.hazard.and(*block);

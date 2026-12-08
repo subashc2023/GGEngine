@@ -6,6 +6,10 @@ use gg_core::math::Vec4;
 /// `shaders/circle.slang`, compiled by the build.
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/circle.spv"));
 
+/// The same for the canvas's pass ([`Added::canvas`](crate::shader::Added::canvas)).
+pub(crate) static CANVAS_SPIRV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/circle_canvas.spv"));
+
 /// A disc or ring filling a unit square centered on its origin in its XY plane, facing +Z.
 ///
 /// It draws like a sprite. The draw's transform places, sizes and turns it; an uneven scale

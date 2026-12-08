@@ -1,6 +1,9 @@
 // The game's view, placed where it shows in the frame. At its own size it's copied pixel for
 // pixel. At another size, each pixel blends the four texels round it. The loads decode sRGB, so
-// the blend is of linear colors; the target encodes sRGB again.
+// the blend is of linear colors, which are then written as the target takes them. HDR10's steps are
+// dithered here, because the image holds floats.
+
+#include "output.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 
@@ -13,6 +16,9 @@ struct Push {
     uint2 size;
     // The view's image in the bindless set.
     uint image;
+    // The target's color space, and what it shows SDR's white at, as output.slang takes them.
+    uint space;
+    float white;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
 
@@ -37,5 +43,10 @@ float4 fragment_main(float4 position: SV_Position) : SV_Target {
     float2 weight = at - float2(low);
     float4 top = lerp(texel(low), texel(low + int2(1, 0)), weight.x);
     float4 bottom = lerp(texel(low + int2(0, 1)), texel(low + int2(1, 1)), weight.x);
-    return lerp(top, bottom, weight.y);
+    float4 color = lerp(top, bottom, weight.y);
+    float3 shown = output_encoded(color.rgb, push.space, push.white);
+    if (push.space == OUTPUT_HDR10) {
+        shown = dithered(shown, uint2(position.xy), 1023.0, false);
+    }
+    return float4(shown, color.a);
 }

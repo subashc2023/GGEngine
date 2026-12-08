@@ -5,8 +5,8 @@ use gg_core::label;
 use gg_gpu::{ComputePass, Graph, ImageId, RenderPass};
 
 use super::{
-    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, Post, ShadedPasses, ShadowPasses,
-    Upscale, ViewPasses, Viewing, show_missing,
+    Before, Canvas, Drawn, EarlyPasses, Finish, FogPasses, KeptPasses, Post, ShadedPasses,
+    ShadowPasses, Upscale, ViewPasses, Viewing, show_missing,
 };
 use crate::ao::AoPass;
 use crate::bloom::BloomPass;
@@ -23,12 +23,14 @@ use crate::shadow::{CASCADES, Cascades, MAP_SIZE};
 use crate::skin::{SkinPlan, Skinning};
 use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
+use crate::tonemap::Look;
 use crate::trace::TracePass;
 use crate::view::OutlinePass;
+use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
     FrameImage, MotionBlur, Outline, RenderData, atmosphere, bloom, depth_of_field, lens,
-    motion_blur, sky, smaa, taa, view_mode,
+    motion_blur, sky, smaa, taa, view_blur, view_mode,
 };
 
 /// `pass`, taking what `cull` keeps, if the frame culls.
@@ -158,13 +160,97 @@ pub(super) fn plan_view(
     let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
     let (post, shown, ids) = plan_post(graph, &drawn, reads, taa, images, data, viewing);
     let canvas = post.canvas.as_ref().map(|canvas| canvas.colors);
-    let finish = plan_finish(graph, missing, shown, canvas, ids, data, viewing);
+    let shown = Showing {
+        colors: shown,
+        blurred: post.defocus.is_some(),
+        canvas,
+        ids,
+    };
+    let finish = plan_finish(graph, missing, shown, data, viewing);
     ViewPasses {
         before,
         drawn,
         post,
         finish,
     }
+}
+
+/// The name of the blurred view's colors at its own size, in the graph of a frame that draws it.
+/// They're the last image written before the canvas.
+pub(super) fn blurred_view(upscaled: bool) -> &'static str {
+    if upscaled {
+        UPSCALED
+    } else {
+        view_blur::DEFOCUSED
+    }
+}
+
+/// The upscaled view's colors.
+const UPSCALED: &str = "view upscaled";
+
+/// The view's IDs at its own size: what its canvas draws over.
+fn view_ids(graph: &mut Graph, view_size: [u32; 2], upscaled: bool) -> ImageId {
+    let name = if upscaled {
+        "view ids upscaled"
+    } else {
+        "view ids"
+    };
+    graph.ids(name, view_size)
+}
+
+/// Plans a view that shows the blurred colors an earlier frame left ([`kept_view`]): its canvas,
+/// and what the view shows. `upscaled` says whether that frame upscaled them.
+///
+/// [`kept_view`]: crate::kept_view
+pub(super) fn plan_kept(
+    graph: &mut Graph,
+    missing: &mut Option<String>,
+    data: &RenderData<'_>,
+    viewing: &Viewing<'_>,
+    upscaled: bool,
+) -> KeptPasses {
+    let view_size = viewing.view_size;
+    let colors = graph.held(blurred_view(upscaled), view_size);
+    let ids = view_ids(graph, view_size, upscaled);
+    let canvas = plan_canvas(graph, data, viewing, ids, |pass| pass);
+    let showing = Showing {
+        colors,
+        blurred: true,
+        canvas: canvas.as_ref().map(|canvas| canvas.colors),
+        ids,
+    };
+    KeptPasses {
+        canvas,
+        finish: plan_finish(graph, missing, showing, data, viewing),
+    }
+}
+
+/// Plans the canvas's pass, if it has draws: into colors of its own, and over the view's `ids`.
+/// `reads` adds what its draws read.
+///
+/// The IDs are cleared unless something reads them after, so that a GPU that draws by tiles neither
+/// loads them nor stores them. Its pipelines write them either way.
+fn plan_canvas(
+    graph: &mut Graph,
+    data: &RenderData<'_>,
+    viewing: &Viewing<'_>,
+    ids: ImageId,
+    reads: impl for<'g> FnOnce(RenderPass<'g>) -> RenderPass<'g>,
+) -> Option<Canvas> {
+    if data.canvas.is_empty() {
+        return None;
+    }
+    let colors = graph.hdr("canvas colors", viewing.view_size);
+    let pass = reads(graph.render(label!("canvas"))).clear(colors, [0.0, 0.0, 0.0, 1.0]);
+    let pass = if viewing.ids_read {
+        pass.keep(ids)
+    } else {
+        pass.ids(ids)
+    };
+    Some(Canvas {
+        pass: pass.add(),
+        colors,
+    })
 }
 
 /// Plans what comes before the view's first pass, in order: the skinning and the particles'
@@ -184,8 +270,9 @@ fn plan_before(
     let skin = skinning.plan(graph, data.draws, meshes);
     let particles = particles.plan(graph, data.draws);
     let aspect = data.viewport.aspect();
-    let cascades =
-        (lighting.caster()).and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect));
+    // Without anything that casts, as in a world of sprites that blend, maps would hold no shadow.
+    let caster = lighting.caster().filter(|_| meshes.casts(data.draws));
+    let cascades = caster.and_then(|caster| Cascades::fit(caster, &data.viewpoint, aspect));
     let cull = (meshes.cull_bounds(data.draws))
         .map(|bounds| CullPlan::new(graph, bounds, cascades.is_some()));
     let shadows = cascades.map(|cascades| {
@@ -254,7 +341,7 @@ fn plan_draws(
     let reads = Reads::new(skin, particles, clusters, shadows, data, viewing);
     let skin = reads.skin;
     let hdr = graph.hdr("view colors", size);
-    let ids = graph.ids("view ids", size);
+    let ids = view_ids(graph, size, false);
     // Motion is drawn every frame, antialiased or not, like the IDs, so one pipeline draws each
     // shader. ARCHITECTURE.md's Rendering says why.
     let motion = graph.motion("view motion", size);
@@ -426,6 +513,7 @@ fn plan_draws(
 /// - Depth of field: those colors. Motion blur and the lens: their own, because they read the
 ///   pixels round each.
 /// - Bloom and color grading: the colors the view shows.
+/// - The view's blur: its own.
 /// - The canvas: colors of its own, at the view's own size, which its tonemapping lays over it.
 ///
 /// Reflections keep the colors before all of these, so a reflection holds none of them. Depth of
@@ -443,6 +531,7 @@ fn plan_post(
         size,
         view_size,
         upscaled,
+        ids_read,
         number,
         antialiased,
         smaa,
@@ -497,39 +586,28 @@ fn plan_post(
     let bloom = (blooms || grades).then(|| BloomPass::plan(graph, shown, size, blooms, grades));
     let lens = lensed.then(|| LensPass::plan(graph, data.lens, shown, size));
     let shown = lens.as_ref().map_or(shown, lens::Plan::lensed);
-    // The view is upscaled to its own size, with IDs, motion and depth of its own for the canvas.
+    let defocus = ViewBlurPass::plan(graph, data.view_blur, shown, size);
+    let shown = defocus.as_ref().map_or(shown, view_blur::Plan::blurred);
+    // The view is upscaled to its own size, with IDs of its own for the canvas, where they're read.
     let upscale = upscaled.then(|| {
-        let colors = graph.hdr("view upscaled", view_size);
-        let ids_upscaled = graph.ids("view ids upscaled", view_size);
-        let motion = graph.motion("view motion upscaled", view_size);
-        let depth = graph.depth("view depth upscaled", view_size);
-        let pass = graph.render(label!("upscale")).sample(shown).sample(ids);
-        let pass = pass.clear(colors, data.clear_color).ids(ids_upscaled);
+        let colors = graph.hdr(UPSCALED, view_size);
+        let ids_upscaled = view_ids(graph, view_size, true);
+        let pass = graph.render(label!("upscale")).sample(shown);
+        let pass = pass.clear(colors, data.clear_color);
+        let pass = if ids_read {
+            pass.sample(ids).ids(ids_upscaled)
+        } else {
+            pass
+        };
         Upscale {
-            pass: pass.motion(motion).depth(depth).add(),
-            sampled: [shown, ids],
+            pass: pass.add(),
+            sampled: (shown, ids_read.then_some(ids)),
             colors,
             ids: ids_upscaled,
-            motion,
-            depth,
         }
     });
-    let (shown, ids, motion, depth) = upscale.as_ref().map_or((shown, ids, motion, depth), |up| {
-        (up.colors, up.ids, up.motion, up.depth)
-    });
-    let canvas = (!data.canvas.is_empty()).then(|| {
-        let colors = graph.hdr("canvas colors", view_size);
-        let canvas = reads.canvas(graph.render(label!("canvas")));
-        let canvas = canvas
-            .clear(colors, [0.0; 4])
-            .keep(ids)
-            .keep(motion)
-            .keep(depth);
-        Canvas {
-            pass: canvas.add(),
-            colors,
-        }
-    });
+    let (shown, ids) = (upscale.as_ref()).map_or((shown, ids), |up| (up.colors, up.ids));
+    let canvas = plan_canvas(graph, data, viewing, ids, |pass| reads.canvas(pass));
     if data.list_images {
         view_mode::list(images, graph, unlisted);
     }
@@ -542,20 +620,28 @@ fn plan_post(
         blur,
         bloom,
         lens,
+        defocus,
         upscale,
         canvas,
     };
     (post, shown, ids)
 }
 
-/// Plans what the view shows: `shown` with `canvas` over it, or an image the frame makes or paths
-/// traced in its place, tonemapped, then outlined from `ids` and read back.
+/// What the view shows at its own size after all its passes, for its tonemapping.
+struct Showing {
+    colors: ImageId,
+    /// Whether the view is blurred.
+    blurred: bool,
+    canvas: Option<ImageId>,
+    ids: ImageId,
+}
+
+/// Plans what the view shows: `showing` with its canvas over it, or an image the frame makes or
+/// paths traced in its place, tonemapped, then outlined from its IDs and read back.
 fn plan_finish(
     graph: &mut Graph,
     missing: &mut Option<String>,
-    shown: ImageId,
-    canvas: Option<ImageId>,
-    ids: ImageId,
+    showing: Showing,
     data: &RenderData<'_>,
     viewing: &Viewing<'_>,
 ) -> Finish {
@@ -564,9 +650,11 @@ fn plan_finish(
         image_shown,
         path_traced,
         plan,
-        image_kept,
+        sdr_kept,
+        hdr_kept,
         ..
     } = *viewing;
+    let ids = showing.ids;
     // In place of all that, the view may show an image the frame makes: the last of its name added
     // so far. Or it shows paths traced, sampling the sky's light where the frame prefilters it, or
     // black without ray queries.
@@ -584,34 +672,56 @@ fn plan_finish(
         TracePass::plan(graph, view_size, sky)
     });
     // What's shown in the view's place shows without the canvas.
-    let (shown, canvas, tonemapper) = match (&view_mode, &trace) {
-        (Some(plan), _) => (plan.shown(), None, plan.tonemapper(data.tonemapper)),
-        (None, Some(plan)) => (plan.shown(), None, data.tonemapper),
-        (None, None) => (shown, canvas, data.tonemapper),
+    let own = Look {
+        tonemapper: data.tonemapper,
+        blurred: false,
+        display: data.display,
     };
-    let read_ids = (data.read_picks).then(|| graph.read_ids(label!("read ids"), ids));
-    let kept = image_kept.then(|| {
+    let (shown, canvas, look) = match (&view_mode, &trace) {
+        (Some(plan), _) => {
+            let tonemapper = plan.tonemapper(data.tonemapper);
+            (plan.shown(), None, Look { tonemapper, ..own })
+        }
+        (None, Some(plan)) => (plan.shown(), None, own),
+        (None, None) => {
+            let blurred = showing.blurred;
+            (showing.colors, showing.canvas, Look { blurred, ..own })
+        }
+    };
+    let read_ids = (viewing.picks_read).then(|| graph.read_ids(label!("read ids"), ids));
+    let tonemapped = |graph: &mut Graph, label, image| {
         // Cleared as a graph's own image is first written, though the pass writes every pixel.
-        let color = graph.color("view", view_size);
-        let tonemap = (graph.render(label!("tonemap")))
-            .clear(color, data.clear_color)
+        let tonemap = (graph.render(label))
+            .clear(image, data.clear_color)
             .sample(shown);
         let tonemap = canvas.into_iter().fold(tonemap, RenderPass::sample);
-        (color, tonemap.add())
+        (image, tonemap.add())
+    };
+    let sdr = sdr_kept.then(|| {
+        let image = graph.color("view", view_size);
+        tonemapped(graph, label!("tonemap"), image)
     });
-    // The outline draws into the view's image, from the picks' IDs. So the view shows outlined
+    let hdr = hdr_kept.then(|| {
+        let image = graph.hdr("view hdr", view_size);
+        tonemapped(graph, label!("tonemap hdr"), image)
+    });
+    // The outline draws into the view's images, from the picks' IDs. So the view shows outlined
     // wherever it shows, and as it's read back.
-    let color = kept.map(|(color, _)| color);
+    let images = [sdr, hdr].map(|kept| kept.map(|(image, _)| image));
     let outline = (data.outline.as_ref().is_some_and(Outline::shows))
-        .then(|| OutlinePass::plan(graph, color.expect("kept for the outline"), ids, view_size));
+        .then(|| OutlinePass::plan(graph, images, ids, view_size));
+    let [color, floats] = images;
     let read_view = (data.read_view)
         .then(|| graph.read_image(label!("read view"), color.expect("kept to be read back")));
+    let kept = if viewing.light.hdr() { floats } else { color };
     Finish {
         view_mode,
         trace,
         shown,
         canvas,
-        tonemapper,
+        look,
+        sdr,
+        hdr,
         kept,
         read_ids,
         outline,

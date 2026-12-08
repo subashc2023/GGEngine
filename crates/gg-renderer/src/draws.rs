@@ -9,8 +9,8 @@ use gg_gpu::Faces;
 use tracing::warn;
 
 use crate::{
-    Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Particles, Shader, Shaders, Sprite, halves,
-    sprite,
+    Circle, Glyph, Grid, Line, Mesh, MeshDraw, Meshes, Panel, Particles, Shader, Shaders, Sprite,
+    halves, sprite,
 };
 
 /// The most draws a [`Draws`] keeps. Draws past it are dropped, and counted
@@ -146,7 +146,7 @@ pub struct Draws {
 
 /// Consecutive draws of one mesh and shader with the same faces and clip: one instanced draw's
 /// instances.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Run {
     pub(crate) mesh: u32,
     pub(crate) shader: u32,
@@ -439,6 +439,14 @@ impl Draws {
         self.extend_quads(shaders.circle(), circles);
     }
 
+    /// Draws `panel` among those that blend ([`Panel`]), with the engine's panel shader.
+    ///
+    /// `shaders` adds the shader when first asked. `transform` takes the panel's space, where it's
+    /// its own size round the origin, to the world's. Its ID is 0.
+    pub fn push_panel(&mut self, shaders: &mut Shaders, transform: Mat4, panel: &Panel) {
+        self.push(sprite::QUAD, shaders.panel(), transform, panel.params());
+    }
+
     /// Draws each of `glyphs`, a transform, a glyph and an ID, among those that blend ([`Glyph`]).
     ///
     /// It uses the engine's text shader, which `shaders` adds when first asked. It makes room and
@@ -596,6 +604,44 @@ impl Draws {
     #[doc(hidden)]
     pub fn skins(&self) -> impl Iterator<Item = (u32, &[Mat4])> {
         (self.skins.iter()).map(|(mesh, joints)| (*mesh, &self.joints[joints.clone()]))
+    }
+
+    /// Whether a frame that draws `other` after one that drew these shows the same: the same draws,
+    /// bit for bit, with no particles born.
+    pub(crate) fn same(&self, other: &Draws) -> bool {
+        let born = |particles: &Particles| {
+            particles.fresh || particles.births.count > 0 || particles.bursts.particles() > 0
+        };
+        self.runs == other.runs
+            && self.scene_at == other.scene_at
+            && self.skins == other.skins
+            && self.particles == other.particles
+            && !other.particles.iter().any(born)
+            && self.ids == other.ids
+            && self.params == other.params
+            && bytemuck::cast_slice::<_, u8>(&self.transforms)
+                == bytemuck::cast_slice::<_, u8>(&other.transforms)
+            && bytemuck::cast_slice::<_, u8>(&self.joints)
+                == bytemuck::cast_slice::<_, u8>(&other.joints)
+    }
+
+    /// Takes `other`'s draws in place of its own, in the memory it has, for [`same`](Self::same).
+    pub(crate) fn copy_from(&mut self, other: &Draws) {
+        self.runs.clone_from(&other.runs);
+        self.scene_at = other.scene_at;
+        self.transforms.clone_from(&other.transforms);
+        self.ids.clone_from(&other.ids);
+        self.params.clone_from(&other.params);
+        self.skins.clone_from(&other.skins);
+        self.joints.clone_from(&other.joints);
+        self.particles.clone_from(&other.particles);
+    }
+
+    /// Whether any of its sprites is [lit](Sprite::lit), and so reads the frame's lights.
+    pub(crate) fn has_lit_sprites(&self) -> bool {
+        (self.runs.iter())
+            .filter(|run| run.shader == sprite::SHADER.index)
+            .any(|run| sprite::any_lit(&self.params[run.params.clone()]))
     }
 
     /// Moves `other`'s draws after these, in order, as though drawn here. It leaves `other` empty

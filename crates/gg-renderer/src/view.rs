@@ -7,11 +7,12 @@ use bytemuck::NoUninit;
 use gg_core::math::Vec4;
 use gg_core::{Result, label};
 use gg_gpu::{
-    Blend, ColorImage, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass,
-    PassId, Pipeline,
+    Blend, ComputePipeline, Device, Format, Frame, Graph, GraphicsDesc, ImageId, Pass, PassId,
 };
 
 use crate::Viewport;
+use crate::display::OutputLight;
+use crate::pipelines::Pipelines;
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/view.spv"));
 static OUTLINE_SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/outline.spv"));
@@ -32,16 +33,6 @@ const MAX_REACH: u32 = 17;
 /// `shaders/outline_distances.slang`.
 const GROUP_X: u32 = 64;
 const GROUP_Y: u32 = 4;
-
-/// Shows the game's view where the main window's UI paints it, as an egui `PaintCallback`.
-///
-/// The view sits at the callback's rect's top left, at the view's size. It is clipped like the UI
-/// clips the callback, and drawn in the UI's order. So the view can be a panel among the UI's,
-/// under some and over others, rather than at [`RenderData::viewport`]'s origin under the whole UI.
-///
-/// [`RenderData::viewport`]: crate::RenderData::viewport
-#[derive(Debug)]
-pub struct ViewCallback;
 
 /// An outline round what the game's view shows of a set of IDs' draws, such as an entity's and its
 /// descendants'.
@@ -70,33 +61,66 @@ impl Outline<'_> {
     }
 }
 
+/// The view's image in a frame, for the frame's pass to draw: under the UI, or where the UI paints
+/// the view.
+pub(crate) struct View<'a> {
+    pub(crate) pass: &'a ViewPass,
+    /// [`Pass::sampled`] gave the frame's pass this index.
+    pub(crate) image: u32,
+    /// The view's, in pixels.
+    pub(crate) size: [u32; 2],
+    pub(crate) placed: Placed,
+}
+
+impl View<'_> {
+    /// Draws it with its top left at `origin` of the pass's target, as [`ViewPass::draw`] says.
+    pub(crate) fn draw(
+        &self,
+        pass: &mut Pass<'_, '_>,
+        origin: [u32; 2],
+        light: OutputLight,
+        clip: Option<Viewport>,
+    ) {
+        let size = self.size;
+        let viewport = Viewport { origin, size };
+        pass.begin_label(c"view");
+        (self.pass).draw(pass, viewport, self.image, self.placed, light, clip);
+        pass.end_label();
+    }
+}
+
 /// Draws the view's image into the frame where it's placed ([`Placed`]).
 pub(crate) struct ViewPass {
-    pipeline: Pipeline,
+    pipelines: Pipelines,
 }
 
 impl ViewPass {
+    /// A pass into targets of `format`. [`prepare`](Self::prepare) readies it for others.
     pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let pipeline = Pipeline::graphics(
-            device,
-            &GraphicsDesc {
-                name: "view",
-                spirv: SPIRV,
-                vertex: c"vertex_main",
-                mesh: None,
-                fragment: Some(c"fragment_main"),
-                format,
-                blend: Blend::Opaque,
-                depth_write: false,
-                ids_write: false,
-                depth_bias: 0.0,
-                depth_clamp: false,
-            },
-        )?;
-        Ok(Self { pipeline })
+        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
+            name: "view",
+            spirv: SPIRV,
+            vertex: c"vertex_main",
+            mesh: None,
+            fragment: Some(c"fragment_main"),
+            format,
+            blend: Blend::Opaque,
+            depth_write: false,
+            ids_write: false,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        });
+        pipelines.prepare(format)?;
+        Ok(Self { pipelines })
     }
 
-    /// Draws the view's image, `placed` within `view`, the view's rect in the pass's target.
+    /// Readies it to draw into targets of `format`, before the frame that does.
+    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
+        self.pipelines.prepare(format)
+    }
+
+    /// Draws the view's image, `placed` within `view`, the view's rect in the pass's target, which
+    /// shows `light`.
     ///
     /// [`Pass::sampled`] gave this pass the image's index. The draw stays within the view, and
     /// within `clip` of the target if given. A placement that covers none of the view draws
@@ -104,13 +128,14 @@ impl ViewPass {
     ///
     /// # Panics
     ///
-    /// - If the pass's target is of another format than the pass's.
+    /// - If it wasn't readied for the target's format.
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
         view: Viewport,
         image: u32,
         placed: Placed,
+        light: OutputLight,
         clip: Option<Viewport>,
     ) {
         let Some(covered) = placed.covers(view) else {
@@ -126,13 +151,14 @@ impl ViewPass {
         pass.set_viewport(covered.origin, covered.size);
         // After the viewport, because setting the viewport sets the scissor to it.
         pass.set_scissor(scissor.origin, scissor.size);
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(self.pipelines.of(pass.format()));
         let push = ViewPush {
             origin: [0, 1].map(|axis| view.origin[axis] as f32 + placed.at[axis] as f32),
             scale: [0, 1].map(|axis| placed.size[axis] as f32 / placed.shown[axis] as f32),
             size: placed.size,
             image,
-            pad: 0,
+            space: light.space,
+            white: light.white,
         };
         pass.push_constants(bytemuck::bytes_of(&push));
         pass.draw(3, 1);
@@ -182,60 +208,64 @@ impl Placed {
     }
 }
 
-/// Draws an outline into the view's image, of [`ColorImage::FORMAT`], from the IDs its draws wrote
-/// beside it.
+/// Draws an outline into the view's images, from the IDs its draws wrote beside them.
 ///
 /// One pass finds how far along its row each pixel is from the nearest of the outline's IDs. A
 /// second pass then draws.
 pub(crate) struct OutlinePass {
     distances: ComputePipeline,
-    pipeline: Pipeline,
+    pipelines: Pipelines,
 }
 
-/// The outline's two passes in a frame's graph, the view's size, and the images they use.
+/// The outline's passes in a frame's graph, the view's size, and the images they use. It's drawn
+/// into each of the view's images.
 pub(crate) struct OutlinePlan {
     find: PassId,
-    draw: PassId,
+    draws: [Option<PassId>; 2],
     size: [u32; 2],
     ids: ImageId,
     distances: ImageId,
 }
 
 impl OutlinePass {
-    pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
+    /// A pass into images of `format`. [`prepare`](Self::prepare) readies it for others.
+    pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
         let distances = ComputePipeline::new(
             device,
             "outline distances",
             DISTANCES_SPIRV,
             c"distances_main",
         )?;
-        let pipeline = Pipeline::graphics(
-            device,
-            &GraphicsDesc {
-                name: "outline",
-                spirv: OUTLINE_SPIRV,
-                vertex: c"vertex_main",
-                mesh: None,
-                fragment: Some(c"fragment_main"),
-                format: ColorImage::FORMAT,
-                blend: Blend::Alpha,
-                depth_write: false,
-                ids_write: false,
-                depth_bias: 0.0,
-                depth_clamp: false,
-            },
-        )?;
+        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
+            name: "outline",
+            spirv: OUTLINE_SPIRV,
+            vertex: c"vertex_main",
+            mesh: None,
+            fragment: Some(c"fragment_main"),
+            format,
+            blend: Blend::Alpha,
+            depth_write: false,
+            ids_write: false,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        });
+        pipelines.prepare(format)?;
         Ok(Self {
             distances,
-            pipeline,
+            pipelines,
         })
     }
 
-    /// Declares the passes outlining the view, `size` pixels, in its `color`, from its `ids`, over
-    /// the view's tonemapping pass.
+    /// Readies it to draw into images of `format`, before the frame that does.
+    pub(crate) fn prepare(&mut self, format: Format) -> Result<()> {
+        self.pipelines.prepare(format)
+    }
+
+    /// Declares the passes outlining the view, `size` pixels, in each of its `images`, from its
+    /// `ids`, over their tonemapping passes.
     pub(crate) fn plan(
         graph: &mut Graph,
-        color: ImageId,
+        images: [Option<ImageId>; 2],
         ids: ImageId,
         size: [u32; 2],
     ) -> OutlinePlan {
@@ -244,13 +274,13 @@ impl OutlinePass {
             .sample(ids)
             .overwrite(distances)
             .add();
-        let draw = (graph.render(label!("outline")))
-            .keep(color)
-            .sample(distances)
-            .add();
+        let draws = images.map(|image| {
+            let draw = graph.render(label!("outline")).keep(image?);
+            Some(draw.sample(distances).add())
+        });
         OutlinePlan {
             find,
-            draw,
+            draws,
             size,
             ids,
             distances,
@@ -284,16 +314,18 @@ impl OutlinePass {
         let [across, down] = plan.size;
         pass.dispatch([across.div_ceil(GROUP_X), down.div_ceil(GROUP_Y), 1]);
         drop(pass);
-        let mut pass = (frame.render(plan.draw)).expect("the graph's own images are always there");
-        pass.set_pipeline(&self.pipeline);
-        let push = OutlinePush {
-            color: outline.color.to_array(),
-            image: pass.sampled(plan.distances),
-            width,
-            reach,
-        };
-        pass.push_constants(bytemuck::bytes_of(&push));
-        pass.draw(3, 1);
+        for draw in plan.draws.into_iter().flatten() {
+            let mut pass = (frame.render(draw)).expect("the graph's own images are always there");
+            pass.set_pipeline(self.pipelines.of(pass.format()));
+            let push = OutlinePush {
+                color: outline.color.to_array(),
+                image: pass.sampled(plan.distances),
+                width,
+                reach,
+            };
+            pass.push_constants(bytemuck::bytes_of(&push));
+            pass.draw(3, 1);
+        }
         Ok(())
     }
 }
@@ -323,7 +355,9 @@ struct ViewPush {
     size: [u32; 2],
     /// The view's image's index in the bindless set.
     image: u32,
-    pad: u32,
+    /// The target's [`OutputLight`].
+    space: u32,
+    white: f32,
 }
 
 /// What the outline's first pass pushes: `Push` in `shaders/outline_distances.slang`, field for
