@@ -6357,16 +6357,23 @@ fn rollback_past_its_budget_predicts_no_further_and_stays_in_sync() {
     net.most_predicted = 3 * 2 * bytes;
     let window = net.window;
     assert!(window > 3, "{window}");
-    for _ in 0..4 * MOST_PREDICTED {
+    // The joiner's last inputs are still on their way, and may come on any turn. They settle two
+    // ticks at once, and a turn predicts one.
+    let start = Instant::now();
+    for turn in 1.. {
         host.turn();
+        let predicted = host.net().predicted.len();
+        assert!(predicted <= 3, "{predicted} predicted, past the budget");
+        if turn >= 4 * MOST_PREDICTED && predicted == 3 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{predicted} predicted, within the budget and the window {window}"
+        );
     }
     let next = host.next;
     let net = host.net();
-    let predicted = net.predicted.len();
-    assert_eq!(
-        predicted, 3,
-        "within the budget, short of the window {window}"
-    );
     let counted: u64 = (net.predicted.values())
         .map(|start| 2 * measured(&start.start.world))
         .sum();

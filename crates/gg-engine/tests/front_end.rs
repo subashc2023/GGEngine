@@ -124,10 +124,8 @@ fn press(client: &mut Client, key: &str) {
     client.call("input", events).expect("the input");
 }
 
-/// Presses `key` until the data of the menu's page says that the run is at `stage`.
-///
-/// A press does nothing in the dark between the mark and the title.
-fn press_to(client: &mut Client, key: &str, stage: &str) {
+/// Waits until the data of the menu's page says that the run is at `stage`.
+fn comes_to(client: &mut Client, stage: &str) {
     let start = Instant::now();
     let at = |client: &mut Client| {
         let list: UiList = client.call_as("ui", Value::Null).expect("the UIs");
@@ -136,20 +134,22 @@ fn press_to(client: &mut Client, key: &str, stage: &str) {
     };
     while !at(client) {
         assert!(start.elapsed() < DEADLINE, "never at the {stage}");
-        press(client, key);
         thread::sleep(Duration::from_millis(50));
     }
 }
 
 fn check(client: &mut Client) {
-    press_to(client, "Space", "title");
+    // The mark ends by itself. A press to skip it could come as the title does, and skip that too.
+    comes_to(client, "title");
     shows(client, "front_end_title");
-    press_to(client, "Enter", "menu");
+    press(client, "Enter");
+    comes_to(client, "menu");
     shows(client, "front_end_menu");
     ASKS.store(true, Ordering::Relaxed);
     press(client, "ArrowDown");
     shows(client, "front_end_menu_brutal");
-    press_to(client, "Escape", "title");
+    press(client, "Escape");
+    comes_to(client, "title");
     shows(client, "front_end_title_brutal");
 }
 

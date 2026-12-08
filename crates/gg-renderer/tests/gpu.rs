@@ -534,12 +534,17 @@ const CLEARED: [u8; 4] = [39, 48, 63, 255];
 
 /// A linear channel in 8-bit sRGB, as the frame's target encodes it.
 fn encoded(linear: f32) -> u8 {
+    level(linear).round() as u8
+}
+
+/// A linear channel in 8-bit sRGB's levels, unrounded, and past 255 for light past white.
+fn level(linear: f32) -> f32 {
     let encoded = if linear <= 0.003_130_8 {
         linear * 12.92
     } else {
         1.055 * math::libm::powf(linear, 1.0 / 2.4) - 0.055
     };
-    (encoded * 255.0).round() as u8
+    encoded * 255.0
 }
 
 /// A unit square of positions, as `flat_color.slang` takes them.
@@ -6150,8 +6155,14 @@ fn hdr_keeps_sdrs_mid_tones_and_rolls_highlights_off_to_its_peak() {
                     "{what}: brighter light doesn't show brighter: {got:?}"
                 );
                 let most = got[GRAYS.len() - 1];
+                // Two of HDR10's codes are 0.9% apart here. GPUs round light between them either
+                // way.
+                let over = match space {
+                    ColorSpace::Hdr10 => 1.009,
+                    _ => 1.005,
+                };
                 assert!(
-                    (0.99 * headroom..=1.005 * headroom).contains(&most),
+                    (0.99 * headroom..=over * headroom).contains(&most),
                     "{what}: the brightest light shows at {most} times white, not {headroom}"
                 );
                 for white in canvas {
@@ -7010,10 +7021,12 @@ fn a_kept_view_is_drawn_again_once_it_would_differ() {
     drawing.render(frame);
     let [kept, drawn] = [&mut keeping, &mut drawing]
         .map(|world| frame_light(&mut world.renderer, ColorSpace::ScRgb, hdr));
+    // In levels that go on past white, because the eye tells highlights apart no better than SDR's.
+    let levels = |light: &Vec3| Vec3::from(light.to_array().map(level));
     let most = (kept.iter().zip(&drawn))
-        .map(|(kept, drawn)| (kept - drawn).abs().max_element())
+        .map(|(kept, drawn)| (levels(kept) - levels(drawn)).abs().max_element())
         .fold(0.0, f32::max);
-    assert!(most < 0.02, "in HDR, {most} of white off");
+    assert!(most <= 3.0, "in HDR, {most} levels off");
     assert!(
         kept.iter().any(|light| light.max_element() > 0.2),
         "the view shows"
