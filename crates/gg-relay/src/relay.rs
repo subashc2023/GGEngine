@@ -3,7 +3,7 @@
 //! The relay cuts a corner: it uses threads, not polling.
 //!
 //! - It runs a thread per connection, and two for a host's (to read and to write).
-//! - It runs one thread for all datagrams.
+//! - It runs one thread for all datagrams, which also frees the rooms kept past [`KEPT`].
 //! - It runs one thread that closes refused connections.
 //!
 //! Its ceiling is some thousands of connections, under [`MOST`](super::MOST) by default, and the
@@ -26,8 +26,9 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use super::{
-    ANSWER, BIND, DATAGRAM, ENDS, IDLE, KEEP, Limits, MAX_DATAGRAM, Rate, Room, SILENT, TAKE,
-    Ticket, Token, VERSION, answer, read_line, write_line,
+    ANSWER, BIND, BOUND, DATAGRAM, ENDS, IDLE, KEEP, KEPT, Lease, Limits, MAX_DATAGRAM, MOST_KEPT,
+    PROOF, PROVE, Proof, Rate, Room, SILENT, TAKE, Ticket, Token, VERSION, answer, random,
+    read_line, write_line,
 };
 
 /// How often the datagrams' thread looks whether the relay is stopping.
@@ -118,12 +119,36 @@ fn canonical(address: SocketAddr) -> SocketAddr {
     SocketAddr::new(address.ip().to_canonical(), address.port())
 }
 
+/// The times a relay waits and holds for: [`ANSWER`], [`TAKE`], [`KEPT`] and [`PROOF`], except in
+/// the tests that wait them out.
+#[derive(Clone, Copy)]
+pub(crate) struct Times {
+    pub(crate) answer: Duration,
+    pub(crate) take: Duration,
+    pub(crate) kept: Duration,
+    pub(crate) proof: Duration,
+}
+
+impl Default for Times {
+    fn default() -> Self {
+        Self {
+            answer: ANSWER,
+            take: TAKE,
+            kept: KEPT,
+            proof: PROOF,
+        }
+    }
+}
+
 struct Shared {
     state: Mutex<State>,
     limits: Limits,
-    /// [`ANSWER`] and [`TAKE`], except in the tests that wait them out.
-    answer: Duration,
-    take: Duration,
+    times: Times,
+    /// The key of the relay's proofs ([`Shared::proof`]), 256 bits from the OS's secure generator.
+    ///
+    /// `started` is when the relay started, from which proofs' periods count.
+    secret: [u8; 32],
+    started: Instant,
     forwarded: AtomicU64,
     stopping: AtomicBool,
     refusals: Mutex<Refusals>,
@@ -171,10 +196,14 @@ struct State {
     /// Whether the relay has refused a connection as full since it last took one, so that it logs
     /// once.
     full: bool,
+    /// Each room, and how many of them are kept for hosts that left ([`Host::Left`]).
     rooms: HashMap<Room, Hosted>,
+    kept: usize,
     waiting: HashMap<Ticket, Waiting>,
     pairs: HashMap<u64, Pair>,
     /// The pair's end that each token binds, and the end each bound socket belongs to.
+    ///
+    /// A pair's `bound[side]` is an address exactly while `bound` maps it to that end.
     tokens: HashMap<Token, (u64, usize)>,
     bound: HashMap<SocketAddr, (u64, usize)>,
 }
@@ -186,10 +215,28 @@ impl State {
     }
 }
 
-/// A room's host. `come` takes joiners' tickets to the host's writing thread.
+/// A room: its lease, and its host or when its host left.
 struct Hosted {
-    connection: u64,
-    come: Sender<Ticket>,
+    lease: Lease,
+    host: Host,
+}
+
+enum Host {
+    /// The host's connection. `come` takes joiners' tickets to its writing thread.
+    Here {
+        connection: u64,
+        come: Sender<Ticket>,
+    },
+    /// When the host's connection ended. Until [`Times::kept`] after, only the room's lease takes
+    /// the room.
+    Left(Instant),
+}
+
+impl Hosted {
+    /// Whether the room is kept for a host that left it more than `kept` before `now`.
+    fn lapsed(&self, kept: Duration, now: Instant) -> bool {
+        matches!(self.host, Host::Left(left) if now.saturating_duration_since(left) >= kept)
+    }
 }
 
 /// A joiner waiting for its host. `paired` brings it the pair's number and the host's connection.
@@ -201,6 +248,8 @@ struct Waiting {
 
 /// A pair. Its arrays are by end, the joiner's first.
 ///
+/// - `bound`: the end's socket's address, once proved. `proven`: when it was last proved. The
+///   relay forwards nothing to it [`Times::proof`] after.
 /// - `held`: how long the end's stream was held back.
 /// - `datagrams`: the datagrams that went on. `dropped`: those that went past a rate.
 /// - `counted` and `weighed`: the buckets of datagrams and of their bytes.
@@ -210,6 +259,7 @@ struct Pair {
     room: Room,
     tokens: [Token; 2],
     bound: [Option<SocketAddr>; 2],
+    proven: [Instant; 2],
     bytes: [u64; 2],
     held: [Duration; 2],
     datagrams: [u64; 2],
@@ -341,6 +391,44 @@ impl Shared {
         let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
         refusals.log(Instant::now())
     }
+
+    /// The period of [`Times::proof`] that `now` falls in, counted from the relay's start.
+    fn period(&self, now: Instant) -> u64 {
+        let since = now.saturating_duration_since(self.started);
+        (since.as_nanos() / self.times.proof.as_nanos().max(1)) as u64
+    }
+
+    /// The proof, made in `period`, that the socket at `at` receives there, for the end that
+    /// `token` names.
+    ///
+    /// It's the first 16 bytes of the HMAC-SHA-256 under the relay's secret of the period (8 bytes,
+    /// big-endian), the token's 32 bytes, the address's IP (4 or 16 bytes) and its port (2,
+    /// big-endian). `at` is [`canonical`], so an IPv4 peer's proof is alike on either socket.
+    fn proof(&self, period: u64, token: &Token, at: SocketAddr) -> Proof {
+        let mut message = Vec::with_capacity(8 + 32 + 16 + 2);
+        message.extend_from_slice(&period.to_be_bytes());
+        message.extend_from_slice(&token.0);
+        match at.ip() {
+            IpAddr::V4(ip) => message.extend_from_slice(&ip.octets()),
+            IpAddr::V6(ip) => message.extend_from_slice(&ip.octets()),
+        }
+        message.extend_from_slice(&at.port().to_be_bytes());
+        let hmac = gg_sha256::hmac_sha256(&self.secret, &message);
+        Proof(hmac[..16].try_into().expect("16 of 32 bytes"))
+    }
+
+    /// Frees each room kept for a host that left it [`Times::kept`] or more before `now`.
+    fn free_lapsed(&self, now: Instant) {
+        let mut state = self.lock();
+        if state.kept == 0 {
+            return;
+        }
+        let kept = self.times.kept;
+        let before = state.rooms.len();
+        state.rooms.retain(|_, hosted| !hosted.lapsed(kept, now));
+        // Only kept rooms lapse.
+        state.kept -= before - state.rooms.len();
+    }
 }
 
 /// Starts a relay at `address` that holds connections and pairs to `limits`.
@@ -351,23 +439,20 @@ impl Shared {
 /// and warns (`relay.ipv6`).
 ///
 /// Fails with `InvalidInput` if a rate of `limits` is 0 a second. Also fails if it can't bind both,
-/// at `address` or at any port it tries for port 0, or can't start its threads.
+/// at `address` or at any port it tries for port 0, if the OS gives no random numbers for its
+/// secret, or if it can't start its threads.
 pub fn serve(address: &str, limits: Limits) -> io::Result<Relay> {
-    serve_within(address, limits, ANSWER, TAKE)
+    serve_within(address, limits, Times::default())
 }
 
-/// [`serve`] with `answer` and `take` in place of [`ANSWER`] and [`TAKE`].
-pub(crate) fn serve_within(
-    address: &str,
-    limits: Limits,
-    answer: Duration,
-    take: Duration,
-) -> io::Result<Relay> {
+/// [`serve`] with `times` in place of the relay's.
+pub(crate) fn serve_within(address: &str, limits: Limits, times: Times) -> io::Result<Relay> {
     let rates = [limits.stream, limits.datagrams, limits.datagram_bytes];
     if rates.iter().any(|rate| rate.per_second == 0) {
         let why = format!("a rate of 0 a second, in {limits:?}");
         return Err(io::Error::new(ErrorKind::InvalidInput, why));
     }
+    let secret = random()?;
     let bound = listen(address)?;
     let mut addresses = Vec::new();
     let mut datagrams = Datagrams::default();
@@ -384,8 +469,9 @@ pub(crate) fn serve_within(
     let shared = Arc::new(Shared {
         state: Mutex::new(State::default()),
         limits,
-        answer,
-        take,
+        times,
+        secret,
+        started: Instant::now(),
         forwarded: AtomicU64::new(0),
         stopping: AtomicBool::new(false),
         refusals: Mutex::new(Refusals::new(Instant::now())),
@@ -721,7 +807,7 @@ fn drain(stream: &mut TcpStream, within: Duration) {
 ///
 /// The first line is due within [`ANSWER`]. Closes `stream` as it ends, and `open` with it.
 fn serve_connection(mut stream: TcpStream, open: Open) {
-    let within = open.shared.answer;
+    let within = open.shared.times.answer;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_write_timeout(Some(within));
     let line = match answer(&mut stream, within) {
@@ -754,10 +840,19 @@ fn serve_connection(mut stream: TcpStream, open: Open) {
         return;
     };
     match command.split_once(' ') {
-        Some(("host", room)) => match room.parse() {
-            Ok(room) => host(stream, &open, room),
-            Err(why) => refuse(&mut stream, &open.shared, &why),
-        },
+        Some(("host", rest)) => {
+            let (room, lease) = match rest.split_once(' ') {
+                Some((room, lease)) => (room, Some(Lease::parse(lease))),
+                None => (rest, None),
+            };
+            match (room.parse::<Room>(), lease) {
+                (Err(why), _) => refuse(&mut stream, &open.shared, &why),
+                (Ok(_), Some(None)) => {
+                    refuse(&mut stream, &open.shared, "a lease is 64 hex digits");
+                }
+                (Ok(room), lease) => host(stream, &open, room, lease.flatten()),
+            }
+        }
         Some(("join", room)) => match room.parse() {
             Ok(room) => join(stream, open, room),
             Err(why) => refuse(&mut stream, &open.shared, &why),
@@ -785,34 +880,74 @@ fn refuse(stream: &mut TcpStream, shared: &Shared, why: &str) {
     }
     if write_line(stream, &format!("refused {why}")).is_ok() {
         let _ = stream.shutdown(Shutdown::Write);
-        drain(stream, shared.answer);
+        drain(stream, shared.times.answer);
     }
 }
 
-/// Serves a host of `room`, and holds the room only for the first host.
+/// Serves a host of `room`, given `lease`, and holds the room only for the first host.
+///
+/// - A room no one holds goes to the host, with a new lease.
+/// - A room kept for a host that left goes to the host only for its lease, until [`Times::kept`]
+///   after the other left.
+/// - A room another host holds is refused.
 ///
 /// A writing thread tells the host of joiners and says `k` each second. Drops the host once it's
-/// silent for [`SILENT`], or at a line that isn't `k`.
-fn host(mut stream: TcpStream, open: &Open, room: Room) {
+/// silent for [`SILENT`], or at a line that isn't `k`. Keeps the room for the host's lease after
+/// that, unless it keeps [`MOST_KEPT`] rooms already.
+fn host(mut stream: TcpStream, open: &Open, room: Room, lease: Option<Lease>) {
     let shared = &open.shared;
-    let (come, tickets) = mpsc::channel();
-    {
-        let mut state = shared.lock();
-        if state.rooms.contains_key(&room) {
-            drop(state);
-            refuse(&mut stream, shared, "another host holds the room");
-            return;
+    // Drawn before the lock, and used only for a room no one holds.
+    let new = match random() {
+        Ok(bytes) => Lease(bytes),
+        Err(error) => {
+            warn!(code = "relay.random", "Can't make a room's lease: {error}");
+            return refuse(&mut stream, shared, "the relay has no random numbers");
         }
-        state.rooms.insert(
-            room,
-            Hosted {
-                connection: open.number,
-                come,
-            },
-        );
-    }
+    };
+    let (come, tickets) = mpsc::channel();
+    let here = Host::Here {
+        connection: open.number,
+        come,
+    };
+    let now = Instant::now();
+    let claimed = {
+        let mut state = shared.lock();
+        let State { rooms, kept, .. } = &mut *state;
+        match rooms.entry(room) {
+            Entry::Vacant(free) => Ok(free
+                .insert(Hosted {
+                    lease: new,
+                    host: here,
+                })
+                .lease),
+            Entry::Occupied(mut held) => {
+                let hosted = held.get_mut();
+                let lapsed = hosted.lapsed(shared.times.kept, now);
+                match hosted.host {
+                    Host::Here { .. } => Err("another host holds the room".to_owned()),
+                    Host::Left(_) if lapsed || lease == Some(hosted.lease) => {
+                        if lapsed {
+                            hosted.lease = new;
+                        }
+                        hosted.host = here;
+                        *kept -= 1;
+                        Ok(hosted.lease)
+                    }
+                    Host::Left(_) => Err(format!(
+                        "the room's host left it, and the relay keeps it for that host's lease for \
+                         {} s",
+                        shared.times.kept.as_secs_f64()
+                    )),
+                }
+            }
+        }
+    };
+    let lease = match claimed {
+        Ok(lease) => lease,
+        Err(why) => return refuse(&mut stream, shared, &why),
+    };
     let writer = stream.try_clone().and_then(|mut writer| {
-        write_line(&mut writer, "hosting")?;
+        write_line(&mut writer, &format!("hosting {lease}"))?;
         thread::Builder::new()
             .name("gg-relay-host".to_owned())
             .spawn(move || write_tickets(writer, &tickets))
@@ -829,14 +964,19 @@ fn host(mut stream: TcpStream, open: &Open, room: Room) {
             thread::sleep(lines.owe(HOST_LINES, 1, Instant::now()));
         }
     }
-    // Dropping its `come` ends the writing thread.
+    // Leaving `Here` drops its `come`, which ends the writing thread. A host that never had its
+    // lease can't take the room back, so its room isn't kept.
     let mut state = shared.lock();
-    if state
-        .rooms
-        .get(&room)
-        .is_some_and(|hosted| hosted.connection == open.number)
+    let State { rooms, kept, .. } = &mut *state;
+    if let Some(hosted) = rooms.get_mut(&room)
+        && matches!(hosted.host, Host::Here { connection, .. } if connection == open.number)
     {
-        state.rooms.remove(&room);
+        if writer.is_ok() && *kept < MOST_KEPT {
+            hosted.host = Host::Left(Instant::now());
+            *kept += 1;
+        } else {
+            rooms.remove(&room);
+        }
     }
     drop(state);
     let _ = stream.shutdown(Shutdown::Both);
@@ -860,11 +1000,11 @@ fn write_tickets(mut stream: TcpStream, tickets: &Receiver<Ticket>) {
 
 /// Serves a joiner of `room`.
 ///
-/// - If no host holds the room, answers `none`.
+/// - If no host holds the room, kept for one or not, answers `none`.
 /// - Otherwise, tells the host and waits [`TAKE`] for its take. Refuses the joiner after that.
 /// - Once taken, copies what the joiner sends.
 fn join(mut stream: TcpStream, open: Open, room: Room) {
-    let ticket = match Ticket::random() {
+    let ticket = match random().map(Ticket) {
         Ok(ticket) => ticket,
         Err(error) => {
             warn!(
@@ -880,7 +1020,13 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
     let (paired, pairing) = mpsc::channel();
     let told = {
         let mut state = open.shared.lock();
-        let told = (state.rooms.get(&room)).is_some_and(|hosted| hosted.come.send(ticket).is_ok());
+        let told = match state.rooms.get(&room) {
+            Some(Hosted {
+                host: Host::Here { come, .. },
+                ..
+            }) => come.send(ticket).is_ok(),
+            _ => false,
+        };
         if told {
             state.waiting.insert(
                 ticket,
@@ -898,14 +1044,14 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
         let _ = stream.shutdown(Shutdown::Write);
         return;
     }
-    let pair = match pairing.recv_timeout(open.shared.take) {
+    let pair = match pairing.recv_timeout(open.shared.times.take) {
         Ok(pair) => pair,
         Err(_) => {
             // The thread that takes the joiner may have just done so. Whichever thread takes it
             // from `waiting` has it.
             let gone = open.shared.lock().waiting.remove(&ticket).is_some();
             if gone {
-                let secs = open.shared.take.as_secs_f64();
+                let secs = open.shared.times.take.as_secs_f64();
                 return refuse(
                     &mut stream,
                     &open.shared,
@@ -927,7 +1073,7 @@ fn join(mut stream: TcpStream, open: Open, room: Room) {
 /// Pairs them, tells each end its token, and copies the host's bytes to the joiner. The joiner's
 /// thread copies the other way.
 fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
-    let tokens = match Token::random().and_then(|joiner| Ok([joiner, Token::random()?])) {
+    let tokens = match random().and_then(|joiner| Ok([Token(joiner), Token(random()?)])) {
         Ok(tokens) => tokens,
         Err(error) => {
             warn!(code = "relay.random", "Can't make a pair's tokens: {error}");
@@ -954,6 +1100,7 @@ fn take(mut stream: TcpStream, open: Open, ticket: &Ticket) {
                 room: waiting.room,
                 tokens,
                 bound: [None; 2],
+                proven: [now; 2],
                 bytes: [0; 2],
                 held: [Duration::ZERO; 2],
                 datagrams: [0; 2],
@@ -1095,15 +1242,21 @@ fn end(shared: &Shared, number: u64, side: usize, bytes: u64, held: Duration) {
     );
 }
 
-/// Takes datagrams until the relay stops.
+/// Takes datagrams until the relay stops, and frees rooms kept past [`Times::kept`] each [`WAKE`].
 ///
-/// A bind binds its sender to its token's end, and the answer holds the sender's address. Any other
-/// datagram from a bound socket goes to the other end's socket, within the sending end's rates.
+/// A bind is answered as [`bind`] says. Any other datagram from a bound socket goes to the other
+/// end's socket, within the sending end's rates, while that socket's proof holds.
 ///
 /// It reads `udp`. It sends from the socket of `datagrams` that has the receiver's family.
 fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
     let mut buffer = [0; MAX_DATAGRAM + 1];
+    let mut freed = Instant::now();
     while !shared.stopping.load(Ordering::SeqCst) {
+        let now = Instant::now();
+        if now.saturating_duration_since(freed) >= WAKE {
+            shared.free_lapsed(now);
+            freed = now;
+        }
         let (size, from) = match udp.recv_from(&mut buffer) {
             Ok((size, from)) => (size, canonical(from)),
             Err(error)
@@ -1128,16 +1281,21 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
         }
         let datagram = &buffer[..size];
         if datagram.starts_with(DATAGRAM) {
-            let token = (datagram.strip_prefix(BIND))
-                .and_then(|token| Token::parse(std::str::from_utf8(token).ok()?));
-            if let Some(token) = token
-                && bind(shared, &token, from)
-            {
-                let _ = datagrams.send_to(format!("gg-relay bound {from}").as_bytes(), from);
-            }
+            let answer = read_bind(datagram).and_then(|(token, proof)| {
+                bind(shared, &token, proof.as_ref(), from, Instant::now())
+            });
+            let answer = match answer {
+                Some(Bound::Prove(proof)) => [PROVE, proof.to_string().as_bytes()].concat(),
+                Some(Bound::Bound) => [BOUND, from.to_string().as_bytes()].concat(),
+                None => continue,
+            };
+            // A bind has at least 78 bytes: `prove` has 47, and `bound` 62 at most.
+            debug_assert!(answer.len() < size, "{answer:?}");
+            let _ = datagrams.send_to(&answer, from);
             continue;
         }
         let now = Instant::now();
+        let lapse = shared.times.proof;
         let (to, limited) = {
             let mut state = shared.lock();
             let State { bound, pairs, .. } = &mut *state;
@@ -1147,8 +1305,14 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
             match at {
                 None => (None, None),
                 Some((number, side, pair)) => {
+                    let other = 1 - side;
                     match pair.datagram(side, size, &shared.limits, now) {
-                        Ok(()) => (pair.bound[1 - side], None),
+                        Ok(()) => (
+                            pair.bound[other].filter(|_| {
+                                now.saturating_duration_since(pair.proven[other]) < lapse
+                            }),
+                            None,
+                        ),
                         Err(limit) => {
                             let first = !std::mem::replace(&mut pair.limited[side], true);
                             (None, first.then_some((number, side, limit)))
@@ -1175,23 +1339,78 @@ fn forward(udp: &UdpSocket, datagrams: &Datagrams, shared: &Shared) {
     }
 }
 
-/// Binds `from` to the pair's end that `token` names, replacing any socket bound before.
+/// The token and the proof, if any, of a bind `datagram`. `None` if it isn't a bind.
+fn read_bind(datagram: &[u8]) -> Option<(Token, Option<Proof>)> {
+    let rest = std::str::from_utf8(datagram.strip_prefix(BIND)?).ok()?;
+    let (token, proof) = match rest.split_once(' ') {
+        Some((token, proof)) => (token, Some(Proof::parse(proof)?)),
+        None => (rest, None),
+    };
+    Some((Token::parse(token)?, proof))
+}
+
+/// The relay's answer to a bind: a proof for the address, or that it's bound.
+enum Bound {
+    Prove(Proof),
+    Bound,
+}
+
+/// Takes a bind from `from` at `now` for the pair's end that `token` names, echoing `proof`.
 ///
-/// Returns whether the token names an end.
-fn bind(shared: &Shared, token: &Token, from: SocketAddr) -> bool {
+/// - Returns `None`, to answer nothing, if the token names no end.
+/// - Returns [`Bound::Bound`] if `from` is the end's address, proved less than half
+///   [`Times::proof`] before.
+/// - Binds `from` to the end, replacing any address bound before, if `proof` is the proof for
+///   `from` made in this period or the last ([`Shared::proof`]). Returns [`Bound::Bound`].
+/// - Otherwise returns [`Bound::Prove`], with this period's proof for `from`.
+///
+/// So the relay binds only an address that received a proof, and sends an address that it hasn't
+/// bound only a proof. An address bound to another end before is that end's no longer.
+fn bind(
+    shared: &Shared,
+    token: &Token,
+    proof: Option<&Proof>,
+    from: SocketAddr,
+    now: Instant,
+) -> Option<Bound> {
+    {
+        let state = shared.lock();
+        let &(number, side) = state.tokens.get(token)?;
+        let pair = state.pairs.get(&number)?;
+        let proven = now.saturating_duration_since(pair.proven[side]);
+        if pair.bound[side] == Some(from) && proven < shared.times.proof / 2 {
+            return Some(Bound::Bound);
+        }
+    }
+    // Hashed outside the lock: only an end's binds come this far.
+    let period = shared.period(now);
+    let made = shared.proof(period, token, from);
+    let proved = proof.is_some_and(|proof| {
+        *proof == made
+            || period
+                .checked_sub(1)
+                .is_some_and(|last| *proof == shared.proof(last, token, from))
+    });
+    if !proved {
+        return Some(Bound::Prove(made));
+    }
     let mut state = shared.lock();
-    let Some(&(number, side)) = state.tokens.get(token) else {
-        return false;
-    };
-    let Some(pair) = state.pairs.get_mut(&number) else {
-        return false;
-    };
+    let &(number, side) = state.tokens.get(token)?;
+    let State { pairs, bound, .. } = &mut *state;
+    let pair = pairs.get_mut(&number)?;
+    pair.proven[side] = now;
     let before = pair.bound[side].replace(from);
     if let Some(before) = before.filter(|&before| before != from)
-        && state.bound.get(&before) == Some(&(number, side))
+        && bound.get(&before) == Some(&(number, side))
     {
-        state.bound.remove(&before);
+        bound.remove(&before);
     }
-    state.bound.insert(from, (number, side));
-    true
+    if let Some((other, other_side)) = bound.insert(from, (number, side))
+        && (other, other_side) != (number, side)
+        && let Some(pair) = pairs.get_mut(&other)
+        && pair.bound[other_side] == Some(from)
+    {
+        pair.bound[other_side] = None;
+    }
+    Some(Bound::Bound)
 }

@@ -118,15 +118,16 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
     manifest or an ID file. Shipping builds start from cooked data.
   - `gg-engine`'s build script uses `gg-api` in every build, to check Luau's C++ flags and that
     Luau is the engine's patch of it ([Technology](#technology)).
-- **`gg-sha256`:** SHA-256 and HMAC-SHA-256, for `gg`'s downloads and `hello`'s proofs.
+- **`gg-sha256`:** SHA-256 and HMAC-SHA-256, for `gg`'s downloads, `hello`'s proofs and the
+  relay's proofs of an address.
   - It's a crate of its own so that development builds can optimize the hash without optimizing
     its users.
 - **`gg-relay`:** the relay that a session's runs meet through when they can't connect directly
   ([Networking](#networking)).
   - It holds both ends of the relay's protocol, and the relay that the `relay` app runs.
   - It has a systemd unit for a server ([gg-relay.service](apps/relay/gg-relay.service)).
-  - Of the `gg-*` crates, it uses only `gg-core`. So a relay runs on a server without Vulkan,
-    sound or input libraries.
+  - Of the `gg-*` crates, it uses only `gg-core` and `gg-sha256`. So a relay runs on a server
+    without Vulkan, sound or input libraries.
 - **`sandbox`:** the engine's development app and benchmark: 100,000 sprites and a scene file.
 - **`editor`:** one more client of the tool API, through `gg-api`, with no world of its own.
   - The editor runs the project's game like an agent does, wherever the project is.
@@ -1448,7 +1449,27 @@ A game can also host and join sessions from its own UI, so its players need no f
   - The stream stays on the relay, because TCP's hole punching gets through fewer routers.
   - Why not TURN: it relays only UDP. Why not iroh: it would rewrite the links on QUIC. The engine's
     relay carries both UDP and TCP.
-  - The relay builds on gg-core and on no other engine crate.
+  - The relay builds on gg-core and gg-sha256, and on no other engine crate.
+- **A relay sends a pair's datagrams only to an address that its end proved it receives at.**
+  - A bind from an address the relay hasn't bound is answered with a proof: an HMAC of the address
+    and the end's token under the relay's own secret. The bind that echoes it binds the address.
+  - So neither a forged source nor a token seen on the way aims a pair's datagrams at an address
+    that never received its proof. The relay sends an address it hasn't bound only proofs, each
+    smaller than the bind it answers.
+  - An end proves its address again every 15 s, and the relay forwards nothing to an address proved
+    30 s before. So an address an end has left, such as a router's port since given to someone
+    else, gets its datagrams for 30 s at most.
+  - Why a proof the relay keeps nothing for: a flood of binds from forged sources costs it no
+    memory.
+- **A room stays its host's for 30 s after its host's connection to the relay ends.**
+  - The relay gives the host a lease as it registers. Only the lease takes the room back meanwhile,
+    and a joiner finds no host.
+  - So a run with the code can't take the room from a host that loses its relay for a moment, and
+    serve the joiners and clients that come meanwhile. A host registers again within 15 s.
+  - Before its host registers, and 30 s after its host left, anyone with the room takes it
+    ([DEFECTS.md](docs/DEFECTS.md)).
+  - A relay keeps at most 65,536 rooms for hosts that left, about 8 MiB. Past it, a room frees as
+    its host leaves.
 - **A relay holds each end to rates** (`relay.limited`), and caps connections, per address too
   (`relay.refused`).
   - The rates are token buckets, at three to four times the most that a 3D game's session of two

@@ -367,15 +367,18 @@ fn waits_after(error: &io::Error) -> bool {
 ///
 /// Takes each connection that comes for the room through its handshake on its own thread. Skips
 /// one past [`RELAYED`], logging `net.refused` at a bounded rate ([`WARNINGS`]). Registers
-/// again [`REGISTER`] after the relay can't be reached, refuses the room, or is lost. A relay
-/// refuses the room while a host it lost holds it. Logs `net.relay` once each time. Notes in
-/// `heard` whether the room is registered, or why not.
+/// again [`REGISTER`] after the relay can't be reached, refuses the room, or is lost. It registers
+/// again with the lease the relay last gave it, which takes back the room the relay keeps for it
+/// ([`Hosting::start`]). A relay refuses the room while the host it lost still holds it. Logs
+/// `net.relay` once each time. Notes in `heard` whether the room is registered, or why not.
 fn register(relay: &str, taker: &Taker, kept: &Weak<()>, heard: &Heard) {
     let (what, room) = (taker.what, taker.code.room());
     let mut warned = false;
+    let mut lease = None;
     while kept.strong_count() > 0 {
-        let lost = match Hosting::start(relay, room) {
+        let lost = match Hosting::start(relay, room, lease.as_ref()) {
             Ok(mut hosting) => {
+                lease = Some(hosting.lease());
                 let at = hosting.relay();
                 info!(relay, "Registered the session at its relay, for {what}");
                 heard.set(Answer::Hosted);

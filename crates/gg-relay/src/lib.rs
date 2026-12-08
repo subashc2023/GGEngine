@@ -10,12 +10,15 @@
 //! The protocol's lines each end in `\n` and hold at most [`MAX_LINE`] bytes:
 //!
 //! ```text
-//! gg-relay 1 host <room>      a host or server registers its room (32 hex digits); answered
-//!                               `hosting`, or `refused <why>`, as for a room held or a relay full
+//! gg-relay 2 host <room> [<lease>]
+//!                             a host or server registers its room (32 hex digits), with the lease
+//!                               the relay gave it for the room, if any; answered `hosting <lease>`
+//!                               (64 hex digits), or `refused <why>`, as for a room held or kept,
+//!                               or a relay full
 //! come <ticket>               relay to host: a joiner came for its room (64 hex digits)
 //! k                           host and relay, each second: still there
-//! gg-relay 1 take <ticket>    a host's new connection, for the ticket's joiner
-//! gg-relay 1 join <room>      a joiner or client; answered `none` while no host holds the room,
+//! gg-relay 2 take <ticket>    a host's new connection, for the ticket's joiner
+//! gg-relay 2 join <room>      a joiner or client; answered `none` while no host holds the room,
 //!                               or `refused <why>`
 //! paired <token>              relay to each end once the host takes the pair: the other end's
 //!                               bytes follow; the token (64 hex digits) binds this end's socket
@@ -24,13 +27,35 @@
 //! The protocol's datagrams go over UDP, on the same port:
 //!
 //! ```text
-//! gg-relay bind <token>       an end's socket, binding it to the token's end of a pair
-//! gg-relay bound <address>    the relay's answer: the bind's source address, as routers map it
+//! gg-relay bind <token> [<proof>]
+//!                             an end's socket, binding it to the token's end of a pair, with the
+//!                               last proof the relay sent the socket, if any
+//! gg-relay prove <proof>      the relay's answer to a bind from an address it hasn't bound, or
+//!                               last proved 15 s before: the proof (32 hex digits) that the
+//!                               socket's next bind echoes
+//! gg-relay bound <address>    the relay's answer once it has bound the address: the bind's source
+//!                               address, as routers map it
 //! ```
 //!
 //! Any other datagram from a bound socket goes to the other end's socket. A datagram starting
 //! `gg-relay ` is the relay's own and is never forwarded. No sealed packet starts that way, because
 //! its first byte is 0x80 or more.
+//!
+//! A relay binds an address only once a bind from it echoes the proof that the relay sent there.
+//!
+//! - So no one binds an address it doesn't receive at, by a forged source or a token seen on the
+//!   way. A pair's datagrams go only to an address that its end proved.
+//! - A proof is the first 16 bytes of an HMAC-SHA-256 under the relay's own secret. It covers the
+//!   token, the address and the period of 30 s it was made in, and holds into the next period. So
+//!   the relay keeps nothing for it.
+//! - To an address it hasn't bound, the relay sends only `prove`, fewer bytes than the bind it
+//!   answers. It answers no bind whose token it didn't give.
+//! - An end binds each second, so that its router keeps the mapping. A bind 15 s after its
+//!   address's last proof is answered `prove`. The relay forwards nothing to an address proved 30 s
+//!   or more before.
+//!
+//! A room is its host's while the host's connection lasts, and for 30 s after, for the host to take
+//! back with its lease. Meanwhile a joiner finds no host, and anyone else is refused.
 //!
 //! A relay holds each end of a pair to its [`Limits`]' rates. It refuses a connection past the most
 //! it holds, in all or from one address. It answers that connection `refused <why>` before the
@@ -55,12 +80,33 @@ pub use relay::{Relay, key, serve};
 const ENDS: [&str; 2] = ["joiner", "host"];
 
 /// The version each connection's first line names. Any change to the lines or datagrams bumps it.
-const VERSION: &str = "gg-relay 1";
+const VERSION: &str = "gg-relay 2";
 
-/// What a relay's datagrams start with, and their two kinds.
+/// What a relay's datagrams start with, and their three kinds.
 const DATAGRAM: &[u8] = b"gg-relay ";
 const BIND: &[u8] = b"gg-relay bind ";
+const PROVE: &[u8] = b"gg-relay prove ";
 const BOUND: &[u8] = b"gg-relay bound ";
+
+/// How long a proof of a socket's address holds.
+///
+/// The relay makes proofs by periods of `PROOF` since it started, and takes one made in this
+/// period or the last. It asks a bound address to prove itself again `PROOF / 2` after its last
+/// proof, and forwards nothing to it once `PROOF` has passed. So an address that an end no longer
+/// receives at, such as a router's port given to someone else, gets the pair's datagrams for at
+/// most `PROOF`.
+const PROOF: Duration = Duration::from_secs(30);
+
+/// How long a relay keeps a room after its host's connection ends, for that host's lease only.
+///
+/// An engine's host registers again within 15 s of losing its relay: 10 s of silence
+/// ([`SILENT`]), then 5 s. So a restarted host, which has no lease, waits up to this long for its
+/// room.
+const KEPT: Duration = Duration::from_secs(30);
+
+/// The most rooms a relay keeps for hosts that left them: about 8 MiB. Past it, a room frees as
+/// its host leaves.
+const MOST_KEPT: usize = 65_536;
 
 /// The most bytes a line may have, its `\n` included. The reader drops a connection past it.
 pub const MAX_LINE: usize = 256;
@@ -190,20 +236,32 @@ pub struct Token([u8; 32]);
 #[derive(Clone, Copy, Eq)]
 pub struct Ticket([u8; 32]);
 
-/// [`Token`]'s and [`Ticket`]'s impls: 64 hex digits, and a hash of the bytes for the relay's maps.
+/// A relay's secret, like a [`Token`], that its host takes its room back by.
+///
+/// The relay gives it as the room is registered, and keeps the room for it for 30 s after the
+/// host's connection ends.
+#[derive(Clone, Copy, Eq)]
+pub struct Lease([u8; 32]);
+
+/// A relay's proof that a socket receives at its address: 16 bytes, as 32 hex digits.
+///
+/// The relay sends it to the address a bind came from. The socket's next bind echoes it.
+#[derive(Clone, Copy, Eq)]
+pub struct Proof([u8; 16]);
+
+/// 32 bytes from the OS's secure generator. Fails if the OS gives no random numbers.
+fn random() -> io::Result<[u8; 32]> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| io::Error::other(format!("the OS gave no random numbers: {error}")))?;
+    Ok(bytes)
+}
+
+/// The secrets' impls: hex digits, a comparison in constant time, and a hash of the bytes for the
+/// relay's maps.
 macro_rules! secret {
     ($type:ident) => {
         impl $type {
-            /// Makes a new one from the OS's secure generator. Fails if the OS gives no random
-            /// numbers.
-            fn random() -> io::Result<Self> {
-                let mut bytes = [0; 32];
-                getrandom::fill(&mut bytes).map_err(|error| {
-                    io::Error::other(format!("the OS gave no random numbers: {error}"))
-                })?;
-                Ok(Self(bytes))
-            }
-
             fn parse(text: &str) -> Option<Self> {
                 read_hex(text).map(Self)
             }
@@ -240,6 +298,8 @@ macro_rules! secret {
 
 secret!(Token);
 secret!(Ticket);
+secret!(Lease);
+secret!(Proof);
 
 /// Writes `bytes` as lowercase hex.
 fn write_hex(bytes: &[u8], f: &mut impl fmt::Write) -> fmt::Result {
@@ -264,6 +324,7 @@ pub struct Hosting {
     stream: TcpStream,
     /// The relay's address that took the connection.
     relay: SocketAddr,
+    lease: Lease,
     /// A line partly read, because a read's timeout may cut a line off.
     partial: Vec<u8>,
     /// When something last came from the relay, and when this end last said `k`.
@@ -272,34 +333,48 @@ pub struct Hosting {
 }
 
 impl Hosting {
-    /// Registers `room` at the relay at `relay`.
+    /// Registers `room` at the relay at `relay`, with the `lease` that relay gave this host for the
+    /// room, if any ([`lease`](Self::lease)).
     ///
     /// It connects to `relay`'s first address, IPv4's first, that takes the connection within 5 s.
+    /// The relay keeps a room for 30 s after its host's connection ends, and only its lease takes
+    /// the room meanwhile. A lease the relay doesn't keep the room for changes nothing.
     ///
     /// Fails with `ConnectionRefused`, saying why, if the relay refuses, such as for a room that's
-    /// held. Also fails if `relay` names no address, if no address takes the connection within 5 s,
-    /// or if writing or reading the answer within 5 s fails.
-    pub fn start(relay: impl ToSocketAddrs, room: Room) -> io::Result<Self> {
+    /// held or kept for another lease. Also fails if `relay` names no address, if no address takes
+    /// the connection within 5 s, or if writing or reading the answer within 5 s fails.
+    pub fn start(relay: impl ToSocketAddrs, room: Room, lease: Option<&Lease>) -> io::Result<Self> {
         let (mut stream, relay) = open(relay)?;
-        write_line(&mut stream, &format!("{VERSION} host {room}"))?;
-        match answer(&mut stream, ANSWER)?.as_str() {
-            "hosting" => {
-                let now = Instant::now();
-                Ok(Self {
-                    stream,
-                    relay,
-                    partial: Vec::new(),
-                    heard: now,
-                    said: now,
-                })
-            }
-            line => Err(refused(line)),
-        }
+        let line = match lease {
+            Some(lease) => format!("{VERSION} host {room} {lease}"),
+            None => format!("{VERSION} host {room}"),
+        };
+        write_line(&mut stream, &line)?;
+        let line = answer(&mut stream, ANSWER)?;
+        let Some(lease) = line.strip_prefix("hosting ") else {
+            return Err(refused(&line));
+        };
+        let lease = Lease::parse(lease).ok_or_else(|| unknown(&line))?;
+        let now = Instant::now();
+        Ok(Self {
+            stream,
+            relay,
+            lease,
+            partial: Vec::new(),
+            heard: now,
+            said: now,
+        })
     }
 
     /// The relay's address that took the room, where [`take`] takes its joiners.
     pub fn relay(&self) -> SocketAddr {
         self.relay
+    }
+
+    /// The lease that takes the room back at this relay, for the next [`start`](Self::start) once
+    /// this connection is lost.
+    pub fn lease(&self) -> Lease {
+        self.lease
     }
 
     /// Waits up to a second for the next joiner or client, and returns its ticket for [`take`].
@@ -397,17 +472,32 @@ fn paired(stream: TcpStream, relay: SocketAddr, line: &str) -> io::Result<Paired
     })
 }
 
-/// Writes into `datagram` a bind of its sender to the end of a pair that `token` names.
+/// Writes into `datagram` a bind of its sender to the end of a pair that `token` names, echoing
+/// `proof`.
 ///
-/// A link's socket sends the bind until [`bound`] reads an answer. It sends the bind again now and
-/// then, because routers' mappings change.
-pub fn bind(token: &Token, datagram: &mut Vec<u8>) {
+/// `proof` is the last one [`proof`] read from the relay's answers to the socket's binds, kept
+/// until [`bound`] reads an answer. A link's socket sends the bind until [`bound`] reads an answer,
+/// and at once after [`proof`] reads a new one. It sends the bind again each second, because
+/// routers' mappings change, and the relay asks for a proof again now and then.
+pub fn bind(token: &Token, proof: Option<&Proof>, datagram: &mut Vec<u8>) {
     datagram.clear();
     datagram.extend_from_slice(BIND);
     datagram.extend_from_slice(token.to_string().as_bytes());
+    if let Some(proof) = proof {
+        datagram.push(b' ');
+        datagram.extend_from_slice(proof.to_string().as_bytes());
+    }
 }
 
-/// Reads the address that a relay's answer to a bind says the bind came from.
+/// Reads the proof that a relay's answer to a bind asks the socket's next bind to echo.
+///
+/// Returns `None` if `datagram` isn't such an answer.
+pub fn proof(datagram: &[u8]) -> Option<Proof> {
+    Proof::parse(std::str::from_utf8(datagram.strip_prefix(PROVE)?).ok()?)
+}
+
+/// Reads the address that a relay's answer to a bind says the bind came from, once the relay has
+/// bound it.
 ///
 /// That's the socket's address, as routers map it. Returns `None` if `datagram` isn't such an
 /// answer.

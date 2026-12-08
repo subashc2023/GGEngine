@@ -180,11 +180,14 @@ pub(super) struct Link {
     ///   it).
     /// - `said`: where this end last told the other its socket is (`at`, on the stream).
     /// - `bind_sent`: when it last sent a bind.
+    /// - `proof`: the relay's last proof that the socket receives at its address, which binds echo
+    ///   until the relay answers that it's bound ([`gg_relay::proof`]).
     /// - `bind`: the bind's buffer.
     pub(super) relayed: Option<Relayed>,
     pub(super) reflexive: Option<SocketAddr>,
     said: Option<SocketAddr>,
     bind_sent: Option<Instant>,
+    proof: Option<gg_relay::Proof>,
     bind: Vec<u8>,
     /// Which way packets go, and the probes that prove where ([`Path`]).
     ///
@@ -347,6 +350,7 @@ impl Link {
             reflexive: None,
             said: None,
             bind_sent: None,
+            proof: None,
             bind: Vec::new(),
             path: Path::default(),
             undrawn: false,
@@ -428,7 +432,8 @@ impl Link {
     }
 
     /// Through a relay: binds the socket there ([`gg_relay::bind`]) every [`BIND`] until the relay
-    /// answers, then every [`BOUND`].
+    /// answers that it's bound, then every [`BOUND`]. A bind echoes the relay's proof, if any, and
+    /// goes at once after a new proof comes ([`receive`](Self::receive)).
     fn bind(&mut self, now: Instant) {
         let Some(relayed) = self.relayed else { return };
         let every = if self.reflexive.is_some() {
@@ -443,7 +448,7 @@ impl Link {
             return;
         }
         self.bind_sent = Some(now);
-        gg_relay::bind(&relayed.token, &mut self.bind);
+        gg_relay::bind(&relayed.token, self.proof.as_ref(), &mut self.bind);
         match self.udp.send_to(&self.bind, relayed.relay) {
             Ok(_) => self.traffic.sent[RELAYED].add(self.bind.len()),
             Err(error) if !mem::replace(&mut self.unsendable, true) => warn!(
@@ -736,6 +741,20 @@ impl Link {
                         && let Some(at) = gg_relay::bound(&buffer[..size])
                     {
                         self.reflexive = Some(at);
+                        self.proof = None;
+                        self.traffic.taken[RELAYED].add(size);
+                        continue;
+                    }
+                    if relayed
+                        && usual
+                        && let Some(proof) = gg_relay::proof(&buffer[..size])
+                    {
+                        // A new proof is echoed at the next take. Proofs that come at once, as
+                        // forged ones could, send one bind a take at most.
+                        if self.proof != Some(proof) {
+                            self.proof = Some(proof);
+                            self.bind_sent = None;
+                        }
                         self.traffic.taken[RELAYED].add(size);
                         continue;
                     }

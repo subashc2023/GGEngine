@@ -1,7 +1,8 @@
 //! SHA-256 (FIPS 180-4) and HMAC-SHA-256 (RFC 2104).
 //!
 //! `gg fetch` and `gg setup` check what they download and keep with the hash. The tool API's
-//! `hello` proves each side holds the session's token with the HMAC (gg-api's root).
+//! `hello` proves each side holds the session's token with the HMAC (gg-api's root). A relay
+//! proves that a socket receives at its address with it too (gg-relay's root).
 //!
 //! It's a crate of its own so that development builds compile it optimized, as the workspace's
 //! `.cargo/config.toml` says why. A package's optimization level can't be set for one module.

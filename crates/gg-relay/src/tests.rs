@@ -1,13 +1,16 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, UdpSocket};
 use std::thread;
 
-use super::relay::{HOST_LINES, REFUSAL_LOGS, Refusals, key, serve_within};
+use super::relay::{HOST_LINES, REFUSAL_LOGS, Refusals, Times, key, serve_within};
 use super::*;
 
 const ROOM: Room = Room([7; 16]);
 
-/// [`ANSWER`] or [`TAKE`] in the tests that wait them out.
+/// [`ANSWER`], [`TAKE`] or [`KEPT`] in the tests that wait them out.
 const WAITED: Duration = Duration::from_secs(1);
+
+/// How long [`relay`]'s relays keep a room whose host left, so that tests see them empty soon.
+const KEPT_BRIEFLY: Duration = Duration::from_millis(200);
 
 /// The default limits, except at most `most` connections.
 fn most(most: usize) -> Limits {
@@ -17,8 +20,13 @@ fn most(most: usize) -> Limits {
     }
 }
 
+/// A relay on the loopback held to `limits`, which keeps a room [`KEPT_BRIEFLY`].
 fn relay(limits: Limits) -> Relay {
-    serve("127.0.0.1:0", limits).expect("a relay")
+    let times = Times {
+        kept: KEPT_BRIEFLY,
+        ..Times::default()
+    };
+    serve_within("127.0.0.1:0", limits, times).expect("a relay")
 }
 
 /// Waits until `relay` holds nothing, failing after 5 s.
@@ -48,28 +56,47 @@ fn socket() -> UdpSocket {
 /// A loaded runner may leave the relay's thread unscheduled for longer than a read's 300 ms.
 const DATAGRAM_WAIT: Duration = Duration::from_secs(5);
 
-/// Binds `socket` at the relay `at` to the end of a pair `token` names, waiting for the answer.
+/// Binds `socket` at the relay `at` to the end of a pair `token` names, as a link does: echoing
+/// each proof the relay sends, until the relay answers that it's bound.
 ///
 /// The bind is sent again after each read that times out, until [`DATAGRAM_WAIT`] passes. A bind
-/// sent again binds the same socket, so the relay answers it alike.
-fn bind_at(socket: &UdpSocket, at: SocketAddr, token: &Token) {
+/// sent again binds the same socket, so the relay answers it alike. Each answer has fewer bytes
+/// than its bind. Returns how many proofs the relay asked for.
+fn bind_at(socket: &UdpSocket, at: SocketAddr, token: &Token) -> usize {
     let mut datagram = Vec::new();
-    bind(token, &mut datagram);
+    let (mut echoed, mut proofs) = (None, 0);
     let mut answer = [0; 128];
     let start = Instant::now();
-    let (size, from) = loop {
+    loop {
+        bind(token, echoed.as_ref(), &mut datagram);
         socket.send_to(&datagram, at).expect("sent");
-        match socket.recv_from(&mut answer) {
-            Ok(answered) => break answered,
+        let (size, from) = match socket.recv_from(&mut answer) {
+            Ok(answered) => answered,
             Err(error) if start.elapsed() >= DATAGRAM_WAIT => panic!("answered: {error:?}"),
-            Err(_) => {}
+            Err(_) => continue,
+        };
+        assert_eq!(from, at);
+        let answer = &answer[..size];
+        assert!(answer.len() < datagram.len(), "{answer:?}");
+        if let Some(bound) = bound(answer) {
+            assert_eq!(bound, socket.local_addr().expect("an address"));
+            return proofs;
         }
-    };
+        echoed = Some(proof(answer).expect("a proof, or bound"));
+        proofs += 1;
+    }
+}
+
+/// Sends a bind for `token`, echoing `echoed`, from `socket` to the relay `at`, and returns the
+/// answer that comes within [`DATAGRAM_WAIT`].
+fn bind_once(socket: &UdpSocket, at: SocketAddr, token: &Token, echoed: Option<&Proof>) -> Vec<u8> {
+    let mut datagram = Vec::new();
+    bind(token, echoed, &mut datagram);
+    socket.send_to(&datagram, at).expect("sent");
+    let (answer, from) = came_within(socket);
     assert_eq!(from, at);
-    assert_eq!(
-        bound(&answer[..size]),
-        Some(socket.local_addr().expect("an address"))
-    );
+    assert!(answer.len() < datagram.len(), "{answer:?}");
+    answer
 }
 
 /// The datagram that comes to `socket` next, within [`DATAGRAM_WAIT`], and where it came from.
@@ -85,7 +112,7 @@ fn came_within(socket: &UdpSocket) -> (Vec<u8>, SocketAddr) {
 /// Pairs a host of `room` with a joiner at `relay`: the joiner's end, then the host's.
 fn pair(relay: &Relay, room: Room) -> (Paired, Paired) {
     let at = relay.address();
-    let mut hosting = Hosting::start(at, room).expect("hosting");
+    let mut hosting = Hosting::start(at, room, None).expect("hosting");
     let joining = thread::spawn(move || join(at, room));
     let ticket = loop {
         if let Some(ticket) = hosting.joiner().expect("the relay there") {
@@ -146,16 +173,17 @@ fn a_room_is_its_first_host_s_alone_and_a_joiner_finds_none_without_one() {
     let relay = relay(most(16));
     let at = relay.address();
     assert!(matches!(join(at, ROOM), Ok(Joined::Unhosted)));
-    let first = Hosting::start(at, ROOM).expect("hosting");
-    let second = Hosting::start(at, ROOM).err().expect("refused");
+    let first = Hosting::start(at, ROOM, None).expect("hosting");
+    let second = Hosting::start(at, ROOM, None).err().expect("refused");
     assert!(
         refusal(&second).contains("another host holds the room"),
         "{second}"
     );
     drop(first);
+    // Free once the relay has seen the first go, and kept its room for its lease briefly.
     let start = Instant::now();
     let second = loop {
-        match Hosting::start(at, ROOM) {
+        match Hosting::start(at, ROOM, None) {
             Ok(second) => break second,
             Err(error) => {
                 refusal(&error);
@@ -175,14 +203,109 @@ fn a_room_is_its_first_host_s_alone_and_a_joiner_finds_none_without_one() {
     relay.stop();
 }
 
+/// A room stays its host's lease's after its host's connection ends, until the relay's kept time
+/// passes.
+///
+/// - The lease takes nothing from a host still there.
+/// - Once the host has gone, a host without the lease or with another is refused, as a run with
+///   the code would be. A joiner finds no host.
+/// - The lease takes the room back, and keeps it. Joiners pair with the host that took it back.
+/// - Once the kept time passes, anyone takes the room, with a new lease. Nothing of it is kept
+///   after.
+#[test]
+fn a_room_is_kept_for_its_host_s_lease_after_its_host_leaves() {
+    let kept = WAITED * 2;
+    let times = Times {
+        kept,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let first = Hosting::start(at, ROOM, None).expect("hosting");
+    let lease = first.lease();
+    let error = Hosting::start(at, ROOM, Some(&lease))
+        .err()
+        .expect("refused");
+    assert!(
+        refusal(&error).contains("another host holds the room"),
+        "{error}"
+    );
+    drop(first);
+    let kept_for_its_lease = |error: io::Error| {
+        let why = refusal(&error);
+        assert!(
+            why.contains("keeps it for that host's lease for 2 s"),
+            "{why}"
+        );
+    };
+    let start = Instant::now();
+    loop {
+        let error = Hosting::start(at, ROOM, None).err().expect("refused");
+        if !refusal(&error).contains("another host holds the room") {
+            kept_for_its_lease(error);
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(5), "never left");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let another = Lease([9; 32]);
+    kept_for_its_lease(
+        Hosting::start(at, ROOM, Some(&another))
+            .err()
+            .expect("refused"),
+    );
+    assert!(matches!(join(at, ROOM), Ok(Joined::Unhosted)));
+
+    let mut back = Hosting::start(at, ROOM, Some(&lease)).expect("taken back");
+    assert_eq!(back.lease(), lease);
+    let joining = thread::spawn(move || join(at, ROOM));
+    let ticket = loop {
+        if let Some(ticket) = back.joiner().expect("the relay there") {
+            break ticket;
+        }
+    };
+    let host = take(at, &ticket).expect("taken");
+    let joined = joining.join().expect("joined").expect("paired");
+    assert!(matches!(joined, Joined::Paired(_)));
+    drop((back, host, joined));
+
+    let start = Instant::now();
+    let after = loop {
+        match Hosting::start(at, ROOM, None) {
+            Ok(after) => break after,
+            Err(error) => {
+                refusal(&error);
+                assert!(
+                    start.elapsed() < kept + Duration::from_secs(5),
+                    "never freed"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    };
+    assert!(start.elapsed() >= kept / 2, "{:?}", start.elapsed());
+    assert_ne!(after.lease(), lease);
+    drop(after);
+    until_empty(&relay);
+    relay.stop();
+}
+
 #[test]
 fn a_relay_refuses_tickets_it_didn_t_give_joiners_left_waiting_and_connections_past_its_most() {
-    let relay = serve_within("127.0.0.1:0", most(3), ANSWER, WAITED).expect("a relay");
+    let relay = serve_within(
+        "127.0.0.1:0",
+        most(3),
+        Times {
+            take: WAITED,
+            ..Times::default()
+        },
+    )
+    .expect("a relay");
     let at = relay.address();
     let error = take(at, &Ticket([1; 32])).err().expect("refused");
     assert!(refusal(&error).contains("no joiner waits"), "{error}");
 
-    let mut hosting = Hosting::start(at, ROOM).expect("hosting");
+    let mut hosting = Hosting::start(at, ROOM, None).expect("hosting");
     let joining = thread::spawn(move || join(at, ROOM));
     let ticket = loop {
         if let Some(ticket) = hosting.joiner().expect("the relay there") {
@@ -227,7 +350,15 @@ fn a_relay_refuses_tickets_it_didn_t_give_joiners_left_waiting_and_connections_p
 /// line speaks the protocol, the relay says why.
 #[test]
 fn a_connection_whose_first_line_isn_t_one_is_closed() {
-    let relay = serve_within("127.0.0.1:0", most(16), WAITED, TAKE).expect("a relay");
+    let relay = serve_within(
+        "127.0.0.1:0",
+        most(16),
+        Times {
+            answer: WAITED,
+            ..Times::default()
+        },
+    )
+    .expect("a relay");
     let at = relay.address();
     let send = |text: &[u8]| {
         let mut stream = TcpStream::connect(at).expect("connected");
@@ -241,15 +372,15 @@ fn a_connection_whose_first_line_isn_t_one_is_closed() {
     };
     ended(send(b"GET / HTTP/1.1\n"));
     ended(send(&[b'g'; MAX_LINE + 10]));
-    let answer = send(b"gg-relay 2 host 07070707070707070707070707070707\n").expect("read");
+    let answer = send(b"gg-relay 3 host 07070707070707070707070707070707\n").expect("read");
     let answer = String::from_utf8(answer).expect("text");
     assert_eq!(
         answer,
-        "refused it speaks gg-relay 2, and the relay gg-relay 1\n"
+        "refused it speaks gg-relay 3, and the relay gg-relay 2\n"
     );
-    let answer = send(b"gg-relay 1 dance\n").expect("read");
+    let answer = send(b"gg-relay 2 dance\n").expect("read");
     assert_eq!(answer, b"refused its first line isn't one\n");
-    let answer = send(b"gg-relay 1 host 0707\n").expect("read");
+    let answer = send(b"gg-relay 2 host 0707\n").expect("read");
     assert_eq!(answer, b"refused a room is 32 hex digits\n");
 
     let start = Instant::now();
@@ -265,9 +396,17 @@ fn a_connection_whose_first_line_isn_t_one_is_closed() {
 /// A client that trickles bytes after its refusal is still closed once the answer's time is up.
 #[test]
 fn a_refused_connection_closes_on_time_while_its_client_trickles_bytes() {
-    let relay = serve_within("127.0.0.1:0", most(16), WAITED, TAKE).expect("a relay");
+    let relay = serve_within(
+        "127.0.0.1:0",
+        most(16),
+        Times {
+            answer: WAITED,
+            ..Times::default()
+        },
+    )
+    .expect("a relay");
     let mut stream = TcpStream::connect(relay.address()).expect("connected");
-    stream.write_all(b"gg-relay 1 dance\n").expect("written");
+    stream.write_all(b"gg-relay 2 dance\n").expect("written");
     let refusal = answer(&mut stream, Duration::from_secs(5)).expect("refused");
     assert_eq!(refusal, "refused its first line isn't one");
     let start = Instant::now();
@@ -310,7 +449,7 @@ fn a_host_s_lines_are_read_at_a_bounded_rate() {
         .write_all(format!("{VERSION} host {ROOM}\n").as_bytes())
         .expect("written");
     let hosting = answer(&mut stream, Duration::from_secs(5)).expect("answered");
-    assert_eq!(hosting, "hosting");
+    assert!(hosting.starts_with("hosting "), "{hosting}");
     let lines = HOST_LINES.burst + 2 * HOST_LINES.per_second;
     let start = Instant::now();
     stream
@@ -327,9 +466,9 @@ fn a_host_s_lines_are_read_at_a_bounded_rate() {
     relay.stop();
 }
 
-/// A bind is answered with its sender's address. Datagrams cross between a pair's bound sockets.
-/// The relay's own datagrams, a stranger's, and any after the pair ends don't cross. A bind with an
-/// unknown token gets no answer.
+/// A bind is answered with a proof, and the bind that echoes it with its sender's address.
+/// Datagrams cross between a pair's bound sockets. The relay's own datagrams, a stranger's, and any
+/// after the pair ends don't cross. A bind with an unknown token gets no answer.
 #[test]
 fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
     let relay = relay(most(16));
@@ -346,7 +485,7 @@ fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
     bind_at(&ours, at, &joiner.token);
     bind_at(&theirs, at, &host.token);
     let mut datagram = Vec::new();
-    bind(&Token([3; 32]), &mut datagram);
+    bind(&Token([3; 32]), None, &mut datagram);
     stranger.send_to(&datagram, at).expect("sent");
     assert_eq!(came(&stranger), None);
 
@@ -376,6 +515,142 @@ fn a_pair_s_bound_sockets_datagrams_cross_and_no_one_else_s() {
     // Nothing of the pair is kept: its connections, its tokens, its sockets.
     drop((joiner, host));
     until_empty(&relay);
+    relay.stop();
+}
+
+/// The datagram that comes to `socket` within its read's timeout, 300 ms, if any.
+fn came_soon(socket: &UdpSocket) -> Option<Vec<u8>> {
+    let mut buffer = [0; 2048];
+    let (size, _) = socket.recv_from(&mut buffer).ok()?;
+    Some(buffer[..size].to_vec())
+}
+
+/// A bind binds only an address that echoes the proof the relay sent there.
+///
+/// - Other sockets send binds with an end's token, as a bind with a forged source, or a token seen
+///   on the way, would. Each gets only a proof, fewer bytes than its bind.
+/// - A proof sent to another address, or made for another end, binds nothing.
+/// - Meanwhile the pair's datagrams keep to the end's socket.
+/// - A socket that echoes the proof sent to it is bound in the end's place, as after the end's
+///   router maps it anew. The end's old socket then gets nothing, and sends nothing across.
+#[test]
+fn a_bind_binds_only_an_address_that_echoes_the_proof_sent_there() {
+    let relay = relay(most(16));
+    let at = relay.address();
+    let (joiner, host) = pair(&relay, ROOM);
+    let (ours, theirs, aimed, forger) = (socket(), socket(), socket(), socket());
+    // A first bind is asked for a proof. A bind soon after isn't.
+    assert_eq!(bind_at(&ours, at, &joiner.token), 1);
+    assert_eq!(bind_at(&ours, at, &joiner.token), 0);
+    bind_at(&theirs, at, &host.token);
+
+    let unbound = |answer: &[u8]| {
+        assert_eq!(bound(answer), None, "{answer:?}");
+        proof(answer).expect("a proof")
+    };
+    let aimed_proof = unbound(&bind_once(&aimed, at, &joiner.token, None));
+    let forged = unbound(&bind_once(&forger, at, &joiner.token, None));
+    assert_ne!(forged, aimed_proof);
+    unbound(&bind_once(&aimed, at, &joiner.token, Some(&forged)));
+    unbound(&bind_once(&aimed, at, &host.token, Some(&aimed_proof)));
+    let mut datagram = Vec::new();
+    bind(&Token([3; 32]), Some(&aimed_proof), &mut datagram);
+    aimed.send_to(&datagram, at).expect("sent");
+    assert_eq!(came_soon(&aimed), None);
+
+    theirs.send_to(b"\x80 to ours", at).expect("sent");
+    assert_eq!(came_within(&ours), (b"\x80 to ours".to_vec(), at));
+    ours.send_to(b"\x81 to theirs", at).expect("sent");
+    assert_eq!(came_within(&theirs), (b"\x81 to theirs".to_vec(), at));
+    assert_eq!((came_soon(&aimed), came_soon(&forger)), (None, None));
+
+    let answer = bind_once(&aimed, at, &joiner.token, Some(&aimed_proof));
+    assert_eq!(
+        bound(&answer),
+        Some(aimed.local_addr().expect("an address"))
+    );
+    theirs.send_to(b"\x80 to aimed", at).expect("sent");
+    assert_eq!(came_within(&aimed), (b"\x80 to aimed".to_vec(), at));
+    assert_eq!(came_soon(&ours), None);
+    let forwarded = relay.forwarded();
+    ours.send_to(b"\x81 from the old socket", at).expect("sent");
+    assert_eq!(came_soon(&theirs), None);
+    assert_eq!(relay.forwarded(), forwarded);
+    relay.stop();
+}
+
+/// An address bound to one end is that end's no longer once another end's proof binds it.
+#[test]
+fn an_address_is_bound_to_one_end_at_a_time() {
+    let relay = relay(most(16));
+    let at = relay.address();
+    let (first, first_host) = pair(&relay, ROOM);
+    let (second, second_host) = pair(&relay, Room([8; 16]));
+    let (shared, first_theirs, second_theirs) = (socket(), socket(), socket());
+    bind_at(&shared, at, &first.token);
+    bind_at(&first_theirs, at, &first_host.token);
+    assert_eq!(bind_at(&shared, at, &second.token), 1);
+    bind_at(&second_theirs, at, &second_host.token);
+    first_theirs.send_to(b"\x80 first", at).expect("sent");
+    second_theirs.send_to(b"\x80 second", at).expect("sent");
+    assert_eq!(came_within(&shared), (b"\x80 second".to_vec(), at));
+    assert_eq!(came_soon(&shared), None);
+    shared.send_to(b"\x81 back", at).expect("sent");
+    assert_eq!(came_within(&second_theirs), (b"\x81 back".to_vec(), at));
+    assert_eq!(came_soon(&first_theirs), None);
+    relay.stop();
+}
+
+/// A proof binds only in the period it was made in and the next. A proof older than that is
+/// answered with a new one, which binds.
+#[test]
+fn a_proof_binds_only_within_its_period_and_the_next() {
+    let period = Duration::from_millis(500);
+    let times = Times {
+        proof: period,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let (joiner, _host) = pair(&relay, ROOM);
+    let ours = socket();
+    let stale = proof(&bind_once(&ours, at, &joiner.token, None)).expect("a proof");
+    // Two whole periods later, at least.
+    thread::sleep(period * 5 / 2);
+    let answer = bind_once(&ours, at, &joiner.token, Some(&stale));
+    assert_eq!(bound(&answer), None);
+    let fresh = proof(&answer).expect("a proof");
+    assert_ne!(fresh, stale);
+    let answer = bind_once(&ours, at, &joiner.token, Some(&fresh));
+    assert_eq!(bound(&answer), Some(ours.local_addr().expect("an address")));
+    relay.stop();
+}
+
+/// The relay forwards nothing to an address proved a period or more before. A bind from it is then
+/// asked for a proof, which binds it again, and datagrams cross again.
+#[test]
+fn a_bound_address_gets_nothing_once_its_proof_lapses() {
+    let period = Duration::from_secs(1);
+    let times = Times {
+        proof: period,
+        ..Times::default()
+    };
+    let relay = serve_within("127.0.0.1:0", most(16), times).expect("a relay");
+    let at = relay.address();
+    let (joiner, host) = pair(&relay, ROOM);
+    let (ours, theirs) = (socket(), socket());
+    bind_at(&ours, at, &joiner.token);
+    bind_at(&theirs, at, &host.token);
+    ours.send_to(b"\x80 proved", at).expect("sent");
+    assert_eq!(came_within(&theirs), (b"\x80 proved".to_vec(), at));
+    thread::sleep(period + period / 4);
+    let forwarded = relay.forwarded();
+    ours.send_to(b"\x80 lapsed", at).expect("sent");
+    assert_eq!(came_soon(&theirs), None);
+    assert_eq!(relay.forwarded(), forwarded);
+    assert_eq!(bind_at(&theirs, at, &host.token), 1);
+    ours.send_to(b"\x80 proved again", at).expect("sent");
+    assert_eq!(came_within(&theirs), (b"\x80 proved again".to_vec(), at));
     relay.stop();
 }
 
@@ -541,7 +816,7 @@ fn a_relay_at_both_families_pairs_an_ipv4_end_with_an_ipv6_end() {
         SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
         SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
     );
-    let mut hosting = Hosting::start(v4, ROOM).expect("hosting on IPv4");
+    let mut hosting = Hosting::start(v4, ROOM, None).expect("hosting on IPv4");
     assert_eq!(hosting.relay(), v4);
     let joining = thread::spawn(move || join(v6, ROOM));
     let ticket = loop {
@@ -578,7 +853,7 @@ fn an_end_tries_each_of_a_relay_s_addresses_ipv4_first() {
     let relay = relay(most(16));
     // Nothing listens at port 1.
     let gone = at("127.0.0.1:1");
-    let hosting = Hosting::start(&[gone, relay.address()][..], ROOM).expect("hosting");
+    let hosting = Hosting::start(&[gone, relay.address()][..], ROOM, None).expect("hosting");
     assert_eq!(hosting.relay(), relay.address());
     let error = join(&[gone, gone][..], ROOM).err().expect("unreachable");
     assert_eq!(
@@ -596,14 +871,14 @@ fn an_end_tries_each_of_a_relay_s_addresses_ipv4_first() {
 fn a_relay_stopped_closes_its_connections_and_its_port() {
     let relay = relay(most(16));
     let at = relay.address();
-    let mut hosting = Hosting::start(at, ROOM).expect("hosting");
+    let mut hosting = Hosting::start(at, ROOM, None).expect("hosting");
     relay.stop();
     let start = Instant::now();
     while hosting.joiner().is_ok() {
         assert!(start.elapsed() < Duration::from_secs(5), "never closed");
     }
     let again = serve(&at.to_string(), most(16)).expect("the same port");
-    Hosting::start(at, ROOM).expect("hosting again");
+    Hosting::start(at, ROOM, None).expect("hosting again");
     again.stop();
 }
 
