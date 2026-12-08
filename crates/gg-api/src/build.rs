@@ -10,7 +10,7 @@
 //! }
 //! ```
 //!
-//! and its `main` gives the digest to its app with `.source(env!("GG_SOURCE"))`.
+//! and gg-engine's `game!` gives the digest to the game's app, as `.source(env!("GG_SOURCE"))`.
 //!
 //! For a Windows target built by MSVC, it links in version info named by [`Project::name`], and the
 //! manifest's icon, if any. `GG_ICON` gives `main` the icon's path:

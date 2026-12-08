@@ -852,6 +852,10 @@ fn describe(text: String, lanes: u32) {}
         // Without `hot`, only a new process builds the app.
         let cold = game(&GAME.replace(".hot(app)", ""));
         assert_eq!(cold.0[&code("src/main.rs", "Game::new")].from, MAIN);
+        // An app gg-engine's `game!` begins is built the same.
+        let made = game(&GAME.replace("App::new(NAME)", "gg_engine::game!(NAME)"));
+        let new = made.0[&code("src/main.rs", "Game::new")].from;
+        assert_eq!(new, MAIN | STARTUP);
     }
 
     #[test]

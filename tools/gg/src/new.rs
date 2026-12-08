@@ -119,10 +119,7 @@ fn main() -> ExitCode {
 /// a Quit. A player's run opens on it, and `gg run` starts in the game, unless given `-- --menu`.
 /// `FrontEnd`'s methods name its levels, its credits and its music.
 fn app() -> App {
-    let app = App::new("{name}")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("{name}").hot(app);
     app.layer(Game::new())
         .debug_overlays()
         .front_end(FrontEnd::new("{name}"))
@@ -1105,8 +1102,11 @@ mod tests {
             "{manifest}{build}"
         );
         assert_eq!(scene, SCENE);
-        assert!(main.contains("App::new(\"probe\")"), "{main}");
-        assert!(main.contains(".source(env!(\"GG_SOURCE\"))"), "{main}");
+        // A project's game named by its source, which a restart in place builds again.
+        assert!(
+            main.contains("gg_engine::game!(\"probe\").hot(app)"),
+            "{main}"
+        );
         // Its saves and mods are its own, by an identifier, whatever another game's name.
         let identifier = super::project("probe").identifier;
         assert_eq!(identifier.as_deref(), Some("com.example.probe"));
@@ -1130,7 +1130,8 @@ mod tests {
         ] {
             assert!(main.contains(added), "{added}");
         }
-        assert_eq!(main.matches("CARGO_MANIFEST_DIR").count(), 1, "{main}");
+        // Only `game!` names the game's directory, and paths are from it.
+        assert!(!main.contains("CARGO_MANIFEST_DIR"), "{main}");
         // A start scene that fails to load ends the run with its error, not a panic.
         assert!(
             main.contains("cx.load_start_scene()?") && !main.contains("panic!"),

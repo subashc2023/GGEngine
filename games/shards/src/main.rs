@@ -55,10 +55,7 @@ fn main() -> ExitCode {
 /// The game. `main` runs it, its recordings replay it, and a restart in place builds it again
 /// (`App::hot`).
 fn app() -> App {
-    let app = App::new("Shards")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("Shards").hot(app);
     app.layer(Shards::new()).debug_overlays()
 }
 

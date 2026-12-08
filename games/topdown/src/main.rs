@@ -12,8 +12,9 @@
 //! one of the player's three lives, and a pickup gives one back. At zero lives the run starts over
 //! from wave 1.
 //!
-//! The HUD shows the wave, the score and the lives (`ui/hud.ui`). The room and the player are in
-//! `scenes/main.ron`, which a development build applies as it's saved.
+//! The HUD shows the wave, the score and the lives (`ui/hud.ui`). The room, the player and the
+//! camera that follows it (`CameraFollow`) are in `scenes/main.ron`, which a development build
+//! applies as it's saved.
 
 // A build without `dev`, as it ships, opens no console window on Windows. Its JSON log still
 // records the run. What it prints still reaches a process it's piped to, such as a tool or CI.
@@ -33,10 +34,7 @@ fn main() -> ExitCode {
 /// The game, with the engine's debug overlays.
 /// `main` runs it, its recordings replay it, and a restart in place builds it again (`App::hot`).
 fn app() -> App {
-    let app = App::new("topdown")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("topdown").hot(app);
     app.layer(Game::new()).debug_overlays()
 }
 
@@ -87,9 +85,6 @@ const BUMP_SPEED: f32 = 9.0;
 /// The chance an enemy that dies leaves a pickup, and how near the player takes it.
 const DROP_CHANCE: f32 = 0.25;
 const PICKUP_REACH: f32 = 0.7;
-
-/// The z the camera sees from.
-const CAMERA_Z: f64 = 10.0;
 
 /// A shot's speed in units a second, its lifetime in ticks (about 1.4 s), its size, and the ticks
 /// between shots.
@@ -330,17 +325,12 @@ impl Layer for Game {
             };
             enemy.flash = enemy.flash.saturating_sub(1);
         }
-        if let Some(target) = target {
-            for (camera, at) in world.query_mut::<(&Camera, &mut Transform)>() {
-                if camera.primary {
-                    at.translation = target.extend(0.0).as_dvec3() + DVec3::Z * CAMERA_Z;
-                }
-            }
-        }
         self.waves(world);
         shoot(world);
         step_physics(world);
         self.hit(world, target);
+        // Last, so the camera ends the tick over the player, after a run starts over too.
+        step_cameras(world);
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -700,16 +690,10 @@ mod tests {
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
     #[test]
     fn the_scene_saves_as_it_is() {
-        let mut cx = Context::seeded(1).root(dir());
-        Game::new().load(&mut cx).expect("loaded");
-        let path = dir().join("scenes/main.ron");
-        let text = std::fs::read_to_string(&path).expect("the scene");
-        let roots = cx.load_scene_file(path).expect("the scene loads");
-        let saved = cx.world().save_scene(&roots).expect("saved");
-        assert_eq!(saved, text);
+        Context::assert_start_scene_saves(dir(), &mut Game::new());
     }
 
-    /// The keys walk the player, and letting go stops it.
+    /// The keys walk the player, letting go stops it, and the camera stays over it.
     #[test]
     fn the_keys_walk_the_player() {
         let (mut cx, mut game) = loaded();
@@ -729,6 +713,11 @@ mod tests {
         let stopped = player(cx.world());
         run(&mut cx, &mut game, 34, 16);
         assert!((player(cx.world()) - stopped).length() < 1e-3);
+        let (_, camera) = (cx.world().query::<(&Camera, &Transform)>())
+            .next()
+            .expect("a camera");
+        assert!((camera.xy() - stopped).length() < 1e-3, "{camera:?}");
+        assert!((camera.translation.z - 10.0).abs() < 1e-6, "{camera:?}");
     }
 
     /// The held trigger fires along the aim, and three hits bring an enemy down for its points.

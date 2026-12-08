@@ -1264,6 +1264,26 @@ impl App {
     }
 }
 
+/// Begins the app of the game whose crate calls it, named `name`.
+///
+/// It is [`App::new`], then [`App::project`] with the crate's directory, `CARGO_MANIFEST_DIR`, and
+/// [`App::source`] with the digest the crate's build script sets, `GG_SOURCE`. A macro reads both
+/// as the game's crate compiles, where a function would read gg-engine's. A game's `main` runs its
+/// `app`, which names itself for a restart in place ([`App::hot`]) and adds its layers:
+///
+/// `gg_engine::game!("Shards").hot(app).layer(Shards::new()).debug_overlays()`
+///
+/// `app` stays the game's own function, so a patch of the game's crate carries it and `gg run` sees
+/// what it calls.
+#[macro_export]
+macro_rules! game {
+    ($name:expr) => {
+        $crate::App::new($name)
+            .project(::core::env!("CARGO_MANIFEST_DIR"))
+            .source(::core::env!("GG_SOURCE"))
+    };
+}
+
 /// Runs `app` until its window closes or `--frames` runs out, or replays a recording
 /// (`--replay`). Parses the flags every app shares (`--help`) and starts logging.
 ///

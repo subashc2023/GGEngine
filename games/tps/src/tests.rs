@@ -1,6 +1,5 @@
 //! The game's tests.
 
-use std::fs;
 use std::path::Path;
 
 use gg_engine::math::libm;
@@ -12,15 +11,15 @@ fn dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// A context with the game's start scene loaded, the scene's roots, and the layer.
+/// A context with the game's start scene loaded, and the layer.
 /// The game's `load` makes them this way.
-fn loaded() -> (Context, Game, Vec<Entity>) {
+fn loaded() -> (Context, Game) {
     let mut cx = Context::seeded(1).root(dir());
     let mut game = Game::new();
     game.load(&mut cx).expect("loaded");
     let path = dir().join("scenes/main.ron");
-    let roots = cx.load_scene_file(path).expect("the scene loads");
-    (cx, game, roots)
+    cx.load_scene_file(path).expect("the scene loads");
+    (cx, game)
 }
 
 /// Runs `ticks` of the layer's ticks, on the input queued.
@@ -58,17 +57,14 @@ fn player(world: &World) -> (Entity, DVec3) {
 /// The start scene loads, and saves to its own bytes.
 #[test]
 fn the_scene_loads_and_saves_as_it_is() {
-    let text = fs::read_to_string(dir().join("scenes/main.ron")).expect("the scene");
-    let (cx, _, roots) = loaded();
-    let saved = cx.world().save_scene(&roots).expect("saved");
-    assert_eq!(saved, text);
+    Context::assert_start_scene_saves(dir(), &mut Game::new());
 }
 
 /// A dodge rolls the player along its walk at `roll_speed`.
 /// Another dodge before `roll_cooldown` is up does nothing. Once it's up, a dodge rolls again.
 #[test]
 fn a_dodge_rolls_and_waits_out_its_cooldown() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game) = loaded();
     // Lands on the floor first, then walks right.
     run(&mut cx, &mut game, 64);
     key(&mut cx, &mut game, Key::KeyD, true);
@@ -103,7 +99,7 @@ fn a_dodge_rolls_and_waits_out_its_cooldown() {
 /// Forward walks the player away from the camera, a jump lifts it, and the camera follows.
 #[test]
 fn the_player_walks_forward_jumps_and_the_camera_follows() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game) = loaded();
     // Lands on the floor first, then walks forward for a second.
     run(&mut cx, &mut game, 64);
     let (entity, start) = player(cx.world());
@@ -133,7 +129,7 @@ fn the_player_walks_forward_jumps_and_the_camera_follows() {
 /// The mouse turns the rig, and a shot from its middle removes the target it hits and scores.
 #[test]
 fn a_shot_removes_the_target_it_hits() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game) = loaded();
     run(&mut cx, &mut game, 4);
     let targets = |world: &World| world.query::<&Target>().count();
     assert_eq!(targets(cx.world()), 5);
@@ -196,7 +192,7 @@ fn a_shot_removes_the_target_it_hits() {
 /// A click in the view grabs the cursor and fires nothing; Escape lets it go.
 #[test]
 fn a_click_grabs_the_cursor_and_escape_lets_go() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game) = loaded();
     let click = Event::MouseButton {
         button: MouseButton::Left,
         pressed: true,
@@ -221,7 +217,7 @@ fn a_click_grabs_the_cursor_and_escape_lets_go() {
 /// it in.
 #[test]
 fn the_camera_sits_behind_the_shoulder_and_walls_pull_it_in() {
-    let (mut cx, mut game, _) = loaded();
+    let (mut cx, mut game) = loaded();
     run(&mut cx, &mut game, 64);
     let (_, at) = player(cx.world());
     let camera = |cx: &Context| view(cx.world()).expect("a camera");

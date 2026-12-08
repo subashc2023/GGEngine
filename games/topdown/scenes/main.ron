@@ -9,6 +9,15 @@
                 ),
                 primary: true,
             ),
+            CameraFollow: (
+                target: Some("0000000000000002"),
+                offset: (0.0, 0.0, 9.7),
+                turn_with_target: false,
+                aim: (0.0, 0.0, 0.0),
+                look_at: false,
+                lag: 0.0,
+                pull_in: 0.0,
+            ),
             Name: ("Camera"),
             Transform: (
                 translation: (0.0, 0.0, 10.0),

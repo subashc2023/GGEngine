@@ -39,10 +39,7 @@ fn main() -> ExitCode {
 /// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
 /// restart in place builds it again (`App::hot`).
 fn app() -> App {
-    let app = App::new("cards")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("cards").hot(app);
     app.layer(Game::new()).debug_overlays()
 }
 
@@ -186,28 +183,15 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR"))
     }
 
-    /// A context of the project, with the theme its manifest names. A run takes that by itself.
-    fn context() -> Context {
-        let mut cx = Context::seeded(1).project(dir()).expect("the project");
-        cx.set_ui_theme("ui/cards.theme").expect("the theme");
-        cx
-    }
-
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
     #[test]
     fn the_scene_saves_as_it_is() {
-        let mut cx = context();
-        Game::new().load(&mut cx).expect("loaded");
-        let path = dir().join("scenes/main.ron");
-        let text = std::fs::read_to_string(&path).expect("the scene");
-        let roots = cx.load_scene_file(path).expect("the scene loads");
-        let saved = cx.world().save_scene(&roots).expect("saved");
-        assert_eq!(saved, text);
+        Context::assert_start_scene_saves(dir(), &mut Game::new());
     }
 
-    /// The fight as its first tick leaves it, shown once.
+    /// The fight as its first tick leaves it, shown once, in the project's theme.
     fn started() -> (Context, Game) {
-        let mut cx = context();
+        let mut cx = Context::seeded(1).project(dir()).expect("the project");
         let mut game = Game::new();
         game.load(&mut cx).expect("loaded");
         game.try_attach(&mut cx).expect("attached");

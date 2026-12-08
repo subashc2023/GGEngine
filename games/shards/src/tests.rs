@@ -125,14 +125,7 @@ fn every_asset_has_its_id_file_beside_it() {
 /// two nodes, which the scene doesn't hold.
 #[test]
 fn the_arena_saves_as_it_is() {
-    let path = scene("arena.ron");
-    let text = fs::read_to_string(&path).expect("the arena");
-    let mut cx = Context::seeded(1).root(env!("CARGO_MANIFEST_DIR"));
-    register(cx.world_mut()).expect("registered");
-    let roots = cx
-        .load_scene_file(&path)
-        .unwrap_or_else(|error| panic!("{error:#}"));
-    assert_eq!(cx.world().save_scene(&roots).expect("saved"), text);
+    let cx = Context::assert_start_scene_saves(env!("CARGO_MANIFEST_DIR"), &mut Shards::new());
     let nodes = cx.world().query::<&gg_engine::ModelNode>().count();
     assert_eq!(nodes, 2, "the crystal and its splinter");
 }

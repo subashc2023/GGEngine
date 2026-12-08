@@ -256,10 +256,7 @@ fn main() -> ExitCode {
 /// The game. `main` runs it, its recordings replay it, and a restart in place builds it again
 /// (`App::hot`).
 fn app() -> App {
-    let app = App::new("Showcase")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("Showcase").hot(app);
     app.layer(Showcase::new())
         .debug_overlays()
         .front_end(front_end())

@@ -9,9 +9,7 @@ use gg_core::{Error, Result};
 use gg_renderer::{Circle, Draws, Materials, Meshes, Scene, Shaders, Sprite, Streaming, Textures};
 use tracing::{error, warn};
 
-#[cfg(doc)]
-use super::Layer;
-use super::{Asked, Context, Dev, OwnSessions, Window};
+use super::{Asked, Context, Dev, Layer, OwnSessions, Window};
 #[cfg(any(test, doc))]
 use crate::Event;
 use crate::args::{Endpoint, Listen, Net};
@@ -139,8 +137,8 @@ impl Context {
     /// Makes the game the project whose manifest is in `dir`, for a [`seeded`](Self::seeded)
     /// context.
     ///
-    /// See [`App::project`](crate::App::project). It names assets like [`root`](Self::root) and
-    /// loads the project's start scene.
+    /// See [`App::project`](crate::App::project). It names assets like [`root`](Self::root),
+    /// loads the project's start scene, and draws UIs by the project's theme, like a run.
     ///
     /// Fails like reading the manifest does in `App::project`.
     #[doc(hidden)]
@@ -150,6 +148,7 @@ impl Context {
         cx.start = Some(manifest.start);
         #[cfg(feature = "dev")]
         {
+            cx.theme = manifest.theme;
             cx.dev.folders = manifest.scenes;
             cx.dev.project_dir = Some(dir.as_ref().to_owned());
         }
@@ -165,6 +164,29 @@ impl Context {
         self.mods.game = game.to_owned();
         self.mods.dir = Some(dir.into());
         self
+    }
+
+    /// Checks that the start scene of the project in `dir` saves to its own bytes, once `layer` has
+    /// loaded. Returns the [`seeded`](Self::seeded) context, the scene loaded.
+    ///
+    /// It is a game's test that a `gg scene save` changes only what was edited, and that no type
+    /// changed under the scene.
+    ///
+    /// # Panics
+    ///
+    /// - If the manifest doesn't read, the layer doesn't load, or the scene doesn't load or save.
+    /// - If the scene saves to other bytes.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn assert_start_scene_saves(dir: impl AsRef<Path>, layer: &mut dyn Layer) -> Self {
+        let mut cx = Self::seeded(1).project(dir).expect("the manifest reads");
+        layer.load(&mut cx).expect("the layer loads");
+        let start = cx.start.clone().expect("a project has a start scene");
+        let text = std::fs::read_to_string(&start).expect("the start scene reads");
+        let roots = cx.load_start_scene().expect("the start scene loads");
+        let saved = cx.world().save_scene(&roots).expect("saved");
+        assert_eq!(saved, text, "{} saves to other bytes", start.display());
+        cx
     }
 
     fn with_world(window: Option<Window>, mut world: World) -> Self {

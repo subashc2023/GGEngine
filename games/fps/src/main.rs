@@ -38,10 +38,7 @@ fn main() -> ExitCode {
 /// The game, with the engine's debug overlays. `main` runs it, its recordings replay it, and a
 /// restart in place builds it again (`App::hot`).
 fn app() -> App {
-    let app = App::new("fps")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("fps").hot(app);
     app.layer(Game::new()).debug_overlays()
 }
 
@@ -731,14 +728,7 @@ mod tests {
     /// The start scene saves to its own bytes, so a `gg scene save` changes only what was edited.
     #[test]
     fn the_scene_saves_as_it_is() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut cx = Context::seeded(1).root(dir);
-        Game::new().load(&mut cx).expect("loaded");
-        let path = dir.join("scenes/main.ron");
-        let text = std::fs::read_to_string(&path).expect("the scene");
-        let roots = cx.load_scene_file(path).expect("the scene loads");
-        let saved = cx.world().save_scene(&roots).expect("saved");
-        assert_eq!(saved, text);
+        Context::assert_start_scene_saves(env!("CARGO_MANIFEST_DIR"), &mut Game::new());
     }
 
     #[test]

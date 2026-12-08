@@ -33,10 +33,7 @@ fn main() -> ExitCode {
 /// The game, with the engine's debug overlays.
 /// `main` runs it, its recordings replay it, and a restart in place builds it again (`App::hot`).
 fn app() -> App {
-    let app = App::new("tps")
-        .project(env!("CARGO_MANIFEST_DIR"))
-        .source(env!("GG_SOURCE"))
-        .hot(app);
+    let app = gg_engine::game!("tps").hot(app);
     app.layer(Game::new()).debug_overlays()
 }
 
