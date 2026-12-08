@@ -37,6 +37,7 @@ gg-gpu = { path = "crates/gg-gpu" }
 gg-renderer = { path = "crates/gg-renderer" }
 gg-engine = { path = "crates/gg-engine" }
 gg-macros = { path = "crates/gg-macros" }
+gg-msdf = { path = "crates/gg-msdf" }
 gg-relay = { path = "crates/gg-relay" }
 gg-sha256 = { path = "crates/gg-sha256" }
 gg-art = { path = "tools/art" }

@@ -1373,6 +1373,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gg-msdf"
+version = "0.1.0"
+dependencies = [
+ "gg-core",
+]
+
+[[package]]
 name = "gg-relay"
 version = "0.1.0"
 dependencies = [
