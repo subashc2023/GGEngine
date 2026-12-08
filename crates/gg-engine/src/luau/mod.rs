@@ -208,18 +208,18 @@ thread_local! {
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
 /// [`World::play`] and [`World::set_param`]. `gg.change_scene` asks like
 /// [`World::change_scene`], and `gg.open_level`, `gg.restart_level`, `gg.leave_level`,
-/// `gg.roll_credits` and `gg.set_unsaved` like the `World`'s of their names. `gg.set_time_scale`
-/// sets like [`World::set_time_scale`]. `gg.srgb` and `gg.hex` make linear colors like
-/// [`gg_core::math::srgb`] and [`gg_core::math::hex`]. `gg.each`, `gg.has` and `gg.find` find
-/// entities by component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a
-/// sound by the name a layer added it as, like [`World::play_sound`] queues one by handle.
-/// `gg.play_music` and `gg.set_volume` queue like [`World::play_music`] and [`World::set_volume`],
-/// and `gg.rumble` like [`World::rumble`]. `gg.send`'s `after` waits like [`World::send_after`].
-/// `gg.save` keeps a save in the world, which `gg.load` reads, and asks the run to write the saves;
-/// `gg.quit` asks the run to end. `gg.ui`'s sets queue what they set of the UIs a layer added, by
-/// name. They apply once the tick has run. `gg.ui.pressed`, `gg.ui.pressed_item` and
-/// `gg.ui.changed` read what players did to those UIs since the last tick, which is the tick's
-/// input. `gg.action`'s calls read the actions a layer shares
+/// `gg.roll_credits`, `gg.unlock_level` and `gg.set_unsaved` like the `World`'s of their names.
+/// `gg.set_time_scale` sets like [`World::set_time_scale`]. `gg.srgb` and `gg.hex` make linear
+/// colors like [`gg_core::math::srgb`] and [`gg_core::math::hex`]. `gg.each`, `gg.has` and
+/// `gg.find` find entities by component and by [`Name`](crate::Name), ordered by ID.
+/// `gg.play_sound` queues a sound by the name a layer added it as, like [`World::play_sound`]
+/// queues one by handle. `gg.play_music` and `gg.set_volume` queue like [`World::play_music`] and
+/// [`World::set_volume`], and `gg.rumble` like [`World::rumble`]. `gg.send`'s `after` waits like
+/// [`World::send_after`]. `gg.save` keeps a save in the world, which `gg.load` reads, and asks the
+/// run to write the saves; `gg.quit` asks the run to end. `gg.ui`'s sets queue what they set of the
+/// UIs a layer added, by name. They apply once the tick has run. `gg.ui.pressed`,
+/// `gg.ui.pressed_item` and `gg.ui.changed` read what players did to those UIs since the last tick,
+/// which is the tick's input. `gg.action`'s calls read the actions a layer shares
 /// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor reads a UI,
 /// and reads no action. A call that takes a name allocates nothing once its VM keeps that name: it
 /// keeps up to 1024 until a chunk runs. `gg.ui.changed` of a text field makes its string, and

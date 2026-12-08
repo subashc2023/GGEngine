@@ -574,6 +574,7 @@ mod tests {
             "gg.play_music(\"Theme\")",
             "gg.change_scene(\"scenes/next.scene\")",
             "gg.open_level(\"scenes/next.scene\")",
+            "gg.unlock_level(\"scenes/next.scene\")",
             "gg.set_tile(vector.create(0, 0, 0), \"#\")",
             "gg.set_floor(vector.create(0, 0, 0), \"#\")",
             "gg.carve(vector.create(0, 0, 0), 2)",

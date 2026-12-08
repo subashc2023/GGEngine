@@ -79,7 +79,7 @@ impl Page {
         match self {
             Self::Boot => Box::new(boot::Boot::default()),
             Self::First => Box::new(first::First::default()),
-            Self::Menu => Box::new(menu::Menu),
+            Self::Menu => Box::new(menu::Menu::default()),
             Self::Levels => Box::new(levels::Levels::default()),
             Self::Settings => Box::new(settings::Settings::default()),
             Self::Credits => Box::new(credits::Credits::default()),
@@ -620,7 +620,10 @@ impl Shell {
             Goes::Level(scene) => Some(scene),
             Goes::Restart => super::playing(cx),
             Goes::Menu | Goes::Credits => {
-                self.then = (goes == Goes::Credits).then_some(Page::Credits);
+                if goes == Goes::Credits {
+                    cx.note_finished();
+                    self.then = Some(Page::Credits);
+                }
                 cx.leave();
                 return self.go(cx, Go::Home);
             }
@@ -921,6 +924,9 @@ impl Shell {
         }
         if let Some(happened) = happened {
             if self.stage == Stage::Play {
+                if matches!(happened, Happened::Arrived(_)) {
+                    cx.note_played();
+                }
                 self.over_play.happened(cx, &self.shared, &happened);
                 // Nobody was there to pause as it loaded.
                 let away = cx.front.away && cx.player_settings().pause_in_background;

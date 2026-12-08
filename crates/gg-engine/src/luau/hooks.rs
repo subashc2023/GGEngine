@@ -972,6 +972,7 @@ static CALLS: &[(&str, Pays)] = &[
     ("restart_level", Pays::Nothing),
     ("leave_level", Pays::Nothing),
     ("roll_credits", Pays::Nothing),
+    ("unlock_level", Pays::Texts(&[1])),
     ("set_unsaved", Pays::Nothing),
     (
         "spawn",

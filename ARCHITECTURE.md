@@ -1797,6 +1797,10 @@ needs no other code.
   take them instead (`Event::OpenScene`).
 - A tick or a script takes the player elsewhere behind the same fade: to the next level, to this one
   again, to the menu or to the credits (`World::open_level`).
+- It remembers how far the player has come, apart from the game's saves: the scene that Continue
+  opens (`FrontEnd::continues`), and the locked levels they've reached (`Level::locked`). No tick
+  reads it, and a guest in another's world adds nothing to it
+  ([progress.rs](crates/gg-engine/src/front_end/progress.rs)).
 - It takes the player's input above every layer while it shows, and in the dark that a level loads
   in. The game then hears only what's let go, polls nothing held, and has no grab on the cursor.
   Once the input is the game's again, it hears what's still held.

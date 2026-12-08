@@ -21,7 +21,13 @@ pub(crate) struct Asks {
     pub(crate) goes: Option<(u64, Goes)>,
     /// What [`Context::set_unsaved`](crate::Context::set_unsaved) is to say.
     pub(crate) unsaved: Option<bool>,
+    /// The scenes of the levels to unlock, each once.
+    pub(crate) unlocks: Vec<String>,
 }
+
+/// The most levels that are unlocked at once. The rest are left out, so that a mod can't fill the
+/// run's memory.
+const MOST_UNLOCKS: usize = 256;
 
 /// Where the player is taken.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +99,21 @@ impl World {
     /// ends. It's otherwise like [`leave_level`](Self::leave_level).
     pub fn roll_credits(&mut self) {
         self.ask_to_go(Goes::Credits);
+    }
+
+    /// Unlocks the [locked](crate::Level::locked) level at `scene`, its path from the asset root,
+    /// for the player's later runs too.
+    ///
+    /// Reaching a level unlocks it, so this is for one that the player may choose in the menus
+    /// before that. At another scene, it does nothing. A tick unlocks at most 256.
+    ///
+    /// It's the player's progress, not the world's: no tick reads it. In a session, only the run
+    /// that has the world keeps it, a host or a server whose menus are open.
+    pub fn unlock_level(&mut self, scene: &str) {
+        let unlocks = &mut self.asks().unlocks;
+        if unlocks.len() < MOST_UNLOCKS && !unlocks.iter().any(|other| other == scene) {
+            unlocks.push(scene.to_owned());
+        }
     }
 
     /// Says whether leaving the level now would lose something the player did, like

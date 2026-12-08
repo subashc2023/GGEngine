@@ -423,6 +423,7 @@ impl Handler<'_> {
             kept
         } else {
             self.cx.read_settings();
+            self.cx.read_progress();
             (self.cx.vsync(), self.cx.max_fps())
         };
         let (vsync, max) = match (self.args.vsync, self.args.max_fps) {

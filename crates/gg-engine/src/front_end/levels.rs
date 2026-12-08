@@ -23,6 +23,8 @@ pub(super) struct Levels {
     asked: bool,
     /// The levels that couldn't be opened, by their places.
     failed: Vec<usize>,
+    /// Whether the one focused is locked, as the page was last told.
+    locked: bool,
 }
 
 impl Screen for Levels {
@@ -47,6 +49,8 @@ impl Screen for Levels {
             UiEvent::Back => Go::Back,
             UiEvent::Pressed(name) => {
                 match number_of::<usize>(name).and_then(|at| here.shared.levels.get(at)) {
+                    // A game's own file may have a button for it.
+                    Some(level) if here.cx.locked(level) => Go::Stay,
                     Some(level) => {
                         // Nor may it play behind the list now, in place of that.
                         self.asked = true;
@@ -75,6 +79,15 @@ impl Screen for Levels {
         let Some(at) = at else {
             return Go::Stay;
         };
+        let locked = (here.shared.levels.get(at)).is_some_and(|level| here.cx.locked(level));
+        // Told only as it changes: a file made for a game without locked levels needn't have it.
+        if std::mem::replace(&mut self.locked, locked) != locked {
+            here.set("confirm", if locked { "" } else { "Play" });
+        }
+        if locked {
+            here.set("state", "locked");
+            return Go::Stay;
+        }
         let coming = self.asked && here.shared.travels() && self.rested >= REST + MOMENT;
         let state = match (self.failed.contains(&at), coming) {
             (true, false) => "failed",
@@ -114,6 +127,7 @@ impl Levels {
     /// heading's is past them all.
     fn list(&self, here: &mut Here<'_>) {
         let levels = &here.shared.levels;
+        let locked: Vec<bool> = levels.iter().map(|level| here.cx.locked(level)).collect();
         let mut list = here.ui.list(here.cx, "rows");
         let mut group = "";
         for (at, level) in levels.iter().enumerate() {
@@ -123,17 +137,30 @@ impl Levels {
                 heading.set("name", group).set("heading", true);
             }
             let failed = self.failed.contains(&at);
-            (list.item(at as u32))
+            let item = (list.item(at as u32))
                 .set("name", &level.name)
                 .set("failed", failed);
+            // A file made for a game without locked levels needn't have it.
+            if locked[at] {
+                item.set("locked", true);
+            }
         }
     }
 
-    /// Says what the focused level is, and what plays it.
+    /// Says what the focused level is, and what plays it. A locked one has only its name.
     fn tell(&self, here: &mut Here<'_>) {
         let level = self.at.and_then(|at| here.shared.levels.get(at));
         let Some(level) = level else {
             return;
+        };
+        let shut = Level {
+            name: level.name.clone(),
+            group: level.group.clone(),
+            ..Level::default()
+        };
+        let level = match here.cx.locked(level) {
+            true => &shut,
+            false => level,
         };
         here.ui.set(here.cx, "name", &level.name);
         here.ui.set(here.cx, "group", &level.group);

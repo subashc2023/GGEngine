@@ -478,6 +478,7 @@ pub(crate) fn levels() -> Vec<Level> {
                 .filter(|(_, scenes)| scenes.contains(stem))
                 .map(|(folder, _)| (*folder).to_owned())
                 .collect(),
+            ..Level::default()
         })
     });
     levels.collect()

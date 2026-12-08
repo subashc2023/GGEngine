@@ -2,7 +2,7 @@
 data {
     title: "Levels"
     rows: [
-        { key: 0, name: "Caves", heading: false, failed: false }
+        { key: 0, name: "Caves", heading: false, failed: false, locked: false }
         { key: 3, name: "Above", heading: true }
         { key: 1, name: "Forest" }
         { key: 2, name: "Harbor" }
@@ -11,7 +11,8 @@ data {
     group: "Below"
     about: "An endless world of tiles from a seed."
     controls: empty [ { key: 0, action: "Walk", label: "Walk" } ]
-    state: ""               // "loading" while it's on its way, "failed" if it can't be opened
+    state: ""               // "loading" on its way, "failed" if it can't be opened, or "locked"
+    confirm: "Play"         // Empty for a locked level, which can't be played
 }
 focus: rows
 wasd: true
@@ -38,6 +39,12 @@ style levels.name: setting.label {
     text.shadow: $text.shadow.scene
     text.outline: $text.outline.scene
     failed { text.color: $color.text.faint }
+}
+
+// A locked level. It takes the focus, so that the page can say why, and refuses: it's a stepper
+// that code answers no step of.
+style levels.locked: list.item {
+    part arrow { opacity: 0; hover { opacity: 0 } focus { opacity: 0 } }
 }
 
 // What the focused level is. It comes in again for each.
@@ -72,6 +79,10 @@ column { anchor: start start; margin: $margin.x $margin.y $margin.x 0; width: 56
         for row in rows {
             if row.heading {
                 text "{row.name}" { style: group.heading; width: fill; wrap: true }
+            } else if row.locked {
+                stepper level { style: levels.locked; text: ""
+                    text "{row.name}" { style: levels.name; wrap: true; flag failed: true }
+                }
             } else {
                 button level { style: list.item
                     text "{row.name}" { style: levels.name; wrap: true; flag failed: {row.failed} }
@@ -91,7 +102,11 @@ stack { style: fade; anchor: end end
             if state == "loading" { text "Loading" { style: levels.state } }
         }
         text "{name}" { style: title.page; padding: 0; width: fill; wrap: true }
-        text "{about}" { style: levels.prose; wrap: true }
+        if state == "locked" {
+            text "You haven't reached it yet." { style: levels.prose; wrap: true }
+        } else {
+            text "{about}" { style: levels.prose; wrap: true }
+        }
         if state == "failed" {
             text "It can't be opened." { style: levels.prose; text.color: $color.danger }
         }
@@ -104,4 +119,4 @@ stack { style: fade; anchor: end end
     }
 }
 
-Footer { confirm: "Play"; back: "Back" }
+Footer { confirm: {confirm}; back: "Back" }

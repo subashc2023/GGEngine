@@ -119,13 +119,21 @@ impl Bench {
 
     /// Like [`new`](Self::new), past the boot and the title.
     pub(super) fn at_menu(name: &str, front_end: FrontEnd) -> Self {
-        let mut bench = Self::new(name, front_end);
-        bench.press(Key::Enter);
-        bench.seconds(1.5);
-        bench.press(Key::Enter);
-        bench.seconds(1.0);
-        assert_eq!(bench.page(), Some(Page::Menu));
-        bench
+        Self::new(name, front_end).past_the_title()
+    }
+
+    /// The player's next run of the game, with what this one kept, past the boot and the title.
+    pub(super) fn next_run(self, front_end: FrontEnd) -> Self {
+        Self::opening_in(self._scratch, front_end, Opens::OnMenus).past_the_title()
+    }
+
+    fn past_the_title(mut self) -> Self {
+        self.press(Key::Enter);
+        self.seconds(1.5);
+        self.press(Key::Enter);
+        self.seconds(1.0);
+        assert_eq!(self.page(), Some(Page::Menu));
+        self
     }
 
     /// Like [`new`](Self::new), playing.
@@ -139,7 +147,11 @@ impl Bench {
     }
 
     fn opening(name: &str, front_end: FrontEnd, opens: Opens) -> Self {
-        let scratch = Scratch::new(name);
+        Self::opening_in(Scratch::new(name), front_end, opens)
+    }
+
+    /// A run whose game and kept files are in `scratch`.
+    fn opening_in(scratch: Scratch, front_end: FrontEnd, opens: Opens) -> Self {
         let root = &scratch.0;
         fs::create_dir_all(root.join("scenes")).expect("a folder");
         for scene in SCENES {
@@ -150,6 +162,8 @@ impl Bench {
         let mut cx = Context::of_run(None, &app, false);
         cx.start = Some(root.join("scenes/home.ron"));
         cx.front.opens = opens;
+        cx.keep_state_in(root.clone());
+        cx.read_progress();
         let (heard, does) = (Rc::default(), Rc::default());
         let mut actions = Actions::default();
         let bound = actions.bind_all([

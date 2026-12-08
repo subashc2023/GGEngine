@@ -473,6 +473,7 @@ impl Context {
         if let Some(unsaved) = asked.unsaved {
             self.set_unsaved(unsaved);
         }
+        self.unlock_levels(&asked.unlocks);
         // A client's ticks are never final, and its world follows its server's.
         if asked.goes.is_some() && !self.client {
             self.front.goes = asked.goes;

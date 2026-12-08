@@ -107,11 +107,11 @@ impl Screen for Pause {
     }
 }
 
-/// The scene of the level after the one that plays.
+/// The scene of the level after the one that plays, unless that's locked.
 fn next(here: &Here<'_>) -> Option<std::sync::Arc<str>> {
     let (at, _) = here.shared.level()?;
     let next = here.shared.levels.get(at + 1)?;
-    Some(next.scene.as_str().into())
+    (!here.cx.locked(next)).then(|| next.scene.as_str().into())
 }
 
 /// The entry that plays it.

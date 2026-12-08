@@ -18,6 +18,7 @@
 //! - A page each: [`boot`], [`first`], [`menu`], [`levels`], [`settings`], [`credits`], [`pause`]
 //!   and [`ask`]. Their UI files are in `assets/front_end`.
 //! - [`held_input`]: what the player still holds as the menus give the input back.
+//! - [`progress`]: how far the player has come, kept for the runs after.
 //! - [`tune`]: the graphics a first run picks by timing them.
 //! - [`over_play`]: what shows over the game as it plays, and over the pages.
 //! - [`rows`]: the settings, and [`controls`] the player's bindings on their page.
@@ -37,6 +38,7 @@ mod menu;
 mod motion;
 mod over_play;
 mod pause;
+mod progress;
 mod rows;
 mod screen;
 mod settings;
@@ -45,7 +47,6 @@ mod testing;
 mod tune;
 
 use std::ops::ControlFlow;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,7 @@ use crate::asks::Goes;
 use crate::assets;
 use crate::{Context, Event, Key, PadButton, PlayerSettings};
 
+use progress::Progress;
 use screen::Shell;
 
 /// What the front end asks of a run, and the player's settings, in its [`Context`].
@@ -91,6 +93,7 @@ pub(crate) struct Front {
     pub(crate) settings: PlayerSettings,
     /// How many seconds until the settings are kept, if they changed since.
     pub(crate) unkept: Option<f32>,
+    progress: Progress,
     /// Whether another window has the focus.
     pub(crate) away: bool,
     /// The window of a test's run, which has none.
@@ -209,6 +212,19 @@ fn opened(cx: &Context) -> Option<String> {
     Some((*assets::name_of(cx.root.as_deref(), start)).to_owned())
 }
 
+/// Whether the run has a file or a folder, by its path from the asset root.
+fn there(cx: &Context) -> impl Fn(&str) -> bool + use<> {
+    let packed = cx.package_files();
+    let root = cx.root.clone().unwrap_or_default();
+    move |path| {
+        let path = root.join(path);
+        match packed.is_empty() {
+            true => path.exists(),
+            false => packed.iter().any(|file| file.starts_with(&path)),
+        }
+    }
+}
+
 /// Moves the front end on by a frame and draws it, after the layers.
 ///
 /// It opens in the first. If it can't, because a game's file in place of one of its own is refused,
@@ -274,6 +290,7 @@ pub struct FrontEnd {
     pub(crate) cards: Vec<String>,
     pub(crate) backdrop: Option<String>,
     pub(crate) start: Option<String>,
+    pub(crate) continues: bool,
     pub(crate) levels: Vec<Level>,
     /// What the menus call one level, and several.
     pub(crate) called: [String; 2],
@@ -290,6 +307,7 @@ impl FrontEnd {
             cards: Vec::new(),
             backdrop: None,
             start: None,
+            continues: false,
             levels: Vec::new(),
             called: ["Level", "Levels"].map(str::to_owned),
             music: None,
@@ -314,6 +332,17 @@ impl FrontEnd {
     /// Has Play open `scene`, in place of the run's start scene.
     pub fn start(mut self, scene: impl Into<String>) -> Self {
         self.start = Some(scene.into());
+        self
+    }
+
+    /// Has the main menu open on Continue, which plays the scene the player last played, from its
+    /// start.
+    ///
+    /// The engine remembers the scene for the runs after. Continue is there from the first scene
+    /// played until the game [rolls its credits](crate::World::roll_credits). Play is then called
+    /// New game, and asks first. What the player did in the scene is the game's to save.
+    pub fn continues(mut self) -> Self {
+        self.continues = true;
         self
     }
 
@@ -368,14 +397,8 @@ impl FrontEnd {
 
     /// The levels that have what they need.
     pub(crate) fn levels_there<'a>(&'a self, cx: &Context) -> impl Iterator<Item = &'a Level> {
-        let packed = cx.package_files();
-        let there = move |path: &PathBuf| match packed.is_empty() {
-            true => path.exists(),
-            false => packed.iter().any(|file| file.starts_with(path)),
-        };
-        let root = cx.root.clone().unwrap_or_default();
-        (self.levels.iter())
-            .filter(move |level| level.needs.iter().all(|path| there(&root.join(path))))
+        let there = there(cx);
+        (self.levels.iter()).filter(move |level| level.needs.iter().all(|path| there(path)))
     }
 
     /// Adds names under a heading to the credits.
@@ -406,6 +429,12 @@ pub struct Level {
     /// An empty one is the action's own name. The menus and the level's toast show them with the
     /// player's bindings.
     pub controls: Vec<(String, String)>,
+    /// Whether the menus list it by name alone, and don't open it, until it's unlocked.
+    ///
+    /// Reaching it unlocks it, such as by [`World::open_level`](crate::World::open_level) at the
+    /// end of the level before. So does [`World::unlock_level`](crate::World::unlock_level). The
+    /// engine remembers what's unlocked for the runs after.
+    pub locked: bool,
     /// Whether no toast shows as it opens, for a level whose own screen says what it is.
     pub quiet: bool,
     /// Files and folders it can't do without, such as models a development build fetches. The

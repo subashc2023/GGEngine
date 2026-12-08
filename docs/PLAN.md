@@ -111,6 +111,8 @@ Each phase's milestones, and what each deferred, are in git history.
   mouse, a display kept awake, menus in every new game; glyph fields, KTX2, HDR and message boxes of
   the engine's own, egui out of shipped games, packages compressed, a start 110 ms shorter
   (2026-12-08)
+- **What a player comes back to**: the main menu's Continue, and levels locked until they're reached
+  (2026-12-08)
 
 ## Open
 
@@ -588,6 +590,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | The hub making a project from another template than `gg new`'s | A second kind of game to start from |
 | Asking the other player before a session's New match | Players start matches over each other's |
 | Shards' menu as a UI file | Shards' menu changes |
+| Entries of a game's own in the main menu and the pause | A game's menu needs one |
 | Drops onto surfaces: picks read back depth and answer the world point; models and prefabs land there; End drops the picked onto the surface below | Someone places on tables and ledges by eye |
 | Assets: thumbnails of fonts, prefabs and UIs; New Folder, Rename, and New Script and Scene | Someone browses those, or files assets from the editor |
 | Paint: rectangles and stamps, a new map from the editor, painting through the game's camera, the legend edited from the palette, sheets decoded off the main thread | Someone builds levels in the editor |

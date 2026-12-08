@@ -193,6 +193,8 @@ declare gg: {
     leave_level: () -> (),
     --- Rolls the front end's credits, which lead to its main menu.
     roll_credits: () -> (),
+    --- Unlocks the locked level at `scene`, from the asset root, in the front end's menus.
+    unlock_level: (scene: string) -> (),
     --- Says whether leaving the level now would lose something, so the menus ask first.
     set_unsaved: (unsaved: boolean) -> (),
     --- Runs ticks `scale` times as fast as real time from the next frame on, within 1/64 to 4.

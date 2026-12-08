@@ -2,12 +2,19 @@
 //!
 //! One file shows both, so the title glides to its place over the entries.
 
+use std::sync::Arc;
+
 use super::flow::Stage;
 use super::screen::{Cue, Go, Here, Page, Question, Screen, is_press};
+use super::there;
 use crate::Event;
 use crate::game_ui::{UiEvent, key_of};
 
-pub(super) struct Menu;
+#[derive(Default)]
+pub(super) struct Menu {
+    /// Whether the question asked is about a new game, not about quitting.
+    starts_over: bool,
+}
 
 impl Screen for Menu {
     fn file(&self) -> (&'static str, &'static str) {
@@ -20,8 +27,11 @@ impl Screen for Menu {
         here.set("title", &*game.title);
         here.set("stage", "none");
         let levels = !here.shared.levels.is_empty();
+        let continues = continued(here).is_some();
+        let play = if continues { "New game" } else { "Play" };
         let entries = [
-            ("play", "Play", !levels),
+            ("continue", "Continue", continues),
+            ("play", play, !levels),
             ("levels", &game.called[1], levels),
             ("settings", "Settings", true),
             ("credits", "Credits", !game.credits.is_empty()),
@@ -56,10 +66,12 @@ impl Screen for Menu {
             _ => return Go::Stay,
         };
         match key_of(name) {
-            Some("play") => match here.shared.start.clone() {
-                Some(start) => Go::Play(start),
-                None => Go::Resume,
-            },
+            Some("continue") => continued(here).map_or(Go::Stay, Go::Play),
+            Some("play") if continued(here).is_some() => {
+                self.starts_over = true;
+                Go::Ask(starts_over())
+            }
+            Some("play") => play(here),
             Some("levels") => Go::To(Page::Levels),
             Some("settings") => Go::To(Page::Settings),
             Some("credits") => Go::To(Page::Credits),
@@ -79,11 +91,39 @@ impl Screen for Menu {
         Go::Stay
     }
 
-    fn answered(&mut self, _here: &mut Here<'_>, answer: usize) -> Go {
-        match answer {
-            0 => Go::Quit,
+    fn answered(&mut self, here: &mut Here<'_>, answer: usize) -> Go {
+        match (std::mem::take(&mut self.starts_over), answer) {
+            (true, 0) => play(here),
+            (false, 0) => Go::Quit,
             _ => Go::Stay,
         }
+    }
+}
+
+/// Plays the game from its start.
+fn play(here: &Here<'_>) -> Go {
+    match here.shared.start.clone() {
+        Some(start) => Go::Play(start),
+        None => Go::Resume,
+    }
+}
+
+/// The scene that Continue opens, in a game that has it, unless an update took the scene away.
+fn continued(here: &Here<'_>) -> Option<Arc<str>> {
+    let last = here.cx.continues().filter(|_| here.shared.game.continues)?;
+    there(here.cx)(last).then(|| last.into())
+}
+
+/// Asks whether to play from the start, where Continue would go on. Its first answer does.
+fn starts_over() -> Question {
+    Question {
+        title: "Start a new game?".to_owned(),
+        text: "You'd lose your place in the one you're playing.".to_owned(),
+        answers: vec!["New game".to_owned(), "Stay".to_owned()],
+        first: 1,
+        back: 1,
+        wait: None,
+        quits: false,
     }
 }
 

@@ -348,6 +348,7 @@ scene.
 | `gg.restart_level()` | | The same for the level there is, from its start, as after the player died. |
 | `gg.leave_level()` | | Takes the player to the front end's main menu. |
 | `gg.roll_credits()` | | Rolls the front end's credits, which lead to its main menu, as a game ends. |
+| `gg.unlock_level(scene)` | | Unlocks the locked level at `scene` in the front end's menus, for the player's later runs too. Reaching a level unlocks it, so this is for one that the player may choose before that. |
 | `gg.set_unsaved(unsaved)` | | Says whether leaving the level now would lose something the player did, true or false. The pause menu and a closed window then ask first. A level starts with nothing to lose. |
 
 `gg.change_scene` changes the scene with no fade. The others ask the game's front end
@@ -1416,7 +1417,7 @@ What a mod's scripts need:
 | `gg.spawn` | `write` of some type, and of each type it gives; with no components, under a `parent`, or of a `prefab`, `write` of the whole world |
 | `gg.despawn` | `write` of the whole world |
 | `gg.send` | `write` of the whole world, because the game's scripts receive it |
-| `gg.change_scene`, `gg.open_level`, `gg.restart_level`, `gg.leave_level`, `gg.roll_credits`, `gg.set_unsaved` | `write` of the whole world, because the level is every script's |
+| `gg.change_scene`, `gg.open_level`, `gg.restart_level`, `gg.leave_level`, `gg.roll_credits`, `gg.unlock_level`, `gg.set_unsaved` | `write` of the whole world, because the level is every script's |
 | `gg.set_time_scale` | `write` of the whole world, because the scale paces every script's ticks |
 | `gg.time_scale`, `gg.srgb`, `gg.hex` | nothing |
 | `gg.data`, `gg.item_kind`, `gg.item_name` | nothing: data is every mod's to read |
@@ -1501,7 +1502,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.no_module` | `require` names a module not there, or by a path not starting `./` or `../` |
 | `script.module_cycle` | modules require each other |
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
-| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
+| `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
 | `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |

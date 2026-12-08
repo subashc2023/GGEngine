@@ -5138,6 +5138,7 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         "gg.restart_level()",
         "gg.leave_level()",
         "gg.roll_credits()",
+        "gg.unlock_level(\"scenes/next.ron\")",
         "gg.set_unsaved(true)",
     ] {
         let ran = called::<Lua_>(&mut modded, cx.world_mut(), text, ());
@@ -5191,7 +5192,12 @@ fn a_script_takes_the_player_elsewhere() {
         cx.play_queued();
         assert_eq!(cx.unsaved(), unsaved);
     }
-    for text in ["gg.open_level(1)", "gg.set_unsaved()"] {
+    // Each level once, and no more than a tick may.
+    let text = "for _ = 1, 2 do for at = 1, 300 do gg.unlock_level(\"scenes/\" .. at) end end";
+    called::<()>(&mut host, cx.world_mut(), text, ()).expect("unlocked");
+    let unlocks = cx.world_mut().take_asks().unlocks;
+    assert_eq!((unlocks.len(), &*unlocks[255]), (256, "scenes/256"));
+    for text in ["gg.open_level(1)", "gg.unlock_level(1)", "gg.set_unsaved()"] {
         let ran = called::<()>(&mut host, cx.world_mut(), text, ());
         assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
     }
@@ -5205,6 +5211,7 @@ fn a_chunk_neither_saves_loads_quits_nor_plays_music() {
         ("load", "gg.load(\"x\")"),
         ("quit", "gg.quit()"),
         ("level", "gg.open_level(\"x\")"),
+        ("unlock", "gg.unlock_level(\"x\")"),
         ("unsaved", "gg.set_unsaved(true)"),
         ("music", "gg.play_music(\"x\")"),
         ("volume", "gg.set_volume(\"main\", 1)"),
