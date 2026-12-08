@@ -1,4 +1,4 @@
-//! Terrain seen from above, made from a seed: biomes from noise, rivers, ore patches, and sites
+//! Terrain seen from above, made from a seed: biomes from noise, rivers, ore deposits, and sites
 //! built by wave function collapse.
 
 pub(crate) mod noise;
@@ -20,7 +20,7 @@ use noise::{octaves, share};
 use wfc::Model;
 
 /// Fills the [`TileMap`](crate::TileMap) or [`TileWorld`](crate::TileWorld) of its entity with
-/// terrain seen from above, made from `seed`: seas, coasts and biomes, rivers, ore patches, and
+/// terrain seen from above, made from `seed`: seas, coasts and biomes, rivers, ore deposits, and
 /// sites built from examples.
 ///
 /// - **Biomes.** Two fields of noise, height and moisture, are read at every tile as shares: a
@@ -42,7 +42,7 @@ use wfc::Model;
 ///   A cave's tile is `cave`, or `mouth` where a side of it meets ground outside its mountain, so
 ///   walkers come in there. A [`TileWorld`](crate::TileWorld)'s `roofs` draw the mountain over a
 ///   cave until a viewer stands in it.
-/// - **Patches.** Each of `patches` takes about its `share` of the tiles it may be `on`, in blobs
+/// - **Deposits.** Each of `deposits` takes about its `share` of the tiles it may be `on`, in blobs
 ///   about `size` tiles across. The first that takes a tile has it.
 /// - **Sites.** Each of `sites` stands in at most one place of each square of `every` tiles, by
 ///   its `chance`, where every tile it builds is on one it may be `on`. Its tiles are made by wave
@@ -108,8 +108,8 @@ pub struct TerrainGen {
     #[reflect(default = "o".to_owned())]
     pub mouth: String,
     /// Ore and other blobs over the biomes, the first that takes a tile counting.
-    #[reflect(default = default_patches())]
-    pub patches: Vec<Patch>,
+    #[reflect(default = default_deposits())]
+    pub deposits: Vec<Deposit>,
     /// Places built from examples, over everything else.
     #[reflect(default = default_sites())]
     pub sites: Vec<Site>,
@@ -152,9 +152,9 @@ impl Biome {
     }
 }
 
-/// One of [`TerrainGen`]'s patches: blobs of a character, such as an ore, over some biomes.
+/// One of [`TerrainGen`]'s deposits: blobs of a character, such as an ore, over some biomes.
 #[derive(Clone, Debug, PartialEq, Reflect)]
-pub struct Patch {
+pub struct Deposit {
     /// Its character.
     pub symbol: String,
     /// The characters it may take the place of.
@@ -167,7 +167,7 @@ pub struct Patch {
     pub size: f32,
 }
 
-impl Default for Patch {
+impl Default for Deposit {
     fn default() -> Self {
         Self {
             symbol: String::new(),
@@ -178,7 +178,7 @@ impl Default for Patch {
     }
 }
 
-impl Patch {
+impl Deposit {
     /// Blobs of `symbol` on the characters of `on`, about `share` of them, about `size` tiles
     /// apart.
     pub fn new(symbol: char, on: &str, share: f32, size: f32) -> Self {
@@ -272,12 +272,12 @@ fn default_biomes() -> Vec<Biome> {
 }
 
 /// Iron, copper, coal and stone.
-fn default_patches() -> Vec<Patch> {
+fn default_deposits() -> Vec<Deposit> {
     vec![
-        Patch::new('i', "dgT^", 0.025, 56.0),
-        Patch::new('c', "dgT^", 0.02, 56.0),
-        Patch::new('k', "dgT", 0.02, 48.0),
-        Patch::new('s', "^dg", 0.02, 40.0),
+        Deposit::new('i', "dgT^", 0.025, 56.0),
+        Deposit::new('c', "dgT^", 0.02, 56.0),
+        Deposit::new('k', "dgT", 0.02, 48.0),
+        Deposit::new('s', "^dg", 0.02, 40.0),
     ]
 }
 
@@ -321,7 +321,7 @@ impl Default for TerrainGen {
             caves_in: "M".to_owned(),
             cave: "v".to_owned(),
             mouth: "o".to_owned(),
-            patches: default_patches(),
+            deposits: default_deposits(),
             sites: default_sites(),
             made: 0,
         }
@@ -397,12 +397,12 @@ impl TerrainGen {
         text(&mut word, &self.caves_in);
         text(&mut word, &self.cave);
         text(&mut word, &self.mouth);
-        word(self.patches.len() as u64);
-        for patch in &self.patches {
-            text(&mut word, &patch.symbol);
-            text(&mut word, &patch.on);
-            word(u64::from(patch.share.to_bits()));
-            word(u64::from(patch.size.to_bits()));
+        word(self.deposits.len() as u64);
+        for deposit in &self.deposits {
+            text(&mut word, &deposit.symbol);
+            text(&mut word, &deposit.on);
+            word(u64::from(deposit.share.to_bits()));
+            word(u64::from(deposit.size.to_bits()));
         }
         word(self.sites.len() as u64);
         for site in &self.sites {
@@ -428,8 +428,8 @@ impl TerrainGen {
         let biomes = (self.biomes.iter()).fold(0u64, |words, biome| {
             words.saturating_add(text(&biome.symbol) + 4)
         });
-        let patches = (self.patches.iter()).fold(0u64, |words, patch| {
-            words.saturating_add(text(&patch.symbol) + text(&patch.on) + 2)
+        let deposits = (self.deposits.iter()).fold(0u64, |words, deposit| {
+            words.saturating_add(text(&deposit.symbol) + text(&deposit.on) + 2)
         });
         let sites = (self.sites.iter()).fold(0u64, |words, site| {
             let rows =
@@ -448,7 +448,7 @@ impl TerrainGen {
             &self.mouth,
         ];
         let texts = texts.into_iter().map(|it| text(it)).sum::<u64>();
-        [biomes, patches, sites, texts]
+        [biomes, deposits, sites, texts]
             .into_iter()
             .fold(words, u64::saturating_add)
     }
@@ -537,7 +537,7 @@ pub(crate) struct TerrainMaker {
     river: u8,
     river_through: Bytes,
     caves: Option<CaveMaker>,
-    patches: Vec<PatchMaker>,
+    deposits: Vec<DepositMaker>,
     sites: Vec<SiteMaker>,
     /// Each site's tiles by its square, or `None` where it doesn't stand.
     solved: Mutex<HashMap<(usize, [i64; 2]), Solved>>,
@@ -565,10 +565,10 @@ struct CaveMaker {
 }
 
 #[derive(Debug)]
-struct PatchMaker {
+struct DepositMaker {
     byte: u8,
     on: Bytes,
-    /// The share of places the patch's noise must pass.
+    /// The share of places the deposit's noise must pass.
     above: f32,
     size: f64,
     seed: u64,
@@ -620,13 +620,14 @@ impl TerrainMaker {
         let river_through = set(&mut palette, &generator.river_through);
         let ramps_on = set(&mut palette, &generator.ramps_on);
         let seed = generator.seed;
-        let patches = (0u64..)
-            .zip(&generator.patches)
-            .map(|(index, patch)| PatchMaker {
-                byte: palette.index(one(&patch.symbol)),
-                on: set(&mut palette, &patch.on),
-                above: 1.0 - patch.share.clamp(0.0, 1.0),
-                size: f64::from(patch.size.max(2.0)),
+        let deposits = (0u64..)
+            .zip(&generator.deposits)
+            .map(|(index, deposit)| DepositMaker {
+                byte: palette.index(one(&deposit.symbol)),
+                on: set(&mut palette, &deposit.on),
+                above: 1.0 - deposit.share.clamp(0.0, 1.0),
+                size: f64::from(deposit.size.max(2.0)),
+                // The salt spells "patc". Another would move every seed's deposits.
                 seed: mix(seed ^ mix(0x7061_7463 ^ index)),
             })
             .collect();
@@ -680,7 +681,7 @@ impl TerrainMaker {
             river,
             river_through,
             caves,
-            patches,
+            deposits,
             sites,
             solved: Mutex::new(HashMap::new()),
         }
@@ -855,7 +856,7 @@ impl TerrainMaker {
         biome.map_or(0, |&(byte, _)| byte)
     }
 
-    /// The tile at `column` of `row` before sites: its biome, a cave, a river, or a patch.
+    /// The tile at `column` of `row` before sites: its biome, a cave, a river, or a deposit.
     fn ground(&self, column: i64, row: i64) -> u8 {
         let [x, y] = self.warped(column, row);
         let seeds = &self.seeds;
@@ -877,9 +878,11 @@ impl TerrainMaker {
                 tile = self.river;
             }
         }
-        for patch in &self.patches {
-            if patch.on.has(tile) && share(octaves(patch.seed, x, y, patch.size)) > patch.above {
-                return patch.byte;
+        for deposit in &self.deposits {
+            if deposit.on.has(tile)
+                && share(octaves(deposit.seed, x, y, deposit.size)) > deposit.above
+            {
+                return deposit.byte;
             }
         }
         tile

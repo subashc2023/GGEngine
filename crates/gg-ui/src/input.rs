@@ -427,7 +427,7 @@ fn drop_gone(ui: &mut UiState) {
     }
 }
 
-/// See [`Ui::takes`](crate::Ui::takes). Asked only of a UI that input reaches.
+/// See [`UiInstance::takes`](crate::UiInstance::takes). Asked only of a UI that input reaches.
 pub(crate) fn takes(ui: &UiState, input: &Input<'_>) -> bool {
     let over = || ui.pointer.is_some_and(|at| pointer_over(ui, at));
     let holds = || ui.held.is_some_and(|held| held.by == HeldBy::Pointer);
@@ -532,7 +532,7 @@ fn refuse(ui: &mut UiState, node: u32) {
     tell(ui, node, Event::Deny, Cue::Deny);
 }
 
-/// See [`Ui::answer`](crate::Ui::answer).
+/// See [`UiInstance::answer`](crate::UiInstance::answer).
 pub(crate) fn answer(ui: &mut UiState, done: bool) {
     let Some(node) = focused(ui) else {
         return;

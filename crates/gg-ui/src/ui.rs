@@ -28,9 +28,9 @@ use crate::value::Set;
 /// Each frame, code sets the data, the host gives it input, then calls [`update`](Self::update) and
 /// [`paint`](Self::paint).
 #[derive(Debug)]
-pub struct Ui(pub(crate) UiState);
+pub struct UiInstance(pub(crate) UiState);
 
-/// A [`Ui`]'s body, which the steps of a frame share.
+/// A [`UiInstance`]'s body, which the steps of a frame share.
 ///
 /// Indices of nodes here are into `tree`. A rebuild finds each node again by its identity.
 #[derive(Debug)]
@@ -125,7 +125,7 @@ pub(crate) struct Open {
     pub(crate) held: bool,
 }
 
-impl Ui {
+impl UiInstance {
     /// A UI of `file`, showing its data's defaults until code sets others.
     ///
     /// `name` is what warnings call it.
@@ -201,7 +201,7 @@ impl Ui {
     /// Writes the list `name` whole: give each item in order, then drop the writer.
     ///
     /// ```no_run
-    /// # fn show(ui: &mut gg_ui::Ui, slots: &[(u32, String, u32)]) {
+    /// # fn show(ui: &mut gg_ui::UiInstance, slots: &[(u32, String, u32)]) {
     /// let mut list = ui.list("slots");
     /// for (id, icon, count) in slots {
     ///     list.item(*id).set("icon", icon).set("count", *count);

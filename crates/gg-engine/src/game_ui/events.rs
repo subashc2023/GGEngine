@@ -20,7 +20,7 @@
 
 use gg_core::math::Vec2;
 use gg_renderer::Viewport;
-use gg_ui::{By, Edit, Frame, Mods, Ui, UiEvent, UiValue, Way};
+use gg_ui::{By, Edit, Frame, Mods, UiEvent, UiInstance, UiValue, Way};
 
 use crate::canvas::CANVAS_HEIGHT;
 use crate::player_input::PlayerInput;
@@ -66,7 +66,7 @@ pub(super) struct Holds {
 
 /// What a UI's event is told by: the UI, what a frame lends it, and where the player's hands are.
 pub(super) struct Told<'a, 'f> {
-    pub(super) ui: &'a mut Ui,
+    pub(super) ui: &'a mut UiInstance,
     pub(super) holds: &'a mut Holds,
     pub(super) frame: &'a mut Frame<'f>,
     pub(super) input: &'a Input,

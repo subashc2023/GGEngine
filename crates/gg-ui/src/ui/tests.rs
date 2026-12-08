@@ -8,7 +8,7 @@ use crate::host::{By, Input, Paint, Piece, Way};
 use crate::library::Library;
 use crate::node::{Dirty, Part, Role, States};
 use crate::testing::{Host, NoFiles, frame, grow, library};
-use crate::ui::Ui;
+use crate::ui::UiInstance;
 
 const FILE: &str = "style a { opacity: 0.5; focus { opacity: 1; gap: 8 } }\nrow it { style: a }";
 
@@ -37,13 +37,13 @@ fn a_node_marked_is_styled_again() {
 fn a_frame_takes_the_library_s_latest_and_then_allocates_nothing() {
     let mut library = library(FILE);
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
+    let mut ui = UiInstance::new(&library, file, "test");
     let (mut host, mut paint) = (Host::default(), Paint::default());
     library
         .load("test.ui", "row other", &mut NoFiles)
         .expect("another");
     library.refresh();
-    let mut run = |ui: &mut Ui| {
+    let mut run = |ui: &mut UiInstance| {
         frame(&library, &mut host, |frame| {
             let (allocations, ()) = counted(|| {
                 paint.clear();
@@ -83,7 +83,7 @@ fn a_focus_waits_for_its_node() {
         "data { list: [ { key: a } ] }\nbutton go\nrow still\nfor one in list { button item }",
     );
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
+    let mut ui = UiInstance::new(&library, file, "test");
     ui.focus("go").expect("a button of the file's");
     ui.focus("item:b").expect("an item that may come");
     assert_eq!(ui.0.wanted, Some(("item:b".into(), false)));
@@ -95,7 +95,7 @@ fn a_focus_waits_for_its_node() {
         ui.focus("nothing").expect_err("no node").code(),
         "ui.no_node"
     );
-    let mut ui = Ui(grow("button go\nrow still"));
+    let mut ui = UiInstance(grow("button go\nrow still"));
     ui.focus("go").expect("a button");
     assert_eq!(ui.focused().map(|name| &**name), Some("go"));
     assert_eq!(
@@ -122,8 +122,8 @@ fn the_first_of_a_container_is_asked_for() {
          row hand { focus: group; for card in hand { button card { disabled: {card.off} } } }",
     );
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
-    let focused = |ui: &mut Ui| {
+    let mut ui = UiInstance::new(&library, file, "test");
+    let focused = |ui: &mut UiInstance| {
         frame(&library, &mut Host::default(), |frame| {
             ui.update(frame, 0.1);
         });
@@ -163,7 +163,7 @@ fn a_parameter_s_word_places_and_styles() {
          A b",
     );
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
+    let mut ui = UiInstance::new(&library, file, "test");
     frame(&library, &mut Host::default(), |frame| {
         ui.update(frame, 0.0)
     });
@@ -178,7 +178,7 @@ fn a_parameter_s_word_places_and_styles() {
 fn a_name_is_reset_and_a_field_offered() {
     let library = library("data { gold: 3; slots: [ { key: 1, count: 5 } ] }");
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
+    let mut ui = UiInstance::new(&library, file, "test");
     assert!(ui.declares("gold") && ui.declares("slots") && !ui.declares("count"));
     ui.set("gold", 8);
     ui.reset("gold");
@@ -213,8 +213,8 @@ fn what_the_focus_scrolls_needs_no_style() {
         options.join(", ")
     ));
     let file = library.file("test.ui").expect("just loaded");
-    let (mut ui, mut host) = (Ui::new(&library, file, "test"), Host::default());
-    let mut run = |ui: &mut Ui, sent: Option<Input<'_>>| {
+    let (mut ui, mut host) = (UiInstance::new(&library, file, "test"), Host::default());
+    let mut run = |ui: &mut UiInstance, sent: Option<Input<'_>>| {
         frame(&library, &mut host, |frame| {
             if let Some(sent) = sent {
                 ui.input(frame, sent);
@@ -222,12 +222,12 @@ fn what_the_focus_scrolls_needs_no_style() {
             ui.update(frame, 1.0 / 60.0);
         });
     };
-    let rect = |ui: &Ui, part: Part, nth: u16| {
+    let rect = |ui: &UiInstance, part: Part, nth: u16| {
         let is = |node: &crate::node::Node| node.role == Role::Part(part, nth);
         let at = ui.0.tree.nodes.iter().position(is).expect("a part");
         ui.0.tree.rects[at]
     };
-    let name = |ui: &Ui| ui.rect("name").expect("it shows").at.x;
+    let name = |ui: &UiInstance| ui.rect("name").expect("it shows").at.x;
     run(&mut ui, None);
     run(&mut ui, None);
     assert!(
@@ -260,7 +260,7 @@ struct Seen {
 }
 
 /// What `ui` paints in a view of `pixel` pixels a unit, `dt` seconds later, in pixels.
-fn seen(library: &Library, ui: &mut Ui, pixel: f32, dt: f32) -> Seen {
+fn seen(library: &Library, ui: &mut UiInstance, pixel: f32, dt: f32) -> Seen {
     let mut paint = Paint::default();
     frame(library, &mut Host::default(), |frame| {
         frame.pixel = pixel;
@@ -315,7 +315,7 @@ fn what_moves_glides_between_pixels_and_lands_on_them() {
         let id = library.file("test.ui").expect("just loaded");
         // As 1,080 rows, 1,440 and 2,000 have them.
         for pixel in [1.0, 4.0 / 3.0, 1.85] {
-            let mut ui = Ui::new(&library, id, "test");
+            let mut ui = UiInstance::new(&library, id, "test");
             let mut last = seen(&library, &mut ui, pixel, 0.0);
             let offset = |seen: &Seen| {
                 let [drawn, _] = *seen.texts.last().expect("a text");
@@ -372,7 +372,7 @@ fn a_text_on_its_way_to_a_size_allocates_nothing() {
          }",
     );
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test");
+    let mut ui = UiInstance::new(&library, file, "test");
     let (mut host, mut paint) = (Host::default(), Paint::default());
     let mut turn = |large: bool| {
         ui.set("large", large);

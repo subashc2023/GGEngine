@@ -481,7 +481,7 @@ pub use shape::Shape;
 pub use sky::{Atmosphere, Sky};
 pub use sleep::{Asleep, wake_due};
 use snapshot::Snapshot;
-pub use terrain::{Biome, Patch, Site, Slope, TerrainGen};
+pub use terrain::{Biome, Deposit, Site, Slope, TerrainGen};
 #[cfg(feature = "dev")]
 pub use thumbnail::{Thumbnail, Thumbnails, has_thumbnail};
 pub use tile_gen::{Generator, TileGen};

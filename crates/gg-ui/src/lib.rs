@@ -655,8 +655,8 @@
 //! | `Focused("row:vsync")` | The player moved the focus there. |
 //! | `Next(1)`, `Alt`, `Back` | The shoulders or Q and E; North or R; East or Escape. |
 //!
-//! - `Changed("quality", Choice(2))` has the option's place. [`Ui::option`] gives what that says:
-//!   `menu.option(cx, "quality", 2)`.
+//! - `Changed("quality", Choice(2))` has the option's place. [`UiInstance::option`] gives what that
+//!   says: `menu.option(cx, "quality", 2)`.
 //! - A `for`'s node is named with its item's key. [`key_of`] gives the key as text, and
 //!   [`number_of`] as the number that code gave the item.
 //! - `shortcut: back` on a button has that control press it, as confirm would, and so do `alt`,
@@ -754,10 +754,10 @@
 //! | `ui.too_many_nodes` | Past a file's nodes. As it runs, past a UI's: later items are dropped. |
 //! | `ui.too_big` | Past another limit. |
 //!
-//! As a UI runs, [`Ui::warnings`] gives `ui.unbound` for a name that code sets and the file doesn't
-//! declare, `ui.wrong_type` for a value of another type than its default, `ui.duplicate_key`,
-//! `ui.too_many_nodes`, and `ui.duplicate_name` where two `if`s, or the items of two lists, make a
-//! node of one name at once. The second node or item is left out.
+//! As a UI runs, [`UiInstance::warnings`] gives `ui.unbound` for a name that code sets and the file
+//! doesn't declare, `ui.wrong_type` for a value of another type than its default,
+//! `ui.duplicate_key`, `ui.too_many_nodes`, and `ui.duplicate_name` where two `if`s, or the items
+//! of two lists, make a node of one name at once. The second node or item is left out.
 //!
 //! [`Library::warnings`] gives `ui.no_token` for a theme's token that nothing reads and that's
 //! nearly one of the default's: `color.acent`.
@@ -800,4 +800,4 @@ pub use host::{
 pub use inspect::{Inspected, InspectedData, InspectedNode};
 pub use library::{DEFAULT_THEME, FileId, LIBRARY, Library};
 pub use node::Kind;
-pub use ui::Ui;
+pub use ui::UiInstance;

@@ -6,7 +6,7 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
-use gg_ui::{Data, Key, Ui};
+use gg_ui::{Data, Key, UiInstance};
 use tracing::warn;
 
 #[cfg(doc)]
@@ -54,7 +54,7 @@ enum Gives {
 
 impl Structs {
     /// Sets each name of `ui`'s data that's a field of `value`.
-    pub(super) fn set<T: Reflect>(&mut self, ui: &mut Ui, value: &T) {
+    pub(super) fn set<T: Reflect>(&mut self, ui: &mut UiInstance, value: &T) {
         let known = self.0.entry(TypeId::of::<T>()).or_insert_with(|| {
             let name = std::any::type_name::<T>();
             let fields = fields_of(T::describe).unwrap_or_else(|why| {
@@ -87,7 +87,13 @@ impl Structs {
 }
 
 /// Writes list `name` of `ui` from the structs in `items`.
-fn set_list(ui: &mut Ui, name: &str, items: &dyn Reflect, key: Option<usize>, fields: &[Field]) {
+fn set_list(
+    ui: &mut UiInstance,
+    name: &str,
+    items: &dyn Reflect,
+    key: Option<usize>,
+    fields: &[Field],
+) {
     let mut list = ui.list(name);
     let each = (0..).map_while(|at| Some((at, items.part(at)?)));
     for (at, item) in each {

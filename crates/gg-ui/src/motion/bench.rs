@@ -1,7 +1,7 @@
 //! For the tests of motion and input: a UI whose places are put by hand, and frames of it.
 //!
-//! It runs a frame's steps in [`Ui::update`](crate::Ui::update)'s order, but for the data's and
-//! layout's. So these tests hold whatever the tree and layout do.
+//! It runs a frame's steps in [`UiInstance::update`](crate::UiInstance::update)'s order, but for
+//! the data's and layout's. So these tests hold whatever the tree and layout do.
 
 use gg_core::math::Vec2;
 

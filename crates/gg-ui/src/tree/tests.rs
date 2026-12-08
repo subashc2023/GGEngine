@@ -12,7 +12,7 @@ use crate::library::{FileId, Library};
 use crate::node::{Leaving, Life};
 use crate::style::Event;
 use crate::testing::{Host, NoFiles, frame, grow, library};
-use crate::ui::{Held, Open, Ui};
+use crate::ui::{Held, Open, UiInstance};
 
 /// A UI, and the steps of a frame that this module is.
 struct Bench {
@@ -20,7 +20,7 @@ struct Bench {
     file: FileId,
     host: Host,
     ambient: Ambient,
-    ui: Ui,
+    ui: UiInstance,
 }
 
 impl Bench {
@@ -29,7 +29,7 @@ impl Bench {
         let library = library(text);
         let file = library.file("test.ui").expect("just loaded");
         let mut bench = Self {
-            ui: Ui::new(&library, file, "test"),
+            ui: UiInstance::new(&library, file, "test"),
             library,
             file,
             host: Host::default(),
@@ -160,7 +160,7 @@ impl Bench {
     }
 }
 
-/// Steps 1, 2 and 4, as `Ui::update` takes them.
+/// Steps 1, 2 and 4, as `UiInstance::update` takes them.
 fn follow(ui: &mut UiState, library: &Library, host: &mut Host, ambient: Ambient) {
     frame(library, host, |frame| {
         frame.ambient = ambient;
@@ -422,7 +422,7 @@ fn what_was_laid_out_is_where_it_was() {
 fn a_new_node_hasn_t_entered() {
     let library = library("row a { text \"b\" }");
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test").0;
+    let mut ui = UiInstance::new(&library, file, "test").0;
     frame(&library, &mut Host::default(), |frame| {
         build(&mut ui, frame)
     });

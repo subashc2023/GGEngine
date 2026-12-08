@@ -13,7 +13,7 @@ use crate::ui::UiState;
 /// How far past the sides of a scroll's bar a click still takes it, in canvas units.
 const BAR_REACH: f32 = 6.0;
 
-/// See [`Ui::pointer_over`](crate::Ui::pointer_over).
+/// See [`UiInstance::pointer_over`](crate::UiInstance::pointer_over).
 ///
 /// A panel over a button doesn't lift the pointer off it: what keeps a click from the button keeps
 /// it from what's below the UI too.

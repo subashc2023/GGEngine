@@ -181,7 +181,7 @@
 //!   fills.
 //! - `terrain.ron`: terrain seen from above, without edges, from a seed (`TerrainGen`): seas,
 //!   coasts, grassland, forest, dry ground, hills and mountains by height and moisture, rivers, ore
-//!   patches, ruins built by wave function collapse, and caves winding through the mountains.
+//!   deposits, ruins built by wave function collapse, and caves winding through the mountains.
 //!   Ground draws between tiles, so coasts and banks round, and walls connect (`Joins`). Roofs
 //!   draw the mountain over its caves and shingles over the ruins (`Roof`). The land rises in
 //!   levels with cliffs and ramps between. A bridge climbs from each bank to a run high enough for

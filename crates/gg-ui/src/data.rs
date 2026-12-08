@@ -562,7 +562,7 @@ impl Model {
         }
     }
 
-    /// See [`Ui::set`](crate::Ui::set).
+    /// See [`UiInstance::set`](crate::UiInstance::set).
     ///
     /// - A name that isn't there, or is of another type, waits for [`tell`](Self::tell).
     /// - Text given to a slot that holds an image names one.
@@ -591,12 +591,13 @@ impl Model {
         }
     }
 
-    /// See [`Ui::declares`](crate::Ui::declares).
+    /// See [`UiInstance::declares`](crate::UiInstance::declares).
     pub(crate) fn declares(&self, name: &str) -> bool {
         self.find(name).is_some()
     }
 
-    /// See [`Ui::reset`](crate::Ui::reset). `template` is what the slots were made from.
+    /// See [`UiInstance::reset`](crate::UiInstance::reset). `template` is what the slots were made
+    /// from.
     pub(crate) fn reset(&mut self, name: &str, template: &Template) {
         let slot = self.find(name).and_then(|at| template.slots.get(at));
         if let Some(Holds::One(value)) = slot.map(|slot| &slot.holds) {
@@ -635,7 +636,7 @@ impl Model {
         }
     }
 
-    /// See [`Ui::set_fmt`](crate::Ui::set_fmt).
+    /// See [`UiInstance::set_fmt`](crate::UiInstance::set_fmt).
     pub(crate) fn set_fmt(&mut self, name: &str, value: fmt::Arguments<'_>) {
         let text = self.written(value);
         self.set(name, Data::Text(&text));
@@ -651,7 +652,7 @@ impl Model {
         text
     }
 
-    /// See [`Ui::list`](crate::Ui::list).
+    /// See [`UiInstance::list`](crate::UiInstance::list).
     pub(crate) fn list<'a>(&'a mut self, name: &str, warnings: &'a mut Warnings) -> ListWriter<'a> {
         self.clock += 1;
         let found = self.find(name);
@@ -879,7 +880,8 @@ impl Values for Model {
     }
 }
 
-/// Writes a list whole, as [`Ui::list`](crate::Ui::list) says. Dropping it ends the list.
+/// Writes a list whole, as [`UiInstance::list`](crate::UiInstance::list) says. Dropping it ends the
+/// list.
 #[derive(Debug)]
 pub struct ListWriter<'a> {
     model: &'a mut Model,
@@ -1066,7 +1068,7 @@ pub struct ItemWriter<'w, 'a> {
 }
 
 impl ItemWriter<'_, '_> {
-    /// Sets `field`, as [`Ui::set`](crate::Ui::set) sets a name.
+    /// Sets `field`, as [`UiInstance::set`](crate::UiInstance::set) sets a name.
     pub fn set<'v>(self, field: &str, value: impl Into<Data<'v>>) -> Self {
         self.list.set(field, value.into());
         self
@@ -1080,8 +1082,9 @@ impl ItemWriter<'_, '_> {
         self
     }
 
-    /// Sets `field` to text written from `value`, as [`Ui::set_fmt`](crate::Ui::set_fmt) sets a
-    /// name: `list.item(id).set_fmt("price", format_args!("{gold} g"))`.
+    /// Sets `field` to text written from `value`, as
+    /// [`UiInstance::set_fmt`](crate::UiInstance::set_fmt) sets a name:
+    /// `list.item(id).set_fmt("price", format_args!("{gold} g"))`.
     pub fn set_fmt(self, field: &str, value: impl fmt::Display) -> Self {
         let text = self.list.model.written(format_args!("{value}"));
         self.list.set(field, Data::Text(&text));

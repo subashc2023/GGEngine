@@ -126,7 +126,7 @@ pub enum AssetKind {
     Sound,
 }
 
-/// A value code sets: [`Ui::set`](crate::Ui::set).
+/// A value code sets: [`UiInstance::set`](crate::UiInstance::set).
 ///
 /// Numbers are `f64`s, so a whole number is exact up to 2^53.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -336,7 +336,8 @@ pub struct Mods {
 /// left, +Y down.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input<'a> {
-    /// A direction went down, or is due again while held ([`Ui::repeat`](crate::Ui::repeat)).
+    /// A direction went down, or is due again while held
+    /// ([`UiInstance::repeat`](crate::UiInstance::repeat)).
     Move {
         way: Way,
         repeat: bool,
@@ -405,8 +406,8 @@ pub enum UiValue {
     Number(f32),
     /// Whether a toggle is on.
     On(bool),
-    /// A stepper's or a drop-down's option, from 0. [`Ui::option`](crate::Ui::option) gives what it
-    /// says.
+    /// A stepper's or a drop-down's option, from 0.
+    /// [`UiInstance::option`](crate::UiInstance::option) gives what it says.
     Choice(usize),
     /// What's typed in a text field.
     Text(String),

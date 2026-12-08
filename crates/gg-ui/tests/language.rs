@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use gg_ui::{
-    AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source, Ui, key_of, number_of,
+    AssetKind, DEFAULT_THEME, Diagnostic, LIBRARY, Library, Source, UiInstance, key_of, number_of,
 };
 
 /// The plan's examples, and a shop written from the reference alone.
@@ -1314,7 +1314,7 @@ fn a_ui_takes_what_code_sets() {
     let file = library
         .load("hud.ui", FILES[2].1, &mut none())
         .expect("the HUD");
-    let mut ui = Ui::new(&library, file, "hud");
+    let mut ui = UiInstance::new(&library, file, "hud");
     ui.set("gold", 12);
     ui.set("over", true);
     ui.set_fmt("wave", format_args!("{}", 3));

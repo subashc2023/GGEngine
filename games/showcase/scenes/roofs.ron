@@ -116,7 +116,7 @@
                 caves_in: "M",
                 cave: "v",
                 mouth: "o",
-                patches: [
+                deposits: [
                     (
                         symbol: "i",
                         on: "dgT^",

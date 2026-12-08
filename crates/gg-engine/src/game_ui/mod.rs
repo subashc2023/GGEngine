@@ -433,7 +433,7 @@ impl GameUi {
 
     /// The UI itself, for tests to look into.
     #[cfg(test)]
-    pub(crate) fn ui(self, cx: &mut Context) -> &gg_ui::Ui {
+    pub(crate) fn ui(self, cx: &mut Context) -> &gg_ui::UiInstance {
         &cx.ui_parts().uis.state(self).ui
     }
 

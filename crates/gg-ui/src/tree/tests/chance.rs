@@ -220,7 +220,7 @@ struct Item {
 
 impl Set {
     /// Sets something at random in `ui`, and gives the slot's name.
-    fn set(&mut self, chance: &mut Chance, ui: &mut Ui) -> String {
+    fn set(&mut self, chance: &mut Chance, ui: &mut UiInstance) -> String {
         let which = chance.below(9);
         let name = match which {
             0 | 1 => {
@@ -323,7 +323,7 @@ impl Set {
     }
 
     /// Sets `only` in `ui` as it was last set, or everything that was.
-    fn give(&self, ui: &mut Ui, only: Option<&str>) {
+    fn give(&self, ui: &mut UiInstance, only: Option<&str>) {
         let due = |name: &str| only.is_none_or(|only| only == name);
         for (at, number) in self.numbers.iter().enumerate() {
             let name = format!("number{at}");
@@ -643,7 +643,7 @@ impl Run {
     /// Holds the tree to one made anew, and each node to what it had.
     fn compare(&mut self, had: &HashMap<u64, Had>, paths: &HashSet<String>) {
         let bench = &mut self.bench;
-        let mut fresh = Ui::new(&bench.library, bench.file, "fresh");
+        let mut fresh = UiInstance::new(&bench.library, bench.file, "fresh");
         self.set.give(&mut fresh, None);
         self.set.give_items(&mut fresh.0);
         follow(&mut fresh.0, &bench.library, &mut bench.host, bench.ambient);
@@ -841,7 +841,7 @@ fn chance_breaks_no_whole_frame() {
             .collect();
         let mut library = crate::testing::library(&file(&pieces, 0));
         let id = library.file("test.ui").expect("loaded");
-        let mut ui = Ui::new(&library, id, "trial");
+        let mut ui = UiInstance::new(&library, id, "trial");
         let mut set = Set::default();
         let mut host = Host::default();
         let mut paint = crate::Paint::default();

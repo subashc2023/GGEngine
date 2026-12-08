@@ -7,7 +7,7 @@ use crate::host::{By, Edit, Input, Mods, UiEvent, UiValue, Way};
 use crate::motion::bench::Bench;
 use crate::node::{Dirty, Life, Node, Part, Role, States, Widget};
 use crate::testing::grow;
-use crate::ui::{HeldBy, Open, Ui};
+use crate::ui::{HeldBy, Open, UiInstance};
 
 /// Every control with a sound for each event.
 const SOUNDS: &str = "
@@ -1618,7 +1618,7 @@ fn sounds_that_nobody_takes_are_bounded() {
 /// focus.
 #[test]
 fn everything_held_is_let_go() {
-    type Ends = fn(&mut Ui);
+    type Ends = fn(&mut UiInstance);
     let ends: [Ends; 2] = [|ui| ui.show(false), |ui| ui.set_input(false)];
     let hold = |input: &[Input<'_>]| {
         let mut bench = widgets_of(&WIDGETS.replace("focus: volume", "focus: difficulty"));
@@ -1638,7 +1638,7 @@ fn everything_held_is_let_go() {
         for ends in ends {
             let mut bench = hold(case);
             let ui = std::mem::replace(&mut bench.ui, grow("row nothing"));
-            let mut ui = Ui(ui);
+            let mut ui = UiInstance(ui);
             ends(&mut ui);
             let ui = ui.0;
             assert_eq!((ui.held, ui.open), (None, None), "case {at}");

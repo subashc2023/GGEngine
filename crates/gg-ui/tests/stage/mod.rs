@@ -6,7 +6,7 @@ use std::path::Path;
 use gg_core::math::Vec2;
 use gg_ui::{
     Ambient, Assets, Device, Diagnostic, FontId, Frame, ImageId, Input, Library, Measure, Paint,
-    Prompt, Rect, SoundId, Source, Ui, UiEvent,
+    Prompt, Rect, SoundId, Source, UiEvent, UiInstance,
 };
 
 /// Seconds between frames.
@@ -120,7 +120,7 @@ pub fn said(found: &[Diagnostic]) -> String {
 /// A UI, the library it's from, and what its last frame painted.
 pub struct Stage {
     pub library: Library,
-    pub ui: Ui,
+    pub ui: UiInstance,
     pub names: Names,
     pub ambient: Ambient,
     pub view: Vec2,
@@ -138,7 +138,7 @@ impl Stage {
         let file = library.load("test.ui", text, &mut Files);
         let file = file.unwrap_or_else(|found| panic!("{}\n{text}", said(&found)));
         Self {
-            ui: Ui::new(&library, file, "test"),
+            ui: UiInstance::new(&library, file, "test"),
             library,
             names: Names::default(),
             ambient: Ambient::default(),
@@ -150,7 +150,7 @@ impl Stage {
     }
 
     /// Lends `run` a frame, with the UI and what it paints.
-    fn lend<R>(&mut self, run: impl FnOnce(&mut Ui, &mut Paint, &mut Frame<'_>) -> R) -> R {
+    fn lend<R>(&mut self, run: impl FnOnce(&mut UiInstance, &mut Paint, &mut Frame<'_>) -> R) -> R {
         let mut frame = Frame {
             library: &self.library,
             measure: &mut Letters,

@@ -58,7 +58,7 @@ fn tiles_agree_however_theyre_made() {
 #[test]
 fn biomes_take_their_shares() {
     let terrain = TerrainGen {
-        patches: Vec::new(),
+        deposits: Vec::new(),
         sites: Vec::new(),
         rivers: 0.0,
         scale: 48.0,
@@ -80,9 +80,9 @@ fn biomes_take_their_shares() {
     }
 }
 
-/// Rivers, patches and sites each show, and sites stand only on what they may be on.
+/// Rivers, deposits and sites each show, and sites stand only on what they may be on.
 #[test]
-fn rivers_patches_and_sites_show() {
+fn rivers_deposits_and_sites_show() {
     let terrain = TerrainGen {
         seed: 3,
         ..TerrainGen::default()
@@ -161,7 +161,7 @@ fn digest_follows_the_generator() {
     changed.sites[0].example[1].push('#');
     assert_ne!(changed.digest(), digest);
     let mut changed = terrain;
-    changed.patches[0].share = 0.5;
+    changed.deposits[0].share = 0.5;
     assert_ne!(changed.digest(), digest);
 }
 
@@ -334,7 +334,7 @@ fn cliff_feet_block_walkers() {
 fn caves_wind_through_mountains_to_mouths() {
     let terrain = TerrainGen {
         seed: 6,
-        patches: Vec::new(),
+        deposits: Vec::new(),
         sites: Vec::new(),
         ..TerrainGen::default()
     };

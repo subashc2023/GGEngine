@@ -12,8 +12,8 @@ use gg_core::math::Vec2;
 use gg_core::{Error, Result};
 use gg_renderer::Viewport;
 use gg_ui::{
-    AssetKind, DEFAULT_THEME, Diagnostic, FileId, Frame, LIBRARY, Library, Paint, SoundId, Ui,
-    UiEvent, Way,
+    AssetKind, DEFAULT_THEME, Diagnostic, FileId, Frame, LIBRARY, Library, Paint, SoundId, UiEvent,
+    UiInstance, Way,
 };
 #[cfg(feature = "dev")]
 use gg_ui::{Data, InspectedData, InspectedNode, Key, Kind, Rect, UiValue};
@@ -126,7 +126,7 @@ struct Watch {
 
 /// A UI, and what the engine keeps of it beside gg-ui.
 pub(super) struct State {
-    pub(super) ui: Ui,
+    pub(super) ui: UiInstance,
     /// What its layer named it.
     pub(super) name: Arc<str>,
     #[cfg_attr(not(feature = "dev"), allow(dead_code, reason = "only tools list it"))]
@@ -324,7 +324,7 @@ impl Uis {
         let library = self.library.as_ref().expect("a file of it is loaded");
         let ui = GameUi(u32::try_from(self.states.len()).expect("fewer than 2^32 UIs"));
         self.states.push(State {
-            ui: Ui::new(library, self.files[file].id, name),
+            ui: UiInstance::new(library, self.files[file].id, name),
             name: name.into(),
             file,
             input: true,

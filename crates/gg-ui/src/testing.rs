@@ -18,7 +18,7 @@ use crate::node::{
 };
 use crate::style::StyleId;
 use crate::template::{Does, ExprId, Holds, Options, Step, Template, TemplateId, Values, cased};
-use crate::ui::{Ui, UiState};
+use crate::ui::{UiInstance, UiState};
 use crate::widgets::{self, PartNode};
 
 /// A host whose letters are all half an em wide, and whose handles are the order names came in.
@@ -168,7 +168,7 @@ pub(crate) fn library(text: &str) -> Library {
 pub(crate) fn grow(text: &str) -> UiState {
     let library = library(text);
     let file = library.file("test.ui").expect("just loaded");
-    let mut ui = Ui::new(&library, file, "test").0;
+    let mut ui = UiInstance::new(&library, file, "test").0;
     let mut host = Host::default();
     let compiled = ui.compiled.clone();
     ui.handles.find(&compiled.sheet, &mut host);

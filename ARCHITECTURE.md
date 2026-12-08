@@ -988,8 +988,8 @@ lines.
   - 10,000 dug chunks are 0.5 MB of a snapshot file's world and 0.1 MB packed for a joiner. A
     scene's text holds them in 5.7 MB, so scenes should hold a world's start and few edits.
 - **Terrain from above is noise read as shares, and sites solved by wave function collapse.** A
-  `TerrainGen` ([terrain.rs](crates/gg-engine/src/terrain.rs)) makes biomes, rivers, ore patches
-  and sites, each tile from its place alone, so it streams as a `TileGen` does.
+  `TerrainGen` ([terrain.rs](crates/gg-engine/src/terrain.rs)) makes biomes, rivers, ore
+  deposits and sites, each tile from its place alone, so it streams as a `TileGen` does.
   - Height and moisture are gradient noise, read through the noise's measured quantiles as the
     share of places below. So a biome's range says how much of the world it takes, whatever the
     seed or scale, and data can name "the lowest fifth" without knowing the noise.

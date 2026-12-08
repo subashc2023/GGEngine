@@ -60,7 +60,7 @@ pub enum InspectedData<'a> {
     List(Vec<(Key<'a>, Vec<(&'a str, Data<'a>)>)>),
 }
 
-/// See [`Ui::inspect`](crate::Ui::inspect).
+/// See [`UiInstance::inspect`](crate::UiInstance::inspect).
 pub(crate) fn inspect(ui: &UiState) -> Inspected<'_> {
     Inspected {
         nodes: nodes(ui),
