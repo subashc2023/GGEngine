@@ -797,11 +797,11 @@ impl Layer for Scene {
         }
     }
 
-    fn event(&mut self, _: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         let Self {
             actions, commands, ..
         } = self;
-        actions.event(event, |change| commands.push(change));
+        actions.event(cx, event, |change| commands.push(change));
         ControlFlow::Continue(())
     }
 }

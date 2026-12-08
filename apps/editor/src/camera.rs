@@ -453,7 +453,8 @@ impl OrbitCamera {
     /// camera, so the layers below don't act on them too.
     pub fn event(&mut self, event: &Event<'_>, screen: Screen, tool: Tool) -> ControlFlow<()> {
         let mut home = false;
-        self.actions.event(event, |change| {
+        // The editor's own controls, which a game's controls screen doesn't rebind.
+        self.actions.event_as_made(event, |change| {
             home |= change == Change::Pressed(Action::Home);
         });
         if home {

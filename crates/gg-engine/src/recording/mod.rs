@@ -1182,11 +1182,11 @@ mod tests {
             Some(&mut self.commands)
         }
 
-        fn event(&mut self, _: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
+        fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
             let Self {
                 actions, commands, ..
             } = self;
-            actions.event(event, |change| match change {
+            actions.event(cx, event, |change| match change {
                 Change::Axis(Act::Push, by) => commands.push(Control::Push(by)),
                 Change::Pressed(Act::Tap) => commands.push(Control::Tap),
                 _ => {}

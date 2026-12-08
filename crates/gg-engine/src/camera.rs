@@ -593,7 +593,7 @@ impl OrthographicCameraController {
     /// On a scroll, if the viewpoint isn't orthographic.
     pub fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Polled as it updates.
-        self.actions.event(event, |_| {});
+        self.actions.event(cx, event, |_| {});
         let Event::Scroll(scroll) = *event else {
             return ControlFlow::Continue(());
         };
@@ -716,7 +716,7 @@ impl FlyCameraController {
     /// A look sets the viewpoint as the game's view. Always returns `Continue`.
     pub fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
         // Actions are polled in update, except the drag: it must be held before the move is read.
-        self.actions.event(event, |_| {});
+        self.actions.event(cx, event, |_| {});
         match *event {
             Event::CursorMoved { x, y } => {
                 if let Some([from_x, from_y]) = self.cursor

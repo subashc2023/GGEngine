@@ -253,8 +253,8 @@ struct Held {
 /// unfocused.
 ///
 /// The player's own bindings ([`Context::rebind`]) lie over the game's, by the action's name.
-/// Actions fed through `event_shared` follow them, with no code in the game. Actions fed only
-/// through `event` keep the game's bindings.
+/// Actions fed through `event` or `event_shared` follow them, with no code in the game. Only
+/// [`event_as_made`](Self::event_as_made) keeps the game's bindings, for a tool's own controls.
 #[derive(Debug)]
 pub struct Actions<A> {
     /// Each action, its kind, and its value as of the last change given.
@@ -269,8 +269,8 @@ pub struct Actions<A> {
     described: Vec<(A, String)>,
     /// What [`describe_control`](Self::describe_control) lists.
     others: Vec<(Control, String)>,
-    /// The revision of the player's bindings these follow. `None` until
-    /// [`event_shared`](Self::event_shared) next looks, as after a binding is made.
+    /// The revision of the player's bindings these follow. `None` until [`event`](Self::event)
+    /// or [`event_shared`](Self::event_shared) next looks, as after a binding is made.
     followed: Option<u32>,
     /// How many bindings had been made when [`event_shared`](Self::event_shared) last told the
     /// run its actions' names, so a development build checks those scripts read.
@@ -390,12 +390,34 @@ impl<A: Copy + Eq + Debug> Actions<A> {
 
     /// Feeds an event and gives `changed` each action value the event changes.
     ///
-    /// It doesn't follow the player's own bindings: only
-    /// [`event_shared`](Self::event_shared) has the context that holds them.
-    ///
     /// Changes come in the order the actions were bound. An action rebound after
     /// [`unbind`](Self::unbind) comes last.
-    pub fn event(&mut self, event: &Event<'_>, changed: impl FnMut(Change<A>)) {
+    ///
+    /// It follows the player's own bindings ([`Context::rebind`]). Once a source changed, the next
+    /// event first lets go of everything held, like losing focus, so nothing sticks. Then the event
+    /// counts by the new bindings. A key held through the change counts from its next press.
+    ///
+    /// The changes stay in the run, as for a camera. [`event_shared`](Self::event_shared) also
+    /// shares them with the simulation and its scripts.
+    pub fn event(
+        &mut self,
+        cx: &mut Context,
+        event: &Event<'_>,
+        mut changed: impl FnMut(Change<A>),
+    ) {
+        if self.follow(&mut cx.bindings) {
+            self.held.clear();
+            self.changes(&mut changed);
+        }
+        self.event_as_made(event, changed);
+    }
+
+    /// Feeds an event like [`event`](Self::event), through the bindings as the game made them.
+    ///
+    /// The player's own bindings don't reach it. It's for a tool's own controls, which no player
+    /// rebinds, such as an editor's camera. A game's actions go through `event` or
+    /// [`event_shared`](Self::event_shared), so a controls screen's changes reach them.
+    pub fn event_as_made(&mut self, event: &Event<'_>, changed: impl FnMut(Change<A>)) {
         let level = |pressed| f32::from(u8::from(pressed));
         let moved = match *event {
             Event::Key {
@@ -446,9 +468,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
     /// scripts read it through `gg.action` (docs/LUAU.md's Actions). Use it for what the game's
     /// simulation does, and [`event`](Self::event) for what stays in the run, such as a camera.
     ///
-    /// It follows the player's own bindings ([`Context::rebind`]). Once a source changed, the next
-    /// event first lets go of everything held, like losing focus, so nothing sticks. Then the event
-    /// counts by the new bindings. A key held through the change counts from its next press.
+    /// It follows the player's own bindings like `event` does.
     ///
     /// A development build also tells the run the bound actions' names, as they're first bound
     /// or bound again. It warns `action.unknown` of a name a script reads that none has.
@@ -488,7 +508,7 @@ impl<A: Copy + Eq + Debug> Actions<A> {
             self.held.clear();
             self.changes(&mut share);
         }
-        self.event(event, share);
+        self.event_as_made(event, share);
     }
 
     /// Takes up the player's bindings, if they or the game's have changed since the last look.
@@ -665,7 +685,7 @@ mod tests {
     fn feed(actions: &mut Actions<Act>, events: &[Event<'_>]) -> Vec<Change<Act>> {
         let mut changes = Vec::new();
         for event in events {
-            actions.event(event, |change| changes.push(change));
+            actions.event_as_made(event, |change| changes.push(change));
         }
         changes
     }
@@ -905,7 +925,10 @@ mod tests {
         ];
         assert_eq!(*cx.player_input(), queued);
         // A plain event shares nothing.
-        actions.event(&Event::key(Key::KeyD, false, false), |_| {});
+        let mut released = Vec::new();
+        let up = Event::key(Key::KeyD, false, false);
+        actions.event(&mut cx, &up, |change| released.push(change));
+        assert_eq!(released, [Change::Axis2(Act::Move, Vec2::ZERO)]);
         assert_eq!(cx.player_input().len(), 3);
     }
 

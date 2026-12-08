@@ -520,7 +520,8 @@ pub(crate) type Passed = std::convert::Infallible;
 ///    client a little more or fewer ([`Stack::paced`]). The world's time scale stretches the time
 ///    owed ([`World::set_time_scale`](crate::World::set_time_scale)). It runs only the ticks a
 ///    lockstep peer's inputs have come for. Each tick copies where the world's entities are as it
-///    starts. A held world runs none ([`Context::hold_world`]).
+///    starts. A held world runs none ([`Context::hold_world`]), except the steps the tool API asks
+///    for while it pauses the run.
 /// 4. Updates the layers.
 /// 5. Draws the world after them, between where the last tick found it and where it left it, as
 ///    far on as the frame is past the tick. A client's other players are drawn by
@@ -580,8 +581,9 @@ pub(crate) fn run_frame(
         cx.capture(between);
         stack.tick(cx, tick)
     };
-    // Held, the world owes nothing, so letting it go on doesn't catch up.
-    if !held {
+    // Held, the world owes nothing, so letting it go on doesn't catch up. Paused, it runs only the
+    // steps the tool API asked for, whose `step` waits for them.
+    if !held || stepper.paused() {
         stepper.step(owed, tick, || start.elapsed().mul_f64(scale));
     }
     #[cfg(feature = "dev")]
@@ -1322,6 +1324,34 @@ pub(crate) mod tests {
             frames(&mut cx, 1);
             assert_eq!(seen.borrow().0, 4);
         }
+    }
+
+    /// A held world runs the steps the tool API asks for, which its `step` waits for, and only
+    /// those.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn a_held_world_runs_the_steps_the_tool_api_asks_for() {
+        let counts = Counts::default();
+        let seen = counts.0.clone();
+        let mut stack = Stack::default();
+        stack.push_layer(counts);
+        let (mut cx, mut stepper) = (Context::seeded(1), Stepper::default());
+        let mut frames = |cx: &mut Context, stepper: &mut Stepper| {
+            for _ in 0..3 {
+                assert!(run_frame(&mut stack, cx, Tick::DT, stepper, None).is_none());
+            }
+        };
+        cx.hold_world(true);
+        // As the tool API's `step` asks: it answers once the run's ticks reach `until`.
+        stepper.step_by(3);
+        let until = stepper.ticks + stepper.steps();
+        frames(&mut cx, &mut stepper);
+        assert_eq!((stepper.ticks, seen.borrow().0), (until, 3), "stepped");
+        frames(&mut cx, &mut stepper);
+        assert_eq!(seen.borrow().0, 3, "paused, and no more asked for");
+        stepper.resume();
+        frames(&mut cx, &mut stepper);
+        assert_eq!(seen.borrow().0, 3, "held");
     }
 
     /// Moves a sprite, a camera and an emitter of particles a step a tick.

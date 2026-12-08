@@ -927,6 +927,17 @@ impl World {
     /// `world.query_mut::<(&Velocity, &mut Transform)>()`. `for_each` is the tightest loop,
     /// over each table's columns.
     ///
+    /// A `&mut T` term marks every row of its column changed, in each table the query reaches.
+    /// It marks them as the query reaches the table, whether or not a row is written.
+    ///
+    /// - So whatever costs what changed pays for those tables whole: the world's hash, drawing's
+    ///   placement and a server's states.
+    /// - That suits a system that changes every row. A system that changes a few of many rows
+    ///   finds them with [`query`](Self::query), then changes each through
+    ///   [`fetch_mut`](Self::fetch_mut) or [`get_mut`](Self::get_mut), which mark that row only.
+    /// - A marker, such as [`Asleep`](crate::Asleep) with [`Without`], keeps rows that won't change
+    ///   out of the query's tables.
+    ///
     /// # Panics
     ///
     /// If `Q` names a component twice: two terms would reach the same values.

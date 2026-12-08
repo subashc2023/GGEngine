@@ -54,7 +54,8 @@ pub struct QueryIterMut<'w, Q: Query> {
     tables: slice::IterMut<'w, Table>,
     needs: Option<Q::Needs>,
     rows: Option<Q::Fetch<'w>>,
-    /// The tick that marks the `&mut` terms' columns changed, at all rows, in each table reached.
+    /// The tick that marks the `&mut` terms' columns changed, at all rows, in each table reached,
+    /// written or not ([`World::query_mut`](super::World::query_mut) says what that costs).
     tick: u64,
 }
 
@@ -929,6 +930,45 @@ mod tests {
         world.despawn(b).expect("alive");
         assert!(world.fetch_mut::<&mut Visits>(b).is_none());
         assert!(world.fetch::<Entity>(b).is_none());
+    }
+
+    /// `query_mut` marks every row of a `&mut` term's column changed in each table it reaches, as
+    /// it reaches the table, written or not. A table it doesn't reach stays unmarked. `fetch_mut`
+    /// marks only its row.
+    #[test]
+    fn query_mut_marks_whole_columns_of_the_tables_it_reaches() {
+        let mut world = World::default();
+        let plain = [(); 3].map(|()| world.spawn((Visits(0), Order(0))));
+        let marked = [(); 3].map(|()| world.spawn((Visits(0), Order(0), M1)));
+        let id = world.component::<Visits>().expect("registered");
+        let changed_at = |world: &World, tick: u64, entities: &[Entity]| -> Vec<bool> {
+            let at = |&entity: &Entity| {
+                let (table, row) = world.table_row(entity).expect("alive");
+                let marks = world.tables()[table as usize]
+                    .changed(id)
+                    .expect("a column");
+                marks.row(row as usize) == tick
+            };
+            entities.iter().map(at).collect()
+        };
+
+        world.advance();
+        let tick = world.change_tick();
+        let first = world.query_mut::<&mut Visits>().next();
+        assert_eq!(first, Some(&mut Visits(0)), "read, not written");
+        assert_eq!(changed_at(&world, tick, &plain), [true; 3]);
+        assert_eq!(changed_at(&world, tick, &marked), [false; 3], "not reached");
+
+        world.advance();
+        let tick = world.change_tick();
+        let written = world.query_mut::<(&M1, &mut Visits)>().take(1);
+        written.for_each(|(_, visits)| visits.0 += 1);
+        assert_eq!(changed_at(&world, tick, &marked), [true; 3], "one written");
+
+        world.advance();
+        let tick = world.change_tick();
+        world.fetch_mut::<&mut Visits>(marked[1]).expect("found").0 += 1;
+        assert_eq!(changed_at(&world, tick, &marked), [false, true, false]);
     }
 
     /// A panic in `f` reaches `par_for_each`'s caller with its payload, on one thread and four,

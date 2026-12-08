@@ -6,7 +6,8 @@
 //!   know nothing of them.
 //! - They're kept in [`KEPT`], read as a windowed run starts and written at each change.
 //! - The layers' [`Actions`](super::Actions) follow them as events come
-//!   ([`Actions::event_shared`](super::Actions::event_shared)).
+//!   ([`Actions::event`](super::Actions::event) and
+//!   [`event_shared`](super::Actions::event_shared)).
 
 use gg_core::{Error, Result};
 use ron::extensions::Extensions;
@@ -461,7 +462,7 @@ impl Context {
     /// Binds slot `slot` of action `name` to `source` for this player, and keeps it for later runs.
     ///
     /// `slot` counts the action's [slots](BoundAction::slots). Every layer's actions of that name
-    /// that are fed through [`Actions::event_shared`](super::Actions::event_shared) follow.
+    /// follow, unless fed through [`Actions::event_as_made`](super::Actions::event_as_made).
     ///
     /// - A source another slot has is taken from it, and that slot has none until it's bound again.
     ///   The slots that lost it are returned, for a screen to say so. Two slots the game bound to
@@ -889,5 +890,36 @@ mod tests {
         assert!(cx.bindings.stale());
         assert!(changes.contains(&Change::Pressed(Act::Dash)), "{changes:?}");
         assert_eq!(slot(&cx, "Dash", 0), Some(J));
+    }
+
+    /// A plain `event` follows the player's bindings like `event_shared`, sharing nothing. A key
+    /// held through a rebinding lets go first. `event_as_made` keeps the game's bindings.
+    #[test]
+    fn a_plain_event_follows_the_player_s_bindings_and_event_as_made_keeps_the_game_s() {
+        let scratch = Scratch::new("bindings-plain");
+        let mut cx = Context::seeded(1);
+        cx.keep_state_in(scratch.0.clone());
+        let (mut plain, mut made) = (actions(), actions());
+        cx.bindings.list(vec![("Game", plain.controls())]);
+        let mut fed = |cx: &mut Context, source, pressed| {
+            let mut changes = Vec::new();
+            plain.event(cx, &event(source, pressed), |change| changes.push(change));
+            changes
+        };
+        let (pressed, released) = (Change::Pressed(Act::Dash), Change::Released(Act::Dash));
+        assert_eq!(fed(&mut cx, SHIFT, true), [pressed]);
+        assert_eq!(cx.rebind("Dash", 0, J).expect("bound"), []);
+        // Shift, held through the rebinding, lets go first.
+        assert_eq!(fed(&mut cx, J, true), [released, pressed]);
+        assert_eq!(fed(&mut cx, J, false), [released]);
+        let shift = [fed(&mut cx, SHIFT, false), fed(&mut cx, SHIFT, true)];
+        assert!(shift.iter().all(Vec::is_empty), "Shift no longer dashes");
+        assert!(cx.player_input().is_empty(), "nothing shared");
+
+        let mut changes = Vec::new();
+        made.event_as_made(&event(J, true), |change| changes.push(change));
+        assert!(changes.is_empty(), "J dashes only as the player bound it");
+        made.event_as_made(&event(SHIFT, true), |change| changes.push(change));
+        assert_eq!(changes, [Change::Pressed(Act::Dash)]);
     }
 }

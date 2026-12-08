@@ -3920,10 +3920,10 @@ struct Controlled {
 }
 
 impl crate::Layer for Controlled {
-    fn event(&mut self, _: &mut Context, event: &Event<'_>) -> std::ops::ControlFlow<()> {
+    fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> std::ops::ControlFlow<()> {
         let changes = &self.changes;
         self.actions
-            .event(event, |change| changes.borrow_mut().push(change));
+            .event(cx, event, |change| changes.borrow_mut().push(change));
         std::ops::ControlFlow::Continue(())
     }
 
