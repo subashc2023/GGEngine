@@ -244,7 +244,7 @@ fn the_layers_inspector_edits_through_the_run_and_hears_back_as_it_updates() {
     let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
     let mut output = egui.run_ui(egui::RawInput::default(), |root| {
         dock.begin(root);
-        stack.ui(&mut cx, &mut crate::Ui::new(root, &mut dock));
+        stack.dev_ui(&mut cx, &mut crate::DevUi::new(root, &mut dock));
         dock.end(root);
     });
     output.textures_delta.clear();

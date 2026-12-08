@@ -241,13 +241,13 @@ line declares it. Then:
 `Game::new` and `Self::new` name the method, `x.fire()` any method `fire`. A trait impl's method,
 but for a layer's, and a function nothing names count as run as the game runs, where patches reach.
 A game waiting for a rebuild gets one at any change; a restarted one gets the edits since its build
-patched in at once. A layer's own methods (`update`, `tick`, `event`, `ui`, `commands`...) patch, as
-the engine calls each through the patch table. `gg rebuild` asks for a rebuild, as for an edit
-patched in to code the game reaches only through `dyn` objects or function pointers of its own that
-it keeps. A patch never answered (`patch_unanswered`) is sent again with every edit since the build.
-The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the sources
-match the running build again after a failed rebuild, `recovered` says so, and the failure leaves
-the run's state.
+patched in at once. A layer's own methods (`update`, `tick`, `event`, `dev_ui`, `commands`...)
+patch, as the engine calls each through the patch table. `gg rebuild` asks for a rebuild, as for an
+edit patched in to code the game reaches only through `dyn` objects or function pointers of its own
+that it keeps. A patch never answered (`patch_unanswered`) is sent again with every edit since the
+build. The game logs failures as warnings too: `gg.patch_failed`, `gg.rebuild_failed`. Once the
+sources match the running build again after a failed rebuild, `recovered` says so, and the failure
+leaves the run's state.
 
 Builds leave out PACKAGE's test code, so while the game runs every edit and nothing builds, `run`
 checks it in the background: `cargo check --tests`, at a low priority, stopped by a change or
@@ -484,9 +484,9 @@ hold only waits. Fails as `gg wait` does, and with `gg.no_rebuild` as `gg hold` 
                 details: "\
 For an edit patched in that the game won't run again, as in a function it reaches only through `dyn`
 objects or function pointers of its own that it keeps. A layer's own methods (`update`, `tick`,
-`event`, `ui`, `commands`...) patch: the engine calls each through the patch table. `run` restarts
-the game in place by itself for code only a layer's `load` or `restored` reach, and rebuilds for
-code only `main` reaches. `run` takes the request at
+`event`, `dev_ui`, `commands`...) patch: the engine calls each through the patch table. `run`
+restarts the game in place by itself for code only a layer's `load` or `restored` reach, and
+rebuilds for code only `main` reaches. `run` takes the request at
 once. Once no patch or build is under way, it rebuilds with every edit saved (`rebuilding`,
 why `` `gg rebuild` asked ``) and restarts the game, as an edit no patch carries does. Then
 `rebuild` waits at most `--timeout` (300 s) for the game to run the new build, and prints what

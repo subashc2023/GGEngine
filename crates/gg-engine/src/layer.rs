@@ -56,7 +56,7 @@ use gg_renderer::{
 #[cfg(doc)]
 use crate::App;
 #[cfg(feature = "dev")]
-use crate::Ui;
+use crate::DevUi;
 use crate::args::Conditions;
 #[cfg(feature = "dev")]
 use crate::asset_watch::AssetWatch;
@@ -99,13 +99,13 @@ use crate::{Controls, Entity, EntityId, Event, Input, World};
 /// | The run starts, bottom up | [`load`], then [`attach`] or [`try_attach`], or [`restored`] from a snapshot |
 /// | Each tick, 64 a second | [`commands`] read, then [`tick`] |
 /// | Each input event, top down | [`event`] |
-/// | Each frame, after its ticks | [`update`], then [`ui`] in a build with `dev` |
+/// | Each frame, after its ticks | [`update`], then [`dev_ui`] in a build with `dev` |
 /// | A SyncTest reruns a tick | [`swapped`] |
 /// | The run ends, top down | [`detach`] |
 /// | The run starts, an action is bound since, or the tool API asks | [`actions`] |
 ///
-/// Every method defaults to nothing. Keeping `ui`'s default also tells the engine the layer draws
-/// no UI.
+/// Every method defaults to nothing. Keeping `dev_ui`'s default also tells the engine the layer
+/// draws no UI.
 ///
 /// The world changes only as layers attach and detach, and at their ticks. Otherwise a layer reads
 /// the world and queues commands, data of its own, for its next tick to apply. So the simulation
@@ -129,7 +129,7 @@ use crate::{Controls, Entity, EntityId, Event, Input, World};
 /// [`tick`]: Self::tick
 /// [`event`]: Self::event
 /// [`update`]: Self::update
-/// [`ui`]: Self::ui
+/// [`dev_ui`]: Self::dev_ui
 /// [`swapped`]: Self::swapped
 /// [`detach`]: Self::detach
 /// [`actions`]: Self::actions
@@ -253,11 +253,11 @@ pub trait Layer {
     /// default, with OS-framed windows and no [view panel](crate::App::view_panel). Their frames
     /// neither collect egui's input nor tessellate an empty UI.
     ///
-    /// Only a build with `dev` has this method, [`Ui`] and egui. So a game that ships puts its own
-    /// `ui` behind its own `dev` feature: `#[cfg(feature = "dev")]`.
+    /// Only a build with `dev` has this method, [`DevUi`] and egui. So a game that ships puts its
+    /// own `dev_ui` behind its own `dev` feature: `#[cfg(feature = "dev")]`.
     #[cfg(feature = "dev")]
-    fn ui(&mut self, _cx: &mut Context, ui: &mut Ui<'_>) {
-        ui.default_ui(type_name::<Self>());
+    fn dev_ui(&mut self, _cx: &mut Context, ui: &mut DevUi<'_>) {
+        ui.default_dev_ui(type_name::<Self>());
     }
 }
 

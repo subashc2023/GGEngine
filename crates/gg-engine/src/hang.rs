@@ -59,7 +59,7 @@ pub(crate) enum Region {
     /// One tick. Each tick that runs again, as in a rollback, is one of its own.
     Tick,
     /// The engine's drawing of the world, which makes what it draws of it where no tick has, as a
-    /// generator's sites. The layers' `update` and `ui`, which may open a dialog, aren't in it.
+    /// generator's sites. The layers' `update` and `dev_ui`, which may open a dialog, aren't in it.
     Draw,
     /// Content that a tick, a frame or another run's world has the run load or make: the game's
     /// scene, cells and assets, and a generator's whole map. A slow disk or CPU may take long over

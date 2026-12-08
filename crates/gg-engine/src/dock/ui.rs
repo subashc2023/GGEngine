@@ -48,32 +48,33 @@ const OVER_VIEW: f32 = 8.0;
 /// The menu the dock adds its items to.
 const VIEW_MENU: &str = "View";
 
-/// What [`Layer::ui`](crate::Layer::ui) draws through: panels, which the user docks, and egui for
-/// everything else.
-pub struct Ui<'a> {
+/// What [`Layer::dev_ui`](crate::Layer::dev_ui) draws through: panels, which the user docks, and
+/// egui for everything else.
+pub struct DevUi<'a> {
     root: &'a mut egui::Ui,
     dock: &'a mut Dock,
-    /// The type of the last layer whose `ui` was the default, since the stack last asked. The
-    /// default `ui` draws nothing.
-    default_ui: Option<&'static str>,
+    /// The type of the last layer whose `dev_ui` was the default, since the stack last asked. The
+    /// default `dev_ui` draws nothing.
+    default_dev_ui: Option<&'static str>,
 }
 
-impl<'a> Ui<'a> {
+impl<'a> DevUi<'a> {
     pub(crate) fn new(root: &'a mut egui::Ui, dock: &'a mut Dock) -> Self {
         Self {
             root,
             dock,
-            default_ui: None,
+            default_dev_ui: None,
         }
     }
 
-    /// Notes that layer type `layer`'s `ui` is [`Layer::ui`](crate::Layer::ui)'s default.
-    pub(crate) fn default_ui(&mut self, layer: &'static str) {
-        self.default_ui = Some(layer);
+    /// Notes that layer type `layer`'s `dev_ui` is the default
+    /// [`Layer::dev_ui`](crate::Layer::dev_ui).
+    pub(crate) fn default_dev_ui(&mut self, layer: &'static str) {
+        self.default_dev_ui = Some(layer);
     }
 
-    pub(crate) fn take_default_ui(&mut self) -> Option<&'static str> {
-        self.default_ui.take()
+    pub(crate) fn take_default_dev_ui(&mut self) -> Option<&'static str> {
+        self.default_dev_ui.take()
     }
 
     /// Shows panel `name` this frame, drawing `add_contents` in it when its tab is showing.
@@ -280,7 +281,7 @@ pub(crate) struct Dock {
     drawn: HashSet<NodeId>,
     /// Panels shown this frame that the layout lacks, placed as the frame ends.
     new: Vec<String>,
-    /// Where layers float panels the layout lacks, by name ([`Ui::float_new`]).
+    /// Where layers float panels the layout lacks, by name ([`DevUi::float_new`]).
     floats: Vec<(&'static str, Align2, Vec2)>,
     /// A tab clicked this frame. Its panel shows from the next frame, so the layout holds still
     /// while panels draw.
@@ -365,7 +366,7 @@ pub(crate) fn senses_press(egui: &Context, pos: Pos2) -> bool {
 pub(crate) enum Under {
     /// A dockspace's view, clear of what's over it.
     View,
-    /// UI that [`Ui::over_view`] shows over the view.
+    /// UI that [`DevUi::over_view`] shows over the view.
     Overlay,
     /// Anything else: egui's.
     Other,
@@ -498,7 +499,7 @@ impl Dock {
         }
     }
 
-    /// What's at `pos` in the main window's points as the last frame drew it: [`Ui::over_view`]
+    /// What's at `pos` in the main window's points as the last frame drew it: [`DevUi::over_view`]
     /// UI; the view, clear of groups, menus and its floating group's bottom-right resize grip; or
     /// else egui's.
     pub(crate) fn under(&self, egui: &Context, pos: Pos2) -> Under {
@@ -518,12 +519,12 @@ impl Dock {
         }
     }
 
-    /// Sets [`Ui::view_focused`]'s answer. Called as the frame starts.
+    /// Sets [`DevUi::view_focused`]'s answer. Called as the frame starts.
     pub(crate) fn set_view_focused(&mut self, focused: bool) {
         self.view_focused = focused && self.is_dockspace();
     }
 
-    /// Whether [`Ui::focus_view`] was called since this was last asked.
+    /// Whether [`DevUi::focus_view`] was called since this was last asked.
     pub(crate) fn take_focus_asked(&mut self) -> bool {
         mem::take(&mut self.focus_asked)
     }
@@ -541,7 +542,7 @@ impl Dock {
         (!on_view).then(|| spot.rect.center())
     }
 
-    /// [`Ui::over_view`]: an area of the view's layer's order. The area is a sublayer, and egui
+    /// [`DevUi::over_view`]: an area of the view's layer's order. The area is a sublayer, and egui
     /// forgets it as each frame ends.
     fn show_over_view<R>(
         &mut self,
@@ -576,7 +577,7 @@ impl Dock {
         Some(shown.inner)
     }
 
-    /// [`Ui::cover`]: an area of the middle order, like floating groups.
+    /// [`DevUi::cover`]: an area of the middle order, like floating groups.
     ///
     /// egui raises it above them all because it's a new area. It stays there because nothing under
     /// it is pressed. Its own presses stop any presses going through.

@@ -66,8 +66,8 @@
 //! - the project's manifest and assets' ID files;
 //! - hot reload of shaders, textures, models, fonts, prefabs, UIs, sounds and music;
 //! - the OS's file dialogs;
-//! - egui's UI, which layers draw in `Layer::ui`, through `Ui`: the dock, its title bars, the
-//!   Inspector and Performance panels, and a game's [`DebugOverlays`].
+//! - egui's UI, which layers draw in `Layer::dev_ui`, through `DevUi`: the dock, its title bars,
+//!   the Inspector and Performance panels, and a game's [`DebugOverlays`].
 //!
 //! Below is a game in one file: a square turning before a camera. [`prelude`] names what most games
 //! use. `cargo gg new` makes a game like it, with its world in a scene file. `app` builds the game.
@@ -377,11 +377,12 @@ pub use data::{Data, DataValue, Prototype};
 pub use debug_overlays::DebugOverlays;
 #[cfg(feature = "dev")]
 #[doc(inline)]
-pub use dock::Ui;
+pub use dock::DevUi;
 pub use ecs::Deferred;
 #[doc(inline)]
 pub use ecs::{Bundle, Component, Entity, EntityId, Parent, Query, Resource, World};
-/// The UI library [`Layer::ui`] draws with. Apps use it from here to share the engine's version.
+/// The UI library [`Layer::dev_ui`] draws with. Apps use it from here to share the engine's
+/// version.
 #[cfg(feature = "dev")]
 pub use egui;
 pub use environment::{AutoExposure, Environment};
@@ -1042,13 +1043,13 @@ impl App {
     /// Games keep the OS's frame, and so does a build without `dev`. On macOS the OS keeps its
     /// buttons and edges.
     ///
-    /// - The layers' [`Ui::menu`] menus sit behind a button in the main window's title bar.
+    /// - The layers' [`DevUi::menu`] menus sit behind a button in the main window's title bar.
     /// - Torn-off panels' tab bars are their windows' title bars.
     /// - The dock adds a View menu after the layers' menus. It opens and closes panels and saves,
     ///   loads and resets the layout.
     /// - Tabs get a menu that closes their panels.
     /// - Title bar buttons hide and show the panels left of, below and right of the game's view
-    ///   ([`Ui::panel`]).
+    ///   ([`DevUi::panel`]).
     #[must_use]
     pub fn custom_title_bar(self) -> Self {
         Self {
@@ -1083,13 +1084,13 @@ impl App {
     ///
     /// - mouse presses and the wheel over the view, and the drags those start;
     /// - keys while no egui widget has focus, no egui modal is open and the view shows, if the view
-    ///   has focus or the cursor is over it (or [`Ui::over_view`]'s content) while egui drags none
-    ///   of its widgets;
+    ///   has focus or the cursor is over it (or [`DevUi::over_view`]'s content) while egui drags
+    ///   none of its widgets;
     /// - modifier keys pressed anywhere while no egui widget has focus, and every release.
     ///
-    /// A press on the view or [`Ui::over_view`]'s content gives the view focus, like
-    /// [`Ui::focus_view`]. A press elsewhere takes focus away. The view has focus as the app
-    /// starts, and [`Ui::view_focused`] tells whether it has. A build without `dev` changes
+    /// A press on the view or [`DevUi::over_view`]'s content gives the view focus, like
+    /// [`DevUi::focus_view`]. A press elsewhere takes focus away. The view has focus as the app
+    /// starts, and [`DevUi::view_focused`] tells whether it has. A build without `dev` changes
     /// nothing: the view fills the window, and its input goes to the layers.
     #[must_use]
     pub fn view_panel(self, name: &'static str) -> Self {

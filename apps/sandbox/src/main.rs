@@ -15,7 +15,7 @@ use std::time::Duration;
 use gg_engine::egui::{self, ViewportCommand, ViewportId};
 use gg_engine::math::{self, EulerRot};
 use gg_engine::prelude::*;
-use gg_engine::{OrthographicCameraController, Ui, Viewpoint};
+use gg_engine::{DevUi, OrthographicCameraController, Viewpoint};
 use tracing::{error, info};
 
 fn main() -> ExitCode {
@@ -417,7 +417,7 @@ impl Layer for Sandbox {
         ControlFlow::Continue(())
     }
 
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let (mut save, mut reload) = (false, false);
         ui.menu("File", |ui| {
             save = ui.button("Save the grid").clicked();

@@ -98,7 +98,7 @@ impl Game {
         self.talker.is_some() && !waits && self.closing == Closing::No && !self.hub_shows()
     }
 
-    /// Does what the File menu's `item` does, from [`Layer::ui`].
+    /// Does what the File menu's `item` does, from [`Layer::dev_ui`].
     ///
     /// The menu, a shortcut or a refusal chooses `item`.
     ///

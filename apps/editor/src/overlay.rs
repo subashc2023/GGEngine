@@ -40,7 +40,7 @@ const GIZMO: f32 = 2.0 * (REACH + BALL) + 4.0;
 /// The height of the label under the gizmo, in points.
 const LABEL: f32 = 18.0;
 /// How far in from the view's edges a [`label`] shows, in points. It's as far in as
-/// [`Ui::over_view`](gg_engine::Ui::over_view) places the toolbar and the gizmo.
+/// [`DevUi::over_view`](gg_engine::DevUi::over_view) places the toolbar and the gizmo.
 const INSET: f32 = 8.0;
 
 /// The list of what the view shows, before its images, with the toolbar's names.
@@ -186,7 +186,7 @@ impl Default for Toolbar {
 #[derive(Debug, Default, PartialEq)]
 pub struct Placement {
     /// Where its grip's drag last left it, from the view's top left, where
-    /// [`Ui::over_view`](gg_engine::Ui::over_view) places it, in points.
+    /// [`DevUi::over_view`](gg_engine::DevUi::over_view) places it, in points.
     offset: egui::Vec2,
     folded: bool,
     /// Its size as it last showed, in points.
@@ -301,10 +301,10 @@ impl Toolbar {
     /// the frame's start.
     ///
     /// The toolbar stays within `view`, as far in from its edges as from its top left. Returns the
-    /// offset for [`Ui::over_view`](gg_engine::Ui::over_view), kept within the view as it is now.
-    /// Unfolded, or in a smaller view, the toolbar shows further in than its grip left it. It goes
-    /// back as it folds or the view grows. Call this before the toolbar shows, so it keeps up with
-    /// the pointer.
+    /// offset for [`DevUi::over_view`](gg_engine::DevUi::over_view), kept within the view as it is
+    /// now. Unfolded, or in a smaller view, the toolbar shows further in than its grip left it. It
+    /// goes back as it folds or the view grows. Call this before the toolbar shows, so it keeps up
+    /// with the pointer.
     pub fn place(&mut self, egui: &egui::Context, view: Rect) -> egui::Vec2 {
         let placement = &mut self.placement;
         let room = view.size() - egui::Vec2::splat(2.0 * INSET) - placement.size;
@@ -1430,7 +1430,7 @@ mod tests {
         assert!(seen.position.abs_diff_eq(want.position, 1e-5));
     }
 
-    /// A pass of `toolbar` over `view`, placed as [`Ui::over_view`](gg_engine::Ui::over_view)
+    /// A pass of `toolbar` over `view`, placed as [`DevUi::over_view`](gg_engine::DevUi::over_view)
     /// places it, with `events`. Returns its grip's middle.
     fn show_toolbar(
         ctx: &egui::Context,

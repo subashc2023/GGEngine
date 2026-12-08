@@ -42,7 +42,7 @@ ARCHITECTURE.md: check the rest yourself.
 
 A crate's docs are its root `//!` and its items' docs (`cargo doc --no-deps --open`, or the source).
 
-- What games use (`App`, `Layer`, `Context`, `Ui`, the world, assets, input): [gg-engine's
+- What games use (`App`, `Layer`, `Context`, `DevUi`, the world, assets, input): [gg-engine's
   root](crates/gg-engine/src/lib.rs) and its `prelude`. Working in it: [its
   AGENTS.md](crates/gg-engine/AGENTS.md).
 - Rendering: [ARCHITECTURE.md's Rendering](ARCHITECTURE.md#rendering), [gg-renderer's

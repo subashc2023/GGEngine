@@ -662,7 +662,7 @@ fn inspector_frame(cx: &mut Context, stack: &mut Stack) {
     let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
     let mut output = egui.run_ui(egui::RawInput::default(), |root| {
         dock.begin(root);
-        stack.ui(cx, &mut crate::Ui::new(root, &mut dock));
+        stack.dev_ui(cx, &mut crate::DevUi::new(root, &mut dock));
         dock.end(root);
     });
     output.textures_delta.clear();

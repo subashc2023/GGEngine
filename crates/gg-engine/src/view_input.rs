@@ -166,7 +166,7 @@ impl ViewInput {
     ///
     /// egui's focus would keep the keys: a text field keeps focus until a click elsewhere, and a
     /// drag isn't a click. A layer's control calls this too:
-    /// [`Ui::focus_view`](crate::Ui::focus_view).
+    /// [`DevUi::focus_view`](crate::DevUi::focus_view).
     pub(crate) fn give_focus(&mut self, egui: &egui::Context) {
         egui.memory_mut(|memory| memory.stop_text_input());
         self.focus(true);

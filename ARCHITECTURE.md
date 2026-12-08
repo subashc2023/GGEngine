@@ -197,8 +197,8 @@ Checks enforce some rules, and review checks the rest:
 
 Only `dev` has egui, so shipped games link none of it.
 
-- `Layer::ui`, `Ui` and the `gg_engine::egui` re-export are behind `dev`. A game that ships puts its
-  own `ui` behind its own `dev`.
+- `Layer::dev_ui`, `DevUi` and the `gg_engine::egui` re-export are behind `dev`. A game that ships
+  puts its own `dev_ui` behind its own `dev`.
 - `dev` turns on gg-renderer's `egui`, the pass that draws egui's meshes.
 - The Inspector and the debug overlays stay as layers that do nothing, because recordings name an
   app's layers.
@@ -1738,8 +1738,8 @@ egui is the development UI. In development builds, egui is the top overlay.
 - The tool API's input takes the same path. egui's next pass hears it, and the layers get what egui
   doesn't keep.
 - An app that draws no egui UI stops running egui.
-- The dock, through `Ui`, is the engine's own, because egui's docking crates can't put a panel in a
-  window of its own.
+- The dock, through `DevUi`, is the engine's own, because egui's docking crates can't put a panel
+  in a window of its own.
   - Panels dock around a central area that stays the game's.
   - Panels can also float, over the main window or in windows of their own.
 - Tools take a dockspace (`App::view_panel`). There the game's view is a panel too but never leaves

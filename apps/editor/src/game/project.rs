@@ -226,7 +226,8 @@ impl Game {
         }
     }
 
-    /// Picks a project's manifest with the OS's dialog, from [`Layer::ui`], and opens its project.
+    /// Picks a project's manifest with the OS's dialog, from [`Layer::dev_ui`], and opens its
+    /// project.
     ///
     /// The project opens as [`switch_to`](Self::switch_to) does. The hub says why if the
     /// manifest's folder isn't a project's or the manifest doesn't read.
@@ -257,7 +258,7 @@ impl Game {
         }
     }
 
-    /// Picks the folder for the hub's New Project with the OS's dialog, from [`Layer::ui`],
+    /// Picks the folder for the hub's New Project with the OS's dialog, from [`Layer::dev_ui`],
     /// starting in `start`, and has the form make it there.
     pub(super) fn pick_folder(&mut self, cx: &mut Context, start: Option<&Path>) {
         let picked = cx.pick_file(&FileDialog {

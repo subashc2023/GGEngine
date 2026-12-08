@@ -49,7 +49,7 @@ use crate::ecs::{Log, Operation};
 use crate::edits::{self, Authored, Done};
 use crate::math::DVec3;
 use crate::reflect::{Meta, Shape, Type, Value};
-use crate::{Context, EntityId, Layer, Name, Reflect, Ui, World};
+use crate::{Context, DevUi, EntityId, Layer, Name, Reflect, World};
 
 /// The Entities and Inspector panels.
 ///
@@ -448,7 +448,7 @@ impl Layer for Inspector {
         self.share_picks();
     }
 
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let _zone = gg_core::zone!("inspector");
         // Taken apart, so the remote is what the panels show while they change the rest.
         let mut remote = self.remote.take();

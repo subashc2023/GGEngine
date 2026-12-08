@@ -66,7 +66,7 @@ impl Game {
     ///
     /// - The Inspector picks the latest click's answer.
     /// - [`take_dropped`](Self::take_dropped) takes a dropped texture's or font's answer.
-    /// - All the answers serve what's under the cursor, which [`ui`](Layer::ui) reads.
+    /// - All the answers serve what's under the cursor, which [`dev_ui`](Layer::dev_ui) reads.
     ///
     /// Failures are logged.
     pub(super) fn take_picks(&mut self) {

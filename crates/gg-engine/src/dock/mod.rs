@@ -10,5 +10,5 @@ mod ui;
 
 pub use docked::Docked;
 pub(crate) use file::path;
-pub use ui::Ui;
+pub use ui::DevUi;
 pub(crate) use ui::{Dock, Under, senses_press};

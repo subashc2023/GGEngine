@@ -18,7 +18,7 @@ use crate::audio;
 #[cfg(feature = "dev")]
 use crate::chrome::Chrome;
 #[cfg(feature = "dev")]
-use crate::dock::{Dock, Ui};
+use crate::dock::{DevUi, Dock};
 use crate::frame_rate;
 use crate::frame_rate::Limiter;
 use crate::front_end::{self, Opens};
@@ -498,7 +498,7 @@ pub(crate) const MAX_TEXTURE_SIDE: usize = gg_renderer::MAX_TEXTURE_SIZE as usiz
 #[cfg(feature = "dev")]
 pub(crate) type EguiPass<'a> = (&'a egui::Context, &'a mut Dock, egui::RawInput);
 
-/// A pass's output, and whether any layer draws UI ([`Stack::ui`]).
+/// A pass's output, and whether any layer draws UI ([`Stack::dev_ui`]).
 #[cfg(feature = "dev")]
 pub(crate) type Passed = (egui::FullOutput, bool);
 
@@ -613,7 +613,7 @@ pub(crate) fn run_frame(
     if ui.is_none() {
         cx.dev.handed.no_pass();
     }
-    let pass = ui.map(|ui| run_ui(stack, cx, ui));
+    let pass = ui.map(|ui| run_dev_ui(stack, cx, ui));
     cx.perf
         .ran(ticked - start, updated - ticked, updated.elapsed());
     pass
@@ -621,17 +621,21 @@ pub(crate) fn run_frame(
 
 /// Has the layers draw their UI in a pass of egui's ([`run_frame`]).
 #[cfg(feature = "dev")]
-fn run_ui(stack: &mut Stack, cx: &mut Context, (egui, dock, mut input): EguiPass<'_>) -> Passed {
+fn run_dev_ui(
+    stack: &mut Stack,
+    cx: &mut Context,
+    (egui, dock, mut input): EguiPass<'_>,
+) -> Passed {
     let _zone = gg_core::zone!("egui");
     cx.dev.handed.take(egui, &mut input);
     let mut layers_draw = false;
     // egui may run the pass again in a frame, if it asks.
     let output = egui.run_ui(input, |root| {
         dock.begin(root);
-        let mut ui = Ui::new(root, dock);
+        let mut ui = DevUi::new(root, dock);
         // The engine's settings come before the layers'.
         frame_rate::settings(&mut ui, cx);
-        layers_draw |= stack.ui(cx, &mut ui);
+        layers_draw |= stack.dev_ui(cx, &mut ui);
         dock.end(root);
     });
     (output, layers_draw)
@@ -639,7 +643,7 @@ fn run_ui(stack: &mut Stack, cx: &mut Context, (egui, dock, mut input): EguiPass
 
 /// Never runs: a build without `dev` has no pass to run.
 #[cfg(not(feature = "dev"))]
-fn run_ui(_: &mut Stack, _: &mut Context, (never, _): EguiPass<'_>) -> Passed {
+fn run_dev_ui(_: &mut Stack, _: &mut Context, (never, _): EguiPass<'_>) -> Passed {
     match never {}
 }
 

@@ -14,7 +14,7 @@ use egui::{Align, ComboBox, Layout};
 use serde::Deserialize;
 
 #[cfg(feature = "dev")]
-use crate::{Context, Ui, game_scale};
+use crate::{Context, DevUi, game_scale};
 
 /// The file keeping the settings' limit on the app's own frames for later runs.
 ///
@@ -227,7 +227,7 @@ fn set_game(cx: &mut Context, limit: Limit) {
     cx.dev.game_matches_monitor = limit == Limit::Monitor;
 }
 
-/// Adds the frame rate limits to the title bar's settings ([`Ui::settings`]), a line each.
+/// Adds the frame rate limits to the title bar's settings ([`DevUi::settings`]), a line each.
 ///
 /// - The app's own limit, called the editor's in an app that embeds a game.
 /// - In such an app, the game's limit ([`Context::game_max_fps`]).
@@ -236,7 +236,7 @@ fn set_game(cx: &mut Context, limit: Limit) {
 /// A pick applies from the next frame and is kept for the next runs ([`start`]). A cap set
 /// elsewhere, such as another client's 10, shows as it is.
 #[cfg(feature = "dev")]
-pub(crate) fn settings(ui: &mut Ui<'_>, cx: &mut Context) {
+pub(crate) fn settings(ui: &mut DevUi<'_>, cx: &mut Context) {
     let embeds = cx.dev.embeds_game;
     let own = match (cx.vsync(), cx.max_fps()) {
         (_, Some(rate)) => Limit::Rate(rate),

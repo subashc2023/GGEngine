@@ -14,7 +14,7 @@ use tracing::{error, info, warn};
 use super::Edited;
 use super::{Asked, Commands, Context, Layer, Tick};
 #[cfg(feature = "dev")]
-use crate::Ui;
+use crate::DevUi;
 use crate::edits::Edit;
 #[cfg(feature = "dev")]
 use crate::edits::{Authors, Done};
@@ -44,8 +44,8 @@ pub(crate) struct Stack {
     layers: Vec<Box<dyn Layer>>,
     /// Each layer's type's name, in the same order. A recording names layers by it.
     names: Vec<&'static str>,
-    /// Each layer's type's full name. It tells a layer's own default `ui` from another layer's
-    /// `ui` that it calls.
+    /// Each layer's type's full name. It tells a layer's own default `dev_ui` from another layer's
+    /// `dev_ui` that it calls.
     #[cfg(feature = "dev")]
     types: Vec<&'static str>,
     /// Where the overlays start.
@@ -1761,15 +1761,15 @@ impl Stack {
 
     /// Draws UI bottom up, so upper layers draw over lower ones.
     ///
-    /// Returns whether any layer draws UI: any layer whose `ui` isn't its own type's default
-    /// ([`Layer::ui`]). A layer calling another layer's default counts, whatever it draws.
+    /// Returns whether any layer draws UI: any layer whose `dev_ui` isn't its own type's default
+    /// ([`Layer::dev_ui`]). A layer calling another layer's default counts, whatever it draws.
     #[cfg(feature = "dev")]
-    pub(crate) fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) -> bool {
+    pub(crate) fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) -> bool {
         let _zone = gg_core::zone!();
         let mut draws = false;
         for (layer, &own) in self.layers.iter_mut().zip(&self.types) {
-            layer.ui(cx, ui);
-            draws |= ui.take_default_ui() != Some(own);
+            layer.dev_ui(cx, ui);
+            draws |= ui.take_default_dev_ui() != Some(own);
         }
         draws
     }
@@ -1900,7 +1900,7 @@ fn scripts_differ(cx: &Context, scripts: &[(String, String)]) {
 /// pointer and calls it as one, including a closure holding one.
 ///
 /// A method added to `Layer` needs its call here too, or the trait's default runs instead. The
-/// stack names the layer by `L`, like `L`'s default `ui` does. A call allocates nothing.
+/// stack names the layer by `L`, like `L`'s default `dev_ui` does. A call allocates nothing.
 #[cfg(feature = "dev")]
 pub(super) struct Hot<L>(pub(super) L);
 
@@ -1950,8 +1950,8 @@ impl<L: Layer> Layer for Hot<L> {
         HotFn::current(L::event).call((&mut self.0, cx, event))
     }
 
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
-        HotFn::current(L::ui).call((&mut self.0, cx, ui));
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
+        HotFn::current(L::dev_ui).call((&mut self.0, cx, ui));
     }
 }
 

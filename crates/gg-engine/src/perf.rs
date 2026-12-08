@@ -12,7 +12,7 @@ pub(crate) use gg_core::log::millis;
 use crate::Layer;
 use crate::render_thread::Rendered;
 #[cfg(feature = "dev")]
-use crate::{Context, Ui};
+use crate::{Context, DevUi};
 
 /// The number of frames the percentiles cover: the last 16,384, or 68 s at 240 fps.
 ///
@@ -377,7 +377,7 @@ pub struct PerfPanel;
 
 #[cfg(feature = "dev")]
 impl Layer for PerfPanel {
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let game = cx.dev.game_perf.as_ref().map(|(perf, _)| perf);
         let (own, app) = (&cx.perf, cx.own.app);
         ui.panel("Performance", |ui| {

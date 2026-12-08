@@ -1597,42 +1597,42 @@ fn the_input_state_takes_each_event_before_the_layers() {
     assert_eq!(*held.borrow(), [true, false]);
 }
 
-/// Keeps [`Layer::ui`]'s default.
+/// Keeps [`Layer::dev_ui`]'s default.
 #[cfg(feature = "dev")]
 struct Quiet;
 
 #[cfg(feature = "dev")]
 impl Layer for Quiet {}
 
-/// Draws nothing, through a `ui` of its own.
+/// Draws nothing, through a `dev_ui` of its own.
 #[cfg(feature = "dev")]
 struct Blank;
 
 #[cfg(feature = "dev")]
 impl Layer for Blank {
-    fn ui(&mut self, _: &mut Context, _: &mut Ui<'_>) {}
+    fn dev_ui(&mut self, _: &mut Context, _: &mut DevUi<'_>) {}
 }
 
-/// Draws what the layer it wraps does, through a `ui` of its own.
+/// Draws what the layer it wraps does, through a `dev_ui` of its own.
 #[cfg(feature = "dev")]
 struct Wrapper(Quiet);
 
 #[cfg(feature = "dev")]
 impl Layer for Wrapper {
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
-        self.0.ui(cx, ui);
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
+        self.0.dev_ui(cx, ui);
     }
 }
 
 #[cfg(feature = "dev")]
-fn draws_ui(mut stack: Stack) -> bool {
+fn draws_dev_ui(mut stack: Stack) -> bool {
     let egui = crate::egui_context();
     let mut dock = crate::dock::Dock::new(None, crate::chrome::Chrome::Os, None, false, &[]);
     let mut cx = Context::new(None);
     let mut draws = false;
     let mut output = egui.run_ui(egui::RawInput::default(), |root| {
         dock.begin(root);
-        draws |= stack.ui(&mut cx, &mut Ui::new(root, &mut dock));
+        draws |= stack.dev_ui(&mut cx, &mut DevUi::new(root, &mut dock));
         dock.end(root);
     });
     // As the renderer would have.
@@ -1640,28 +1640,30 @@ fn draws_ui(mut stack: Stack) -> bool {
     draws
 }
 
-/// A layer draws UI unless its `ui` is its type's default.
+/// A layer draws UI unless its `dev_ui` is its type's default.
 ///
-/// A layer with its own `ui` draws, even when it draws nothing. So does a layer whose `ui` calls
-/// another layer's default.
+/// A layer with its own `dev_ui` draws, even when it draws nothing. So does a layer whose `dev_ui`
+/// calls another layer's default.
 #[cfg(feature = "dev")]
 #[test]
-fn layers_draw_ui_unless_theirs_is_the_default() {
+fn layers_draw_dev_ui_unless_theirs_is_the_default() {
     let stack = |push: &dyn Fn(&mut Stack)| {
         let mut stack = Stack::default();
         push(&mut stack);
         stack
     };
-    assert!(!draws_ui(stack(&|_| {})), "no layers");
-    assert!(!draws_ui(stack(&|stack| {
+    assert!(!draws_dev_ui(stack(&|_| {})), "no layers");
+    assert!(!draws_dev_ui(stack(&|stack| {
         stack.push_layer(Quiet);
         stack.push_overlay(Quiet);
     })));
-    assert!(draws_ui(stack(&|stack| {
+    assert!(draws_dev_ui(stack(&|stack| {
         stack.push_layer(Quiet);
         stack.push_overlay(Blank);
     })));
-    assert!(draws_ui(stack(&|stack| stack.push_layer(Wrapper(Quiet)))));
+    assert!(draws_dev_ui(stack(
+        &|stack| stack.push_layer(Wrapper(Quiet))
+    )));
 }
 
 /// A run that reads a package loads from it what layers add and text names, with no files on disk.
@@ -3887,8 +3889,8 @@ impl Layer for Keeper {
 
 /// A development build's stack holds each layer in a `Hot`, which calls the layer's methods.
 ///
-/// The `Hot` returns what those methods return. `layers_draw_ui_unless_theirs_is_the_default`
-/// checks `ui` through it.
+/// The `Hot` returns what those methods return. `layers_draw_dev_ui_unless_theirs_is_the_default`
+/// checks `dev_ui` through it.
 #[cfg(feature = "dev")]
 #[test]
 fn a_hot_layer_calls_the_layers_own_methods() {

@@ -850,9 +850,9 @@ impl Context {
     /// frames come.
     ///
     /// - `--max-fps` sets it at the start.
-    /// - In a development build, the title bar's settings ([`Ui::settings`](crate::Ui::settings))
-    ///   set it and keep it for the user. In an app that embeds a game, they also set
-    ///   [`game_max_fps`](Self::game_max_fps).
+    /// - In a development build, the title bar's settings
+    ///   ([`DevUi::settings`](crate::DevUi::settings)) set it and keep it for the user. In an app
+    ///   that embeds a game, they also set [`game_max_fps`](Self::game_max_fps).
     /// - Headless runs (as fast as they can, or `--real-time`) ignore it.
     /// - Embedded runs take their tool's cap ([`gg_api::ViewportSettings::max_fps`]).
     pub fn set_max_fps(&mut self, max: Option<NonZeroU32>) {
@@ -1021,9 +1021,9 @@ impl Context {
     /// chosen.
     ///
     /// `None` if cancelled, or if there's no window (headless runs and tests). It's for tools'
-    /// menus, from [`Layer::ui`]. Frames pause while it's open, and the render thread finishes the
-    /// frame it has. No frame's time counts the pause: the next update gets none, like the first
-    /// update after a restore from minimized.
+    /// menus, from [`Layer::dev_ui`]. Frames pause while it's open, and the render thread finishes
+    /// the frame it has. No frame's time counts the pause: the next update gets none, like the
+    /// first update after a restore from minimized.
     #[cfg(feature = "dev")]
     pub fn pick_file(
         &mut self,

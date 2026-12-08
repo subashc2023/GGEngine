@@ -76,7 +76,7 @@ tracy = ["gg-core/tracy"]
 # hot reload of games' shaders, textures, models, fonts, prefabs, sounds and music and patches of
 # their code, assets' ID files, the OS's file dialogs, and the UI: egui's passes and its input,
 # through egui-winit, the dock, the title bars the UI draws, and the Inspector's and the Performance
-# panel's UI. A build without it has no egui, and no `Layer::ui`.
+# panel's UI. A build without it has no egui, and no `Layer::dev_ui`.
 #
 # zstd's defaults and zerocopy only match what the cooker builds them with (the root Cargo.toml says
 # why).

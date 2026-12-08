@@ -184,7 +184,7 @@ use gg_engine::egui::{self, ViewportCommand, ViewportId};
 use gg_engine::inspector::InspectorLink;
 use gg_engine::math::DVec3;
 use gg_engine::{
-    App, Context, EntityId, Event, Inspector, Layer, PerfPanel, Ui, Viewpoint, Viewport,
+    App, Context, DevUi, EntityId, Event, Inspector, Layer, PerfPanel, Viewpoint, Viewport,
 };
 use serde_json::{Value, json};
 use tracing::warn;
@@ -646,7 +646,7 @@ impl Layer for Game {
         self.route(event, &reading, cx.view())
     }
 
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let files = self.files();
         let projects = self.closing == Closing::No && self.prompt.is_none() && !self.hub_shows();
         let (mut clicked, mut to_hub) = (None, false);

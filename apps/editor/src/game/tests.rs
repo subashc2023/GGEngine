@@ -373,7 +373,7 @@ fn in_play_the_game_gets_all_the_views_input() {
         [(0, in_game, None)]
     );
     // Back to the game's camera with the toolbar's switch, with the cursor over the view and off
-    // it. The test sets the switch's field and tells the game, because it can't run `ui`.
+    // it. The test sets the switch's field and tells the game, because it can't run `dev_ui`.
     for (cursor, told) in [
         (at, vec![InputEvent::Cursor(in_game)]),
         ([20.0, 20.0], vec![]),
@@ -1912,7 +1912,7 @@ fn the_switch_to_the_editors_camera_sends_its_viewpoint() {
     let mut cx = Context::seeded(1);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(viewports(&ends), [], "the frame's viewpoint");
-    // The switch, whose field the test sets because it can't run `ui`.
+    // The switch, whose field the test sets because it can't run `dev_ui`.
     game.view.toolbar.set_world_camera(false);
     game.update(&mut cx, Duration::ZERO);
     let seen = game.view.camera.viewpoint();
@@ -2042,7 +2042,7 @@ fn the_passes_left_out_go_to_the_game_and_are_taken_from_other_clients() {
         skip: Some(skip),
         ..ViewportSettings::default()
     };
-    // The list's ticks, whose field the test sets because it can't run `ui`.
+    // The list's ticks, whose field the test sets because it can't run `dev_ui`.
     game.view.toolbar.skip = vec![Pass::Reflections];
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(viewports(&ends), [skips(Some(vec![Pass::Reflections]))]);
@@ -2108,7 +2108,7 @@ fn the_settings_frame_rate_limit_caps_the_game() {
         ..ViewportSettings::default()
     };
     let (thirty, five) = (NonZeroU32::new(30), NonZeroU32::new(5));
-    // The settings' choice, which the test sets because it can't run `ui`.
+    // The settings' choice, which the test sets because it can't run `dev_ui`.
     cx.set_game_max_fps(thirty);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(viewports(&ends), [caps(thirty)]);
@@ -2169,7 +2169,7 @@ fn the_settings_game_render_scale_scales_the_game() {
         ..ViewportSettings::default()
     };
     let (half, quarter) = (Some(0.5), Some(0.25));
-    // The settings' choice, which the test sets because it can't run `ui`.
+    // The settings' choice, which the test sets because it can't run `dev_ui`.
     cx.set_game_render_scale(half);
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(viewports(&ends), [scales(half)]);
@@ -2265,7 +2265,7 @@ fn the_images_are_asked_for_as_the_list_opens_and_listed() {
     game.update(&mut cx, Duration::ZERO);
     let asked = |ends: &Ends| methods(ends).iter().filter(|m| *m == "images").count();
     assert_eq!(asked(&ends), 0, "not before the list opens");
-    // The list's opening, whose field the test sets because it can't run `ui`.
+    // The list's opening, whose field the test sets because it can't run `dev_ui`.
     game.view.toolbar.ask_images = true;
     game.update(&mut cx, Duration::ZERO);
     assert_eq!(asked(&ends), 1, "as it opens");

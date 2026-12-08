@@ -7,7 +7,7 @@ use gg_api::view::Reader;
 use gg_engine::api::{api_viewpoint, engine_viewpoint};
 use gg_engine::egui::{self, Align2};
 use gg_engine::grid::Plane;
-use gg_engine::{Context, EntityId, Event, Ui, Viewpoint, Viewport};
+use gg_engine::{Context, DevUi, EntityId, Event, Viewpoint, Viewport};
 use serde_json::json;
 use tracing::info;
 
@@ -255,7 +255,7 @@ impl Game {
     /// bottom right while the view frames the play area. A click on the readout fits the frame.
     ///
     /// `view` is where the view is, and `scale` the editor's pixels a point.
-    pub(super) fn show_zoom(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>, scale: f32) {
+    pub(super) fn show_zoom(&mut self, ui: &mut DevUi<'_>, view: Option<Viewport>, scale: f32) {
         if self.placed.is_none() {
             return;
         }

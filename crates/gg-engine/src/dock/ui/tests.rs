@@ -212,7 +212,7 @@ impl Run {
         let (setting, mut set) = (self.setting, None);
         let mut output = self.ctx.run_ui(input, |root| {
             dock.begin(root);
-            let mut ui = Ui::new(root, dock);
+            let mut ui = DevUi::new(root, dock);
             if setting {
                 ui.settings(|ui| {
                     // Low enough to be over the view, below its tab bar.
@@ -931,12 +931,13 @@ fn a_grab_moves_the_cursor_onto_the_view_from_off_it() {
     assert_eq!(run.dock.grab_at(&run.ctx, None), None);
 }
 
-/// A layer asks through its UI for the view to have the keys, and reads whether the view has them.
+/// A layer asks through its `DevUi` for the view to have the keys, and reads whether the view has
+/// them.
 ///
 /// The windowed loop takes the request once, after the pass. The layer reads what the loop told the
 /// dock at the frame's start. This holds only in a dockspace.
 #[test]
-fn layers_ask_for_the_view_s_focus_and_read_it_through_the_ui() {
+fn layers_ask_for_the_view_s_focus_and_read_it_through_the_dev_ui() {
     let ctx = crate::egui_context();
     for view in [Some(VIEW), None] {
         let mut dock = Dock::new(None, Chrome::Os, view, false, &[]);
@@ -945,7 +946,7 @@ fn layers_ask_for_the_view_s_focus_and_read_it_through_the_ui() {
             let mut read = None;
             let mut output = ctx.run_ui(RawInput::default(), |root| {
                 dock.begin(root);
-                let mut ui = Ui::new(root, &mut dock);
+                let mut ui = DevUi::new(root, &mut dock);
                 read = Some(ui.view_focused());
                 ui.focus_view();
                 dock.end(root);

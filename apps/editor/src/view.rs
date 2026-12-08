@@ -10,7 +10,7 @@ use gg_engine::egui::{self, Align2, CursorIcon};
 use gg_engine::grid;
 use gg_engine::inspector::InspectorLink;
 use gg_engine::math::{DVec3, Vec2, Vec3, Vec4};
-use gg_engine::{Context, Event, Input, Key, Ui, Viewpoint, Viewport};
+use gg_engine::{Context, DevUi, Event, Input, Key, Viewpoint, Viewport};
 
 use crate::camera::{Move, OrbitCamera, Screen, Side, Tool};
 use crate::handles::{Aim, Along, Handles, Picked, Reading, Reply, Sight};
@@ -57,7 +57,7 @@ pub struct ViewTools<T, F> {
     /// named at the view's bottom left.
     pub hover: Hover<T, F>,
     /// Whether the view has the keys, as the last frame's UI left them
-    /// ([`Ui::view_focused`](gg_engine::Ui::view_focused)). The view has them from the start.
+    /// ([`DevUi::view_focused`](gg_engine::DevUi::view_focused)). The view has them from the start.
     ///
     /// Keys reach the view's tools while the cursor is over the view too. Delete deletes only while
     /// the view has the keys, because the Entities panel's Delete may act on the same press.
@@ -298,7 +298,7 @@ impl<T, F> ViewTools<T, F> {
     /// under the cursor, while the cursor is over the view.
     pub fn paint(
         &self,
-        ui: &Ui<'_>,
+        ui: &DevUi<'_>,
         sight: Option<Sight>,
         alt: bool,
         picked: Option<&Picked>,
@@ -337,7 +337,7 @@ impl<T, F> ViewTools<T, F> {
     /// chosen, the palette shows at the view's bottom right, for `picked`'s tile map. `view` is the
     /// view's place in the main window. Then the cursor over the view shows what the left button
     /// does. During a drag, the cursor shows what the drag does, wherever the cursor is.
-    pub fn overlay(&mut self, ui: &mut Ui<'_>, view: Option<Viewport>, picked: Option<&Picked>) {
+    pub fn overlay(&mut self, ui: &mut DevUi<'_>, view: Option<Viewport>, picked: Option<&Picked>) {
         if self.toolbar.tool == Tool::Paint && !self.toolbar.world_camera() {
             let target = self.target(picked);
             let paint = &mut self.paint;

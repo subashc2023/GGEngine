@@ -32,7 +32,7 @@ use gg_core::math::Vec4;
 pub(crate) use state::{Overlay, State, keep, start};
 
 use crate::inspector::Showing;
-use crate::{Context, Event, Inspector, Key, Layer, MouseButton, PerfPanel, Pick, Ui};
+use crate::{Context, DevUi, Event, Inspector, Key, Layer, MouseButton, PerfPanel, Pick};
 
 /// The outline round what the Inspector has picked: linear RGBA and view pixels.
 const PICKED: Vec4 = Vec4::new(1.0, 0.55, 0.1, 1.0);
@@ -158,7 +158,7 @@ impl Layer for DebugOverlays {
         }
     }
 
-    fn ui(&mut self, cx: &mut Context, ui: &mut Ui<'_>) {
+    fn dev_ui(&mut self, cx: &mut Context, ui: &mut DevUi<'_>) {
         let top = match cx.dev.overlays.bar {
             true => bar::show(&mut cx.dev.overlays, ui.egui()),
             false => 0.0,
@@ -170,7 +170,7 @@ impl Layer for DebugOverlays {
         }
         let state = &cx.dev.overlays;
         if state.on(Overlay::Performance) {
-            PerfPanel.ui(cx, ui);
+            PerfPanel.dev_ui(cx, ui);
         }
         let state = &cx.dev.overlays;
         let (entities, inspector) = (state.on(Overlay::Entities), state.on(Overlay::Inspector));
@@ -180,7 +180,7 @@ impl Layer for DebugOverlays {
                 inspector,
                 menus: false,
             };
-            self.inspector.ui(cx, ui);
+            self.inspector.dev_ui(cx, ui);
         }
         keep(cx);
     }
