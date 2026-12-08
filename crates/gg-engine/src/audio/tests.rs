@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use kira::Frame;
+use kira::backend::Renderer;
 use kira::backend::mock::{MockBackend, MockBackendSettings};
 use kira::sound::streaming::Decoder;
 use kira::track::TrackPlaybackState;
@@ -538,30 +539,33 @@ fn music_plays_one_at_a_time_and_buses_keep_their_volumes() {
     assert_eq!(audio.music_playing(), Some(menu_music));
     audio.play_music(None, second);
     assert_eq!(audio.music_playing(), None);
-    assert_eq!(
-        [Bus::Main, Bus::Music, Bus::Sounds].map(|bus| audio.volume(bus)),
-        [1.0; 3]
-    );
+    assert_eq!(Bus::ALL.map(|bus| audio.volume(bus)), [1.0; 4]);
     audio.set_volume(Bus::Music, 0.25, second);
     audio.set_volume(Bus::Sounds, -1.0, second);
     assert_eq!(audio.volume(Bus::Music), 0.25);
     assert_eq!(audio.volume(Bus::Sounds), 0.0);
     assert_eq!(audio.volume(Bus::Main), 1.0);
+    assert_eq!(
+        Bus::ALL.map(|bus| audio.player_volume(bus)),
+        [1.0; 4],
+        "the player's are apart"
+    );
+    audio.set_player_volume(Bus::Music, 0.5, second);
+    audio.set_player_volume(Bus::Interface, -1.0, second);
+    let volumes = |bus| (audio.volume(bus), audio.player_volume(bus));
+    assert_eq!(volumes(Bus::Music), (0.25, 0.5));
+    assert_eq!(volumes(Bus::Interface), (1.0, 0.0));
 }
 
 /// Audio on kira's mock output, at 12,800 frames a second. It plays only as [`render`] renders
 /// it. So 128 frames take 10 ms, kira's quickest fade.
 fn mocked() -> Audio<MockBackend> {
-    let volumes = [1.0; 3];
-    let settings = AudioManagerSettings {
-        backend_settings: MockBackendSettings {
-            sample_rate: 12_800,
-        },
-        ..Mixer::settings(volumes)
+    let settings = MockBackendSettings {
+        sample_rate: 12_800,
     };
-    let manager = AudioManager::new(settings).expect("a mock output");
+    let mixer = Mixer::new(settings, &Levels::default()).expect("a mock output");
     Audio {
-        output: Output::Open(Box::new(Mixer::new(manager, volumes, 1.0))),
+        output: Output::Open(Box::new(mixer)),
         ..Audio::default()
     }
 }
@@ -584,18 +588,26 @@ fn tracks(audio: &Audio<MockBackend>) -> [(usize, bool); 2] {
     let Output::Open(mixer) = &audio.output else {
         panic!("a mock output");
     };
-    [&mixer.music, &mixer.sounds].map(|track| {
+    [&mixer.music, &mixer.sounds].map(|channel| {
         (
-            track.num_sounds(),
-            track.state() == TrackPlaybackState::Paused,
+            channel.game.num_sounds(),
+            channel.game.state() == TrackPlaybackState::Paused,
         )
     })
 }
 
-/// An output that can't open is tried again each [`RETRY`]. Once open, it plays the layers' music,
-/// paused while the run is.
+/// Has `audio`'s buses be as they should, as each frame does.
+fn settle(audio: &mut Audio<MockBackend>) {
+    let Output::Open(mixer) = &mut audio.output else {
+        panic!("a mock output");
+    };
+    mixer.settle(audio.playback, audio.held, QUICKEST);
+}
+
+/// An output that opens after the layers' music plays it, paused while the run is. One that can't
+/// be made leaves the run silent, its music still the layers'.
 #[test]
-fn an_output_that_failed_to_open_is_tried_again_and_plays_the_music_once_open() {
+fn an_output_plays_the_music_asked_for_before_it_opened() {
     let mut audio = mocked();
     let Output::Open(mixer) = mem::replace(&mut audio.output, Output::Unopened) else {
         panic!("a mock output");
@@ -607,20 +619,18 @@ fn an_output_that_failed_to_open_is_tried_again_and_plays_the_music_once_open() 
             frames: 4_800,
         },
     );
-    let now = Instant::now();
-    audio.opened(Err("no device".to_owned()), now);
-    assert!(matches!(audio.output, Output::Failed(due) if due == now + RETRY));
     audio.play_music(Some(music), Duration::ZERO);
     audio.follow(Playback::Paused);
-    audio.opened(Err("no device yet".to_owned()), now + RETRY);
-    assert!(matches!(audio.output, Output::Failed(due) if due == now + 2 * RETRY));
-    audio.opened(Ok(*mixer), now + 2 * RETRY);
+    audio.opened(Ok(*mixer));
     render(&mut audio);
     assert_eq!(
         tracks(&audio),
         [(1, true), (0, true)],
         "paused, as the run is"
     );
+    audio.opened(Err("no thread".to_owned()));
+    assert!(matches!(audio.output, Output::Silent));
+    assert_eq!(audio.music_playing(), Some(music));
 }
 
 /// What plays follows the run.
@@ -913,4 +923,673 @@ fn a_sound_listened_to_plays_its_span_and_loops() {
     }
     audio.stop_listening();
     assert_eq!(audio.listening(), None);
+}
+
+/// Where each of `audio`'s sounds is, in seconds from its start.
+fn positions(audio: &Audio<MockBackend>) -> Vec<f64> {
+    (audio.playing.iter())
+        .map(|(handle, ..)| handle.position())
+        .collect()
+}
+
+/// The world's sounds held stay where they are and go on from there, as the music plays on. None
+/// starts while they're held, from a tick or a layer, and none piles up to start after.
+#[test]
+fn sounds_held_go_on_from_where_they_were() {
+    let mut audio = mocked();
+    // A second long.
+    let sound = audio.add("chime", silence(48_000));
+    let encoded = Encoded {
+        bytes: Arc::from(wav(&vec![0; 48_000])),
+        frames: 48_000,
+    };
+    let music = audio.add_music("theme", encoded);
+    let mut world = World::default();
+    audio.play_music(Some(music), Duration::ZERO);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    render(&mut audio);
+    audio.hold_sounds(true);
+    // The frame it's held in, before the audio thread reads of it, leaves its fade as it is.
+    settle(&mut audio);
+    // It fades over 80 ms, then stays.
+    for _ in 0..4 {
+        render(&mut audio);
+    }
+    let held = positions(&audio);
+    assert!((0.09..0.15).contains(&held[0]), "{held:?} s");
+    assert_eq!(tracks(&audio), [(1, false), (1, true)], "the music plays");
+    world.play_sound(sound, Place::Nowhere);
+    audio.play_queued(&mut world);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    for _ in 0..10 {
+        render(&mut audio);
+        settle(&mut audio);
+    }
+    assert_eq!(positions(&audio), held, "still there, and none started");
+    audio.hold_sounds(false);
+    render(&mut audio);
+    let after = positions(&audio);
+    let moved = after[0] - held[0];
+    // Positions are as of the last 10 ms asked for.
+    assert!(after.len() == 1 && (moved - 0.02).abs() < 1e-3, "{moved} s");
+    assert_eq!(tracks(&audio), [(1, false), (1, false)]);
+}
+
+/// A hold and the tool API's pause and stop compose, in any order: the world's sounds play once the
+/// run plays and nothing holds them.
+#[test]
+fn a_hold_composes_with_the_run_s_pause_and_stop() {
+    let mut audio = mocked();
+    let sound = audio.add("chime", silence(48_000));
+    let world = World::default();
+    let play = |audio: &mut Audio<MockBackend>| {
+        audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    };
+    // Whether the music's bus, the sounds' and the interface's are paused, once settled.
+    let paused = |audio: &mut Audio<MockBackend>| {
+        for _ in 0..4 {
+            render(audio);
+        }
+        let Output::Open(mixer) = &audio.output else {
+            panic!("a mock output");
+        };
+        [&mixer.music, &mixer.sounds, &mixer.interface]
+            .map(|channel| channel.game.state() == TrackPlaybackState::Paused)
+    };
+    play(&mut audio);
+    // The hold ends under the pause.
+    audio.hold_sounds(true);
+    assert_eq!(paused(&mut audio), [false, true, false], "held");
+    audio.follow(Playback::Paused);
+    assert_eq!(paused(&mut audio), [true; 3], "held and paused");
+    audio.hold_sounds(false);
+    assert_eq!(paused(&mut audio), [true; 3], "let go, still paused");
+    audio.follow(Playback::Playing);
+    assert_eq!(paused(&mut audio), [false; 3], "played");
+    // The pause ends under the hold.
+    audio.follow(Playback::Paused);
+    audio.hold_sounds(true);
+    assert_eq!(paused(&mut audio), [true; 3], "paused and held");
+    audio.follow(Playback::Playing);
+    assert_eq!(paused(&mut audio), [false, true, false], "still held");
+    assert_eq!(tracks(&audio)[1].0, 1, "the sound is still there");
+    // A stop under the hold ends the sound held, and the hold outlasts it.
+    audio.follow(Playback::Stopped);
+    paused(&mut audio);
+    assert_eq!(tracks(&audio)[1].0, 0, "stopped");
+    audio.follow(Playback::Playing);
+    play(&mut audio);
+    assert_eq!(paused(&mut audio), [false, true, false], "held yet");
+    assert_eq!(tracks(&audio)[1].0, 0, "none starts held");
+    audio.hold_sounds(false);
+    play(&mut audio);
+    assert_eq!(paused(&mut audio), [false; 3]);
+    assert_eq!(tracks(&audio)[1].0, 1, "played again");
+    // Let go and held again before the audio thread reads either, which kira reads the other way
+    // round: the next frame puts it right.
+    audio.hold_sounds(true);
+    paused(&mut audio);
+    audio.hold_sounds(false);
+    audio.hold_sounds(true);
+    render(&mut audio);
+    settle(&mut audio);
+    assert_eq!(paused(&mut audio), [false, true, false], "held at last");
+    // An output that opens under a hold takes it.
+    let Output::Open(mixer) = mem::replace(&mut mocked().output, Output::Silent) else {
+        panic!("a mock output");
+    };
+    audio.output = Output::Unopened;
+    audio.opened(Ok(*mixer));
+    assert_eq!(
+        paused(&mut audio),
+        [false, true, false],
+        "held as it opened"
+    );
+}
+
+/// Stopping the world's sounds ends those held before they're heard again, and leaves the
+/// interface's and the music.
+#[test]
+fn the_world_s_sounds_stop_while_held_and_stay_ended() {
+    let mut audio = mocked();
+    // A second long.
+    let sound = audio.add("chime", silence(48_000));
+    let world = World::default();
+    let options = SoundOptions::default();
+    audio.play(sound, Place::Nowhere, options, &world);
+    audio.play_interface(sound, options, &world);
+    audio.hold_sounds(true);
+    for _ in 0..4 {
+        render(&mut audio);
+    }
+    audio.stop_sounds();
+    assert_eq!(positions(&audio).len(), 1, "the interface's");
+    audio.hold_sounds(false);
+    for _ in 0..3 {
+        render(&mut audio);
+    }
+    assert_eq!(tracks(&audio)[1], (0, false), "gone from the world's bus");
+    assert_eq!(audio.playing[0].0.state(), PlaybackState::Playing);
+}
+
+/// How far the interface's last sound has played says when it's first heard, for a picture that
+/// goes with it. It ends as it's stopped, and the world's sounds play on.
+#[test]
+fn the_interface_s_last_sound_says_how_far_it_is() {
+    let mut audio = mocked();
+    let world = World::default();
+    let sound = audio.add("sting", silence(48_000));
+    assert_eq!(audio.interface_at(), None);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    assert_eq!(audio.interface_at(), None, "the world's");
+    audio.play_interface(sound, SoundOptions::default(), &world);
+    assert_eq!(audio.interface_at(), Some(0.0), "not heard yet");
+    render(&mut audio);
+    let first = audio.interface_at().expect("it plays");
+    render(&mut audio);
+    let moved = audio.interface_at().expect("it plays") - first;
+    assert!((moved - 0.03).abs() < 1e-3, "{moved} s, not 0.03 s");
+    audio.stop_interface(Duration::ZERO);
+    render(&mut audio);
+    assert_eq!(audio.interface_at(), None, "it ended");
+    let at = positions(&audio)[0];
+    render(&mut audio);
+    assert!(positions(&audio)[0] > at, "the world's plays on");
+}
+
+/// The interface's sounds play at their own rate, whatever the world's time scale, and while its
+/// sounds are held. The run's pause holds them, and its stop ends them.
+#[test]
+fn the_interface_s_sounds_ignore_the_time_scale_and_the_hold() {
+    let mut audio = mocked();
+    // A second long.
+    let sound = audio.add("chime", silence(48_000));
+    let mut world = World::default();
+    world.set_time_scale(0.25);
+    audio.play_queued(&mut world);
+    audio.hold_sounds(true);
+    audio.play_interface(sound, SoundOptions::default(), &world);
+    let octave = SoundOptions {
+        volume: 1.0,
+        pitch: 2.0,
+    };
+    audio.play_interface(sound, octave, &world);
+    render(&mut audio);
+    let before = positions(&audio);
+    render(&mut audio);
+    let after = positions(&audio);
+    for ((before, after), expected) in before.iter().zip(&after).zip([0.03, 0.06]) {
+        let moved = after - before;
+        assert!(
+            (moved - expected).abs() < 1e-3,
+            "{moved} s, not {expected} s"
+        );
+    }
+    assert_eq!(after.len(), 2);
+    audio.follow(Playback::Paused);
+    audio.play_interface(sound, SoundOptions::default(), &world);
+    render(&mut audio);
+    let paused = positions(&audio);
+    render(&mut audio);
+    assert_eq!(positions(&audio), paused, "paused, and none started");
+    audio.follow(Playback::Stopped);
+    audio.follow(Playback::Playing);
+    render(&mut audio);
+    assert_eq!(positions(&audio).len(), 0, "stopped");
+}
+
+/// A backend that gives what it plays, at 48 kHz, which kira's mock keeps to itself.
+struct Tape(Option<Renderer>);
+
+impl Backend for Tape {
+    type Settings = ();
+    type Error = ();
+
+    fn setup((): (), _: usize) -> Result<(Self, u32), ()> {
+        Ok((Self(None), 48_000))
+    }
+
+    fn start(&mut self, renderer: Renderer) -> Result<(), ()> {
+        self.0 = Some(renderer);
+        Ok(())
+    }
+}
+
+impl Tape {
+    /// The next `seconds` it plays, its left side.
+    /// What it plays in the next `seconds`, its left side and its right.
+    fn played(&mut self, seconds: f32) -> [Vec<f32>; 2] {
+        let renderer = self.0.as_mut().expect("started");
+        let mut samples = [Vec::new(), Vec::new()];
+        // As an output asks for them, 480 frames at a time.
+        for _ in 0..(seconds * 100.0).round() as usize {
+            let mut asked = [0.0; 960];
+            renderer.on_start_processing();
+            renderer.process(&mut asked, 2);
+            for (side, samples) in samples.iter_mut().enumerate() {
+                samples.extend(asked.iter().skip(side).step_by(2));
+            }
+        }
+        samples
+    }
+}
+
+/// Audio whose output [`played`] gives.
+fn taped() -> Audio<Tape> {
+    let mixer = Mixer::new((), &Levels::default()).expect("a tape");
+    Audio {
+        output: Output::Open(Box::new(mixer)),
+        ..Audio::default()
+    }
+}
+
+/// What `audio` plays in the next `seconds`, its left side.
+fn played(audio: &mut Audio<Tape>, seconds: f32) -> Vec<f32> {
+    let [left, _] = both_played(audio, seconds);
+    left
+}
+
+/// What `audio` plays in the next `seconds`, its left side and its right.
+fn both_played(audio: &mut Audio<Tape>, seconds: f32) -> [Vec<f32>; 2] {
+    let Output::Open(mixer) = &mut audio.output else {
+        panic!("a tape");
+    };
+    mixer.manager.backend_mut().played(seconds)
+}
+
+/// A sound of `seconds` at 48 kHz, whose frame at each second `sample` gives.
+fn sampled(seconds: f32, sample: impl Fn(f32) -> f32) -> StaticSoundData {
+    let count = (seconds * 48_000.0) as usize;
+    StaticSoundData {
+        sample_rate: 48_000,
+        frames: (0..count)
+            .map(|at| Frame::from_mono(sample(at as f32 / 48_000.0)))
+            .collect(),
+        settings: Default::default(),
+        slice: None,
+    }
+}
+
+/// `seconds` of a sine at `hz`, at half of full scale.
+fn sine(seconds: f32, hz: f32) -> StaticSoundData {
+    use gg_core::math::libm::sinf;
+
+    sampled(seconds, |at| {
+        0.5 * sinf(std::f32::consts::TAU * (at * hz).fract())
+    })
+}
+
+/// How loud `samples` are, in decibels from full scale.
+fn rms(samples: &[f32]) -> f32 {
+    let sum: f32 = samples.iter().map(|sample| sample * sample).sum();
+    10.0 * log10f((sum / samples.len() as f32).max(1e-12))
+}
+
+/// A run that sets no volume, hold or muffling plays a sound bit for bit as kira alone plays it.
+/// So it does again once muffled and let go.
+#[test]
+fn what_nothing_changes_plays_as_it_is() {
+    let mut state = 1u32;
+    let noise: Vec<f32> = (0..24_000)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) as f32 / 65_536.0 - 0.5
+        })
+        .collect();
+    let noise = sampled(0.5, |at| {
+        noise[((at * 48_000.0).round() as usize).min(23_999)]
+    });
+    let mut alone = AudioManager::<Tape>::new(AudioManagerSettings::default()).expect("a tape");
+    alone.play(noise.clone()).expect("played");
+    let [alone, _] = alone.backend_mut().played(0.4);
+    assert!(rms(&alone) > -20.0);
+    let mut audio = taped();
+    let sound = audio.add("noise", noise);
+    let world = World::default();
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    assert!(played(&mut audio, 0.4) == alone, "the mixer changes it");
+    audio.play_interface(sound, SoundOptions::default(), &world);
+    let rest = played(&mut audio, 0.4);
+    assert!(
+        rest[9_600..] == alone[9_600..],
+        "the interface's bus changes it"
+    );
+    audio.set_muffled(1.0, Duration::ZERO);
+    played(&mut audio, 0.2);
+    audio.set_muffled(0.0, Duration::from_millis(50));
+    played(&mut audio, 0.2);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    assert!(played(&mut audio, 0.4) == alone, "it's muffled for good");
+}
+
+/// A bus is heard at the game's volume times the player's, and each fades over its own time,
+/// evenly in decibels. It's so on the main bus, the sounds' and the interface's.
+#[test]
+fn the_game_s_and_the_player_s_volumes_multiply_and_fade_apart() {
+    for bus in [Bus::Main, Bus::Sounds, Bus::Interface] {
+        let mut audio = taped();
+        let flat = audio.add("flat", sampled(3.0, |_| 0.8));
+        let world = World::default();
+        let options = SoundOptions::default();
+        if bus == Bus::Interface {
+            audio.play_interface(flat, options, &world);
+        } else {
+            audio.play(flat, Place::Nowhere, options, &world);
+        }
+        // The level now, over full scale's 0.8.
+        let level = |audio: &mut Audio<Tape>, seconds: f32| {
+            let samples = played(audio, seconds);
+            20.0 * log10f(samples[samples.len() - 1] / 0.8)
+        };
+        let near = |level: f32, expected: f32| {
+            let close = (level - expected).abs() < 0.05;
+            assert!(close, "{bus:?} at {level} dB, not {expected} dB");
+        };
+        near(level(&mut audio, 0.1), 0.0);
+        // Half, about -6.02 dB, at once. A tenth, -20 dB, over a second.
+        audio.set_volume(bus, 0.5, Duration::ZERO);
+        audio.set_player_volume(bus, 0.1, Duration::from_secs(1));
+        near(level(&mut audio, 0.5), -6.02 - 10.0);
+        // The game asks for another each frame, and the player's fade goes on.
+        for _ in 0..25 {
+            audio.set_volume(bus, 1.0, Duration::ZERO);
+            level(&mut audio, 0.01);
+        }
+        near(level(&mut audio, 0.01), -15.2);
+        near(level(&mut audio, 0.5), -20.0);
+        audio.set_player_volume(bus, 0.0, Duration::ZERO);
+        assert!(played(&mut audio, 0.1).ends_with(&[0.0; 480]), "silent");
+        assert_eq!((audio.volume(bus), audio.player_volume(bus)), (1.0, 0.0));
+    }
+}
+
+/// The player's volume of the sounds' bus fades while the sounds are held, so they go on at it. As
+/// an effect on the paused track, it would only start to fade as they go on.
+#[test]
+fn the_player_s_volume_fades_while_the_sounds_are_held() {
+    let mut audio = taped();
+    let flat = audio.add("flat", sampled(3.0, |_| 0.8));
+    let world = World::default();
+    audio.play(flat, Place::Nowhere, SoundOptions::default(), &world);
+    played(&mut audio, 0.1);
+    audio.hold_sounds(true);
+    played(&mut audio, 0.1);
+    audio.set_player_volume(Bus::Sounds, 0.25, Duration::from_millis(200));
+    assert_eq!(rms(&played(&mut audio, 0.3)), rms(&[0.0]), "held");
+    audio.hold_sounds(false);
+    let loudest = played(&mut audio, 0.3).into_iter().fold(0.0, f32::max);
+    assert!((loudest - 0.2).abs() < 1e-3, "{loudest}, not 0.2");
+}
+
+/// A sample of each bus is as loud as the player has that bus and the main one, whatever the game's
+/// volumes, and while the sounds are held. Music that plays is its own.
+#[test]
+fn a_sample_is_as_loud_as_the_player_has_its_bus() {
+    let mut audio = taped();
+    let flat = audio.add("flat", sampled(0.1, |_| 0.8));
+    audio.set_volume(Bus::Sounds, 0.0, Duration::ZERO);
+    audio.hold_sounds(true);
+    let volumes = [
+        (Bus::Main, 0.5),
+        (Bus::Music, 0.25),
+        (Bus::Sounds, 0.5),
+        (Bus::Interface, 0.75),
+    ];
+    for (bus, volume) in volumes {
+        audio.set_player_volume(bus, volume, Duration::ZERO);
+    }
+    played(&mut audio, 0.1);
+    for (bus, volume) in volumes {
+        audio.sample(flat, bus);
+        let loudest = played(&mut audio, 0.3).into_iter().fold(0.0, f32::max);
+        let of_main = if bus == Bus::Main { 1.0 } else { 0.5 };
+        let want = 0.8 * volume * of_main;
+        assert!(
+            (loudest - want).abs() < 1e-3,
+            "{bus:?}: {loudest}, not {want}"
+        );
+    }
+    let encoded = Encoded {
+        bytes: Arc::from(wav(&[0; 4_800])),
+        frames: 4_800,
+    };
+    let music = audio.add_music("theme", encoded);
+    audio.play_music(Some(music), Duration::ZERO);
+    audio.sample(flat, Bus::Music);
+    let loudest = played(&mut audio, 0.1).into_iter().fold(0.0, f32::max);
+    assert_eq!(loudest, 0.0);
+}
+
+/// Muffled, the world's sounds keep their lows, 3 dB down, and lose their highs, and the
+/// interface's are as they were. As it muffles, nothing gets louder.
+#[test]
+fn muffling_takes_the_highs_and_a_little_level() {
+    let world = World::default();
+    let level = |hz: f32, interface: bool| {
+        let mut audio = taped();
+        let sound = audio.add("tone", sine(2.0, hz));
+        if interface {
+            audio.play_interface(sound, SoundOptions::default(), &world);
+        } else {
+            audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+        }
+        let before = rms(&played(&mut audio, 0.2));
+        audio.set_muffled(1.0, Duration::from_millis(300));
+        // Each 10 ms, as it muffles.
+        for _ in 0..40 {
+            let now = rms(&played(&mut audio, 0.01));
+            assert!(
+                now < before + 0.1,
+                "{hz} Hz rises from {before} to {now} dB"
+            );
+        }
+        rms(&played(&mut audio, 0.2)) - before
+    };
+    let low = level(100.0, false);
+    assert!((low + 3.0).abs() < 0.1, "100 Hz at {low} dB");
+    // Two octaves over 600 Hz, at 12 dB an octave.
+    let mid = level(2_400.0, false);
+    assert!((-28.5..-26.0).contains(&mid), "2,400 Hz at {mid} dB");
+    let high = level(8_000.0, false);
+    assert!(high < -45.0, "8 kHz at {high} dB");
+    assert!(level(8_000.0, true).abs() < 0.01, "the interface's too");
+}
+
+/// In mono, a sound of one side is heard alike on both, at half its amplitude. Let go, it's where
+/// it was again. Neither clicks.
+#[test]
+fn mono_plays_both_sides_alike() {
+    let world = World::default();
+    let mut audio = taped();
+    let mut data = sine(4.0, 440.0);
+    let left = data.frames.iter().map(|frame| Frame::new(frame.left, 0.0));
+    data.frames = left.collect();
+    let sound = audio.add("left", data);
+    audio.play(sound, Place::Nowhere, SoundOptions::default(), &world);
+    let levels = |audio: &mut Audio<Tape>| both_played(audio, 0.2).map(|side| rms(&side));
+    let [before, silent] = levels(&mut audio);
+    assert!(silent < -100.0, "{silent} dB on the right");
+    audio.set_mono(true);
+    let [_, comes] = both_played(&mut audio, 0.06);
+    let jumps = comes.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+    assert!(jumps.fold(0.0, f32::max) < 0.05, "it clicks");
+    let [left, right] = levels(&mut audio);
+    assert!((left - right).abs() < 0.01, "{left} and {right} dB");
+    assert!(
+        (left - before + 6.02).abs() < 0.1,
+        "{before} dB became {left}"
+    );
+    audio.set_mono(false);
+    both_played(&mut audio, 0.06);
+    let [after, silent] = levels(&mut audio);
+    assert!((after - before).abs() < 0.1 && silent < -100.0);
+}
+
+/// An interlude plays on as the game asks for its own music, or silence, each frame, from its layer
+/// or its ticks. The game's last wish comes back after it, from its start.
+#[test]
+fn an_interlude_plays_in_place_of_the_game_s_music() {
+    let mut audio = mocked();
+    let mut add = |name: &str| {
+        let encoded = Encoded {
+            bytes: Arc::from(wav(&vec![0; 48_000])),
+            frames: 48_000,
+        };
+        audio.add_music(name, encoded)
+    };
+    let [title, theme, boss] = ["title", "theme", "boss"].map(&mut add);
+    let mut world = World::default();
+    let logged = crate::testing::logged();
+    // Each music started logs an event without a code.
+    let started = || logged.codes.try_iter().filter(String::is_empty).count();
+    audio.play_music(Some(theme), Duration::ZERO);
+    render(&mut audio);
+    assert_eq!((started(), tracks(&audio)[0].0), (1, 1), "the game's");
+    for frame in 0..40 {
+        audio.set_interlude(Some(title), Duration::ZERO);
+        // The game's layer asks for silence, then for its theme, and its ticks for the boss's.
+        let asked = [None, Some(theme)][frame % 2];
+        audio.play_music(asked, Duration::ZERO);
+        assert_eq!(audio.music_playing(), asked, "the game's wish");
+        world.play_music(Some(boss), Duration::ZERO);
+        audio.play_queued(&mut world);
+        assert_eq!(audio.music_playing(), Some(boss), "its last wish");
+        render(&mut audio);
+        assert_eq!(tracks(&audio)[0].0, 1, "one music plays");
+    }
+    assert_eq!(started(), 1, "the interlude, once");
+    // It pauses and stops as music does, and comes back as the run plays.
+    audio.follow(Playback::Paused);
+    render(&mut audio);
+    assert_eq!(tracks(&audio)[0], (1, true), "paused");
+    audio.follow(Playback::Stopped);
+    render(&mut audio);
+    assert_eq!(tracks(&audio)[0], (0, false), "stopped");
+    audio.follow(Playback::Playing);
+    render(&mut audio);
+    assert!(matches!(&audio.interlude, Some((music, _, Some(_))) if *music == title));
+    assert_eq!((started(), tracks(&audio)[0].0), (1, 1), "played again");
+    audio.set_interlude(None, Duration::ZERO);
+    audio.set_interlude(None, Duration::ZERO);
+    render(&mut audio);
+    let Some((music, _, Some(handle))) = &audio.now_playing else {
+        panic!("the game's music plays");
+    };
+    assert!(*music == boss && handle.position() < 0.1, "from its start");
+    assert_eq!((started(), tracks(&audio)[0].0), (1, 1), "the game's, once");
+    // A game that asked for none gets silence back.
+    audio.set_interlude(Some(title), Duration::ZERO);
+    audio.play_music(None, Duration::ZERO);
+    audio.set_interlude(None, Duration::ZERO);
+    render(&mut audio);
+    assert_eq!((started(), tracks(&audio)[0].0), (1, 0), "silence");
+}
+
+/// A sound of the engine's own plays by its handle alone: a script that names it gets the game's
+/// sound of that name, or none.
+#[test]
+fn scripts_can_t_name_the_engine_s_sounds() {
+    let scratch = crate::dirs::tests::Scratch::new("sounds-engine");
+    std::fs::create_dir_all(&scratch.0).expect("a directory");
+    let path = scratch.0.join("move.wav");
+    std::fs::write(&path, wav(&[0; 480])).expect("a WAV");
+    let mut cx = crate::Context::seeded(0);
+    let own = cx.add_own_sound(&own::MOVE);
+    let play = |cx: &mut crate::Context, played: &mut Vec<Sound>| {
+        let options = SoundOptions::default();
+        (cx.world_mut()).play_named("move".into(), Place::Nowhere, options);
+        cx.play_queued_again(played);
+    };
+    let mut played = Vec::new();
+    play(&mut cx, &mut played);
+    assert_eq!(played, [], "no sound of the game's is named so");
+    let games = cx.add_sound("move", &path).expect("a sound");
+    play(&mut cx, &mut played);
+    assert_eq!(played, [games]);
+    assert_ne!(own, games);
+    cx.play_interface_sound(own, SoundOptions::default());
+}
+
+/// The interface's sounds render as they should: none silent, clipped or off its center, each
+/// starting and ending at silence, within its length. Those heard most are the quietest, and no
+/// two of their takes are alike.
+#[test]
+fn the_interface_s_sounds_render_within_their_levels_and_lengths() {
+    // Each with its takes and its longest, in seconds.
+    let sounds = [
+        ("move", 6, 0.05),
+        ("change", 5, 0.06),
+        ("confirm", 1, 0.6),
+        ("back", 1, 0.5),
+        ("deny", 1, 0.4),
+        ("open", 1, 0.7),
+        ("close", 1, 0.6),
+        ("start", 1, 2.0),
+        ("sting", 1, 2.8),
+    ];
+    // Each sound's energy: over its takes, its loudest.
+    assert_eq!(sounds.len(), own::ALL.len(), "every sound is here");
+    let energies = sounds.map(|(name, count, longest)| {
+        let own = own::ALL.into_iter().find(|own| own.name == name);
+        let sound = own.expect("a sound of the engine's").rendered();
+        assert_eq!(sound.takes.len(), count, "{name}'s takes");
+        let mut start = 0;
+        let mut takes: Vec<&[Frame]> = Vec::new();
+        for &end in &sound.takes {
+            takes.push(&sound.data.frames[start..end]);
+            start = end;
+        }
+        let energy = takes.iter().enumerate().map(|(at, take)| {
+            let what = format!("{name}'s take {at}");
+            let seconds = take.len() as f32 / 48_000.0;
+            assert!(seconds > 0.03 && seconds <= longest, "{what}: {seconds} s");
+            assert!(!takes[..at].contains(take), "{what} is one before it");
+            let mut energies = [0.0; 2];
+            for (side, energy) in energies.iter_mut().enumerate() {
+                let sample = |frame: &Frame| [frame.left, frame.right][side];
+                let peak = take.iter().map(sample).map(f32::abs).fold(0.0, f32::max);
+                assert!((0.08..0.5).contains(&peak), "{what} peaks at {peak}");
+                let mean = take.iter().map(sample).sum::<f32>() / take.len() as f32;
+                assert!(mean.abs() < 1e-3, "{what} is off center by {mean}");
+                for end in [&take[0], &take[take.len() - 1]] {
+                    assert!(sample(end).abs() < 1e-3, "{what} clicks");
+                }
+                *energy = take.iter().map(|frame| sample(frame) * sample(frame)).sum();
+            }
+            energies[0].max(energies[1])
+        });
+        energy.fold(0.0, f32::max)
+    });
+    let [focus, change, confirm, .., start, sting] = energies;
+    for louder in &energies[1..] {
+        assert!(focus < *louder, "the focus's step is the quietest");
+    }
+    // 10 dB.
+    assert!(
+        confirm > 10.0 * focus.max(change),
+        "{confirm}, {focus}, {change}"
+    );
+    for quieter in &energies[..7] {
+        assert!(start.min(sting) > *quieter);
+    }
+}
+
+/// The sting's accent falls as the mark is whole: nothing before 0.9 s is as loud as the 100 ms
+/// after it, by 4 dB.
+#[test]
+fn the_sting_lands_at_nine_tenths_of_a_second() {
+    let sting = own::STING.rendered();
+    let left: Vec<f32> = sting.data.frames.iter().map(|frame| frame.left).collect();
+    let loud = |from: f32, to: f32| {
+        let [from, to] = [from, to].map(|at| (at * 48_000.0) as usize);
+        rms(&left[from..to])
+    };
+    assert!(loud(0.0, 0.05) < -50.0, "it starts from silence");
+    let accent = loud(0.9, 1.0);
+    for tenth in 0..9u8 {
+        let at = f32::from(tenth) / 10.0;
+        let before = loud(at, at + 0.09);
+        assert!(before < accent - 4.0, "{before} dB at {at} s, {accent} dB");
+    }
+    assert!(loud(2.7, 2.8) < -50.0, "it ends in silence");
 }

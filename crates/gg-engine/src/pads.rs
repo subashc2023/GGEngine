@@ -1,17 +1,35 @@
-//! Gamepads, through gilrs. This is the only code that names gilrs.
+//! Gamepads: through gilrs, and on macOS through Apple's GameController where it takes the pad.
 //!
-//! Layers see pads through `Pads`, which knows nothing of gilrs. `Pads` owns the dead zones, stick
-//! and trigger moves as one event, and the focus rule.
+//! - `Pads` is what layers see of them, and knows nothing of either. It owns the dead zones, stick
+//!   and trigger moves as one event, and the focus rule.
+//! - `Numbers` gives each pad its number, whichever of the two reads it.
+//! - [`gil`] is the only code that names gilrs. On macOS, `apple` reads GameController's pads, and
+//!   `haptics` shakes them through Core Haptics. [`claims`] has each pad report through only one of
+//!   the two.
+//! - Rumble comes mixed ([`rumble`](crate::rumble)), and [`Told`] has a pad's motors hear only of
+//!   changes.
+
+// GameController's classes are unsafe to call, allowed only in this module.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod apple;
+mod claims;
+mod gil;
+// So are Core Haptics', allowed only in this module.
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod haptics;
 
 use std::mem;
 use std::time::{Duration, Instant};
 
 use gg_core::math::Vec2;
-use gilrs::ev::filter::axis_dpad_to_button;
-use gilrs::{Axis, Button, EventType, Filter, GamepadId, Gilrs, GilrsBuilder};
-use tracing::{info, warn};
+use tracing::info;
 
-use crate::{Event, Pad, PadButton, Stick, Trigger};
+use self::claims::Claims;
+use self::gil::Gil;
+use crate::rumble::{Motor, Told};
+use crate::{Context, Event, Pad, PadButton, PadKind, Stick, Trigger};
 
 /// How far from rest a stick or trigger must go to count, and how far counts as all the way.
 ///
@@ -30,70 +48,70 @@ const SETTLE: Duration = Duration::from_millis(40);
 /// The gamepads of a windowed run. Headless runs and replays have none.
 #[derive(Default)]
 pub(crate) struct Gamepads {
-    /// `None` when gilrs couldn't start.
-    gilrs: Option<Gilrs>,
+    backends: Backends,
+    claims: Claims,
+    numbers: Numbers,
     pads: Pads,
+    told: Told,
+}
+
+/// What reads the pads and shakes them.
+#[derive(Default)]
+struct Backends {
+    /// Always there once open. It's polled before `gil`, so GameController's pads are known first.
+    #[cfg(target_os = "macos")]
+    apple: Option<apple::Apple>,
+    /// `None` when gilrs couldn't start, or failed too often since.
+    gil: Option<Gil>,
 }
 
 impl Gamepads {
-    /// Starts gilrs, or logs why not and goes on without pads.
+    /// Starts reading the pads, or logs why not and goes on without.
     ///
     /// `focused` says whether the main window has focus.
     pub(crate) fn open(focused: bool) -> Self {
         let _zone = gg_core::zone!();
-        // No gilrs filters: their dead zone differs by backend, and the engine applies its own.
-        // No state kept as events come: the D-pad filter that `poll` runs reads the state, so
-        // `update` must write it after. No force feedback: it starts a thread.
-        let built = GilrsBuilder::new()
-            .with_default_filters(false)
-            .set_update_state(false)
-            .with_force_feedback(false)
-            .build();
-        let gilrs = match built {
-            Ok(gilrs) => gilrs,
-            Err(error) => {
-                warn!(
-                    code = "engine.gamepads",
-                    "Gamepads are off, since gilrs couldn't start: {error}"
-                );
-                return Self::default();
-            }
-        };
-        // Pads found at start, which some backends also report as connected.
-        for (id, pad) in gilrs.gamepads() {
-            info!(
-                pad = usize::from(id),
-                name = pad.name(),
-                "Gamepad connected"
-            );
-        }
         Self {
-            gilrs: Some(gilrs),
+            backends: Backends {
+                #[cfg(target_os = "macos")]
+                apple: Some(apple::Apple::open()),
+                gil: Gil::open(),
+            },
             pads: Pads {
                 counts_from: focused.then(Instant::now),
                 counting: focused,
                 pads: Vec::new(),
             },
+            ..Self::default()
         }
     }
 
+    /// Each pad's kind, by its number, as of the last poll.
+    pub(crate) fn kinds(&self) -> &[PadKind] {
+        &self.numbers.kinds
+    }
+
     pub(crate) fn poll(&mut self, mut emit: impl FnMut(Event<'static>)) {
-        let Some(gilrs) = &mut self.gilrs else {
-            return;
-        };
         let _zone = gg_core::zone!();
-        // A D-pad that reports as a hat, like on Linux and macOS, becomes its four buttons.
-        while let Some(event) = gilrs.next_event().filter_ev(&axis_dpad_to_button, gilrs) {
-            if event.is_dropped() {
-                continue;
-            }
-            gilrs.update(&event);
-            if let Some(reading) = reading(gilrs, event.id, event.event) {
-                self.pads.read(reading, &mut emit);
-            }
+        let Self {
+            backends,
+            claims,
+            numbers,
+            pads,
+            ..
+        } = self;
+        let now = Instant::now();
+        let mut read = |reading| pads.read(reading, &mut emit);
+        #[cfg(target_os = "macos")]
+        if let Some(apple) = &mut backends.apple {
+            apple.poll(claims, numbers, now, &mut read);
         }
-        gilrs.inc();
-        self.pads.moved(Instant::now(), &mut emit);
+        if let Some(gil) = &mut backends.gil
+            && !gil.poll(claims, numbers, now, &mut read)
+        {
+            backends.gil = None;
+        }
+        pads.moved(now, &mut emit);
     }
 
     /// The main window gained or lost focus. Call it before the layers hear.
@@ -105,78 +123,147 @@ impl Gamepads {
     pub(crate) fn restored(&mut self, mut emit: impl FnMut(Event<'static>)) {
         self.pads.restored(Instant::now(), &mut emit);
     }
+
+    /// Shakes the pad last used as `cx`'s rumbles say, once a frame has run. Every other pad's
+    /// motors stop.
+    ///
+    /// If that pad is gone, or the main window has no focus, every rumble ends. Costs nothing once
+    /// the last has ended. Allocates nothing while the motors go on as they were; gilrs may, as
+    /// it's told of a change.
+    pub(crate) fn rumble(&mut self, cx: &mut Context) {
+        if cx.rumbles.is_idle() && !self.told.any() {
+            return;
+        }
+        let _zone = gg_core::zone!();
+        let now = Instant::now();
+        let pad = cx.devices.pad().filter(|&pad| self.feels(pad));
+        let mix = cx.mix_rumbles(pad.is_some(), now);
+        let Self {
+            backends,
+            numbers,
+            told,
+            ..
+        } = self;
+        told.follow(pad, mix, now, |pad, motor, strength, lasts| {
+            backends.run(numbers, pad, motor, strength, lasts);
+        });
+    }
+
+    /// Whether a rumble on `pad` is felt: it's connected, and the main window has focus.
+    fn feels(&self, pad: Pad) -> bool {
+        self.pads.counts_from.is_some() && self.numbers.is_connected(pad)
+    }
+
+    /// Ends every rumble of `cx`'s and stops the motors at once, where the next frame may be late
+    /// or never come.
+    pub(crate) fn still(&mut self, cx: &mut Context) {
+        cx.rumbles.stop();
+        let Self {
+            backends,
+            numbers,
+            told,
+            ..
+        } = self;
+        told.still(|pad, motor, strength, lasts| {
+            backends.run(numbers, pad, motor, strength, lasts);
+        });
+    }
 }
 
-/// A gilrs event in the engine's names. `None` for an event the engine doesn't name.
-fn reading(gilrs: &Gilrs, id: GamepadId, event: EventType) -> Option<Reading> {
-    let pad = Pad(usize::from(id));
-    Some(match event {
-        EventType::ButtonPressed(button, _) => Reading::Button(pad, pad_button(button)?, true),
-        EventType::ButtonReleased(button, _) => Reading::Button(pad, pad_button(button)?, false),
-        // A digital button's changes repeat its presses and releases.
-        EventType::ButtonChanged(button, value, _) => match pad_button(button)? {
-            PadButton::LeftTrigger => Reading::Trigger(pad, Trigger::Left, value),
-            PadButton::RightTrigger => Reading::Trigger(pad, Trigger::Right, value),
-            _ => return None,
-        },
-        EventType::AxisChanged(axis, value, _) => {
-            let (stick, axis) = stick_axis(axis)?;
-            Reading::Stick(pad, stick, axis, value)
+impl Backends {
+    /// Runs `pad`'s motor at `strength` for `lasts` at most, or stops it at 0.
+    fn run(&mut self, numbers: &Numbers, pad: Pad, motor: Motor, strength: f32, lasts: Duration) {
+        match numbers.source(pad) {
+            Some(Source::Gilrs(id)) => {
+                if let Some(gil) = &mut self.gil {
+                    gil.run(id, motor, strength, lasts);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Some(Source::Apple(key)) => {
+                if let Some(apple) = &mut self.apple {
+                    apple.run(key, motor, strength, lasts);
+                }
+            }
+            None => {}
         }
-        EventType::Connected => {
-            // `connected_gamepad` rather than `gamepad`, which can panic (gilrs #206).
-            let connected = gilrs.connected_gamepad(id);
-            let name = connected.as_ref().map(|pad| pad.name());
-            info!(pad = pad.0, name, "Gamepad connected");
-            Reading::Connected(pad)
-        }
-        EventType::Disconnected => {
-            info!(pad = pad.0, "Gamepad disconnected");
-            Reading::Disconnected(pad)
-        }
-        _ => return None,
-    })
+    }
 }
 
-/// Maps gilrs's button names to the engine's.
+/// A pad as what reads it knows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    /// gilrs's number for it.
+    Gilrs(usize),
+    #[cfg(target_os = "macos")]
+    Apple(u64),
+}
+
+/// Each pad's number, by which layers know it ([`Pad`]).
 ///
-/// gilrs's `LeftTrigger` is the bumper, and `LeftTrigger2` the trigger. C and Z have no engine
-/// name, because few pads have them.
-fn pad_button(button: Button) -> Option<PadButton> {
-    Some(match button {
-        Button::South => PadButton::South,
-        Button::East => PadButton::East,
-        Button::North => PadButton::North,
-        Button::West => PadButton::West,
-        Button::LeftTrigger => PadButton::LeftShoulder,
-        Button::RightTrigger => PadButton::RightShoulder,
-        Button::LeftTrigger2 => PadButton::LeftTrigger,
-        Button::RightTrigger2 => PadButton::RightTrigger,
-        Button::Select => PadButton::Select,
-        Button::Start => PadButton::Start,
-        Button::Mode => PadButton::Mode,
-        Button::LeftThumb => PadButton::LeftThumb,
-        Button::RightThumb => PadButton::RightThumb,
-        Button::DPadUp => PadButton::DPadUp,
-        Button::DPadDown => PadButton::DPadDown,
-        Button::DPadLeft => PadButton::DPadLeft,
-        Button::DPadRight => PadButton::DPadRight,
-        Button::C | Button::Z | Button::Unknown => return None,
-    })
+/// A pad keeps its number as it comes and goes. One that reconnects is known by its source, where
+/// that tells pads apart, and else by its name: it takes the lowest number of a pad of that name
+/// that's gone. So only pads of one name can swap numbers, where both were gone at once.
+#[derive(Debug, Default)]
+struct Numbers {
+    /// By number.
+    known: Vec<Known>,
+    /// Each pad's kind, by its number.
+    kinds: Vec<PadKind>,
 }
 
-/// A stick's axis: 0 across, 1 up.
-///
-/// Two kinds of axis have none: a D-pad left as a hat, and the Z axes some Linux drivers report
-/// triggers as (gilrs #200).
-fn stick_axis(axis: Axis) -> Option<(Stick, usize)> {
-    Some(match axis {
-        Axis::LeftStickX => (Stick::Left, 0),
-        Axis::LeftStickY => (Stick::Left, 1),
-        Axis::RightStickX => (Stick::Right, 0),
-        Axis::RightStickY => (Stick::Right, 1),
-        Axis::LeftZ | Axis::RightZ | Axis::DPadX | Axis::DPadY | Axis::Unknown => return None,
-    })
+#[derive(Debug)]
+struct Known {
+    source: Source,
+    /// As the OS gives it. Often a model's, which several pads share.
+    name: String,
+    connected: bool,
+}
+
+impl Numbers {
+    fn connect(&mut self, source: Source, name: &str, kind: PadKind) -> Pad {
+        let same = |known: &Known| known.source == source && known.name == name;
+        let back = |known: &Known| !known.connected && known.name == name;
+        let at = (self.known.iter().position(same))
+            .or_else(|| self.known.iter().position(back))
+            .unwrap_or(self.known.len());
+        let known = Known {
+            source,
+            name: name.to_owned(),
+            connected: true,
+        };
+        if at == self.known.len() {
+            self.known.push(known);
+            self.kinds.push(kind);
+        } else {
+            self.known[at] = known;
+            self.kinds[at] = kind;
+        }
+        info!(pad = at, name, ?kind, ?source, "Gamepad connected");
+        Pad(at)
+    }
+
+    /// The number of the pad of `source`, which disconnected. `None` if it wasn't connected.
+    fn disconnect(&mut self, source: Source) -> Option<Pad> {
+        let pad = self.of(source)?;
+        self.known[pad.0].connected = false;
+        info!(pad = pad.0, "Gamepad disconnected");
+        Some(pad)
+    }
+
+    /// The number of the connected pad of `source`.
+    fn of(&self, source: Source) -> Option<Pad> {
+        let this = |known: &Known| known.connected && known.source == source;
+        self.known.iter().position(this).map(Pad)
+    }
+
+    fn source(&self, pad: Pad) -> Option<Source> {
+        self.known.get(pad.0).map(|known| known.source)
+    }
+
+    fn is_connected(&self, pad: Pad) -> bool {
+        self.known.get(pad.0).is_some_and(|known| known.connected)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -194,8 +281,10 @@ enum Reading {
 /// - Readings go through the dead zone.
 /// - A stick's or trigger's moves come at their last reading, once a poll and before each of its
 ///   pad's button events. So a press sees the moves before it.
-/// - Nothing comes out of focus, on any platform. Windows gives pads only to the focused window,
+/// - No input comes out of focus, on any platform. Windows gives pads only to the focused window,
 ///   while Linux and macOS give them to any.
+/// - A pad's connecting and disconnecting come once each, in focus or out. Some backends report a
+///   pad found at start again.
 #[derive(Debug, Default)]
 struct Pads {
     /// When input starts to count: `SETTLE` after the main window gained focus. `None` while
@@ -208,6 +297,8 @@ struct Pads {
 }
 #[derive(Debug, Default, Clone)]
 struct Controls {
+    /// Whether the layers heard that the pad connected, and not since that it disconnected.
+    connected: bool,
     buttons: [Control; PadButton::ALL.len()],
     sticks: [Control; 2],
     triggers: [Control; 2],
@@ -219,6 +310,7 @@ impl Controls {
             buttons,
             sticks,
             triggers,
+            ..
         } = self;
         buttons.iter_mut().chain(sticks).chain(triggers)
     }
@@ -295,7 +387,17 @@ impl Pads {
             // gilrs starts a reconnected pad afresh, even one it had.
             Reading::Connected(pad) | Reading::Disconnected(pad) => {
                 self.let_go(pad, emit);
-                *self.controls(pad) = Controls::default();
+                let connected = reading == Reading::Connected(pad);
+                let fresh = Controls {
+                    connected,
+                    ..Controls::default()
+                };
+                let was = mem::replace(self.controls(pad), fresh).connected;
+                match (was, connected) {
+                    (false, true) => emit(Event::PadConnected { pad }),
+                    (true, false) => emit(Event::PadDisconnected { pad }),
+                    _ => {}
+                }
             }
         }
     }
@@ -600,6 +702,8 @@ mod tests {
     fn a_pad_that_disconnects_or_connects_again_lets_go_of_what_it_held_alone() {
         let t = Instant::now();
         let mut pads = pads(t);
+        let connected = Event::PadConnected { pad: A };
+        assert_eq!(poll(&mut pads, t, &[Reading::Connected(A)]), [connected]);
         let held = [
             Reading::Button(A, PadButton::DPadUp, true),
             Reading::Trigger(A, Trigger::Left, 1.0),
@@ -614,9 +718,12 @@ mod tests {
                 value: 0.0,
             },
         ];
-        assert_eq!(poll(&mut pads, t, &[Reading::Disconnected(A)]), let_go);
-        // Back and held again, then connected again over it, like gilrs restarts a known pad.
-        poll(&mut pads, t, &[Reading::Connected(A)]);
+        let lost = poll(&mut pads, t, &[Reading::Disconnected(A)]);
+        assert_eq!(lost[..2], let_go, "it lets go first");
+        assert_eq!(lost[2..], [Event::PadDisconnected { pad: A }]);
+        // Back and held again, then connected again over it, like gilrs restarts a known pad. The
+        // layers hear of it once.
+        assert_eq!(poll(&mut pads, t, &[Reading::Connected(A)]), [connected]);
         poll(&mut pads, t, &held[..2]);
         assert_eq!(poll(&mut pads, t, &[Reading::Connected(A)]), let_go);
         // B holds South still.
@@ -628,22 +735,65 @@ mod tests {
     }
 
     #[test]
-    fn gilrs_names_map_to_the_engines_by_position() {
-        let names = [
-            (Button::LeftTrigger, Some(PadButton::LeftShoulder)),
-            (Button::RightTrigger, Some(PadButton::RightShoulder)),
-            (Button::LeftTrigger2, Some(PadButton::LeftTrigger)),
-            (Button::RightTrigger2, Some(PadButton::RightTrigger)),
-            (Button::South, Some(PadButton::South)),
-            (Button::DPadLeft, Some(PadButton::DPadLeft)),
-            (Button::C, None),
-            (Button::Unknown, None),
+    fn a_pad_connects_and_disconnects_out_of_focus_too() {
+        let t = Instant::now();
+        let mut pads = pads(t);
+        focus(&mut pads, false, t);
+        let both = [
+            Reading::Connected(B),
+            Reading::Button(B, PadButton::South, true),
+            Reading::Disconnected(B),
+            Reading::Disconnected(B),
         ];
-        for (button, name) in names {
-            assert_eq!(pad_button(button), name, "{button:?}");
-        }
-        assert_eq!(stick_axis(Axis::RightStickY), Some((Stick::Right, 1)));
-        assert_eq!(stick_axis(Axis::LeftZ), None);
+        let events = [
+            Event::PadConnected { pad: B },
+            Event::PadDisconnected { pad: B },
+        ];
+        assert_eq!(poll(&mut pads, t, &both), events);
+    }
+
+    /// A pad that reconnects keeps its number, by what its source says or by its name. Another
+    /// pad's gets a new one.
+    #[test]
+    fn a_pad_that_reconnects_keeps_its_number() {
+        let mut numbers = Numbers::default();
+        let [first, second] = [Source::Gilrs(0), Source::Gilrs(1)];
+        let connect =
+            |numbers: &mut Numbers, source, name| numbers.connect(source, name, PadKind::Other).0;
+        assert_eq!(connect(&mut numbers, first, "Wired"), 0);
+        assert_eq!(connect(&mut numbers, second, "Wired"), 1);
+        assert_eq!(connect(&mut numbers, first, "Wired"), 0, "told of it again");
+        // Both gone, each comes back as its source says.
+        assert_eq!(numbers.disconnect(first), Some(Pad(0)));
+        assert_eq!(numbers.disconnect(second), Some(Pad(1)));
+        assert_eq!(numbers.disconnect(second), None, "once");
+        assert!(!numbers.is_connected(Pad(1)));
+        assert_eq!(numbers.of(first), None);
+        assert_eq!(connect(&mut numbers, second, "Wired"), 1);
+        // Its source numbers it anew, as gilrs does on macOS, so its name tells.
+        assert_eq!(connect(&mut numbers, Source::Gilrs(2), "Wired"), 0);
+        assert_eq!(numbers.source(Pad(0)), Some(Source::Gilrs(2)));
+        // Another pad is a new number's, and so is one more of a name whose pads are all here.
+        assert_eq!(connect(&mut numbers, Source::Gilrs(3), "Arcade"), 2);
+        assert_eq!(connect(&mut numbers, Source::Gilrs(4), "Wired"), 3);
+        assert_eq!(numbers.kinds.len(), 4);
+    }
+
+    /// A rumble is felt on a connected pad, in focus.
+    #[test]
+    fn a_pad_is_felt_while_connected_and_in_focus() {
+        let mut gamepads = Gamepads::default();
+        let pad = (gamepads.numbers).connect(Source::Gilrs(0), "Wired", PadKind::Other);
+        assert!(!gamepads.feels(pad), "out of focus");
+        gamepads.focus(true, |_| {});
+        assert!(gamepads.feels(pad));
+        assert!(!gamepads.feels(B), "no such pad");
+        gamepads.numbers.disconnect(Source::Gilrs(0));
+        assert!(!gamepads.feels(pad));
+    }
+
+    #[test]
+    fn buttons_are_in_the_order_of_their_list() {
         for (i, button) in PadButton::ALL.into_iter().enumerate() {
             assert_eq!(button as usize, i, "{button:?}");
         }

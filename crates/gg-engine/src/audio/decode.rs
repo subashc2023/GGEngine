@@ -88,6 +88,16 @@ pub(crate) fn decode(name: &str, path: &Path, files: &Files) -> Result<Decoded> 
     decode_file(name, path, bytes, files, MAX_SOUND_FRAMES)
 }
 
+/// Renders `text`, a sound file's, as sound `name`: one embedded in the engine, which reads no
+/// recording.
+///
+/// Fails with `engine.bad_sound` if it doesn't render.
+pub(crate) fn render_text(name: &str, text: &str) -> Result<Decoded> {
+    let path = PathBuf::from(format!("{name}.sound"));
+    let files = Files::default();
+    super::synth::render(name, &path, text.as_bytes(), &files, MAX_SOUND_FRAMES)
+}
+
 /// Decodes the sound's file in `bytes`, read from `path`, as sound `name`, to `most` frames.
 ///
 /// A sound file (`.sound`, in any case) renders ([`synth`](super::synth)), reading its recordings
