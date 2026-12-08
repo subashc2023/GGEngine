@@ -1,8 +1,8 @@
 //! Physics through rapier: bodies moved at the world's ticks, and joints that hold them together.
 //!
 //! - Bodies, characters and joints work in the XY plane ([`dim2`]) or in space ([`dim3`]). Bodies
-//!   move as their components describe them. Casts are only in space. Joints are one source for
-//!   both (joints.rs).
+//!   move as their components describe them. Casts are only in space. Joints, and what bodies do
+//!   alike, are one source for both (joints.rs, bodies.rs).
 //! - [`contacts`].
 //! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it. A world
 //!   sent to another run holds none of it: that run makes it again ([`rebuild`]).

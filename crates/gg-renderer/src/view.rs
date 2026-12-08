@@ -97,18 +97,8 @@ pub(crate) struct ViewPass {
 impl ViewPass {
     /// A pass into targets of `format`. [`prepare`](Self::prepare) readies it for others.
     pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
-            name: "view",
-            spirv: SPIRV,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format,
-            blend: Blend::Opaque,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
+        let mut pipelines = Pipelines::new(device, |format| {
+            GraphicsDesc::new("view", SPIRV, c"fragment_main", format, Blend::Opaque)
         });
         pipelines.prepare(format)?;
         Ok(Self { pipelines })
@@ -236,18 +226,14 @@ impl OutlinePass {
             DISTANCES_SPIRV,
             c"distances_main",
         )?;
-        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
-            name: "outline",
-            spirv: OUTLINE_SPIRV,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format,
-            blend: Blend::Alpha,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
+        let mut pipelines = Pipelines::new(device, |format| {
+            GraphicsDesc::new(
+                "outline",
+                OUTLINE_SPIRV,
+                c"fragment_main",
+                format,
+                Blend::Alpha,
+            )
         });
         pipelines.prepare(format)?;
         Ok(Self {

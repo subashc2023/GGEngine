@@ -470,6 +470,8 @@ impl Transients {
         // SAFETY: the block meets the requirements of every image assigned to it.
         let image =
             unsafe { (self.device.allocator()).create_aliasing_image(allocation, &info, name) }?;
+        // SAFETY: the image is live.
+        unsafe { self.device.set_name(image, name) };
         let (format, range) = (kind.format(), kind.range());
         let flat = vk::ImageViewType::TYPE_2D;
         let view = match image_view(&self.device, image, flat, format, range, name) {

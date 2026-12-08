@@ -17,6 +17,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::bindless::Bindless;
 use crate::capture::{self, Capture, RenderDoc};
+use crate::image::image_view;
 use crate::pipeline_cache::{self, Identity, Refusal};
 use crate::vma::{Allocation, Allocator, Memory};
 use crate::wait::{self, Waited, Watch};
@@ -1173,19 +1174,11 @@ impl Device {
         self.stand_in = Some((image, vk::ImageView::null(), allocation));
         // SAFETY: the image is live.
         unsafe { self.set_name(image, name) };
-        let view_info = vk::ImageViewCreateInfo::default()
-            .image(image)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(vk::Format::R8G8B8A8_UNORM)
-            .subresource_range(COLOR_RANGE);
-        // SAFETY: the image is live and bound to memory.
-        let view = unsafe { self.raw.create_image_view(&view_info, None) }
-            .map_err(vk_failed("vkCreateImageView", format_args!("{name:?}")))?;
+        let (shape, format) = (vk::ImageViewType::TYPE_2D, vk::Format::R8G8B8A8_UNORM);
+        let view = image_view(self, image, shape, format, COLOR_RANGE, name)?;
         if let Some((_, stand_in, _)) = &mut self.stand_in {
             *stand_in = view;
         }
-        // SAFETY: the view is live.
-        unsafe { self.set_name(view, name) };
         let barrier = |from, to, src: (_, _), dst: (_, _)| {
             vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(src.0)

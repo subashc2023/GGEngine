@@ -173,22 +173,11 @@ fn visibility_pipeline(
 
 /// Draws shader `added` on the canvas, from `spirv`, its [module](shader::Added::canvas) for that.
 fn canvas_pipeline(device: &Arc<Device>, added: &shader::Added, spirv: &[u8]) -> Result<Pipeline> {
-    Pipeline::graphics(
-        device,
-        &GraphicsDesc {
-            name: &format!("{} canvas", added.name),
-            spirv,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"canvas_main"),
-            format: Format::HDR.with_ids(),
-            blend: Blend::Through,
-            depth_write: false,
-            ids_write: added.ids,
-            depth_bias: 0.0,
-            depth_clamp: false,
-        },
-    )
+    let name = format!("{} canvas", added.name);
+    let format = Format::HDR.with_ids();
+    let desc = GraphicsDesc::new(&name, spirv, c"canvas_main", format, Blend::Through);
+    let ids_write = added.ids;
+    Pipeline::graphics(device, &GraphicsDesc { ids_write, ..desc })
 }
 
 /// The pipelines of the engine's shaders made as the renderer starts, until a frame brings each

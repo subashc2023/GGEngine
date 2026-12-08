@@ -265,6 +265,35 @@ pub struct GraphicsDesc<'a> {
     pub depth_clamp: bool,
 }
 
+impl<'a> GraphicsDesc<'a> {
+    /// A pipeline `name` of `spirv`'s `vertex_main` and `fragment`, drawing into `format` by
+    /// `blend`.
+    ///
+    /// It writes neither depth nor IDs, and neither biases nor clamps depth, as passes that draw over
+    /// their targets do. Struct update syntax sets the other fields.
+    pub const fn new(
+        name: &'a str,
+        spirv: &'a [u8],
+        fragment: &'a CStr,
+        format: Format,
+        blend: Blend,
+    ) -> Self {
+        Self {
+            name,
+            spirv,
+            vertex: c"vertex_main",
+            mesh: None,
+            fragment: Some(fragment),
+            format,
+            blend,
+            depth_write: false,
+            ids_write: false,
+            depth_bias: 0.0,
+            depth_clamp: false,
+        }
+    }
+}
+
 /// A graphics pipeline. Dropping it retires it until the GPU is done with it.
 pub struct Pipeline {
     device: Arc<Device>,

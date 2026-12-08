@@ -822,19 +822,16 @@ impl ParticlePass {
         let draw = Pipeline::graphics(
             device,
             &GraphicsDesc {
-                name: "particles",
-                spirv: SPIRV,
-                vertex: c"vertex_main",
-                mesh: None,
-                fragment: Some(c"fragment_main"),
-                format: Format::HDR.with_ids().with_motion().with_depth(),
+                ids_write: true,
                 // Premultiplied alpha: writing alpha 0 adds light. Particles test depth, but write
                 // neither depth nor motion.
-                blend: Blend::PremultipliedAlpha,
-                depth_write: false,
-                ids_write: true,
-                depth_bias: 0.0,
-                depth_clamp: false,
+                ..GraphicsDesc::new(
+                    "particles",
+                    SPIRV,
+                    c"fragment_main",
+                    Format::HDR.with_ids().with_motion().with_depth(),
+                    Blend::PremultipliedAlpha,
+                )
             },
         )?;
         Ok(Self {

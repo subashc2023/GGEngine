@@ -8,6 +8,7 @@ use gg_core::{Error, Result};
 use tracing::{debug, info, trace, warn};
 
 use crate::color_space::{self, hdr_format, sdr_format};
+use crate::image::image_view;
 use crate::wait::{self, Watch};
 use crate::{COLOR_RANGE, ColorSpace, Device, HdrLight, Surface, vk_error, vk_failed};
 
@@ -747,18 +748,10 @@ impl Swapchain {
                 format_args!("swapchain \"{name} swapchain\"'s images"),
             ))?;
             for (i, &image) in self.images.iter().enumerate() {
-                let view_info = vk::ImageViewCreateInfo::default()
-                    .image(image)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(self.format.format)
-                    .subresource_range(COLOR_RANGE);
-                let view = device
-                    .raw()
-                    .create_image_view(&view_info, None)
-                    .map_err(vk_failed(
-                        "vkCreateImageView",
-                        format_args!("image \"{name} swapchain image {i}\"'s view"),
-                    ))?;
+                let image_name = format!("{name} swapchain image {i}");
+                let shape = vk::ImageViewType::TYPE_2D;
+                let format = self.format.format;
+                let view = image_view(&device, image, shape, format, COLOR_RANGE, &image_name)?;
                 self.views.push(view);
                 let rendered = device
                     .raw()
@@ -768,9 +761,7 @@ impl Swapchain {
                         format_args!("semaphore \"{name} swapchain image {i} rendered\""),
                     ))?;
                 self.rendered.push(rendered);
-                let image_name = format!("{name} swapchain image {i}");
                 device.set_name(image, &image_name);
-                device.set_name(view, &image_name);
                 device.set_name(rendered, &format!("{image_name} rendered"));
             }
         }

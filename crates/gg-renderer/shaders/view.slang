@@ -3,6 +3,7 @@
 // the blend is of linear colors, which are then written as the target takes them. HDR10's steps are
 // dithered here, because the image holds floats.
 
+#include "fullscreen.slang"
 #include "output.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
@@ -21,13 +22,6 @@ struct Push {
     float white;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;
-
-// A triangle over the viewport from three vertices, no buffer: (-1, -1), (3, -1), (-1, 3) in clip.
-[shader("vertex")]
-float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
-    float2 corner = float2((index << 1) & 2, index & 2);
-    return float4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
 
 float4 texel(int2 at) {
     int2 within = clamp(at, int2(0, 0), int2(push.size) - 1);

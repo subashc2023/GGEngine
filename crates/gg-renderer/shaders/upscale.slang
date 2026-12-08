@@ -9,6 +9,7 @@
 // `Push` matches `UpscalePush` in src/upscale.rs.
 
 #include "common.slang"
+#include "fullscreen.slang"
 
 [[vk::binding(0, 0)]] Texture2D textures[];
 [[vk::binding(0, 0)]] Texture2D<uint2> pairs[];
@@ -28,12 +29,6 @@ struct Targets {
     float4 color : SV_Target0;
     uint2 id : SV_Target1;
 };
-
-[shader("vertex")]
-float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
-    float2 corner = float2((index << 1) & 2, index & 2);
-    return float4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
 
 // The rendered colors at the pixel round `position`.
 float4 upscaled(float2 position) {

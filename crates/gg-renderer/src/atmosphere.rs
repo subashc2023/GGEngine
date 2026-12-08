@@ -680,19 +680,16 @@ impl AtmospherePass {
             draw: Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name: "atmosphere sky",
-                    spirv: SKY,
-                    vertex: c"vertex_main",
-                    mesh: None,
-                    fragment: Some(c"fragment_main"),
-                    format: Format::HDR.with_ids().with_motion().with_depth(),
+                    ids_write: true,
                     // Drawn first, at depth 0, which passes against the cleared depth. Like an
                     // image sky, it writes no depth or motion.
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write: true,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
+                    ..GraphicsDesc::new(
+                        "atmosphere sky",
+                        SKY,
+                        c"fragment_main",
+                        Format::HDR.with_ids().with_motion().with_depth(),
+                        Blend::Opaque,
+                    )
                 },
             )?,
         })

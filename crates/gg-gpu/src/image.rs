@@ -78,6 +78,8 @@ impl ColorImage {
         check_size(device, [width, height], usage, name)?;
         let info = image_info([width, height], format, usage);
         let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
+        // SAFETY: the image is live.
+        unsafe { device.set_name(raw, name) };
         let shape = vk::ImageViewType::TYPE_2D;
         let view = match image_view(device, raw, shape, format, COLOR_RANGE, name) {
             Ok(view) => view,
@@ -312,9 +314,7 @@ pub(crate) fn image_info(
         .usage(usage)
 }
 
-/// Makes a view of `range` of `image`, shaped as `shape`, in `format`.
-///
-/// It names both the view and the image `name`.
+/// Makes a view `name` of `range` of `image`, shaped as `shape`, in `format`.
 pub(crate) fn image_view(
     device: &Device,
     image: vk::Image,
@@ -331,13 +331,10 @@ pub(crate) fn image_view(
     // SAFETY: the image is live and bound to memory.
     let view = unsafe { device.raw().create_image_view(&view_info, None) }.map_err(vk_failed(
         "vkCreateImageView",
-        format_args!("image {name:?}'s view"),
+        format_args!("image view {name:?}"),
     ))?;
-    // SAFETY: the image and view are live.
-    unsafe {
-        device.set_name(image, name);
-        device.set_name(view, name);
-    }
+    // SAFETY: the view is live.
+    unsafe { device.set_name(view, name) };
     Ok(view)
 }
 

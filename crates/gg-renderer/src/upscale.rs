@@ -55,22 +55,8 @@ pub(crate) struct UpscalePass {
 impl UpscalePass {
     pub(crate) fn new(device: &Arc<Device>) -> Result<Self> {
         let pipeline = |name, fragment, format, ids_write| {
-            Pipeline::graphics(
-                device,
-                &GraphicsDesc {
-                    name,
-                    spirv: SPIRV,
-                    vertex: c"vertex_main",
-                    mesh: None,
-                    fragment: Some(fragment),
-                    format,
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
-                },
-            )
+            let desc = GraphicsDesc::new(name, SPIRV, fragment, format, Blend::Opaque);
+            Pipeline::graphics(device, &GraphicsDesc { ids_write, ..desc })
         };
         let with_ids = Format::HDR.with_ids();
         Ok(Self {

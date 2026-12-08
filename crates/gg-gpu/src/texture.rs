@@ -10,8 +10,9 @@ use ash::vk;
 use gg_core::Result;
 
 use crate::device::Retired;
+use crate::image::image_view;
 use crate::vma::{Allocation, Memory};
-use crate::{COLOR_RANGE, Device, UploadPath, vk_error};
+use crate::{COLOR_RANGE, Device, UploadPath};
 
 /// The most pixels a texture has on a side.
 ///
@@ -533,25 +534,16 @@ impl Image {
             .tiling(vk::ImageTiling::OPTIMAL)
             .usage(usage);
         let (raw, allocation) = device.allocator().create_image(&info, Memory::Gpu, name)?;
-        let view_info = vk::ImageViewCreateInfo::default()
-            .image(raw)
-            .view_type(vk::ImageViewType::TYPE_2D)
-            .format(info.format)
-            .subresource_range(COLOR_RANGE);
-        // SAFETY: the image is live and bound to memory.
-        let view = match unsafe { device.raw().create_image_view(&view_info, None) } {
+        // SAFETY: the image is live.
+        unsafe { device.set_name(raw, name) };
+        let shape = vk::ImageViewType::TYPE_2D;
+        let view = match image_view(device, raw, shape, info.format, COLOR_RANGE, name) {
             Ok(view) => view,
             Err(error) => {
                 device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
-                let view = format_args!("texture {name:?}'s view");
-                return Err(vk_error("vkCreateImageView", view, error));
+                return Err(error);
             }
         };
-        // SAFETY: the image and view are live.
-        unsafe {
-            device.set_name(raw, name);
-            device.set_name(view, name);
-        }
         Ok(Self {
             raw,
             view,

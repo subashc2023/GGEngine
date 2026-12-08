@@ -7,6 +7,8 @@
 // - A glow past it, fading from `GLOW` of the band's alpha at its inner edge to nothing at twice
 //   the width, by the square of the way left.
 
+#include "fullscreen.slang"
+
 [[vk::binding(0, 0)]] Texture2D<float> distances[];
 
 struct Push {
@@ -23,13 +25,6 @@ struct Push {
 
 // The glow's alpha at the band's inner edge, as a share of the band's.
 static const float GLOW = 0.5;
-
-// A triangle over the viewport from three vertices, no buffer: (-1, -1), (3, -1), (-1, 3) in clip.
-[shader("vertex")]
-float4 vertex_main(uint index: SV_VulkanVertexID) : SV_Position {
-    float2 corner = float2((index << 1) & 2, index & 2);
-    return float4(corner * 2.0 - 1.0, 0.0, 1.0);
-}
 
 [shader("fragment")]
 float4 fragment_main(float4 position: SV_Position) : SV_Target {

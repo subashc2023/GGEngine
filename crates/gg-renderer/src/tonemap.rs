@@ -86,18 +86,8 @@ impl TonemapPass {
     /// A pass into the view's image, of [`ColorImage::FORMAT`], and into an output of `format`.
     /// [`prepare`](Self::prepare) readies it for others.
     pub(crate) fn new(device: &Arc<Device>, format: Format) -> Result<Self> {
-        let mut pipelines = Pipelines::new(device, |format| GraphicsDesc {
-            name: "tonemap",
-            spirv: SPIRV,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format,
-            blend: Blend::Opaque,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
+        let mut pipelines = Pipelines::new(device, |format| {
+            GraphicsDesc::new("tonemap", SPIRV, c"fragment_main", format, Blend::Opaque)
         });
         pipelines.prepare(ColorImage::FORMAT)?;
         pipelines.prepare(format)?;

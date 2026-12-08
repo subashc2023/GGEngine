@@ -9,11 +9,12 @@ use std::sync::Arc;
 use ash::vk;
 use gg_core::Result;
 
+use crate::Device;
 use crate::device::Retired;
 use crate::frame::graph::Hazard;
+use crate::image::image_view;
 use crate::texture::mip_sizes;
 use crate::vma::{Allocation, Memory};
-use crate::{Device, vk_failed};
 
 /// An image that compute passes write and shaders sample, in GPU memory.
 ///
@@ -110,7 +111,7 @@ impl StorageImage {
         } else {
             (vk::ImageViewType::TYPE_2D, range(1))
         };
-        let view = match make_view(device, raw, shape, all, name) {
+        let view = match image_view(device, raw, shape, Self::FORMAT, all, name) {
             Ok(view) => view,
             Err(error) => {
                 device.retire(Retired::Image(raw, vk::ImageView::null(), allocation));
@@ -147,8 +148,8 @@ impl StorageImage {
                 ..all
             };
             let name = format!("{name} level {level}");
-            let level_view =
-                make_view(device, raw, vk::ImageViewType::TYPE_2D_ARRAY, range, &name)?;
+            let array = vk::ImageViewType::TYPE_2D_ARRAY;
+            let level_view = image_view(device, raw, array, Self::FORMAT, range, &name)?;
             // SAFETY: the view is of one level of a live storage image of the device. Shaders write
             // the image only in a pass that declares it, and that pass puts it in the general
             // layout.
@@ -263,27 +264,4 @@ fn range(layers: u32) -> vk::ImageSubresourceRange {
         base_array_layer: 0,
         layer_count: layers,
     }
-}
-
-/// A view `name` of `range` of `image`, in [`StorageImage::FORMAT`], shaped as `shape`.
-fn make_view(
-    device: &Device,
-    image: vk::Image,
-    shape: vk::ImageViewType,
-    range: vk::ImageSubresourceRange,
-    name: &str,
-) -> Result<vk::ImageView> {
-    let info = vk::ImageViewCreateInfo::default()
-        .image(image)
-        .view_type(shape)
-        .format(StorageImage::FORMAT)
-        .subresource_range(range);
-    // SAFETY: the image is live and bound to memory.
-    let view = unsafe { device.raw().create_image_view(&info, None) }.map_err(vk_failed(
-        "vkCreateImageView",
-        format_args!("storage image view {name:?}"),
-    ))?;
-    // SAFETY: the view is live.
-    unsafe { device.set_name(view, name) };
-    Ok(view)
 }

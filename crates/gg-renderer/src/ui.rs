@@ -79,18 +79,9 @@ impl UiPass {
     pub(crate) fn new(device: &Arc<Device>) -> Self {
         Self {
             device: device.clone(),
-            pipelines: Pipelines::new(device, |format| GraphicsDesc {
-                name: "egui",
-                spirv: SPIRV,
-                vertex: c"vertex_main",
-                mesh: None,
-                fragment: Some(c"fragment_main"),
-                format,
-                blend: Blend::PremultipliedAlpha,
-                depth_write: false,
-                ids_write: false,
-                depth_bias: 0.0,
-                depth_clamp: false,
+            pipelines: Pipelines::new(device, |format| {
+                let blend = Blend::PremultipliedAlpha;
+                GraphicsDesc::new("egui", SPIRV, c"fragment_main", format, blend)
             }),
             textures: HashMap::new(),
             to_set: Vec::new(),

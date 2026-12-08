@@ -314,19 +314,8 @@ fn spirv(shader: &str, entries: &[(&str, &str)]) -> Vec<u8> {
 }
 
 fn sampling_pipeline(device: &Arc<Device>, spirv: &[u8]) -> Pipeline {
-    let desc = GraphicsDesc {
-        name: "sample probes",
-        spirv,
-        vertex: c"vertex_main",
-        mesh: None,
-        fragment: Some(c"fragment_main"),
-        format: ColorImage::FORMAT,
-        blend: Blend::Opaque,
-        depth_write: false,
-        ids_write: false,
-        depth_bias: 0.0,
-        depth_clamp: false,
-    };
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let desc = GraphicsDesc::new("sample probes", spirv, c"fragment_main", format, blend);
     Pipeline::graphics(device, &desc).expect("a pipeline")
 }
 
@@ -562,23 +551,9 @@ fn compute_passes_write_cubes_that_passes_sample() {
     );
     let fill = ComputePipeline::new(&device, "fill cube", &spirv, c"fill_main").expect("fill");
     let halve = ComputePipeline::new(&device, "halve cube", &spirv, c"halve_main").expect("halve");
-    let draw = Pipeline::graphics(
-        &device,
-        &GraphicsDesc {
-            name: "sample cube",
-            spirv: &spirv,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format: ColorImage::FORMAT,
-            blend: Blend::Opaque,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
-        },
-    )
-    .expect("a pipeline");
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let desc = GraphicsDesc::new("sample cube", &spirv, c"fragment_main", format, blend);
+    let draw = Pipeline::graphics(&device, &desc).expect("a pipeline");
     let mut cube = StorageImage::new(&device, [4, 4], 2, true, "test cube").expect("a cube");
     assert_eq!(cube.sampled(), None, "nothing has written it");
     // A pixel for each level of each face, in Vulkan's order of faces.
@@ -717,23 +692,9 @@ fn compute_passes_write_buffers_that_draws_take_commands_from() {
         ],
     );
     let write = ComputePipeline::new(&device, "write commands", &spirv, c"write_main").expect("a");
-    let draw = Pipeline::graphics(
-        &device,
-        &GraphicsDesc {
-            name: "draw by commands",
-            spirv: &spirv,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format: ColorImage::FORMAT,
-            blend: Blend::Opaque,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
-        },
-    )
-    .expect("a pipeline");
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let desc = GraphicsDesc::new("draw by commands", &spirv, c"fragment_main", format, blend);
+    let draw = Pipeline::graphics(&device, &desc).expect("a pipeline");
     let mut image = ColorImage::new(&device, 2, 1, "indirect draws").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");
     let mut graph = Graph::default();
@@ -1119,23 +1080,9 @@ fn compute_queue_passes_run_beside_the_graphics_queues() {
         ],
     );
     let write = ComputePipeline::new(&device, "write commands", &spirv, c"write_main").expect("a");
-    let draw = Pipeline::graphics(
-        &device,
-        &GraphicsDesc {
-            name: "draw by commands",
-            spirv: &spirv,
-            vertex: c"vertex_main",
-            mesh: None,
-            fragment: Some(c"fragment_main"),
-            format: ColorImage::FORMAT,
-            blend: Blend::Opaque,
-            depth_write: false,
-            ids_write: false,
-            depth_bias: 0.0,
-            depth_clamp: false,
-        },
-    )
-    .expect("a pipeline");
+    let (format, blend) = (ColorImage::FORMAT, Blend::Opaque);
+    let desc = GraphicsDesc::new("draw by commands", &spirv, c"fragment_main", format, blend);
+    let draw = Pipeline::graphics(&device, &desc).expect("a pipeline");
     let mut source = GpuBuffer::new(&device, 32, "test source").expect("a buffer");
     let mut image = ColorImage::new(&device, 2, 1, "compute queue draws").expect("an image");
     let mut frames = Frames::new(&device).expect("frames");

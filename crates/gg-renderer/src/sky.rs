@@ -293,19 +293,16 @@ impl SkyPass {
             draw: Pipeline::graphics(
                 device,
                 &GraphicsDesc {
-                    name: "sky",
-                    spirv: SPIRV,
-                    vertex: c"vertex_main",
-                    mesh: None,
-                    fragment: Some(c"fragment_main"),
-                    format: Format::HDR.with_ids().with_motion().with_depth(),
+                    ids_write: true,
                     // Drawn first, at depth 0, which the cleared depth passes. It writes no depth
                     // or motion.
-                    blend: Blend::Opaque,
-                    depth_write: false,
-                    ids_write: true,
-                    depth_bias: 0.0,
-                    depth_clamp: false,
+                    ..GraphicsDesc::new(
+                        "sky",
+                        SPIRV,
+                        c"fragment_main",
+                        Format::HDR.with_ids().with_motion().with_depth(),
+                        Blend::Opaque,
+                    )
                 },
             )?,
         })
