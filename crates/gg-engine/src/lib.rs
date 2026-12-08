@@ -247,6 +247,8 @@ mod model;
 mod mods_in_play;
 mod motor_juice;
 mod mouse_look;
+#[cfg(test)]
+mod mutation;
 mod name;
 mod navigation;
 mod net;

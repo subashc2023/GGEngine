@@ -513,6 +513,11 @@ impl Stack {
                 cx.player = net.player();
                 let client = matches!(net, Session::Client(_));
                 let ticks = snapshot.and_then(|snapshot| {
+                    // Before anything of the host's world is taken, so a refused host leaves the
+                    // joiner as it was.
+                    if !client {
+                        own_scripts(cx, &snapshot.scripts)?;
+                    }
                     // The run writes no saves file from here on (ARCHITECTURE.md's Trust). A
                     // restore that fails below still leaves the other run's mods in place, and a
                     // joiner's host's scripts, which play on once the player leaves.
@@ -527,9 +532,10 @@ impl Stack {
                     cx.load_restored(snapshot.added());
                     drop(content);
                     // A joiner's host's scripts replace its own files' scripts, and its world's
-                    // components follow them. A client keeps its own: a server is a stranger,
-                    // whose text runs as no client's game code (ARCHITECTURE.md's Trust). The
-                    // other run's mods replace the run's own, held to its own grant.
+                    // components follow them. Without `dev` they're the joiner's own already
+                    // ([`own_scripts`]). A client keeps its own: a server is a stranger, whose
+                    // text runs as no client's game code (ARCHITECTURE.md's Trust). The other
+                    // run's mods replace the run's own, held to its own grant.
                     if client {
                         scripts_differ(cx, &snapshot.scripts);
                     } else {
@@ -540,6 +546,10 @@ impl Stack {
                 });
                 match ticks {
                     Ok(ticks) => restored = Some(net.restored(ticks, &cx.world)),
+                    Err(error) if error.code() == "net.scripts_differ" => {
+                        error!(code = error.code(), "{error:#}");
+                        net.refuse(&error.to_string());
+                    }
                     Err(error) => {
                         error!(code = error.code(), "{error:#}");
                         net.lose("its world can't be restored");
@@ -1837,6 +1847,29 @@ impl Stack {
         }
         handled
     }
+}
+
+/// Fails with `net.scripts_differ` if `scripts` (path, text), a lockstep host's, differ from those
+/// `cx`'s joiner runs, in a build without `dev`.
+///
+/// Such a build joins only a host of its own source and package, and loads its scripts only as it
+/// starts. So a fair host's scripts are the joiner's own. Any other text would run as the joiner's
+/// game code: with the game's grants, budgets and memory, and none of a mod's limits
+/// (ARCHITECTURE.md's Trust). A development build runs its host's scripts, as it takes its host's
+/// edits of them.
+fn own_scripts(cx: &Context, scripts: &[(String, String)]) -> Result<()> {
+    if cfg!(feature = "dev") {
+        return Ok(());
+    }
+    let Some(script) = cx.hosts.differs(scripts) else {
+        return Ok(());
+    };
+    let message = format!(
+        "the host's scripts differ from this joiner's at {}: a build without `dev` runs only its \
+         own scripts, so it leaves the host",
+        crate::reflect::shown(&script)
+    );
+    Err(Error::new("net.scripts_differ", message))
 }
 
 /// Warns `net.scripts_differ` if `scripts` (path, text), a server's, differ from those `cx`'s

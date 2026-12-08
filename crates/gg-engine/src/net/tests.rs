@@ -4437,6 +4437,63 @@ fn a_peer_s_command_for_the_other_s_player_is_refused_by_both() {
     assert!(!codes.iter().any(|code| code == "net.desync"), "{codes:?}");
 }
 
+/// A command naming another player at any depth is refused. One naming only its own, or none, is
+/// taken.
+///
+/// A player is named by a field `player` holding an integer, or an option or one-field tuple struct
+/// of one. The field may be the command's own, or a struct's, variant's, list's or option's within
+/// it.
+#[test]
+fn a_command_naming_another_player_at_any_depth_is_refused() {
+    let order = |player: Value| {
+        let points = ("points".into(), Value::UInt(3));
+        Value::Struct(vec![("player".into(), player), points])
+    };
+    let held = |name: &'static str, value: Value| vec![(name.into(), value)];
+    let wraps: [&dyn Fn(Value) -> Value; 5] = [
+        &|order| order,
+        &|order| Value::Variant("Act".into(), held("0", order)),
+        &|order| {
+            let all = Value::List(vec![Value::Struct(Vec::new()), order]);
+            Value::Variant("Orders".into(), held("all", all))
+        },
+        &|order| {
+            let act = Value::Variant("Act".into(), held("order", order));
+            Value::Option(Some(Box::new(act)))
+        },
+        &|order| Value::Struct(held("by", Value::Struct(held("seat", order)))),
+    ];
+    let names = |n: u8| {
+        [
+            Value::UInt(u64::from(n)),
+            Value::Int(i64::from(n)),
+            Value::Option(Some(Box::new(Value::UInt(u64::from(n))))),
+            Value::Struct(held("0", Value::UInt(u64::from(n)))),
+        ]
+    };
+    for wrap in wraps {
+        for (own, other) in names(1).into_iter().zip(names(0)) {
+            let own = wrap(order(own));
+            assert!(steers_its_own(&own, 1).is_ok(), "{own:?}");
+            let other = wrap(order(other));
+            let refused = steers_its_own(&other, 1).expect_err("refused");
+            assert_eq!(refused.code(), "net.bad_command", "{other:?}");
+        }
+    }
+    // A field `player` of no integer names no player.
+    for none in [
+        Value::Option(None),
+        Value::String("0".into()),
+        Value::F32(0.0),
+    ] {
+        assert!(steers_its_own(&order(none), 1).is_ok());
+    }
+    // Its own player named first and another after is refused all the same.
+    let both = Value::List(vec![order(Value::UInt(1)), order(Value::UInt(0))]);
+    let both = Value::Variant("All".into(), held("0", both));
+    assert!(steers_its_own(&both, 1).is_err());
+}
+
 /// A joiner's UI press is read by both peers' ticks as player 1's. Its press naming the host's
 /// player is refused by both.
 #[test]
@@ -4672,6 +4729,54 @@ fn a_joiner_runs_its_host_s_scripts_which_reload_on_both_peers_as_they_re_saved(
     let applied = vec![("scripts/spin.luau".to_owned(), saved)];
     assert_eq!(host.cx.hosts.applied(), applied);
     assert_eq!(joiner.cx.hosts.applied(), applied);
+}
+
+/// A joiner without `dev` refuses a host whose scripts differ from its own.
+///
+/// It refuses before it takes anything of the host's world, so its scripts stay its own and its
+/// saves file stays writable. It says why (`net.scripts_differ`), and tries again only after
+/// [`REFUSED`], as a joiner its host refused does. Its host's text never runs as its game code.
+#[cfg(not(feature = "dev"))]
+#[test]
+fn a_joiner_without_dev_refuses_a_host_whose_scripts_differ() {
+    let _real_time = crate::testing::real_time();
+    let logged = crate::testing::logged();
+    let (host_dir, ours) = Game::scripted("net-foreign-scripts-host", &spin(100, false));
+    let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
+    let (joiner_dir, theirs) = Game::scripted("net-foreign-scripts-joiner", &spin(1, false));
+    let address = host.net().listening.expect("listening").to_string();
+    let joining = Net::Join(crate::args::Endpoint::Address(address));
+    let mut joiner = Peer::new(&joining, Context::seeded(2).root(&joiner_dir.0), theirs);
+    let own = joiner.cx.hosts.applied();
+    let refused = |peer: &Peer| matches!(peer.phase(), Some(SessionPhase::Refused { .. }));
+    let start = Instant::now();
+    while !refused(&joiner) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            joiner.phase()
+        );
+        host.stack.net_turn(&mut host.cx, host.next);
+        joiner.turn();
+        pause(&mut host);
+    }
+    let Some(SessionPhase::Refused { why }) = joiner.phase() else {
+        unreachable!("refused")
+    };
+    assert!(why.contains("scripts/spin.luau"), "{why}");
+    assert_eq!(joiner.cx.hosts.applied(), own);
+    assert!(!joiner.cx.took_world);
+    // Turned a fifth of a second more, it doesn't try again.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(200) {
+        host.stack.net_turn(&mut host.cx, host.next);
+        joiner.turn();
+        pause(&mut host);
+    }
+    assert!(refused(&joiner), "{:?}", joiner.phase());
+    let codes: Vec<String> = logged.codes.try_iter().collect();
+    let differ = codes.iter().filter(|code| *code == "net.scripts_differ");
+    assert_eq!(differ.count(), 1, "{codes:?}");
 }
 
 /// A joiner's edits of a script's or a scene file's text, its renewal and its scene file's save are
@@ -5079,11 +5184,17 @@ fn a_joiner_whose_host_s_world_fails_to_restore_writes_no_saves_file() {
 
     let _real_time = crate::testing::real_time();
     let logged = crate::testing::logged();
-    // The host's scripts save as `hostile`, which the joiner's never do.
+    // The host's scripts save as `hostile`, which the joiner's never do. A joiner without `dev`
+    // refuses a host whose scripts differ, so there its own save so too.
     let hostile = spin(1, true).replace("\"spun\"", "\"hostile\"");
     let (host_dir, ours) = Game::scripted("net-failed-restore-host", &hostile);
     let mut host = Peer::host(Context::seeded(1).root(&host_dir.0), ours, 10);
-    let (joiner_dir, theirs) = Game::scripted("net-failed-restore-joiner", &spin(1, true));
+    let own = if cfg!(feature = "dev") {
+        spin(1, true)
+    } else {
+        hostile.clone()
+    };
+    let (joiner_dir, theirs) = Game::scripted("net-failed-restore-joiner", &own);
     let state = joiner_dir.0.join("state");
     fs::create_dir_all(&state).expect("a directory");
     let joiner_file = state.join(saves::FILE);
@@ -6699,4 +6810,201 @@ fn a_predicted_tick_asks_once_its_final() {
         }
         assert_eq!(asks, 1, "run again: {again}");
     }
+}
+
+/// A joiner reads its host's stream, and a host its joiner's, without a panic at any bytes.
+///
+/// The bytes are split into lines as a link's reader splits them ([`read_line`]). A joiner unpacks
+/// a world into no more than what came, whatever size its line names, and gathers a parted world
+/// within [`MAX_WORLD`]. A host reads hellos of any parts.
+#[test]
+fn hostile_lines_of_a_peer_fail_without_a_panic() {
+    let world = "gg-snapshot 3\nthe host's world\n".repeat(40);
+    let packed = pack_world(world.as_bytes()).expect("packed");
+    let add = "Variant(\"Add\", [(\"player\", UInt(0)), (\"points\", UInt(3))])";
+    let joiner_lines = format!(
+        "k\nat 203.0.113.7:40312 192.168.1.5:50123\nheard 9c41e07d3b2f8a65\n\
+         world 1234 1238 2 50124 {}\n{packed}end\nc 1238 0 {add}\nt 1238\n\
+         h 1234 58183b6352a09a44 fb695ce29daa8479\nparted 1234\nstream 3f8a6c2e9b1d4057\n\
+         table 1 Score\nrow 1 Struct([(\"points\", List([UInt(1), UInt(2)]))])\nend\n\
+         n List([String(\"5f3c9a1e07b2d846\"), String(\"assets/a.png\")])\n\
+         refused it's of another build\n",
+        world.len()
+    );
+    let hello = super::handshake::hello(LOCKSTEP, "Tested", BUILD, "Game", "-", 50123);
+    let host_lines =
+        format!("{hello}k\njoined 5\nc 5 0 {add}\nt 5\nh 5 0123456789abcdef 0123456789abcdef\n");
+    let corpus = [joiner_lines.as_bytes(), host_lines.as_bytes()];
+    let hosting = Net::Host(Listen::at("127.0.0.1:0"));
+    let mut host = Lockstep::start(&hosting, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+    let joining = Net::Join(Endpoint::Address("127.0.0.1:1".to_owned()));
+    // A world's unpacking makes room for up to a MiB at once, whatever its line claims.
+    let most = |len: usize| (4 << 20) + 64 * len as u64;
+    let (mut worlds, mut owed) = (0, 0);
+    crate::mutation::fuzz(1, &corpus, 8000, most, |input| {
+        let mut joiner =
+            Lockstep::start(&joining, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+        host.owed = false;
+        let mut reader = input;
+        while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE) {
+            if let Some((_, world)) = joiner.read(&line) {
+                assert!(world.len() <= input.len() * 1000, "{}", world.len());
+                worlds += 1;
+            }
+            host.read(&line);
+        }
+        owed += usize::from(host.owed);
+    });
+    // The corpus's and some mutations' worlds unpacked, and hellos were taken.
+    assert!(worlds > 100 && owed > 100, "{worlds} worlds, {owed} hellos");
+}
+
+/// A peer reads the other's packets of inputs, once opened, without a panic at any bytes.
+///
+/// It holds the inputs of no tick [`AHEAD`] or more past the first it hasn't had whole, and no
+/// more bytes of them than it holds at most.
+#[test]
+fn hostile_packets_of_a_peer_fail_without_a_panic() {
+    let add = "Variant(\"Add\", [(\"player\", UInt(1)), (\"points\", UInt(3))])";
+    let packets = [
+        "a 0 0 0 - 0 - -\n".to_owned(),
+        format!("a 0 0 3 2 1500 1499 4\nc 1 0 {add}\nt 1\nt 2\nc 3 1 UInt(7)\nc 3 0 {add}\nt 3\n"),
+        "a 0 5 9 -3 77 - -\nt 9\nt 10\nt 63\n".to_owned(),
+    ];
+    let corpus: Vec<&[u8]> = packets.iter().map(|packet| packet.as_bytes()).collect();
+    let joining = Net::Join(Endpoint::Address("127.0.0.1:1".to_owned()));
+    let now = Instant::now();
+    let most = |len: usize| (1 << 20) + 64 * len as u64;
+    let mut read = 0;
+    crate::mutation::fuzz(2, &corpus, 10_000, most, |input| {
+        let mut joiner =
+            Lockstep::start(&joining, TESTED, "Tested", BUILD, &["Game"]).expect("started");
+        read += usize::from(joiner.read_ticks(input, now).is_some() && !joiner.theirs.is_empty());
+        let ticks = joiner.theirs.keys();
+        assert!(ticks.max().is_none_or(|&tick| tick < AHEAD));
+        assert!(joiner.theirs_held <= joiner.most_held);
+    });
+    assert!(read > 100, "{read} packets held inputs");
+}
+
+/// Commands from another run, as text, are each read, checked for the player they name and pushed
+/// to their layer's queue, or refused, without a panic at any bytes.
+#[test]
+fn hostile_commands_fail_without_a_panic() {
+    use gg_core::math::Vec2;
+
+    use crate::Entity;
+    use crate::player_input::PlayerInput;
+
+    /// The kinds of fields games' commands hold beside [`Command`]'s.
+    #[derive(Reflect)]
+    enum Varied {
+        Select {
+            unit: Option<Entity>,
+            units: Vec<Entity>,
+        },
+        Area {
+            corners: [Vec2; 4],
+            colors: [[f32; 3]; 2],
+            queue: bool,
+        },
+        Named {
+            text: String,
+            lines: f32,
+        },
+        Swarm(u32),
+    }
+
+    let mut cx = Context::seeded(1);
+    let mut spawn = || cx.world_mut().spawn((crate::Transform::IDENTITY,));
+    let [a, b] = [spawn(), spawn()];
+    let entity = |entity| Value::Entity(entity);
+    let varied = [
+        Value::Variant(
+            "Select".into(),
+            vec![
+                ("unit".into(), Value::Option(Some(Box::new(entity(a))))),
+                ("units".into(), Value::List(vec![entity(a), entity(b)])),
+            ],
+        ),
+        Value::Variant(
+            "Area".into(),
+            vec![
+                (
+                    "corners".into(),
+                    Value::List(vec![Value::Vec2(Vec2::ONE); 4]),
+                ),
+                (
+                    "colors".into(),
+                    Value::List(vec![Value::List(vec![Value::F32(0.5); 3]); 2]),
+                ),
+                ("queue".into(), Value::Bool(true)),
+            ],
+        ),
+        Value::Variant(
+            "Named".into(),
+            vec![
+                ("text".into(), Value::String("é \"x\"\n".to_owned())),
+                ("lines".into(), Value::F32(-2.5)),
+            ],
+        ),
+        Value::Variant("Swarm".into(), vec![("0".into(), Value::UInt(10_000))]),
+    ];
+    let texts = varied.map(|value| {
+        let mut text = String::new();
+        crate::recording::text::write(&mut text, &value, cx.world());
+        text
+    });
+    let mut pushes = Vec::<Varied>::new();
+    for text in &texts {
+        let read = Text::parse(text, 1).expect("a value").value(cx.world());
+        Commands::push(&mut pushes, &read).expect("pushed");
+    }
+    assert_eq!(pushes.len(), 4);
+    let texts = texts.iter().map(String::as_str).chain([
+        "Variant(\"Add\", [(\"player\", UInt(1)), (\"points\", UInt(3))])",
+        "Variant(\"Add\", [(\"player\", Int(1)), (\"points\", UInt(4294967295))])",
+        "Struct([(\"0\", Texture(\"assets/a.png\"))])",
+        "Variant(\"Act\", [(\"0\", Struct([(\"player\", UInt(0))]))])",
+        "List([Option(Some(Struct([(\"player\", UInt(1))]))), F32(1.5), String(\"\\n\")])",
+        "Variant(\"Pressed\", [(\"player\", UInt(1)), (\"ui\", String(\"menu\")), \
+         (\"node\", String(\"play\"))])",
+        "Variant(\"Scene\", [(\"player\", UInt(1)), (\"scene\", String(\"scenes/a.ron\"))])",
+    ]);
+    let texts: Vec<&str> = texts.collect();
+    let corpus: Vec<&[u8]> = texts.iter().map(|text| text.as_bytes()).collect();
+    let most = |len: usize| (1 << 20) + 256 * len as u64;
+    let mut pushed = 0;
+    crate::mutation::fuzz(3, &corpus, 4000, most, |input| {
+        let Ok(text) = std::str::from_utf8(input) else {
+            return;
+        };
+        // A peer's command loads what it names, and a client's names only what's loaded. A peer's
+        // that names an asset is left out, so no test reads a file a mutation names.
+        let named = Text::parse(text, 1).is_ok_and(|text| {
+            let mut names = Vec::new();
+            text.assets(&mut names);
+            !names.is_empty()
+        });
+        let commands = [true, false].into_iter().filter(|&remote| remote || !named);
+        let commands = commands.map(|remote| Queued {
+            layer: 0,
+            player: Some(1),
+            remote,
+            text: text.to_owned(),
+        });
+        let merged = Merged {
+            commands: commands.collect(),
+            ..Merged::default()
+        };
+        let mut adds = Vec::<Command>::new();
+        merged.fill(0, "Game", &mut adds, &mut cx);
+        let mut inputs = Vec::<PlayerInput>::new();
+        merged.fill(0, PLAYER_INPUT, &mut inputs, &mut cx);
+        let mut varied = Vec::<Varied>::new();
+        merged.fill(0, "Varied", &mut varied, &mut cx);
+        merged.fill(0, "Shows", &mut Vec::<Show>::new(), &mut cx);
+        pushed += adds.len() + inputs.len() + varied.len();
+    });
+    assert!(pushed > 100, "{pushed} commands pushed");
 }

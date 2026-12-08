@@ -1,7 +1,9 @@
 //! Lockstep between two peers, per [Networking](../../../ARCHITECTURE.md#networking).
 //!
-//! A host (player 0) listens. A joiner (player 1) connects and starts from the host's world and
-//! scripts. A tick's inputs are every layer's commands and the edits that apply before it.
+//! A host (player 0) listens. A joiner (player 1) connects and starts from the host's world. A
+//! development build's joiner takes the host's scripts too, and one without `dev` leaves a host
+//! whose scripts differ from its own. A tick's inputs are every layer's commands and the edits
+//! that apply before it.
 //!
 //! Inputs go [`DELAY`] ticks ahead. With `--rollback` they go [`ROLLBACK_DELAY`] ticks ahead, and a
 //! peer runs up to [`PREDICTED`] ticks on the other's inputs predicted empty.
@@ -482,27 +484,58 @@ impl Merged {
 
 /// Fails with `net.bad_command` if `command`, from player `player`'s inputs, names another player.
 ///
-/// A command names a player as a variant or struct whose field `player` holds an integer, like
-/// Shards' commands name the player they steer. Layers queue commands only for their own player,
-/// and peers refuse alike. A server's own commands steer any player, so they aren't checked.
+/// A command names a player by a field `player` that holds an integer, as Shards' commands name the
+/// player they steer. The field may be at any depth: in the command, or in a struct, variant, list
+/// or option the command holds, as `Act(Order { player: 1, .. })` holds it. The integer may be
+/// wrapped in an option or a one-field tuple struct, as `player: Some(1)` or `player: Seat(1)`.
+/// Layers queue commands only for their own player, and peers refuse alike. A server's own
+/// commands steer any player, so they aren't checked.
 fn steers_its_own(command: &Value, player: u8) -> Result<()> {
-    let (Value::Variant(_, fields) | Value::Struct(fields)) = command else {
+    let Some(named) = other_player(command, player) else {
         return Ok(());
     };
-    let named = fields.iter().find(|(name, _)| name == "player");
-    let named = match named.map(|(_, value)| value) {
-        Some(&Value::UInt(named)) => i128::from(named),
-        Some(&Value::Int(named)) => i128::from(named),
-        _ => return Ok(()),
-    };
-    if named == i128::from(player) {
-        return Ok(());
-    }
     let message = format!(
         "it names player {named}, and came in player {player}'s inputs: a player's commands steer \
          that player alone"
     );
     Err(Error::new("net.bad_command", message))
+}
+
+/// The first player other than `player` that a field `player` in `value` names, at any depth.
+///
+/// Values nest at most [`MAX_DEPTH`](crate::ecs::MAX_DEPTH) deep as text reads them, so the walk
+/// recurses no deeper.
+fn other_player(value: &Value, player: u8) -> Option<i128> {
+    match value {
+        Value::Variant(_, fields) | Value::Struct(fields) => {
+            fields.iter().find_map(|(name, field)| {
+                let named = (name == "player").then(|| player_number(field)).flatten();
+                match named {
+                    Some(named) if named != i128::from(player) => Some(named),
+                    _ => other_player(field, player),
+                }
+            })
+        }
+        Value::List(elements) => {
+            (elements.iter()).find_map(|element| other_player(element, player))
+        }
+        Value::Option(Some(held)) => other_player(held, player),
+        _ => None,
+    }
+}
+
+/// The integer a field `player` holds: itself, or held by an option or a one-field tuple struct.
+fn player_number(value: &Value) -> Option<i128> {
+    match value {
+        Value::UInt(number) => Some(i128::from(*number)),
+        Value::Int(number) => Some(i128::from(*number)),
+        Value::Option(Some(held)) => player_number(held),
+        Value::Struct(fields) => match &fields[..] {
+            [(name, held)] if name == "0" => player_number(held),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Fails with `net.bad_command` if `text` names a texture, model, font or prefab `world` hasn't
@@ -994,6 +1027,16 @@ impl Session {
     pub(crate) fn lose(&mut self, why: &str) {
         match self {
             Self::Peer(net) => net.lose(why),
+            Self::Server(_) => {}
+            Self::Client(client) => client.lose(why),
+        }
+    }
+
+    /// Leaves the other run for `why`, as a host refuses a joiner. A joiner tries again after
+    /// [`REFUSED`] ([`Lockstep::refuse`]).
+    pub(crate) fn refuse(&mut self, why: &str) {
+        match self {
+            Self::Peer(net) => net.refuse(why),
             Self::Server(_) => {}
             Self::Client(client) => client.lose(why),
         }

@@ -1578,6 +1578,78 @@ mod tests {
         assert_eq!(flooded.flooded(holds), Err(None));
     }
 
+    /// A server reads its client's lines, and its packets once opened, without a panic at any
+    /// bytes.
+    ///
+    /// It holds the inputs of no tick [`AHEAD`] or more past its next, and its client's stream
+    /// within [`MAX_CLIENT_HELD`].
+    #[test]
+    fn hostile_lines_and_packets_of_a_client_fail_without_a_panic() {
+        use super::super::MAX_LINE;
+        use super::super::link::read_line;
+
+        let _real_time = crate::testing::real_time();
+        let [_other, (stream, keys)] = secure::linked();
+        let hangup = Hangup::of(&stream).expect("a hangup");
+        let mut link = Link::new(
+            stream,
+            Vec::new(),
+            keys,
+            true,
+            None,
+            Clock::default(),
+            CLIENT_READS,
+        )
+        .expect("a link");
+        link.joined = true;
+        let mut client = Remote {
+            number: 0,
+            link,
+            hangup,
+            hello: true,
+            slot: None,
+            player: Some(1),
+            owed: false,
+            due: None,
+            inputs: BTreeMap::new(),
+            next: 10,
+            stream: String::new(),
+            held: 0,
+            newest: None,
+            lead: 0,
+            have: None,
+            cells: BTreeSet::new(),
+            texts: BTreeMap::new(),
+        };
+        let next = 10;
+        let add = "Variant(\"Add\", [(\"player\", UInt(1)), (\"points\", UInt(3))])";
+        let lines = format!(
+            "k\nat 203.0.113.7:40312 192.168.1.5:50123\nheard 0123456789abcdef\njoined 9\n\
+             c 12 0 {add}\nc 12 1 UInt(4)\nt 12\nt 13\n"
+        );
+        let packet = format!("i 8 10\nc 10 0 {add}\nt 10\nt 11\nc 73 0 {add}\nt 73\n");
+        let corpus = [lines.as_bytes(), packet.as_bytes(), b"i - 11\n"];
+        let ours = [""; 6];
+        let (mut taken, mut read) = (0, 0);
+        let most = |len: usize| (1 << 20) + 64 * len as u64;
+        crate::mutation::fuzz(11, &corpus, 10_000, most, |input| {
+            (client.inputs, client.stream) = (BTreeMap::new(), String::new());
+            (client.next, client.held, client.newest, client.have) = (10, 0, None, None);
+            let mut reader = input;
+            while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE) {
+                match client.read(&line, ours, next) {
+                    Ok(()) => taken += 1,
+                    Err(_) => break,
+                }
+                assert!(client.held + client.stream.len() <= MAX_CLIENT_HELD + MAX_LINE);
+            }
+            read += usize::from(client.read_packet(input, next).is_some());
+            let ticks = client.inputs.keys();
+            assert!(ticks.max().is_none_or(|&tick| tick < next + AHEAD));
+        });
+        assert!(taken > 1000 && read > 100, "{taken} lines, {read} packets");
+    }
+
     /// A first handshake message played again makes no client.
     ///
     /// The server answers it, because it holds nothing fresh. A connection becomes a client only

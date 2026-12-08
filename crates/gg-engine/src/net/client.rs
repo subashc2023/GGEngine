@@ -2120,4 +2120,79 @@ mod tests {
         client.restored(0, &ours);
         assert_eq!(crate::rewind::shared(&ours), 0);
     }
+
+    /// A client reads its server's lines, and its states once opened, without a panic at any
+    /// bytes.
+    ///
+    /// A world unpacks, and a state decompresses and rebuilds, into no more than what came, whatever
+    /// size its line claims. The parts gathered and the texts kept stay within the bytes a client
+    /// holds of states.
+    #[test]
+    fn hostile_lines_and_states_of_a_server_fail_without_a_panic() {
+        use super::super::MAX_LINE;
+        use super::super::link::read_line;
+
+        let now = Instant::now();
+        let world = "gg-snapshot 3\nthe server's world\n".repeat(40);
+        let packed = super::super::pack_world(world.as_bytes()).expect("packed");
+        let lines = format!(
+            "k\nat 203.0.113.7:40312 192.168.1.5:50123\nheard 0123456789abcdef\n\
+             world 100 1 50124 {}\n{packed}end\n",
+            world.len()
+        );
+        let mut worlds = 0;
+        // A world's unpacking makes room for up to a MiB at once, whatever its line claims.
+        let most = |len: usize| (4 << 20) + 64 * len as u64;
+        crate::mutation::fuzz(9, &[lines.as_bytes()], 4000, most, |input| {
+            let mut client = tested(now);
+            client.hello = Some(now);
+            let mut reader = input;
+            while let Ok(Some(line)) = read_line(&mut reader, MAX_LINE) {
+                worlds += usize::from(client.read(&line, now).is_some());
+            }
+        });
+        assert!(worlds > 50, "{worlds} worlds");
+
+        // The base a state is against: a world's whole text, its tables, children and resources.
+        let base = "stream 1\nslots 3\ntable Score\nrow 1 Struct([(\"points\", UInt(1))])\n\
+                    table Score Name\nrow 2 Struct([]) String(\"a\")\nopaque 2 0 AAAA\n\
+                    children 1 2\nresource Gone List([])\nresource Clock Struct([])\n";
+        let state = "stream 2\nkept tables 1\ntable Name\nrow 3 String(\"b\")\nkept children\n\
+                     kept resource Gone\nresource Clock Struct([(\"time\", F64(1))])\n";
+        let against = zstd::bulk::Compressor::with_dictionary(3, base.as_bytes())
+            .and_then(|mut compressor| compressor.compress(state.as_bytes()))
+            .expect("compressed");
+        let line = format!("s 101 100 103 2 0123456789abcdef 0 0 1 {}\n", state.len());
+        let against = [line.as_bytes(), &against].concat();
+        let bytes = zstd::bulk::compress(state.as_bytes(), 3).expect("compressed");
+        let half = bytes.len() / 2;
+        let corpus = [
+            against,
+            whole(102, base),
+            part(103, 0, 2, state.len(), &bytes[..half]),
+            part(103, 1, 2, state.len(), &bytes[half..]),
+        ];
+        let corpus: Vec<&[u8]> = corpus.iter().map(Vec::as_slice).collect();
+        let mut decoded = 0;
+        // A state's decompression makes room for up to a MiB at once, whatever its line claims.
+        let most = |len: usize| (4 << 20) + 64 * len as u64;
+        crate::mutation::fuzz(10, &corpus, 6000, most, |input| {
+            let mut client = tested(now);
+            client.texts.insert(100, Arc::new(base.to_owned()));
+            client.most_kept = 1 << 16;
+            // A packet alone, and after the corpus's first part, as the part it completes.
+            for first in [None, Some(corpus[2])] {
+                if let Some(first) = first {
+                    client.read_packet(first, now);
+                }
+                let _ = client.read_packet(input, now);
+                client.read_whole(now);
+                decoded += usize::from(client.state.is_some());
+                assert!(gathered(&client) <= client.most_kept + PART);
+                let kept = client.texts.values().map(|text| text.len()).sum::<usize>();
+                assert!(client.texts.len() <= KEPT && kept <= 2 * client.most_kept + base.len());
+            }
+        });
+        assert!(decoded > 50, "{decoded} states decoded");
+    }
 }

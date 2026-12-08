@@ -1479,8 +1479,10 @@ A game can also host and join sessions from its own UI, so its players need no f
   - A host's lines are read at a bounded rate too. A refused connection closes on one deadline,
     and refusals log at info at a bounded rate, so neither a trickle nor a flood holds the relay.
 - **A player's commands steer only that player.**
-  - A command with an integer field `player` must name the player whose inputs carry it. Otherwise
-    every run refuses it alike (`net.bad_command`).
+  - Each field `player` of a command that holds an integer must name the player whose inputs carry
+    it. Otherwise every run refuses the command alike (`net.bad_command`).
+  - The field may be at any depth: the command's own, or a struct's, variant's, list's or option's
+    within it. An integer in an option or a one-field tuple struct counts too.
   - A server's own commands may steer any player, and aren't checked.
 - **TCP carries what must come whole and in order. UDP carries the rest**: a tick's other inputs
   and the server's states.
@@ -1503,7 +1505,7 @@ what the budgets miss.
 | Who | Is | So |
 |---|---|---|
 | The user's own processes | Trusted | They hold the tool API's token ([the tool API](#the-tool-api)'s Trust) |
-| A lockstep peer | A friend | A joiner runs its host's scripts and mods, as peers must. It writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
+| A lockstep peer | A friend | A joiner runs its host's mods, held to its own grant. A development build's joiner runs its host's scripts too, as it takes its host's edits. A joiner without `dev` runs only its own scripts, and leaves a host whose scripts differ (`net.scripts_differ`). A joiner writes no saves file, nor does a run restored from a snapshot of its world. Only the host sends scripts, scene files and renewals |
 | A mod | A stranger | It's held to its grant, budget, deadline, prints and memory, and what it adds to the world ([Game code](#game-code)'s Mods) |
 | A server and its clients | Strangers both ways | A client's commands steer only its player. A client runs its own scripts and writes no saves file, nor does a run restored from a snapshot of its world. It holds its server's mods to its own grant |
 | Anyone without the session's code, and the relay | Strangers | [Trust and transport](#trust-and-transport) |

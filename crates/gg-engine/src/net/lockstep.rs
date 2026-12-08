@@ -697,7 +697,7 @@ impl Lockstep {
 
     /// Takes `line` from the other peer. Returns the host's world's tick and text once its last
     /// line has come and it has unpacked.
-    fn read(&mut self, line: &str) -> Option<(u64, Vec<u8>)> {
+    pub(super) fn read(&mut self, line: &str) -> Option<(u64, Vec<u8>)> {
         if line == "end"
             && let Some((tick, size, packed)) = self.coming.take()
         {
@@ -1935,6 +1935,18 @@ impl Lockstep {
             warn!(code = "net.lost", "Lost the lockstep peer: {why}");
         }
         self.drop_link();
+    }
+
+    /// The joiner leaves its host for `why`, as its host would refuse it.
+    ///
+    /// Its phase says why ([`SessionPhase::Refused`]), and it tries again after [`REFUSED`], as a
+    /// host may have been rebuilt.
+    pub(crate) fn refuse(&mut self, why: &str) {
+        self.lose(why);
+        if !self.hosts() {
+            self.refused = Some(why.into());
+            self.find.again();
+        }
     }
 
     /// Lets go of the link, logging its traffic ([`Link::ended`]), and of what came by it.

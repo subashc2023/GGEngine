@@ -1485,9 +1485,10 @@ impl Hosts {
 
     /// Reloads each of `scripts` (path, text) like [`reload`](Self::reload) does.
     ///
-    /// Scripts whose text is unchanged stay. A lockstep joiner runs its host's scripts in place of
-    /// its own files'. The host's scripts come with the host's world. A server's client keeps its
-    /// own, because a server is a stranger (ARCHITECTURE.md's Trust).
+    /// Scripts whose text is unchanged stay. A development build's lockstep joiner runs its host's
+    /// scripts in place of its own files'. The host's scripts come with the host's world. A joiner
+    /// without `dev` leaves a host whose scripts differ from its own before this. A server's client
+    /// keeps its own, because a server is a stranger (ARCHITECTURE.md's Trust).
     pub(crate) fn take(&self, world: &mut World, scripts: &[(String, String)]) {
         for (path, text) in scripts {
             let _ = self.reload(world, path, text.clone());

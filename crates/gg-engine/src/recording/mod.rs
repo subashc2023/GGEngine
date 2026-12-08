@@ -2459,4 +2459,46 @@ mod tests {
             (Err("replay.diverged"), true)
         );
     }
+
+    /// A recording is read, and replayed as far as it reads, or refused, without a panic at any
+    /// bytes.
+    ///
+    /// A replay runs only the ticks its recording holds, and only the app's layers.
+    #[test]
+    fn hostile_recordings_fail_without_a_panic() {
+        let ms = Duration::from_millis;
+        let frames = [ms(1), ms(10), ms(40), Tick::DT, ms(48)].repeat(3);
+        let (text, ticks, _) = recorded(two_layers(), &frames);
+        let saves = "saves List([Struct([(\"name\", String(\"best\")), (\"value\", \
+                     Struct([(\"score\", F64(42))]))])])\n";
+        let named = "named List([String(\"55bcfa88ac30e5a5\"), String(\"assets/a.png\")])\n";
+        let extra = format!("{named}refused String(\"assets/gone.png\")\n{saves}");
+        let headed = text.replacen("attach ", &format!("{extra}attach "), 1);
+        let corpus = [text.as_bytes(), headed.as_bytes()];
+        let (mut parsed, mut replayed) = (0, 0);
+        let most = |len: usize| (16 << 20) + 4096 * len as u64;
+        crate::mutation::fuzz(14, &corpus, 4000, most, |input| {
+            let Ok(text) = std::str::from_utf8(input) else {
+                return;
+            };
+            let Ok(recording) = Recording::parse(text) else {
+                return;
+            };
+            parsed += 1;
+            assert!(recording.ticks.len() <= text.lines().count());
+            // A replay attaches the app's layers, which takes longer: every 8th of those read.
+            if parsed % 8 == 0 {
+                let ran = match replay_all(two_layers(), text) {
+                    Ok((ran, _)) | Err((ran, _)) => ran,
+                };
+                assert!(ran <= recording.ticks.len() as u64);
+                replayed += 1;
+            }
+        });
+        assert!(
+            parsed > 100 && replayed > 10,
+            "{parsed} read, {replayed} replayed"
+        );
+        assert!(ticks > 0);
+    }
 }

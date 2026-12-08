@@ -846,3 +846,36 @@ fn write_answers(mut stream: TcpStream, answers: &Receiver<Answer>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool's `hello` and `prove`, read before it has proved it holds the token, are read or
+    /// refused without a panic at any bytes.
+    #[test]
+    fn hostile_hellos_fail_without_a_panic() {
+        let nonce = "0123456789abcdef".repeat(4);
+        let lines = [
+            format!(
+                "{{\"id\":1,\"method\":\"hello\",\"params\":{{\"nonce\":\"{nonce}\",\
+                 \"client\":\"gg\",\"grant\":[\"read\",\"write:Transform\",\"input\"]}}}}\n"
+            ),
+            format!("{{\"id\":2,\"method\":\"prove\",\"params\":{{\"proof\":\"{nonce}\"}}}}\n"),
+        ];
+        let corpus: Vec<&[u8]> = lines.iter().map(|line| line.as_bytes()).collect();
+        let mut granted = 0;
+        let most = |len: usize| (1 << 20) + 64 * len as u64;
+        crate::mutation::fuzz(15, &corpus, 4000, most, |input| {
+            let Some(request) = request(input) else {
+                return;
+            };
+            if let Ok(Hello { nonce, grant, .. }) = serde_json::from_value(request.params.clone()) {
+                let _ = gg_api::is_nonce(&nonce);
+                granted += usize::from(grant.map(Grant::parse).is_some_and(|grant| grant.is_ok()));
+            }
+            let _ = serde_json::from_value::<Prove>(request.params);
+        });
+        assert!(granted > 100, "{granted} grants read");
+    }
+}

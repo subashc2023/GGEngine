@@ -620,4 +620,116 @@ mod tests {
         assert_eq!(took.kind(), ErrorKind::InvalidData, "{took}");
         assert_eq!(made.kind(), ErrorKind::UnexpectedEof, "{made}");
     }
+
+    /// A stream that reads `input` and keeps what's written to it, as the other end of a
+    /// handshake.
+    struct Duplex<'i> {
+        input: &'i [u8],
+        written: Vec<u8>,
+    }
+
+    impl Read for Duplex<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            self.input.read(out)
+        }
+    }
+
+    impl Write for Duplex<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.written.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Either end of a handshake refuses messages that aren't the other's without a panic, at any
+    /// bytes. Only the messages as sent complete it.
+    #[test]
+    fn hostile_handshake_messages_fail_without_a_panic() {
+        // The maker's first message, as it writes it before it waits for the answer.
+        let mut maker = Duplex {
+            input: &[],
+            written: Vec::new(),
+        };
+        let closed = handshake(&mut maker, &TESTED, false).expect_err("no answer");
+        assert_eq!(closed.kind(), ErrorKind::UnexpectedEof);
+        let first = maker.written;
+        // The taker's answer to it.
+        let mut taker = Duplex {
+            input: &first,
+            written: Vec::new(),
+        };
+        handshake(&mut taker, &TESTED, true).expect("taken");
+        let answer = taker.written;
+        let mut taken = 0;
+        let most = |len: usize| (64 << 10) + 4 * len as u64;
+        crate::mutation::fuzz(4, &[&first], 3000, most, |input| {
+            let mut taker = Duplex {
+                input,
+                written: Vec::new(),
+            };
+            taken += usize::from(handshake(&mut taker, &TESTED, true).is_ok());
+        });
+        // The corpus's own first message, and those with only bytes after it.
+        assert!(taken >= 1, "{taken}");
+        // Never the maker's: its keys are made anew, so no answer recorded before opens. Each
+        // maker makes its key first, which takes most of a millisecond in a debug build.
+        crate::mutation::fuzz(5, &[&answer], 500, most, |input| {
+            let mut maker = Duplex {
+                input,
+                written: Vec::new(),
+            };
+            assert!(handshake(&mut maker, &TESTED, false).is_err());
+        });
+    }
+
+    /// A link's stream of sealed frames, and its packets, are opened or refused without a panic at
+    /// any bytes. A frame's length names at most the frame's room, which is made once.
+    #[test]
+    fn hostile_frames_and_packets_fail_without_a_panic() {
+        let [(_, making), (_, taking)] = linked();
+        let (making, taking) = (Arc::new(making), Arc::new(taking));
+        let mut stream = Vec::new();
+        let mut sealer = Sealer::new(Arc::clone(&making));
+        for text in ["hello\tgg-lockstep 14\tTested\n", "k\nt 5\n", "end\n"] {
+            sealer.write(&mut stream, text.as_bytes()).expect("written");
+        }
+        let mut packets = Vec::new();
+        for (nonce, text) in [
+            (PACKETS, &b"\x01a 0 0 0 - 0 - -\n"[..]),
+            (PACKETS + 9, b"\x04"),
+        ] {
+            let mut packet = Vec::new();
+            seal_packet(&making, nonce, text, &mut packet);
+            packets.push(packet);
+        }
+        let mut lines = 0;
+        // An opened stream makes room for a frame and its text: twice 64 KiB.
+        let most = |len: usize| (256 << 10) + 4 * len as u64;
+        crate::mutation::fuzz(6, &[&stream], 3000, most, |input| {
+            let mut opened = Opened::new(input, Arc::clone(&taking));
+            while let Ok(Some(_)) = super::super::link::read_line(&mut opened, 1 << 10) {
+                lines += 1;
+            }
+        });
+        assert!(lines >= 4, "{lines}");
+        let mut fresh = 0;
+        let corpus: Vec<&[u8]> = packets.iter().map(Vec::as_slice).collect();
+        crate::mutation::fuzz(7, &corpus, 3000, most, |input| {
+            let mut replays = Replays::default();
+            if let Some((nonce, _)) = open_packet(&taking, input) {
+                fresh += usize::from(replays.fresh(nonce));
+            }
+        });
+        assert!(fresh >= 2, "{fresh}");
+        let codes = ["77M5-2DTB-3YK9-PQA2".as_bytes(), b"77m5 2dtb 3yk9 pqa2"];
+        let read = |input: &[u8]| {
+            if let Ok(text) = std::str::from_utf8(input) {
+                let _ = text.parse::<Code>();
+            }
+        };
+        crate::mutation::fuzz(8, &codes, 3000, |_| 1 << 10, read);
+    }
 }
