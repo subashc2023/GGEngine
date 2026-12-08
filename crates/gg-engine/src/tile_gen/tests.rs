@@ -109,6 +109,73 @@ fn a_generated_map_fills_and_saves_as_its_generator() {
     assert_ne!(world.get::<TileMap>(entity).expect("a map").tiles, tiles);
 }
 
+/// A scene of generated maps, a drawn map and sand grids, shaped and not, saves these bytes: what
+/// generators and shapes make again left out, with `made` 0, and the rest whole. The scene's hooks
+/// write them ([`crate::ecs::Hooks`]).
+#[test]
+fn a_scene_of_sand_and_generated_tiles_saves_its_bytes() {
+    use gg_core::math::Vec4;
+
+    use crate::{Sand, SandForm, SandMaterial, SandMotion, SandShape, TerrainGen};
+
+    let mut world = World::seeded(1);
+    let map = |tiles: &[&str]| TileMap {
+        legend: vec![Tile::new('#', 0).solid()],
+        tiles: tiles.iter().map(|&row| row.to_owned()).collect(),
+        ..TileMap::default()
+    };
+    let side = TileGen {
+        width: 12,
+        height: 8,
+        surface: 3,
+        hills: 1,
+        dirt: 1,
+        lava: 6,
+        ..small()
+    };
+    let terrain = TerrainGen {
+        width: 8,
+        height: 6,
+        ..TerrainGen::default()
+    };
+    let materials = vec![
+        SandMaterial::new("air", SandMotion::Static, 0.0, Vec4::ZERO),
+        SandMaterial::new("rock", SandMotion::Static, 3.0, Vec4::ONE),
+    ];
+    let rock = SandShape {
+        material: "rock".into(),
+        form: SandForm::Rect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 2,
+        },
+        ..SandShape::default()
+    };
+    let shaped = Sand {
+        shapes: vec![rock],
+        ..Sand::new(4, 3, materials.clone())
+    };
+    let roots = [
+        world.spawn((Transform::IDENTITY, map(&[]), side)),
+        world.spawn((Transform::IDENTITY, map(&[]), terrain)),
+        world.spawn((Transform::IDENTITY, map(&["#.#", ".#."]))),
+        world.spawn((Transform::IDENTITY, shaped)),
+        world.spawn((Transform::IDENTITY, Sand::new(4, 3, materials))),
+    ];
+    fill(&mut world);
+    crate::sand::fill(&mut world);
+    let text = world.save_scene(&roots).expect("saved");
+    let digest = (text.bytes()).fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    assert_eq!(
+        (text.len(), digest),
+        (10190, 0x54d6_d0dc_b841_37af),
+        "{text}"
+    );
+}
+
 /// What a dug world of 4,000 by 1,200 tiles costs: generating it, its first step, a tick that digs
 /// a tile, its hash, a clone and a whole save.
 #[test]

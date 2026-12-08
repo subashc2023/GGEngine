@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use gg_core::math::{Vec2, libm};
 use tracing::warn;
 
-use crate::ecs::{Mut, PrefabCopies, Writable, splitmix64};
+use crate::ecs::{Mut, PrefabCopies, Spawns, Writable, splitmix64};
 use crate::navigation::near::Grid;
 use crate::navigation::{HordeFlows, Navigation};
 use crate::{Component, Entity, EntityId, Prefab, PrefabRoot, Reflect, Tick, Transform, World};
@@ -157,6 +157,11 @@ impl Component for Swarmer2D {
     fn makes() -> bool {
         true
     }
+
+    /// Its `drop`, which a prefab's measure counts by what the drop reaches.
+    fn spawns(&self) -> Spawns {
+        self.drop.map_or(Spawns::Nothing, Spawns::Dropped)
+    }
 }
 
 impl Writable for Swarmer2D {}
@@ -294,6 +299,13 @@ impl Component for SwarmSpawner2D {
 
     fn makes() -> bool {
         true
+    }
+
+    /// Its prefab, kept to its `most`, which a prefab's measure counts by what the prefab reaches.
+    fn spawns(&self) -> Spawns {
+        let most = self.most;
+        let kept = |prefab| Spawns::Kept { prefab, most };
+        self.prefab.map_or(Spawns::Nothing, kept)
     }
 }
 

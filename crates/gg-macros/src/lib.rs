@@ -66,6 +66,15 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
         ));
     }
     let hints = TypeHints::parse(&input.attrs)?;
+    if let (true, Some(hint)) = (component, hints.component) {
+        return Err(syn::Error::new(
+            hint,
+            "`#[derive(Component)]` makes the type a component already: `component` is for a type \
+             that derives `Reflect` and implements `Component` by hand",
+        ));
+    }
+    // A component implemented by hand is a component's own fields' type too.
+    let component_fields = component || hints.component.is_some();
     let ident = &input.ident;
     let name = match &hints.name {
         Some(name) => name.value(),
@@ -78,7 +87,9 @@ fn expand(input: &DeriveInput, component: bool) -> syn::Result<TokenStream> {
             unread(data)?;
             opaque(&name, &doc, hint)
         }
-        (Data::Struct(data), None) => structure(&name, &doc, &data.fields, component, &mut checks)?,
+        (Data::Struct(data), None) => {
+            structure(&name, &doc, &data.fields, component_fields, &mut checks)?
+        }
         (Data::Enum(data), None) => enumeration(&name, &doc, &data.variants, &mut checks)?,
         (Data::Union(_), None) => unreachable!("unions are refused above"),
     };
@@ -699,11 +710,14 @@ impl<'a> Field<'a> {
     }
 }
 
-/// A type's `#[reflect(...)]` hints, with where `opaque` is.
+/// A type's `#[reflect(...)]` hints, with where `opaque` and `component` are.
 #[derive(Default)]
 struct TypeHints {
     name: Option<LitStr>,
     opaque: Option<Span>,
+    /// Set on a type that derives `Reflect` and implements `Component` by hand, so its own fields
+    /// take what a component's do.
+    component: Option<Span>,
 }
 
 impl TypeHints {
@@ -716,10 +730,13 @@ impl TypeHints {
                     once(&mut hints.name, name, &meta)
                 } else if meta.path.is_ident("opaque") {
                     once(&mut hints.opaque, meta.path.span(), &meta)
+                } else if meta.path.is_ident("component") {
+                    once(&mut hints.component, meta.path.span(), &meta)
                 } else {
                     Err(meta.error(
                         "unknown hint: a type takes `name = \"...\"`, which names it in place of \
-                         its identifier, and `opaque`, which reflection keeps but doesn't read",
+                         its identifier, `opaque`, which reflection keeps but doesn't read, and \
+                         `component`, for a component that implements `Component` by hand",
                     ))
                 }
             })?;

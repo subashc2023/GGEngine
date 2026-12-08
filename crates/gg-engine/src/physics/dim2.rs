@@ -30,7 +30,7 @@ use super::{
     kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::draw::DrawnTransforms;
-use crate::ecs::{Budget, Saved};
+use crate::ecs::{Budget, Hooks, Saved, Writable};
 use crate::recording::text;
 use crate::{
     Component, Entity, EntityId, Error, Reflect, Result, Sand, Tick, TileMap, TileWorld, Transform,
@@ -83,7 +83,7 @@ use world_tiles::{Near, WorldColliders};
 /// [`CircleCollider2D`], either or both. Those colliders also give a dynamic body its mass.
 /// [`Joint2D`]s hold it to other bodies. A body under a parent isn't moved, because its transform
 /// is in its parent's space (`physics.child_body`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct RigidBody2D {
     /// How it moves.
     ///
@@ -111,10 +111,23 @@ pub struct RigidBody2D {
     pub angular_velocity: f32,
 }
 
+impl Component for RigidBody2D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_2D_BYTES
+    }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&super::HOOKS)
+    }
+}
+
+impl Writable for RigidBody2D {}
+
 /// The box a [`RigidBody2D`] on the same entity collides as, in the entity's space.
 ///
 /// The box turns and scales with the entity. The default is a unit square, like a sprite's.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct BoxCollider2D {
     /// Its middle, from the entity's origin.
     pub offset: Vec2,
@@ -150,6 +163,14 @@ pub struct BoxCollider2D {
     #[reflect(default = false, hashed_when_set)]
     pub one_way: bool,
 }
+
+impl Component for BoxCollider2D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_2D_BYTES
+    }
+}
+
+impl Writable for BoxCollider2D {}
 
 impl Default for BoxCollider2D {
     fn default() -> Self {
@@ -191,7 +212,8 @@ impl BoxCollider2D {
 /// It's centered on its offset, which turns and scales with the entity. The radius scales by the
 /// larger of the entity's scales across and up, because a circle stays a circle. The default
 /// radius is half a unit, so the circle is a unit across, like a circle drawn on a sprite's square.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct CircleCollider2D {
     /// Its middle, from the entity's origin.
     pub offset: Vec2,
@@ -219,6 +241,14 @@ pub struct CircleCollider2D {
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
 }
+
+impl Component for CircleCollider2D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_2D_BYTES
+    }
+}
+
+impl Writable for CircleCollider2D {}
 
 impl Default for CircleCollider2D {
     fn default() -> Self {
@@ -642,6 +672,10 @@ impl Saved for Physics2D {
     /// What another run's text takes: contacts and their events, at most 12 bytes a byte as
     /// `sent_physics_reads_within_its_growth` measures.
     const GROWTH: usize = 16;
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&super::HOOKS)
+    }
 
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);

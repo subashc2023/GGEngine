@@ -9,7 +9,8 @@
 //! - snapshots, the world copied whole, which restore it;
 //! - the world's hash, which two runs compare at each tick;
 //! - what tells two worlds apart, field by field;
-//! - resources, what a world holds beside its entities.
+//! - resources, what a world holds beside its entities;
+//! - the hooks the simulation's modules give their types, so the ECS names none of them.
 
 mod authored;
 mod budget;
@@ -25,6 +26,7 @@ mod hash;
 mod hashed;
 pub(crate) mod hasher;
 mod hierarchy;
+mod hooks;
 mod id;
 mod log;
 mod measure;
@@ -68,6 +70,7 @@ pub(crate) use hash::{bytes_digest, text_digest};
 use hasher::Keyed;
 use hierarchy::Links;
 pub use hierarchy::{GlobalTransform, Parent};
+pub use hooks::{Hooks, ReadOnly, Spawns};
 pub use id::EntityId;
 use id::IdStream;
 pub(crate) use id::{mix64, splitmix64};
@@ -141,8 +144,8 @@ pub trait Component: Reflect + Clone {
     /// `None` on every surviving entity whose field names a deleted one. That is part of the same
     /// edit. The undo sets the field to the entity remade under the named one's ID, like a scene
     /// file's relink of an instance. So a component that holds two entities together, such as a
-    /// [`Joint3D`](crate::Joint3D)'s bodies, never names one gone. A scene couldn't save a
-    /// component that did (`ecs.no_entity`). Empty, the derive's.
+    /// joint's bodies, never names one gone. A scene couldn't save a component that did
+    /// (`ecs.no_entity`). Empty, the derive's.
     fn cleared() -> &'static [&'static str] {
         &[]
     }
@@ -178,7 +181,7 @@ pub trait Component: Reflect + Clone {
 
     /// The bytes it holds on the heap, such as a list's room, for [`World::memory`].
     ///
-    /// 0, the derive's, leaves them out of the count. [`Belt`](crate::Belt) counts its items.
+    /// 0, the derive's, leaves them out of the count. A belt counts its items.
     fn heap_bytes(&self) -> usize {
         0
     }
@@ -187,11 +190,10 @@ pub trait Component: Reflect + Clone {
     /// `world`'s assets. The world's measure counts them, which holds what mods add to the world
     /// (docs/LUAU.md's sandbox). 0, the derive's.
     ///
-    /// - [`Sand`](crate::Sand) counts the cells its size calls for that a step has yet to make.
-    /// - [`Belt`](crate::Belt) counts the room it keeps for items.
-    /// - [`TileGen`](crate::TileGen) and [`TerrainGen`](crate::TerrainGen) count the map their
-    ///   size calls for, [`BulletEmitter2D`](crate::BulletEmitter2D) the bullets it keeps flying,
-    ///   and [`SwarmSpawner2D`](crate::SwarmSpawner2D) its most swarmers.
+    /// - A sand grid counts the cells its size calls for that a step has yet to make, and a belt
+    ///   the room it keeps for items.
+    /// - A map's generator counts the map its size calls for, a bullet emitter the bullets it keeps
+    ///   flying, and a horde's spawner its most swarmers ([`spawns`](Self::spawns)).
     /// - The measure reads it only for a type whose [`makes`](Self::makes) says so, row by row.
     /// - A script's write of a number counts what it adds to them. A script's text counts only
     ///   itself, so they mustn't grow as a text grows: sand's shrink as its cells grow.
@@ -205,6 +207,33 @@ pub trait Component: Reflect + Clone {
     /// Whether [`made_bytes`](Self::made_bytes) may count more than 0. False, the derive's.
     fn makes() -> bool {
         false
+    }
+
+    /// The bytes the engine keeps outside the world for each row of it, such as what the physics
+    /// engine keeps for a body. The world's measure counts them in the row's size. 0, the
+    /// derive's.
+    fn kept_bytes() -> u64 {
+        0
+    }
+
+    /// What it spawns of a prefab as the world steps ([`Spawns`]). Nothing, the derive's.
+    ///
+    /// A prefab's part that spawns measures its content alone, and what it spawns by what the
+    /// prefab reaches (`World::spawned_bytes`). So its [`made_bytes`](Self::made_bytes) counts
+    /// only what it spawns.
+    fn spawns(&self) -> Spawns {
+        Spawns::Nothing
+    }
+
+    /// Why the engine keeps its values, if it does ([`ReadOnly`]). `None`, the derive's.
+    fn read_only() -> Option<ReadOnly> {
+        None
+    }
+
+    /// What its module does beside the ECS as a world saves, loads or clears ([`Hooks`]). A world
+    /// the type registers in keeps them. `None`, the derive's.
+    fn hooks() -> Option<&'static Hooks> {
+        None
     }
 }
 
@@ -870,7 +899,7 @@ impl World {
     /// no ID drawn before is drawn again. The world becomes another (see
     /// [`serial`](Self::serial)) and refuses what undoes an earlier operation. So clear any
     /// [`Log`] of it too. Scripts' `removed` doesn't run for what went, as for a scene changed.
-    /// Events sent go too.
+    /// Events sent go too, and what modules keep of the entities ([`Hooks`]).
     pub fn clear(&mut self) {
         let _zone = gg_core::zone!();
         let mut emptied = self.emptied();
@@ -881,7 +910,7 @@ impl World {
         self.forget_all_marks();
         self.forget_hooked();
         self.forget_events();
-        self.forget_happenings();
+        self.forget_by_hooks();
     }
 
     /// Like [`clear`](Self::clear), but keeps the entities.
@@ -935,8 +964,8 @@ impl World {
     ///   one write marks them all.
     /// - [`Mut<T>`] marks a row only as it's written. It's the cheap choice for a system that
     ///   changes a few of many rows, such as only those a condition picks.
-    /// - A marker, such as [`Asleep`](crate::Asleep) with [`Without`], keeps rows that won't change
-    ///   out of the query's tables.
+    /// - A marker with [`Without`], such as one for rows asleep, keeps rows that won't change out
+    ///   of the query's tables.
     ///
     /// # Panics
     ///

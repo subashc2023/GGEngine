@@ -10,11 +10,11 @@
 //!   costs its length, not its bytes.
 //! - What the engine makes of a row beside its fields counts too ([`Component::made_bytes`]),
 //!   unless a [`Measured`] measures content alone, as a `Rewind`'s copies do.
-//! - Each table counts, empty or not, and so does what rapier keeps for each body, collider,
-//!   character and joint, and what scripts' components that left their entities keep ([`Gone`]).
+//! - Each table counts, empty or not, and so does what the engine keeps outside the world for each
+//!   row ([`Component::kept_bytes`]), such as rapier's for a body, and what scripts' components
+//!   that left their entities keep ([`Gone`]).
 //! - What a [`Measured`] keeps makes a measure walk only the rows changed since the last.
 
-use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ptr;
@@ -24,12 +24,12 @@ use std::sync::{Arc, Weak};
 use super::declared::{Declared, Kind, Slot};
 use super::scene::Expanding;
 use super::table::{ComponentId, Table};
-use super::{Entity, Events, Gone, Parent, World, hash};
+use super::{Entity, Events, Gone, Parent, Spawns, World, hash};
 #[cfg(doc)]
 use crate::Component;
 use crate::assets::Assets;
 use crate::reflect::{Ident, Reflect, Shape, Type, Types, Value};
-use crate::{Prefab, PrefabRoot, SandCells, SwarmSpawner2D, Swarmer2D, Transform};
+use crate::{Prefab, PrefabRoot, Transform};
 
 /// Bytes an entity measures beside its components: its slot, ID, place in its table and hash state.
 pub(crate) const ENTITY_BYTES: u64 = 128;
@@ -52,14 +52,6 @@ pub(crate) const TABLE_BYTES: u64 = 256;
 /// Bytes each column of a table measures beside its rows: its type, its column's header and its
 /// change marks' and hash's state.
 pub(crate) const COLUMN_BYTES: u64 = 128;
-
-/// Bytes rapier keeps for each 2D body, collider, character controller or joint beside its row:
-/// its sets' entries, and its islands', broad phase's and graphs' parts of it.
-const RAPIER_2D_BYTES: u64 = 1024;
-
-/// Bytes rapier keeps for each 3D body, collider, character controller or joint beside its row,
-/// as [`RAPIER_2D_BYTES`] counts them in 2D.
-const RAPIER_3D_BYTES: u64 = 2048;
 
 /// Bytes a reflection value measures beside its text and the values it holds: a [`Value`].
 pub(crate) const VALUE_BYTES: u64 = 48;
@@ -109,8 +101,8 @@ struct Cost {
     name: Box<str>,
     /// The declared type it was found for; `None` for a Rust type, which never changes.
     declared: Option<Arc<Declared>>,
-    /// Its size in its row, at least: its described fields, 8 bytes a word, and what rapier keeps
-    /// for it.
+    /// Its size in its row, at least: its described fields, 8 bytes a word, and what the engine
+    /// keeps outside the world for it ([`Component::kept_bytes`]).
     size: u64,
     /// Whether each value's walk adds to its size: its values may hold strings or lists, or the
     /// engine makes more of them ([`Component::makes`]).
@@ -120,9 +112,9 @@ struct Cost {
     holds: bool,
     /// What a component at the type's default adds to a measure, once found.
     default: Option<u64>,
-    /// Its text fields that read their text as more than it holds, as sand's cells read a run's
-    /// count as that many cells, by index; once found.
-    cells: Option<Box<[u32]>>,
+    /// Its text fields that read their text as more than it holds, by index, with what measures
+    /// their text ([`Reflect::text_measure`]); once found.
+    texts: Option<Box<[(u32, TextMeasure)]>>,
 }
 
 /// A table as a measure last saw it.
@@ -450,22 +442,26 @@ impl World {
         text: &[u8],
     ) -> u64 {
         kept.fit(self);
-        let known = kept.cost(self, id).cells.as_ref();
-        let cells = match known.map(|cells| cells.contains(&index)) {
-            Some(cells) => cells,
+        let found = |texts: &[(u32, TextMeasure)]| {
+            let found = texts.iter().find(|&&(at, _)| at == index);
+            found.map(|&(_, measure)| measure)
+        };
+        let measure = match kept.cost(self, id).texts.as_deref() {
+            Some(texts) => found(texts),
             None => {
-                let found = self.cells_fields(id);
-                let cells = found.contains(&index);
-                kept.cost(self, id).cells = Some(found);
-                cells
+                let texts = self.text_fields(id);
+                let measure = found(&texts);
+                kept.cost(self, id).texts = Some(texts);
+                measure
             }
         };
-        text_measure(cells, text)
+        text_measure(measure, text)
     }
 
-    /// Type `id`'s text fields whose values are sand's cells, by index: none for a declared type,
-    /// or a type without a default.
-    fn cells_fields(&self, id: ComponentId) -> Box<[u32]> {
+    /// Type `id`'s text fields that read their text as more than it holds, by index, with what
+    /// measures their text ([`Reflect::text_measure`]): none for a declared type, or a type
+    /// without a default.
+    fn text_fields(&self, id: ComponentId) -> Box<[(u32, TextMeasure)]> {
         if self.components.declared(id).is_some() {
             return Box::new([]);
         }
@@ -476,11 +472,11 @@ impl World {
         };
         let fields = (0u32..).zip(self.fields_of(id));
         let texts = fields.filter(|(_, field)| field.ty == Type::String);
-        let cells = texts.filter(|&(index, _)| {
-            let any = column.part(0, index).map(|field| -> &dyn Any { field });
-            any.is_some_and(<dyn Any>::is::<SandCells>)
+        let measured = texts.filter_map(|(index, _)| {
+            let measure = column.part(0, index).and_then(|field| field.text_measure());
+            measure.map(|measure| (index, measure))
         });
-        cells.map(|(index, _)| index).collect()
+        measured.collect()
     }
 
     /// What `root` and the entities under it measure, as [`measure`](Self::measure) counts them:
@@ -552,18 +548,18 @@ impl World {
         declared.map_or(0, |declared| declared_type_bytes(declared))
     }
 
-    /// What a spawner of `prefab` keeping `most` swarmers makes at most, as
+    /// What a spawner of `prefab` keeping `most` makes at most ([`Spawns::Kept`]), as
     /// [`measure`](Self::measure) counts the entities of its instances: 0 for a `most` of 0, which
     /// spawns nothing.
     ///
-    /// - A spawner spawns while the world holds fewer `Swarmer2D`s than its `most`, and so does
-    ///   each spawner its instances hold, each instance a swarmer. So the instances of each prefab
-    ///   they reach are at most the most `most` of its spawners, and all of them at most the most
-    ///   of all their `most`s ([`Reach`]). It counts the smaller of those two sums. A prefab whose
-    ///   spawners spawn it again counts so too.
-    /// - An instance counts with the instance its swarmers drop as they die, so as many drops count
-    ///   as instances. The world may hold more of a drop than that, up to 65,536
-    ///   ([`Swarmer2D::drop`]): those count once they lie.
+    /// - A spawner spawns while the world holds fewer than its `most` of what spawners keep, and so
+    ///   does each spawner its instances hold, each instance one of those. So the instances of each
+    ///   prefab they reach are at most the most `most` of its spawners, and all of them at most the
+    ///   most of all their `most`s ([`Reach`]). It counts the smaller of those two sums. A prefab
+    ///   whose spawners spawn it again counts so too.
+    /// - An instance counts with the instances its parts drop as they die ([`Spawns::Dropped`]), so
+    ///   as many drops count as instances. The world may hold more of a drop than that, as many as
+    ///   its module lets lie, such as a horde's 65,536: those count once they lie.
     /// - Spawners spawn apart from each other, so each counts its own most: a spawner in a spawned
     ///   instance counts again what its prefab reaches.
     /// - It loads each prefab's text once while the world's assets and types stay as they are
@@ -594,7 +590,7 @@ impl World {
             let drops = instance.drops.iter();
             let drops = drops.map(|&drop| self.prefab_instance(drop).bytes);
             reached.push((next, drops.fold(instance.bytes, u64::saturating_add)));
-            // A spawner keeping no swarmers spawns nothing.
+            // A spawner keeping none spawns nothing.
             for &(spawns, most) in instance.spawns.iter().filter(|&&(_, most)| most > 0) {
                 match mosts.get_mut(&spawns) {
                     Some(kept) => *kept = (*kept).max(most),
@@ -669,27 +665,20 @@ impl World {
             total = total.saturating_add(ENTITY_BYTES).saturating_add(parented);
             for (id, column) in &part.row {
                 let Cost { size, walks, .. } = *kept.cost(self, *id);
-                let any: &dyn Any = &**column;
-                let walk = if let Some(swarmers) = any.downcast_ref::<Vec<Swarmer2D>>() {
-                    // What a swarmer drops counts by what its prefab reaches, as the drops are
-                    // read, so a prefab that drops itself counts once.
-                    instance
-                        .drops
-                        .extend(swarmers.iter().filter_map(|swarmer| swarmer.drop));
-                    let measured = swarmers.iter().map(|swarmer| hash::measure(self, swarmer));
-                    measured.fold(0, u64::saturating_add)
-                } else if let Some(spawners) = any.downcast_ref::<Vec<SwarmSpawner2D>>() {
-                    // What a spawner makes counts by what its prefab reaches.
-                    let spawns = spawners.iter().filter_map(|spawner| {
-                        (spawner.prefab).map(|prefab| (prefab, spawner.most))
-                    });
-                    instance.spawns.extend(spawns);
-                    let measured = spawners.iter().map(|spawner| hash::measure(self, spawner));
-                    measured.fold(0, u64::saturating_add)
-                } else if walks {
-                    column.measure_row(0, self)
-                } else {
-                    0
+                // What a part spawns or drops counts by what its prefab reaches, as the prefabs
+                // are read, so a prefab that spawns or drops itself counts once. The part counts
+                // its content alone.
+                let walk = match column.spawns(0) {
+                    Spawns::Kept { prefab, most } => {
+                        instance.spawns.push((prefab, most));
+                        column.content_row(0, self)
+                    }
+                    Spawns::Dropped(prefab) => {
+                        instance.drops.push(prefab);
+                        column.content_row(0, self)
+                    }
+                    Spawns::Nothing if walks => column.measure_row(0, self),
+                    Spawns::Nothing => 0,
                 };
                 let row = ROW_BYTES.saturating_add(size).saturating_add(walk);
                 total = total.saturating_add(row);
@@ -746,13 +735,13 @@ struct Instance {
     bytes: u64,
     /// Each of its spawners' prefab and `most`.
     spawns: Vec<(Prefab, u32)>,
-    /// What its swarmers drop as they die.
+    /// What its parts drop as they die.
     drops: Vec<Prefab>,
 }
 
 /// What a prefab's instances reach through the spawners they hold, and through those their spawns
-/// hold, spawners keeping no swarmers left out. The prefab itself counts apart, since a spawner of
-/// it adds its own `most`.
+/// hold, spawners keeping none left out. The prefab itself counts apart, since a spawner of it adds
+/// its own `most`.
 #[derive(Clone, Copy, Default)]
 struct Reach {
     /// The most `most` of those spawners that spawn the prefab itself: 0 for none.
@@ -801,11 +790,10 @@ pub(crate) fn instances_loaded() -> u64 {
 }
 
 /// What `field`, which holds text, measures holding `text`: its bytes as a string's walk counts
-/// them, or the grid sand's cells make of it ([`SandCells::text_bytes`]). Sand's cells are the one
-/// engine type that reads text as more than it holds.
+/// them, or what its type reads of the text where it reads more than the text holds
+/// ([`Reflect::text_measure`]).
 pub(crate) fn text_bytes(field: &dyn Reflect, text: &[u8]) -> u64 {
-    let any: &dyn Any = field;
-    text_measure(any.is::<SandCells>(), text)
+    text_measure(field.text_measure(), text)
 }
 
 /// What a table of `columns` columns measures, empty: [`TABLE_BYTES`], and [`COLUMN_BYTES`] a
@@ -814,44 +802,14 @@ fn table_bytes(columns: usize) -> u64 {
     TABLE_BYTES.saturating_add(COLUMN_BYTES.saturating_mul(columns as u64))
 }
 
-/// What rapier keeps for each row of type `id` beside the row: [`RAPIER_2D_BYTES`] for a 2D body,
-/// collider, character controller or joint, [`RAPIER_3D_BYTES`] for a 3D one, and 0 for other
-/// types. A `TileMap`'s chunk colliders count as its tiles do.
-fn rapier_bytes(world: &World, id: ComponentId) -> u64 {
-    use crate::{
-        BoxCollider2D, BoxCollider3D, CapsuleCollider3D, CharacterController2D,
-        CharacterController3D, CircleCollider2D, Joint2D, Joint3D, MeshCollider3D, RigidBody2D,
-        RigidBody3D, SphereCollider3D,
-    };
-    let dim2 = [
-        TypeId::of::<RigidBody2D>(),
-        TypeId::of::<BoxCollider2D>(),
-        TypeId::of::<CircleCollider2D>(),
-        TypeId::of::<CharacterController2D>(),
-        TypeId::of::<Joint2D>(),
-    ];
-    let dim3 = [
-        TypeId::of::<RigidBody3D>(),
-        TypeId::of::<BoxCollider3D>(),
-        TypeId::of::<SphereCollider3D>(),
-        TypeId::of::<CapsuleCollider3D>(),
-        TypeId::of::<MeshCollider3D>(),
-        TypeId::of::<CharacterController3D>(),
-        TypeId::of::<Joint3D>(),
-    ];
-    let is = |type_id: &TypeId| world.components.get(*type_id) == Some(id);
-    match (dim2.iter().any(is), dim3.iter().any(is)) {
-        (true, _) => RAPIER_2D_BYTES,
-        (_, true) => RAPIER_3D_BYTES,
-        _ => 0,
-    }
-}
+/// What measures the text a type reads as more than the text holds ([`Reflect::text_measure`]).
+type TextMeasure = fn(&[u8]) -> u64;
 
-/// What text measures as a field holds it: as sand's cells if `cells`, else as a string.
-fn text_measure(cells: bool, text: &[u8]) -> u64 {
-    match cells {
-        true => SandCells::text_bytes(text),
-        false => 8 + text.len() as u64,
+/// What text measures as a field holds it: as `measure` counts it, else as a string.
+fn text_measure(measure: Option<TextMeasure>, text: &[u8]) -> u64 {
+    match measure {
+        Some(measure) => measure(text),
+        None => 8 + text.len() as u64,
     }
 }
 
@@ -904,18 +862,18 @@ fn cost_of(world: &World, id: ComponentId) -> Cost {
             walks: texts,
             holds: texts,
             default: None,
-            cells: None,
+            texts: None,
         };
     }
     let (size, holds) = described(&world.components.ty(id), world.components.types(), 0);
     Cost {
         name,
         declared: None,
-        size: size.saturating_add(rapier_bytes(world, id)),
+        size: size.saturating_add(world.components.kept_bytes(id)),
         walks: holds || world.components.makes(id),
         holds,
         default: None,
-        cells: None,
+        texts: None,
     }
 }
 
@@ -998,7 +956,10 @@ pub(crate) fn value_bytes(value: &Value) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Belt, BeltItem, BulletEmitter2D, Component, Name, Sand, TileWorld, Transform};
+    use crate::{
+        Belt, BeltItem, BulletEmitter2D, Component, Name, Sand, SandCells, SwarmSpawner2D,
+        TileWorld, Transform,
+    };
 
     /// A component holding a string and a list, which a measure walks.
     #[derive(Clone, Component)]

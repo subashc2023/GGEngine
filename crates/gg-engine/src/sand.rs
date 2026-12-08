@@ -14,7 +14,7 @@ pub use cells::SandCells;
 pub(crate) use drawn::SandTextures;
 pub(crate) use step::step;
 
-use crate::ecs::{ComponentId, Mut, Writable};
+use crate::ecs::{ComponentId, Hooks, Mut, Writable};
 use crate::reflect::Value;
 use crate::{Component, Entity, EntityId, Reflect, World};
 
@@ -99,9 +99,22 @@ impl Component for Sand {
     fn makes() -> bool {
         true
     }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
 }
 
 impl Writable for Sand {}
+
+/// What sand does beside the ECS: a scene saves a grid made from shapes without its cells
+/// ([`saved`]).
+static HOOKS: Hooks = Hooks {
+    name: "sand",
+    saved: Some(saved),
+    rebuild: None,
+    cleared: None,
+};
 
 /// How a [`SandMaterial`]'s cells move at each step.
 ///
@@ -825,8 +838,8 @@ pub(crate) fn fill(world: &mut World) {
 
 /// `value`, the value of `entity`'s `component`, as a scene saves it: a grid made from shapes
 /// without its cells, which its shapes make again as the scene loads, and `made` 0. So a scene
-/// saves alike before and after its grid is made.
-pub(crate) fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
+/// saves alike before and after its grid is made ([`Hooks::saved`]).
+fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
     if Some(component) != world.component::<Sand>() {
         return value;
     }

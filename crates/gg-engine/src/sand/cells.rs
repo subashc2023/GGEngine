@@ -288,6 +288,11 @@ impl Reflect for SandCells {
         None
     }
 
+    /// Text reads as the grid its size makes (`SandCells::text_bytes`).
+    fn text_measure(&self) -> Option<fn(&[u8]) -> u64> {
+        Some(Self::text_bytes)
+    }
+
     /// The size, then the materials eight to a word: what the text holds. A measure counts the
     /// cells as the grid holds them, two bytes and a bit each, without reading them.
     fn digest(&self, to: &mut Digest<'_>) {

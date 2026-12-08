@@ -7,7 +7,7 @@
 
 use gg_core::{Error, Result};
 
-use crate::ecs::{Saved, field};
+use crate::ecs::{Hooks, Saved, field};
 use crate::recording::text::{self, Text};
 use crate::reflect::{Ident, Value};
 use crate::{Entity, World};
@@ -75,10 +75,12 @@ impl World {
         self.resource::<Happenings>().is_some()
     }
 
-    /// Records happenings from now on, as a script that hears them runs.
+    /// Records happenings from now on, as a script that hears them runs, and has a clear forget
+    /// them ([`HOOKS`]).
     pub(crate) fn listen(&mut self) {
         if !self.hears() {
             self.insert_resource(Happenings::default());
+            self.add_hooks(&HOOKS);
         }
     }
 
@@ -102,14 +104,23 @@ impl World {
         }
     }
 
-    /// Forgets every happening, as a clear despawns every entity they name.
-    pub(crate) fn forget_happenings(&mut self) {
+    /// Forgets every happening, as a clear despawns every entity they name ([`Hooks::cleared`]).
+    fn forget_happenings(&mut self) {
         if let Some(happenings) = self.resource_mut::<Happenings>() {
             happenings.list.clear();
             happenings.heard = 0;
         }
     }
 }
+
+/// What happenings do beside the ECS: a clear forgets them. A world that records them keeps these,
+/// as does one that saves them.
+static HOOKS: Hooks = Hooks {
+    name: "happenings",
+    saved: None,
+    rebuild: None,
+    cleared: Some(World::forget_happenings),
+};
 
 impl Saved for Happenings {
     const NAME: &'static str = "happenings";
@@ -191,6 +202,10 @@ impl Saved for Happenings {
         list.extend(list_of("next")?);
         Ok(Self { list, heard })
     }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +241,23 @@ mod tests {
         );
         world.forget_happenings();
         assert_eq!(world.happening(0), None);
+    }
+
+    /// A clear forgets the happenings of a world that records them, and of a copy restored from
+    /// one, though the copy was taken before the world first heard: the hooks go with the world.
+    #[test]
+    fn a_clear_forgets_happenings() {
+        let mut world = World::default();
+        let machine = world.spawn(());
+        let mut copy = world.clone();
+        world.listen();
+        world.happened(Happening::Crafted { machine });
+        world.turn_happenings();
+        copy.clone_from(&world);
+        for world in [&mut world, &mut copy] {
+            assert_eq!(world.happenings(), 1);
+            world.clear();
+            assert_eq!(world.happenings(), 0);
+        }
     }
 }

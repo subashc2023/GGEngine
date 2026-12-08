@@ -406,6 +406,37 @@ fn a_fired_bullet_measures_within_what_its_emitter_counts() {
     }
 }
 
+/// A bullet's `Fired` is the engine's: no set writes it, and no script gives or takes it away
+/// (`reflect.read_only`), in a world that registered it as a bullet first had one.
+#[test]
+fn fired_is_read_only() {
+    let mut world = World::default();
+    world.spawn((Transform::IDENTITY, BulletEmitter2D::default()));
+    step(&mut world, 1);
+    let fired = world.query::<(Entity, &Fired)>().next().expect("fired").0;
+    let set = world.set_field(fired, "Fired", "", &Value::Option(None));
+    let set = set.expect_err("refused");
+    let removed = world.remove_named(fired, "Fired").expect_err("refused");
+    let other = world.spawn(Transform::IDENTITY);
+    let added = world.add_named(other, "Fired", &Value::Option(None));
+    let added = added.expect_err("refused");
+    for error in [&set, &removed, &added] {
+        assert_eq!(error.code(), "reflect.read_only", "{error:#}");
+    }
+    let says = |error: &gg_core::Error, text: &str| format!("{error:#}").contains(text);
+    assert!(
+        says(
+            &set,
+            "the engine keeps it, as it counts a bullet toward the emitter that fired it"
+        ),
+        "{set:#}"
+    );
+    let given = "the engine gives a bullet its `Fired` as an emitter fires it, and counts the \
+                 bullet toward the emitter while it lives: a script gives and takes away none";
+    assert!(says(&removed, given), "{removed:#}");
+    assert!(says(&added, given), "{added:#}");
+}
+
 #[test]
 fn a_snapshot_flies_bullets_as_its_world_does() {
     let mut world = World::default();

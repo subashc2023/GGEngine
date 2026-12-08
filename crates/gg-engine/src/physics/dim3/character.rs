@@ -22,8 +22,9 @@ use super::{
     CapsuleCollider3D, MADE_CHARACTER, Physics3D, Rapier, RigidBody3D, at, groups, remove_body,
     replace, rotation, user_data, vector,
 };
+use crate::ecs::{Hooks, Writable};
 use crate::physics::{Link, kept, unfinite};
-use crate::{Component, Entity, Tick, Transform, World};
+use crate::{Component, Entity, Reflect, Tick, Transform, World};
 
 /// A character that 3D physics moves through rapier's kinematic character controller.
 ///
@@ -46,7 +47,8 @@ use crate::{Component, Entity, Tick, Transform, World};
 /// gravity pulls down off the ground, `grounded` and `crushed`. Its entity's rotation is the game's to set,
 /// as the way it faces. Physics moves its translation. Physics turns it only as far as a body it
 /// stands on turns about up.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct CharacterController3D {
     /// How fast it means to go, in units a second, set by its game, such as from player input.
     ///
@@ -82,6 +84,18 @@ pub struct CharacterController3D {
     #[reflect(default = false, hashed_when_set)]
     pub crushed: bool,
 }
+
+impl Component for CharacterController3D {
+    fn kept_bytes() -> u64 {
+        crate::physics::RAPIER_3D_BYTES
+    }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&crate::physics::HOOKS)
+    }
+}
+
+impl Writable for CharacterController3D {}
 
 impl Default for CharacterController3D {
     fn default() -> Self {

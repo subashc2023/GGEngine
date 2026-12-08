@@ -879,9 +879,9 @@ impl World {
     /// ([`OPAQUE_LOAD`]), before it reads.
     ///
     /// A world from another run, loaded within a bounded budget, reads each resource as another run
-    /// writes it ([`Saved::load_sent`](super::Saved::load_sent)). Its physics is made again from its
-    /// components, charged before each part is made
-    /// ([`physics::rebuild`](crate::physics::rebuild)).
+    /// writes it ([`Saved::load_sent`](super::Saved::load_sent)). What nothing could check of it,
+    /// such as its physics, is made again from its components, charged before each part is made
+    /// ([`Hooks::rebuild`](super::Hooks::rebuild)).
     ///
     /// Fails, changing nothing, with:
     ///
@@ -1322,11 +1322,11 @@ impl World {
             );
             changes.note_times(note, count);
         }
-        // Another run's world holds no physics state of rapier's, which nothing could check. Its
-        // physics is made again from its components, within the budget. What this world's physics
-        // warned of isn't warned of again, so a client warns once, not at each state.
+        // Another run's world holds nothing the hooks' modules couldn't check, such as rapier's
+        // state. They make it again from its components, within the budget. What this world warned
+        // of isn't warned of again, so a client warns once, not at each state.
         if budget.bounded() {
-            crate::physics::rebuild(&mut world, budget, Some(&*self))?;
+            world.rebuild_loaded(budget, self)?;
         }
         // A note past the budget, or what the tally drops last, fails the load here. Nothing after
         // fails, so a refused load leaves this world whole, its resources and the types that save

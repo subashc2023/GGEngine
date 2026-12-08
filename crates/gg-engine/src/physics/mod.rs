@@ -5,7 +5,8 @@
 //!   alike, are one source for both (joints.rs, bodies.rs).
 //! - [`contacts`].
 //! - The resources that hold rapier's state. Snapshots copy it, and snapshot files hold it. A world
-//!   sent to another run holds none of it: that run makes it again ([`rebuild`]).
+//!   sent to another run holds none of it: that run makes it again ([`rebuild`]), through the
+//!   [`HOOKS`] its types bring.
 //! - Colliders' outlines and joints' lines, drawn where their entities draw.
 //!
 //! rapier's builds are its `f64` ones, `rapier2d-f64` and `rapier3d-f64`. The manifests name them
@@ -23,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::draw::DrawnTransforms;
-use crate::ecs::Budget;
+use crate::ecs::{Budget, Hooks};
 use crate::{Component, Entity, Reflect, Transform, World};
 
 mod contacts;
@@ -140,10 +141,11 @@ pub(crate) fn unstepped(world: &World) -> Option<&'static str> {
 /// Makes `world`'s physics again from its components alone, for a world that came from another
 /// run, or goes to one.
 ///
-/// A load of a world from another run does it: a lockstep joiner's of its host's world, and a
-/// server's client's of each state ([`World::load_whole_within`]). So rapier's state from another
-/// run, which nothing could check, is never stepped. A lockstep host does it as it sends its world
-/// ([`Edit::Renew`](crate::edits::Edit::Renew)), so host and joiner step alike from there.
+/// A load of a world from another run does it, as [`HOOKS`] has it: a lockstep joiner's of its
+/// host's world, and a server's client's of each state ([`World::load_whole_within`]). So rapier's
+/// state from another run, which nothing could check, is never stepped. A lockstep host does it as
+/// it sends its world ([`Edit::Renew`](crate::edits::Edit::Renew)), so host and joiner step alike
+/// from there.
 ///
 /// - Each dimension's resource is made afresh where the world has one or its next step would. It
 ///   keeps its gravity, speed cap and contacts.
@@ -176,6 +178,27 @@ pub(crate) fn rebuild(world: &mut World, budget: &Budget, before: Option<&World>
     let warned3 = before.and_then(World::resource::<Physics3D>);
     dim3::rebuild(world, budget, warned3)
 }
+
+/// What physics does beside the ECS: a load of another run's world makes its physics again
+/// ([`rebuild`]).
+///
+/// The types that give a world physics bring it: bodies, characters, bullets and emitters, and the
+/// resources. A world without any has no physics to make, so it needs none.
+static HOOKS: Hooks = Hooks {
+    name: "physics",
+    saved: None,
+    rebuild: Some(rebuild),
+    cleared: None,
+};
+
+/// Bytes rapier keeps for each 2D body, collider, character controller or joint beside its row: its
+/// sets' entries, and its islands', broad phase's and graphs' parts of it
+/// ([`Component::kept_bytes`]).
+const RAPIER_2D_BYTES: u64 = 1024;
+
+/// Bytes rapier keeps for each 3D body, collider, character controller or joint beside its row, as
+/// [`RAPIER_2D_BYTES`] counts them in 2D.
+const RAPIER_3D_BYTES: u64 = 2048;
 
 /// What a rebuild charges for a dimension's resource as it's made, before its parts, in bytes:
 /// rapier's pipeline, sets and trees ([`rebuild`]). A debug build made 34 KB of a 2D one, and 39 KB
@@ -767,6 +790,71 @@ mod tests {
     pub(super) fn step(world: &mut World, ticks: u32) {
         for _ in 0..ticks {
             crate::step_physics(world);
+        }
+    }
+
+    /// What physics' bodies, colliders, characters and joints measure, pinned, with what rapier
+    /// keeps for each beside its row.
+    #[test]
+    fn physics_measures_as_pinned() {
+        let mut world = World::seeded(1);
+        world.spawn((RigidBody2D::default(), BoxCollider2D::default()));
+        world.spawn((RigidBody2D::default(), CircleCollider2D::default()));
+        world.spawn(CharacterController2D::default());
+        world.spawn(Joint2D::default());
+        world.spawn((RigidBody3D::default(), BoxCollider3D::default()));
+        world.spawn((RigidBody3D::default(), SphereCollider3D::default()));
+        world.spawn((RigidBody3D::default(), CapsuleCollider3D::default()));
+        world.spawn((RigidBody3D::default(), MeshCollider3D::default()));
+        world.spawn(CharacterController3D::default());
+        world.spawn(Joint3D::default());
+        world.spawn(Transform::IDENTITY);
+        let measured = world.measure(&mut crate::ecs::Measured::default());
+        assert_eq!(measured, 34728);
+    }
+
+    /// A world that registered only physics' component types, as a test's or a tool's does, makes
+    /// its physics again as it loads another run's world, in each dimension.
+    #[test]
+    fn a_load_from_another_run_makes_physics_again_by_its_types() {
+        for dim3 in [false, true] {
+            let mut world = World::seeded(1);
+            for at in 0..3 {
+                let at = gg_core::math::DVec3::new(f64::from(at) * 2.0, 4.0, 0.0);
+                let at = Transform::from_translation(at);
+                match dim3 {
+                    false => world.spawn((at, RigidBody2D::default(), BoxCollider2D::default())),
+                    true => world.spawn((at, RigidBody3D::default(), BoxCollider3D::default())),
+                };
+            }
+            step(&mut world, 5);
+            let mut text = String::new();
+            world.save_seen(&mut text, None, true).expect("saved");
+            let mut loaded = World::seeded(2);
+            for registered in [
+                loaded.register::<Transform>(),
+                loaded.register::<RigidBody2D>(),
+                loaded.register::<BoxCollider2D>(),
+                loaded.register::<RigidBody3D>(),
+                loaded.register::<BoxCollider3D>(),
+            ] {
+                registered.expect("registered");
+            }
+            let lines = (1..).zip(text.lines());
+            let budget = Budget::another_run();
+            loaded
+                .load_whole_within(lines, true, &budget)
+                .expect("loaded");
+            let made = [
+                loaded.resource::<Physics2D>().is_some(),
+                loaded.resource::<Physics3D>().is_some(),
+            ];
+            assert_eq!(made, [!dim3, dim3]);
+            let mut rebuilt = world.clone();
+            rebuild(&mut rebuilt, &Budget::default(), None).expect("unbounded");
+            step(&mut loaded, 30);
+            step(&mut rebuilt, 30);
+            assert_eq!(loaded.hash(), rebuilt.hash(), "3D: {dim3}");
         }
     }
 

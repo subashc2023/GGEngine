@@ -301,6 +301,42 @@ fn cells_read_back_from_compact_text() {
     }
 }
 
+/// What grids measure, pinned: one unmade and one made, before and after a fill makes the first,
+/// and cells' text as a script gives it, which reads as the grid it makes.
+#[test]
+fn grids_measure_as_pinned() {
+    use crate::ecs::{Measured, text_bytes};
+
+    let mut world = World::seeded(1);
+    let mut kept = Measured::default();
+    let unmade = Sand {
+        cells: SandCells::default(),
+        ..Sand::new(64, 32, materials())
+    };
+    let grid = world.spawn((Transform::IDENTITY, unmade));
+    world.spawn(Sand::new(16, 8, materials()));
+    let before = world.measure(&mut kept);
+    fill(&mut world);
+    let after = world.measure(&mut kept);
+    let id = world.component::<Sand>().expect("registered");
+    let Value::Struct(fields) = Sand::default().to_value() else {
+        panic!("a struct");
+    };
+    let cells = fields.iter().position(|(name, _)| name == "cells");
+    let cells = u32::try_from(cells.expect("a field")).expect("few");
+    let text = world.get::<Sand>(grid).expect("a grid").cells.text();
+    let given = world.given_text_bytes(&mut kept, id, cells, text.as_bytes());
+    let given_other = world.given_text_bytes(&mut kept, id, 0, text.as_bytes());
+    let field: &dyn Reflect = &world.get::<Sand>(grid).expect("a grid").cells;
+    let read = text_bytes(field, b"100x100:");
+    let plain = text_bytes(&String::new(), b"100x100:");
+    assert_eq!(
+        [before, after, given, given_other, read, plain],
+        [8774, 8774, 4368, 20, 21266, 16],
+        "{text}"
+    );
+}
+
 /// Shapes make the grid in order, and a scene saves the grid without its cells.
 #[test]
 fn shapes_make_the_grid_and_scenes_save_them_alone() {

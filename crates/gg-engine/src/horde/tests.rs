@@ -13,6 +13,59 @@ use crate::{
     RigidBody2D, step_physics,
 };
 
+/// What swarmers and spawners measure through the prefabs they reach, pinned: a gem, a minion that
+/// drops it, and a boss that drops it and keeps minions, counted alone, spawned, and in the world.
+#[test]
+fn swarms_measure_as_pinned() {
+    use crate::Name;
+    use crate::ecs::Measured;
+
+    let mut world = World::seeded(1);
+    let registered = world.register_all::<(Transform, Name, SwarmSpawner2D, Swarmer2D)>();
+    registered.expect("described");
+    let scene = |entities: &[&str]| format!("(entities: {{{}}})\n", entities.join(", "));
+    let texts = [
+        (
+            "gem.prefab",
+            scene(&["\"0000000000000a01\": (Name: (\"gem\"))"]),
+        ),
+        (
+            "minion.prefab",
+            scene(&["\"0000000000000a01\": (Swarmer2D: (drop: Some(\"gem.prefab\")))"]),
+        ),
+        (
+            "boss.prefab",
+            scene(&[
+                "\"0000000000000a01\": (Swarmer2D: (drop: Some(\"gem.prefab\"), health: 40))",
+                "\"0000000000000a02\": (SwarmSpawner2D: (prefab: Some(\"minion.prefab\"), \
+                 most: 50), Parent: (\"0000000000000a01\"))",
+            ]),
+        ),
+    ];
+    let assets = world.assets_mut();
+    let [gem, minion, boss] = texts.map(|(path, text)| {
+        assets.add_prefab(path.into(), path.into(), Some(text.as_str().into()))
+    });
+    let counted = [
+        world.instance_bytes(gem),
+        world.instance_bytes(minion),
+        world.instance_bytes(boss),
+        world.spawned_bytes(minion, 10),
+        world.spawned_bytes(boss, 3),
+    ];
+    world.spawn(SwarmSpawner2D {
+        prefab: Some(boss),
+        most: 2,
+        ..SwarmSpawner2D::default()
+    });
+    world.spawn(Swarmer2D {
+        drop: Some(minion),
+        ..Swarmer2D::default()
+    });
+    let measured = world.measure(&mut Measured::default());
+    assert_eq!((counted, measured), ([299, 592, 912, 8910, 48183], 49399));
+}
+
 /// Steps `world`'s physics `ticks` times, turning its events as each tick starts.
 fn tick(world: &mut World, ticks: u32) {
     for _ in 0..ticks {

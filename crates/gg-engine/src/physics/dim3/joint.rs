@@ -110,6 +110,10 @@ impl Component for Joint3D {
     fn cleared() -> &'static [&'static str] {
         &["body_a", "body_b"]
     }
+
+    fn kept_bytes() -> u64 {
+        crate::physics::RAPIER_3D_BYTES
+    }
 }
 
 impl Writable for Joint3D {}

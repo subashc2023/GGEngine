@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::ecs::{ComponentId, Mut, Writable};
+use crate::ecs::{ComponentId, Hooks, Mut, Writable};
 use crate::reflect::Value;
 use crate::terrain::{Slope, TerrainMaker};
 use crate::{Component, Entity, Reflect, TerrainGen, TileMap, World};
@@ -117,9 +117,22 @@ impl Component for TileGen {
     fn makes() -> bool {
         true
     }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&HOOKS)
+    }
 }
 
 impl Writable for TileGen {}
+
+/// What maps' generators do beside the ECS, which [`TileGen`] and [`TerrainGen`] bring: a scene
+/// saves a generated map without its tiles ([`saved`]).
+pub(crate) static HOOKS: Hooks = Hooks {
+    name: "tile_gen",
+    saved: Some(saved),
+    rebuild: None,
+    cleared: None,
+};
 
 /// The most tiles a generator makes.
 const MOST: u64 = 1 << 26;
@@ -530,8 +543,9 @@ pub(crate) fn fill(world: &mut World) {
 
 /// `value`, the value of `entity`'s `component`, as a scene saves it: a generated map's without
 /// its tiles, which its [`TileGen`] or [`TerrainGen`] makes again as the scene loads, and the
-/// generator's `made` 0. So a scene saves alike before and after its map fills.
-pub(crate) fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
+/// generator's `made` 0. So a scene saves alike before and after its map fills
+/// ([`Hooks::saved`]).
+fn saved(world: &World, entity: Entity, component: ComponentId, value: Value) -> Value {
     let generated = Generator::of(world, entity).is_some();
     let generator = Some(component) == world.component::<TileGen>()
         || Some(component) == world.component::<TerrainGen>();

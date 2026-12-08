@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gg_core::math::Vec2;
 
-use crate::ecs::Writable;
-use crate::tile_gen::{map_bytes, map_size, mix};
+use crate::ecs::{Hooks, Writable};
+use crate::tile_gen::{self, map_bytes, map_size, mix};
 use crate::{Component, Reflect, World};
 
 use noise::{octaves, share};
@@ -336,6 +336,11 @@ impl Component for TerrainGen {
 
     fn makes() -> bool {
         true
+    }
+
+    /// Maps' generators', as a [`TileGen`](crate::TileGen)'s.
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&tile_gen::HOOKS)
     }
 }
 

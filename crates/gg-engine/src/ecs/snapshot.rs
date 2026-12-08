@@ -110,6 +110,10 @@ impl Clone for World {
             self.components.clone_from(components);
             self.tables.clear();
             self.by_signature.clear();
+        } else if !self.components.same_hooks(components) {
+            // The same types, with other modules' hooks, such as a resource's that a script's
+            // first run added: the tables stay.
+            self.components.clone_from(components);
         }
         self.components.mods_loaded = components.mods_loaded;
         // If the tables' types match in order, the map of tables by types already equals

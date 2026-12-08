@@ -17,7 +17,7 @@ use gg_core::{Error, Result};
 use super::declared::{self, Declared, Kind, Slot, is_identifier};
 use super::hashed::{self, Hashed};
 use super::hasher::{Keyed, Mixed};
-use super::{Component, Entity, World, hash};
+use super::{Component, Entity, Hooks, ReadOnly, Spawns, World, hash};
 use crate::reflect::{self, Ident, Meta, Reflect, Shape, Type, TypeIndex, TypeInfo, Types, Value};
 
 /// A component type's index among the types a world has seen, in the order first seen.
@@ -54,6 +54,8 @@ struct Registry {
     /// By name; looked up, never iterated. Names come from files, so its hasher is keyed.
     by_name: HashMap<Ident, ComponentId, Keyed>,
     types: Types,
+    /// The modules' hooks the types brought, each module's once, sorted by name.
+    hooks: Vec<&'static Hooks>,
 }
 
 #[derive(Clone)]
@@ -68,7 +70,21 @@ struct Info {
     cleared: &'static [&'static str],
     /// [`Component::makes`].
     makes: bool,
+    /// [`Component::kept_bytes`].
+    kept_bytes: u64,
+    /// [`Component::read_only`].
+    read_only: Option<ReadOnly>,
     new_column: NewColumn,
+}
+
+impl Registry {
+    /// Puts `hooks` in their place by name, unless a module's of that name are there already.
+    fn add_hooks(&mut self, hooks: &'static Hooks) {
+        let place = (self.hooks).binary_search_by(|held| held.name.cmp(hooks.name));
+        if let Err(place) = place {
+            self.hooks.insert(place, hooks);
+        }
+    }
 }
 
 /// How an empty column is made: a Rust type's `Vec`, with the type's size, or a declared type's
@@ -125,12 +141,30 @@ impl Components {
             exclusive: T::exclusive(),
             cleared: T::cleared(),
             makes: T::makes(),
+            kept_bytes: T::kept_bytes(),
+            read_only: T::read_only(),
             new_column: NewColumn::Rust(|| Box::new(Vec::<T>::new()), size_of::<T>()),
         });
         registry.ids.insert(TypeId::of::<T>(), id);
         registry.by_name.insert(name, id);
+        if let Some(hooks) = T::hooks() {
+            registry.add_hooks(hooks);
+        }
         self.revision = super::next_serial();
         Ok(id)
+    }
+
+    /// Adds `hooks` to the types', unless they hold a module's of that name already. Their
+    /// revision stays, because the types do.
+    pub(super) fn add_hooks(&mut self, hooks: &'static Hooks) {
+        if !(self.registry.hooks.iter()).any(|held| held.name == hooks.name) {
+            Arc::make_mut(&mut self.registry).add_hooks(hooks);
+        }
+    }
+
+    /// The modules' hooks the types brought, each module's once, sorted by name.
+    pub(super) fn hooks(&self) -> &[&'static Hooks] {
+        &self.registry.hooks
     }
 
     /// Describes `T` in `types` for [`register`](Self::register).
@@ -248,6 +282,8 @@ impl Components {
             exclusive: None,
             cleared: &[],
             makes: false,
+            kept_bytes: 0,
+            read_only: None,
             new_column: NewColumn::Declared(declared),
         });
         registry.by_name.insert(name, id);
@@ -385,6 +421,17 @@ impl Components {
         self.registry.infos[id.0 as usize].makes
     }
 
+    /// The bytes the engine keeps outside the world for each row of type `id`
+    /// ([`Component::kept_bytes`]).
+    pub(super) fn kept_bytes(&self, id: ComponentId) -> u64 {
+        self.registry.infos[id.0 as usize].kept_bytes
+    }
+
+    /// Why the engine keeps type `id`'s values, if it does ([`Component::read_only`]).
+    pub(super) fn read_only(&self, id: ComponentId) -> Option<ReadOnly> {
+        self.registry.infos[id.0 as usize].read_only
+    }
+
     /// Each type with an exclusive field, with the field's name, in registration order.
     pub(super) fn exclusives(&self) -> impl Iterator<Item = (ComponentId, &'static str)> {
         let ids = (0..).map(ComponentId);
@@ -433,6 +480,14 @@ impl Components {
     /// world's types have had.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// Whether `other` holds the same modules' hooks.
+    pub(super) fn same_hooks(&self, other: &Self) -> bool {
+        let theirs = other.registry.hooks.iter().map(|hooks| hooks.name);
+        (self.registry.hooks.iter())
+            .map(|hooks| hooks.name)
+            .eq(theirs)
     }
 
     /// Whether `other` has seen the same types in the same order, so its ids name the same types.
@@ -1271,6 +1326,13 @@ pub trait AnyColumn: Any + Send + Sync {
     /// What the engine makes of `row`'s value beside its fields ([`Component::made_bytes`]).
     fn made_row(&self, row: usize, world: &World) -> u64;
 
+    /// What `row`'s value spawns as the world steps ([`Component::spawns`]). A declared type's
+    /// spawns nothing.
+    fn spawns(&self, row: usize) -> Spawns {
+        let _ = row;
+        Spawns::Nothing
+    }
+
     /// The sum of its values' terms of the world's hash.
     ///
     /// Its type's key is `key`. Each value's entity is the entity of `rows` at its row. Entities a
@@ -1379,6 +1441,10 @@ impl<T: Component> AnyColumn for Vec<T> {
 
     fn made_row(&self, row: usize, world: &World) -> u64 {
         self[row].made_bytes(world)
+    }
+
+    fn spawns(&self, row: usize) -> Spawns {
+        self[row].spawns()
     }
 
     fn content_row(&self, row: usize, world: &World) -> u64 {

@@ -8,13 +8,13 @@ use std::any::{Any, TypeId};
 
 use gg_core::{Error, Result};
 
-use super::{Entity, World};
+use super::{Entity, Hooks, World};
 use crate::cells::{CellState, Seen};
 
 /// What a world holds beside its entities, one of each type.
 ///
-/// A resource is the rest of the simulation, such as [`Physics2D`](crate::Physics2D)'s bodies and
-/// contacts. Any `Clone + Send + Sync` type is one.
+/// A resource is the rest of the simulation, such as 2D physics' bodies and contacts. Any
+/// `Clone + Send + Sync` type is one.
 ///
 /// No scene, hash, recording or dump holds it. A world loaded from a scene starts without it. The
 /// hash reads components and ignores it. So a resource is what can be remade from the entities, or
@@ -23,7 +23,7 @@ pub trait Resource: Clone + Send + Sync + 'static {}
 
 impl<T: Clone + Send + Sync + 'static> Resource for T {}
 
-/// A resource that snapshot files hold, like [`Physics2D`](crate::Physics2D).
+/// A resource that snapshot files hold, like 2D physics'.
 ///
 /// A run restored in another process gets it back as it was. It has a name and is one line of
 /// text. [`save`](Self::save) writes the line and [`load`](Self::load) reads it.
@@ -73,7 +73,7 @@ pub trait Saved: Resource {
     /// Like [`save_seen`](Self::save_seen), for a world sent to another run: a joiner's, a
     /// client's or a parted world. It defaults to `save_seen`.
     ///
-    /// Physics writes only what its components can't make again ([`Physics2D`](crate::Physics2D)).
+    /// Physics writes only what its components can't make again ([`Hooks::rebuild`]).
     #[doc(hidden)]
     fn save_sent(&self, world: &World, hides: &dyn Fn(Entity) -> bool) -> Result<String> {
         self.save_seen(world, hides)
@@ -84,6 +84,12 @@ pub trait Saved: Resource {
     #[doc(hidden)]
     fn load_sent(text: &str, world: &World) -> Result<Self> {
         Self::load(text, world)
+    }
+
+    /// What its module does beside the ECS as a world saves, loads or clears ([`Hooks`]). A world
+    /// that registers it ([`World::register_saved`]) keeps them. `None` by default.
+    fn hooks() -> Option<&'static Hooks> {
+        None
     }
 }
 
@@ -358,7 +364,8 @@ impl World {
         self.resources.measure::<T>();
     }
 
-    /// Has snapshot files hold the world's `T`, as [`Saved`] says.
+    /// Has snapshot files hold the world's `T`, as [`Saved`] says, and keeps `T`'s
+    /// [hooks](Saved::hooks).
     ///
     /// The same holds for the world's copies and its loaded worlds. Registering `T` again changes
     /// nothing.
@@ -388,6 +395,9 @@ impl World {
             load_sent: load_sent_as::<T>,
             growth: T::GROWTH,
         });
+        if let Some(hooks) = T::hooks() {
+            self.components.add_hooks(hooks);
+        }
         Ok(())
     }
 

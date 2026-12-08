@@ -657,7 +657,7 @@ impl ReadTerm for Entity {
 
 /// A query's term that takes only the entities without a `T`, and gives `()` for each.
 ///
-/// It lets a system leave out rows a marker sets aside, such as [`Asleep`](crate::Asleep) ones:
+/// It lets a system leave out rows a marker sets aside, such as rows asleep:
 /// `world.query_mut::<(&mut Machine, Without<Asleep>)>()`. It's a term of a tuple, never a query
 /// alone. A world that has never had a `T` matches every table.
 pub struct Without<T>(PhantomData<fn() -> T>);

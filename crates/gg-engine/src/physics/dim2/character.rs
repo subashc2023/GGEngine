@@ -26,8 +26,9 @@ use super::{
     BoxCollider2D, CircleCollider2D, MADE_CHARACTER, Physics2D, Rapier, RigidBody2D, angle, at,
     groups, one_way_up, remove_body, replace, user_data,
 };
+use crate::ecs::{Hooks, Writable};
 use crate::physics::{Link, kept, kept_collider, unfinite};
-use crate::{Component, Entity, Tick, Transform, World};
+use crate::{Component, Entity, Reflect, Tick, Transform, World};
 
 /// A character that 2D physics moves through a kinematic character controller, in the XY plane.
 ///
@@ -52,7 +53,8 @@ use crate::{Component, Entity, Tick, Transform, World};
 /// gravity pulls down off the ground, `grounded` and `crushed`. Its entity's rotation is the
 /// game's to set, and its collider turns with it. Physics moves its translation's x and y, and
 /// never turns it.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct CharacterController2D {
     /// How fast it means to go, in units a second, set by its game, such as from player input.
     ///
@@ -96,6 +98,18 @@ pub struct CharacterController2D {
     #[reflect(default = false, hashed_when_set)]
     pub drop_through: bool,
 }
+
+impl Component for CharacterController2D {
+    fn kept_bytes() -> u64 {
+        crate::physics::RAPIER_2D_BYTES
+    }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&crate::physics::HOOKS)
+    }
+}
+
+impl Writable for CharacterController2D {}
 
 impl Default for CharacterController2D {
     fn default() -> Self {

@@ -13,7 +13,7 @@ use rapier2d::parry::shape::Ball;
 use rapier2d::prelude::{Pose, QueryFilter};
 
 use super::{Physics2D, angle, at, body_entity, groups, vector};
-use crate::ecs::Writable;
+use crate::ecs::{Hooks, ReadOnly, Writable};
 use crate::{
     Circle, Component, Entity, Horde2D, Parent, Reflect, Sprite, Texture, Tick, Transform, World,
 };
@@ -43,7 +43,7 @@ use crate::{
 ///
 /// Its state is the world's, so replays and peers fly it alike. Its arithmetic is libm's and
 /// parry's.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
 pub struct Bullet2D {
     /// Its velocity, in units a second.
     pub velocity: Vec2,
@@ -73,6 +73,14 @@ pub struct Bullet2D {
     pub owner: Option<Entity>,
 }
 
+impl Component for Bullet2D {
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&crate::physics::HOOKS)
+    }
+}
+
+impl Writable for Bullet2D {}
+
 impl Default for Bullet2D {
     fn default() -> Self {
         Self {
@@ -94,8 +102,20 @@ impl Default for Bullet2D {
 /// A volley gives each of its bullets one. Scripts read it, but can't give it, write it or take it
 /// away (`reflect.read_only`). So a bullet a script stops counting down, reparents or strips of
 /// its [`Bullet2D`] still counts toward its emitter's most, until it's despawned.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct Fired(pub Option<Entity>);
+
+impl Component for Fired {
+    fn read_only() -> Option<ReadOnly> {
+        Some(ReadOnly {
+            set: "the engine keeps it, as it counts a bullet toward the emitter that fired it",
+            given: "the engine gives a bullet its `Fired` as an emitter fires it, and counts the \
+                    bullet toward the emitter while it lives: a script gives and takes away none",
+        })
+    }
+}
+
+impl Writable for Fired {}
 
 /// What a [`Bullet2D`] sends the entity whose collider it hit, as the event `BulletHit`.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect)]
@@ -238,6 +258,10 @@ impl Component for BulletEmitter2D {
 
     fn makes() -> bool {
         true
+    }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&crate::physics::HOOKS)
     }
 }
 

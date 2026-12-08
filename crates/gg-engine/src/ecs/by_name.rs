@@ -263,8 +263,8 @@ impl World {
         Ok(old)
     }
 
-    /// Fails with `reflect.read_only` for [`Parent`], [`ModelNode`], [`PrefabRoot`] and
-    /// [`Fired`](crate::Fired); see [`set_field`](Self::set_field).
+    /// Fails with `reflect.read_only` for [`Parent`], [`ModelNode`], [`PrefabRoot`] and a type
+    /// the engine keeps ([`Component::read_only`]); see [`set_field`](Self::set_field).
     fn settable(&self, id: ComponentId) -> Result<()> {
         if Some(id) == self.components.get(TypeId::of::<Parent>()) {
             return Err(Error::new(
@@ -286,11 +286,8 @@ impl World {
                  the tool API's operations change it",
             ));
         }
-        if Some(id) == self.components.get(TypeId::of::<crate::Fired>()) {
-            return Err(Error::new(
-                "reflect.read_only",
-                "the engine keeps it, as it counts a bullet toward the emitter that fired it",
-            ));
+        if let Some(kept) = self.components.read_only(id) {
+            return Err(Error::new("reflect.read_only", kept.set));
         }
         Ok(())
     }

@@ -110,6 +110,10 @@ impl Component for Joint2D {
     fn cleared() -> &'static [&'static str] {
         &["body_a", "body_b"]
     }
+
+    fn kept_bytes() -> u64 {
+        crate::physics::RAPIER_2D_BYTES
+    }
 }
 
 impl Writable for Joint2D {}

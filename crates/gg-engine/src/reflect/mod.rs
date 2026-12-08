@@ -678,6 +678,8 @@ struct Declared;
 /// - On a type:
 ///   - `name = "..."` replaces its identifier. Two types of one name need it.
 ///   - `opaque`, on a `Clone` type, keeps its values unread, such as a handle no value may make.
+///   - `component`, on a type that derives `Reflect` and implements `Component` by hand: its own
+///     fields take `hashed_when_set`, as a derived component's do.
 /// - On a field:
 ///   - `min = ..`, `max = ..` bound its numbers and its vectors' components, in its own unit,
 ///     such as radians. A value outside them is refused.
@@ -821,6 +823,15 @@ pub trait Reflect: std::any::Any + Send + Sync + Swap {
 
     /// What an option holds. `None` for one that holds nothing, and for anything else.
     fn option_value(&self) -> Option<&dyn Reflect> {
+        None
+    }
+
+    /// What measures a text it reads, for a type described as a string that reads its text as more
+    /// than the text holds. A grid's cells may read a run's count as that many cells.
+    ///
+    /// The world's measure counts a script's text by it before the value is made, as the value's
+    /// [`digest`](Self::digest) would count it. `None`, the default, counts the text's bytes.
+    fn text_measure(&self) -> Option<fn(&[u8]) -> u64> {
         None
     }
 

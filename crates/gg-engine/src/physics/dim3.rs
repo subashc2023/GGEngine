@@ -29,7 +29,7 @@ use super::{
     kept_collider, max_speed, normalized_speed, unfinite,
 };
 use crate::draw::DrawnTransforms;
-use crate::ecs::{Budget, Saved};
+use crate::ecs::{Budget, Hooks, Saved, Writable};
 use crate::model::{ModelRoot, Surface};
 use crate::recording::text;
 use crate::{Component, Entity, EntityId, Error, Reflect, Result, Tick, Transform, World};
@@ -71,7 +71,7 @@ pub use query::{CastShape, Hit3D, Ray};
 /// [`SphereCollider3D`] and [`CapsuleCollider3D`], any or all. Those colliders also give a dynamic
 /// body its mass. [`Joint3D`]s hold it to other bodies. A body under a parent isn't moved, because
 /// its transform is in its parent's space (`physics.child_body`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Reflect)]
 pub struct RigidBody3D {
     /// How it moves.
     ///
@@ -99,10 +99,23 @@ pub struct RigidBody3D {
     pub angular_velocity: Vec3,
 }
 
+impl Component for RigidBody3D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_3D_BYTES
+    }
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&super::HOOKS)
+    }
+}
+
+impl Writable for RigidBody3D {}
+
 /// The box a [`RigidBody3D`] on the same entity collides as, in the entity's space.
 ///
 /// The box turns and scales with the entity. The default is a unit cube.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct BoxCollider3D {
     /// Its middle, from the entity's origin.
     pub offset: Vec3,
@@ -132,6 +145,14 @@ pub struct BoxCollider3D {
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
 }
+
+impl Component for BoxCollider3D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_3D_BYTES
+    }
+}
+
+impl Writable for BoxCollider3D {}
 
 impl Default for BoxCollider3D {
     fn default() -> Self {
@@ -173,7 +194,8 @@ impl BoxCollider3D {
 /// It's centered on its offset, which turns and scales with the entity. The radius scales by the
 /// largest of the entity's scales, because a sphere stays a sphere. The default radius is half a
 /// unit, so the sphere is a unit across.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct SphereCollider3D {
     /// Its middle, from the entity's origin.
     pub offset: Vec3,
@@ -203,6 +225,14 @@ pub struct SphereCollider3D {
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
 }
+
+impl Component for SphereCollider3D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_3D_BYTES
+    }
+}
+
+impl Writable for SphereCollider3D {}
 
 impl Default for SphereCollider3D {
     fn default() -> Self {
@@ -245,7 +275,8 @@ impl SphereCollider3D {
 /// larger of the entity's scales along X and Z, so it stays round. A capsule no taller than twice
 /// its radius is a sphere of that radius. The default is 2 units tall and half a unit in radius, a
 /// person's size where a unit is a meter.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct CapsuleCollider3D {
     /// Its middle, from the entity's origin.
     pub offset: Vec3,
@@ -278,6 +309,14 @@ pub struct CapsuleCollider3D {
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
 }
+
+impl Component for CapsuleCollider3D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_3D_BYTES
+    }
+}
+
+impl Writable for CapsuleCollider3D {}
 
 impl Default for CapsuleCollider3D {
     fn default() -> Self {
@@ -337,7 +376,8 @@ impl CapsuleCollider3D {
 ///
 /// A world saved whole holds its triangles whole, as rapier serializes them. DEFECTS.md weighs the
 /// cost.
-#[derive(Clone, Copy, Debug, PartialEq, Component)]
+#[derive(Clone, Copy, Debug, PartialEq, Reflect)]
+#[reflect(component)]
 pub struct MeshCollider3D {
     /// How much it resists sliding: 0 none, like ice.
     #[reflect(min = 0.0, default = 0.5)]
@@ -360,6 +400,14 @@ pub struct MeshCollider3D {
     #[reflect(default = u32::MAX, hashed_when_set)]
     pub filter: u32,
 }
+
+impl Component for MeshCollider3D {
+    fn kept_bytes() -> u64 {
+        super::RAPIER_3D_BYTES
+    }
+}
+
+impl Writable for MeshCollider3D {}
 
 impl Default for MeshCollider3D {
     fn default() -> Self {
@@ -732,6 +780,10 @@ impl Saved for Physics3D {
     /// What another run's text takes: contacts and their events, as 2D's do
     /// ([`Physics2D::GROWTH`](super::Physics2D)).
     const GROWTH: usize = 16;
+
+    fn hooks() -> Option<&'static Hooks> {
+        Some(&super::HOOKS)
+    }
 
     fn save(&self, world: &World) -> Result<String> {
         let id = |entity: Entity| world.id(entity).map(EntityId::get);
