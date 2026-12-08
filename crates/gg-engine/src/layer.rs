@@ -83,7 +83,7 @@ use crate::net::{Build, Session, SessionStatus};
 use crate::opaque::OpaqueMeshes;
 use crate::package::Files;
 use crate::perf::Perf;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::reflect::{Reflect, Value};
 use crate::scene_files::SceneFiles;
 #[cfg(feature = "dev")]
@@ -550,7 +550,7 @@ pub struct Context {
     past: Past,
     /// Where the world's entities are, kept between frames, and where the entities on their way
     /// draw this frame.
-    placed: Placed,
+    placed: Placements,
     /// The world's change tick as the latest tick started.
     ///
     /// Entities whose transforms changed at or after it draw on their way between ticks.

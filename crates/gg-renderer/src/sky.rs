@@ -6,8 +6,8 @@
 //! - from that, Lambert's diffuse light, and GGX's specular at each step of roughness;
 //! - once, the split sum's table.
 //!
-//! Its sun lights once, as [`Sky`] says. The [`atmosphere`]'s sky is prefiltered the same way, from
-//! a cube its sky table makes without the sun's disk.
+//! Its sun lights once, as [`SkyImage`] says. The [`atmosphere`]'s sky is prefiltered the same way,
+//! from a cube its sky table makes without the sun's disk.
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use gg_gpu::{
 use tracing::{info, warn};
 
 use crate::atmosphere::{self, Lit};
-use crate::{Light, LightKind, Texture, Viewpoint, taa};
+use crate::{RenderLight, RenderLightKind, Texture, Viewpoint, taa};
 
 static PREFILTER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/prefilter.spv"));
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sky.spv"));
@@ -72,9 +72,9 @@ pub(crate) struct Found {
 impl Found {
     /// The directional light it lights by under a sky whose texel of 1 stands for `luminance`. The
     /// light casts shadows `shadow_distance` ahead, if given.
-    pub(crate) fn light(&self, luminance: f32, shadow_distance: Option<f32>) -> Light {
-        Light {
-            kind: LightKind::Directional,
+    pub(crate) fn light(&self, luminance: f32, shadow_distance: Option<f32>) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction: -self.way,
             color: self.color * luminance,
@@ -116,7 +116,7 @@ fn found(read: &[u8]) -> Option<Option<Found>> {
 /// It logs the sun's illuminance and how high it is, or that the sky has none. It warns of the
 /// directional lights among `lights` the sun lights in place of, by the brightest's angle from the
 /// sun and its illuminance.
-pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[Light]) {
+pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[RenderLight]) {
     let lux = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     let Some(sun) = sun else {
         info!(
@@ -135,8 +135,8 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[Light]) {
         elevation,
         "the image sky's sun lights as a light"
     );
-    let shines = |light: &&Light| {
-        light.kind == LightKind::Directional
+    let shines = |light: &&RenderLight| {
+        light.kind == RenderLightKind::Directional
             && light.color.cmpgt(Vec3::ZERO).any()
             && light.direction.try_normalize().is_some()
     };
@@ -166,7 +166,7 @@ pub(crate) fn report(sun: Option<Found>, luminance: f32, lights: &[Light]) {
 /// the image, and until then the directional lights light. A sky without a sun, such as an
 /// overcast one, lights by all of itself.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sky {
+pub struct SkyImage {
     /// Its equirectangular image of the world around.
     ///
     /// The center column is toward +X, a quarter across toward -Z, three quarters toward +Z, and
@@ -189,7 +189,7 @@ pub struct Sky {
 pub(crate) enum Source {
     /// An image sky, with its texture shown for the `shown`th time, `size` texels across and down.
     Image {
-        sky: Sky,
+        sky: SkyImage,
         size: [u32; 2],
         shown: u64,
     },
@@ -242,7 +242,7 @@ pub(crate) struct SkyData {
     pub(crate) specular_levels: u32,
     /// The split sum table's slot.
     pub(crate) brdf: u32,
-    /// Like [`Sky::luminance`].
+    /// Like [`SkyImage::luminance`].
     pub(crate) luminance: f32,
 }
 
@@ -452,7 +452,7 @@ impl SkyPass {
         viewpoint: &Viewpoint,
         aspect: f32,
         jitter: Vec2,
-        sky: &Sky,
+        sky: &SkyImage,
         exposure: f32,
     ) {
         pass.begin_label(c"sky");

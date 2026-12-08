@@ -127,8 +127,8 @@ pub(crate) struct Drawn {
 
 impl Drawn {
     /// The window's renderer key, and its UI.
-    pub(crate) fn ui(&mut self) -> (u64, gg_renderer::Ui<'_>) {
-        let ui = gg_renderer::Ui {
+    pub(crate) fn egui_frame(&mut self) -> (u64, gg_renderer::EguiFrame<'_>) {
+        let ui = gg_renderer::EguiFrame {
             primitives: &self.primitives,
             textures: &mut self.textures.0,
             pixels_per_point: self.pixels_per_point,

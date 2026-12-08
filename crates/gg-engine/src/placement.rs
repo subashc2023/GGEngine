@@ -38,7 +38,7 @@ const BARS: [f64; 2] = [32.0, 96.0];
 
 /// How the window was as it last came to rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Placement {
+pub(crate) struct WindowPlacement {
     /// The inner size, windowed, in logical pixels.
     pub(crate) size: [u32; 2],
     /// The outer position in physical pixels. `None` where the system doesn't say, as on Wayland.
@@ -50,7 +50,7 @@ pub(crate) struct Placement {
     pub(crate) monitor: Option<String>,
 }
 
-impl Placement {
+impl WindowPlacement {
     /// How `window` is now, keeping `windowed` as its size while maximized or fullscreen.
     ///
     /// While fullscreen, it's `maximized` as it was before: macOS calls any fullscreen window
@@ -293,8 +293,8 @@ mod tests {
     fn a_placement_reads_back_as_kept_and_a_bad_one_is_none() {
         let scratch = Scratch::new("placement");
         let store = Store::new(scratch.0.clone());
-        assert_eq!(Placement::read(&store), None, "none kept");
-        let kept = Placement {
+        assert_eq!(WindowPlacement::read(&store), None, "none kept");
+        let kept = WindowPlacement {
             size: [1600, 900],
             position: Some([-1200, 40]),
             maximized: false,
@@ -302,10 +302,10 @@ mod tests {
             monitor: Some("DELL U2720Q".to_owned()),
         };
         kept.save(&store);
-        assert_eq!(Placement::read(&store), Some(kept));
+        assert_eq!(WindowPlacement::read(&store), Some(kept));
         let logged = crate::testing::logged();
         std::fs::write(store.path(FILE), "(size: [1600])").expect("written");
-        assert_eq!(Placement::read(&store), None);
+        assert_eq!(WindowPlacement::read(&store), None);
         assert!(logged.codes.try_iter().any(|code| code == "engine.state"));
     }
 
@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn a_bad_placement_is_mended_from_its_backup() {
         let scratch = Scratch::new("placement-mended");
-        let placed = |size| Placement {
+        let placed = |size| WindowPlacement {
             size,
             position: None,
             maximized: false,
@@ -324,16 +324,16 @@ mod tests {
         // Each run reads it before it writes it, which keeps the one before.
         for size in [[800, 600], [1600, 900]] {
             let store = Store::new(scratch.0.clone());
-            Placement::read(&store);
+            WindowPlacement::read(&store);
             placed(size).save(&store);
         }
         let store = Store::new(scratch.0.clone());
         std::fs::write(store.path(FILE), "(size: [1600])").expect("written");
-        let backup = Placement::read(&store).expect("its backup reads");
+        let backup = WindowPlacement::read(&store).expect("its backup reads");
         drop(store);
         let logged = crate::testing::logged();
         let next = Store::new(scratch.0.clone());
-        assert_eq!(Placement::read(&next), Some(backup));
+        assert_eq!(WindowPlacement::read(&next), Some(backup));
         assert_eq!(logged.codes.try_iter().count(), 0, "it warns again");
     }
 }

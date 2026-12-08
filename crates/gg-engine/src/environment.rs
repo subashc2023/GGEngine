@@ -128,9 +128,9 @@ impl Environment {
     }
 
     /// The image sky the view shows, as the renderer takes it, if it has one.
-    pub(crate) fn sky(&self) -> Option<gg_renderer::Sky> {
+    pub(crate) fn sky(&self) -> Option<gg_renderer::SkyImage> {
         match self.sky {
-            Sky::Image(texture) => Some(gg_renderer::Sky {
+            Sky::Image(texture) => Some(gg_renderer::SkyImage {
                 texture,
                 luminance: self.sky_luminance,
                 rotation: self.sky_rotation,
@@ -471,7 +471,7 @@ mod tests {
             ..Environment::default()
         };
         let image = with(Sky::Image(gg_renderer::Texture::WHITE));
-        let shown = gg_renderer::Sky {
+        let shown = gg_renderer::SkyImage {
             texture: gg_renderer::Texture::WHITE,
             luminance: 8000.0,
             rotation: 1.5,

@@ -549,7 +549,7 @@ mod tests {
     use super::{CHUNK, REACH};
     use crate::font::Fonts;
     use crate::interpolation::Past;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::{Component, Entity, Tint, Transform, World, jobs};
 
     #[derive(Clone, Copy, Component)]
@@ -616,7 +616,7 @@ mod tests {
         draw_world(
             world,
             past,
-            &Placed::of(world, past, alpha),
+            &Placements::of(world, past, alpha),
             (alpha, origin),
             None,
             Quat::IDENTITY,

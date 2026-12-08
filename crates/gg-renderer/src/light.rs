@@ -6,7 +6,7 @@ use gg_core::math::{Vec3, libm};
 
 /// How a light shines.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LightKind {
+pub enum RenderLightKind {
     /// From far away, all one way, like the sun. Intensity in lux, as it reaches a surface facing
     /// it.
     Directional,
@@ -19,8 +19,8 @@ pub enum LightKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Light {
-    pub kind: LightKind,
+pub struct RenderLight {
+    pub kind: RenderLightKind,
     /// In the world. Ignored for a directional light.
     pub position: Vec3,
     /// A unit vector in the world. Ignored for a point light.
@@ -39,11 +39,11 @@ pub struct Light {
     pub shadow_distance: Option<f32>,
 }
 
-impl Light {
+impl RenderLight {
     /// Whether the light lights everywhere, so no cluster bins it. That's a directional light, or
     /// one whose range isn't a finite number above 0.
     pub(crate) fn everywhere(&self) -> bool {
-        self.kind == LightKind::Directional
+        self.kind == RenderLightKind::Directional
             || !self
                 .range
                 .is_some_and(|range| range > 0.0 && range.is_finite())
@@ -51,14 +51,14 @@ impl Light {
 }
 
 /// The index of `lights[i]` as shaders read them, if a frame keeps all of `lights`: those
-/// [`Light::everywhere`] first, then the rest, each in order.
+/// [`RenderLight::everywhere`] first, then the rest, each in order.
 ///
 /// # Panics
 ///
 /// - `i` is past the lights.
 /// - There are 2^32 lights or more.
 #[cfg(test)]
-pub(crate) fn shader_index(lights: &[Light], i: usize) -> u32 {
+pub(crate) fn shader_index(lights: &[RenderLight], i: usize) -> u32 {
     let everywhere = lights[i].everywhere();
     let alike = (lights[..i].iter())
         .filter(|light| light.everywhere() == everywhere)
@@ -89,11 +89,11 @@ pub(crate) struct GpuLight {
 }
 
 impl GpuLight {
-    pub(crate) fn new(light: &Light) -> Self {
+    pub(crate) fn new(light: &RenderLight) -> Self {
         let (kind, angle_scale, angle_offset) = match light.kind {
-            LightKind::Directional => (0, 0.0, 1.0),
-            LightKind::Point => (1, 0.0, 1.0),
-            LightKind::Spot { inner, outer } => {
+            RenderLightKind::Directional => (0, 0.0, 1.0),
+            RenderLightKind::Point => (1, 0.0, 1.0),
+            RenderLightKind::Spot { inner, outer } => {
                 let (inner, outer) = (libm::cosf(inner), libm::cosf(outer));
                 // Kept off 0 where the cone's edges meet, like the reference.
                 let scale = 1.0 / (inner - outer).max(0.001);
@@ -124,8 +124,8 @@ mod tests {
     /// Per KHR_lights_punctual's reference. A light without a range reaches as far as its falloff.
     #[test]
     fn a_spots_cone_fades_between_its_angles() {
-        let spot = Light {
-            kind: LightKind::Spot {
+        let spot = RenderLight {
+            kind: RenderLightKind::Spot {
                 inner: 0.2,
                 outer: 0.5,
             },
@@ -142,8 +142,8 @@ mod tests {
         assert!(fade(0.5).abs() < 1e-5, "{}", fade(0.5));
         assert!(fade(0.35) > 0.0 && fade(0.35) < 1.0);
         assert_eq!((gpu.kind, gpu.inverse_range), (2, 0.25));
-        let point = GpuLight::new(&Light {
-            kind: LightKind::Point,
+        let point = GpuLight::new(&RenderLight {
+            kind: RenderLightKind::Point,
             range: None,
             ..spot
         });
@@ -162,8 +162,8 @@ mod tests {
     /// the rest, each in order.
     #[test]
     fn lights_that_light_everywhere_come_first() {
-        let point = |range| Light {
-            kind: LightKind::Point,
+        let point = |range| RenderLight {
+            kind: RenderLightKind::Point,
             position: Vec3::ZERO,
             direction: Vec3::NEG_Z,
             color: Vec3::ONE,
@@ -172,16 +172,16 @@ mod tests {
         };
         let lights = [
             point(Some(2.0)),
-            Light {
-                kind: LightKind::Directional,
+            RenderLight {
+                kind: RenderLightKind::Directional,
                 ..point(Some(2.0))
             },
             point(Some(3.0)),
             point(None),
             point(Some(0.0)),
             point(Some(f32::INFINITY)),
-            Light {
-                kind: LightKind::Spot {
+            RenderLight {
+                kind: RenderLightKind::Spot {
                     inner: 0.1,
                     outer: 0.2,
                 },

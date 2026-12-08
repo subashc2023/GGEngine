@@ -22,7 +22,7 @@ pub const MAX_PICKS: usize = MAX_READS;
 /// [`Renderer::picked`]: crate::Renderer::picked
 /// [`Draws`]: crate::Draws
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pick {
+pub struct PixelPick {
     /// Tells picks apart. It comes back with the answer.
     pub tag: u64,
     /// Column and row in the view's image, from its top left.
@@ -35,7 +35,7 @@ pub struct Pick {
 #[derive(Default)]
 pub(crate) struct Picks {
     /// Asked and not yet read, in order.
-    waiting: Vec<Pick>,
+    waiting: Vec<PixelPick>,
     /// The pixels the frame being rendered reads.
     pixels: Vec<[u32; 2]>,
     /// Read and not yet answered, in order: the reading frame's number, and the tag.
@@ -54,7 +54,7 @@ impl Picks {
     /// # Panics
     ///
     /// - If `picks` are more than [`MAX_PICKS`].
-    pub(crate) fn ask(&mut self, picks: &[Pick]) {
+    pub(crate) fn ask(&mut self, picks: &[PixelPick]) {
         assert!(
             picks.len() <= MAX_PICKS,
             "a frame asks at most {MAX_PICKS} picks, as many as it reads; got {}",
@@ -134,7 +134,7 @@ mod tests {
     /// - A frame without the view answers 0 to every pick waiting.
     #[test]
     fn each_pick_is_answered_by_the_ids_its_frame_read() {
-        let pick = |tag, pixel| Pick { tag, pixel };
+        let pick = |tag, pixel| PixelPick { tag, pixel };
         let mut picks = Picks::default();
         let in_view = Some([4, 3]);
         picks.ask(&[
@@ -155,7 +155,7 @@ mod tests {
 
         // Frame 3 doesn't begin at first, so what it was asked waits with what it's asked next.
         // That is more than a frame reads, so the next frame reads the rest.
-        let many: Vec<Pick> = (0..MAX_PICKS as u64 + 2)
+        let many: Vec<PixelPick> = (0..MAX_PICKS as u64 + 2)
             .map(|tag| pick(100 + tag, [tag as u32 % 4, 1]))
             .collect();
         let (first, rest) = many.split_at(MAX_PICKS);
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "a frame asks at most 64 picks")]
     fn a_frame_asking_more_than_it_reads_is_a_bug() {
-        let pick = Pick {
+        let pick = PixelPick {
             tag: 0,
             pixel: [0, 0],
         };
@@ -204,7 +204,7 @@ mod tests {
     #[should_panic(expected = "read back an ID for each pick it read")]
     fn ids_for_other_picks_are_a_bug() {
         let mut picks = Picks::default();
-        picks.ask(&[Pick {
+        picks.ask(&[PixelPick {
             tag: 1,
             pixel: [0, 0],
         }]);

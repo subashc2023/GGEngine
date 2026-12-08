@@ -6,7 +6,7 @@
 //! what it carries.
 //!
 //! A root carrying nothing isn't kept, except in tables whose places are held elsewhere. Drawing
-//! reads its transform, tint and emissive, and [`Placed::kept`] finds its place from it.
+//! reads its transform, tint and emissive, and [`Placements::kept`] finds its place from it.
 //!
 //! The module also finds where entities on their way between ticks draw this frame. That follows
 //! only what the latest tick moved.
@@ -23,7 +23,7 @@ use crate::{Emissive, Entity, Parent, Tint, Transform, World};
 /// Where the world's entities are, by slot. It's kept from frame to frame and allocates nothing
 /// once grown.
 #[derive(Default)]
-pub(crate) struct Placed {
+pub(crate) struct Placements {
     /// The world placed: its serial and the change tick it had then. The next placing places what
     /// changed after that tick. `None` before the first placing.
     seen: Option<(u64, u64)>,
@@ -101,7 +101,7 @@ impl Place {
     }
 }
 
-impl Placed {
+impl Placements {
     /// Places `world`'s entities that changed since last placed, or all of them in another world.
     ///
     /// It places each entity whose transform, tint, emissive or parent changed or that joined a table,
@@ -424,7 +424,7 @@ fn drawn_as(
 }
 
 #[cfg(test)]
-impl Placed {
+impl Placements {
     /// `world` placed and drawn `alpha` of the way on from `past`, for tests, which draw a world
     /// once. Every transform is taken as changed since the latest tick started.
     pub(crate) fn of(world: &World, past: &Past, alpha: f32) -> Self {
@@ -458,9 +458,9 @@ mod tests {
     ///
     /// It checks each live one of `entities` against a fresh placing, place and tint bit for bit.
     /// It advances the world's change tick like a frame's drawing does.
-    fn place(world: &mut World, kept: &mut Placed, entities: &[Entity]) -> Vec<Entity> {
+    fn place(world: &mut World, kept: &mut Placements, entities: &[Entity]) -> Vec<Entity> {
         kept.place(world, None);
-        let fresh = Placed::of(world, &Past::default(), 1.0);
+        let fresh = Placements::of(world, &Past::default(), 1.0);
         for &entity in entities.iter().filter(|&&entity| world.contains(entity)) {
             assert_eq!(
                 bits(kept.kept(world, entity)),
@@ -505,7 +505,7 @@ mod tests {
             world.set_parent(child, Some(parent)).expect("no cycle");
         }
         let all = [root, a, b, bare, c, d];
-        let mut kept = Placed::default();
+        let mut kept = Placements::default();
         assert_eq!(place(&mut world, &mut kept, &all), sorted(all));
         assert_eq!(place(&mut world, &mut kept, &all), []);
 
@@ -579,9 +579,9 @@ mod tests {
             world.set_parent(child, Some(parent)).expect("no cycle");
         }
         let all = [root, a, b, bare, c, lone];
-        let mut kept = Placed::default();
+        let mut kept = Placements::default();
         place(&mut world, &mut kept, &all);
-        let tint = |kept: &Placed, world: &World, entity| kept.shade(world, entity).tint;
+        let tint = |kept: &Placements, world: &World, entity| kept.shade(world, entity).tint;
         assert_eq!(tint(&kept, &world, b), Vec4::new(0.25, 0.0, 0.0, 0.25));
         assert_eq!(tint(&kept, &world, c), half.0);
         assert_eq!(
@@ -604,7 +604,8 @@ mod tests {
         assert_eq!(tint(&kept, &world, lone), Vec4::ONE);
 
         let orange = Emissive(Vec3::new(2.0, 1.0, 0.0));
-        let emissive = |kept: &Placed, world: &World, entity| kept.shade(world, entity).emissive;
+        let emissive =
+            |kept: &Placements, world: &World, entity| kept.shade(world, entity).emissive;
         world.insert(root, orange).expect("alive");
         assert_eq!(place(&mut world, &mut kept, &all), sorted([root, a, b]));
         assert_eq!(emissive(&kept, &world, b), orange.0);
@@ -631,7 +632,7 @@ mod tests {
             [at(0.0, 0.0), at(0.0, 1.0), at(5.0, 0.0), at(0.0, 2.0)].map(|to| world.spawn(to));
         world.set_parent(kid, Some(mover)).expect("no cycle");
         world.set_parent(calm, Some(still)).expect("no cycle");
-        let mut placed = Placed::default();
+        let mut placed = Placements::default();
         placed.place(&world, None);
         world.advance();
         let mut past = Past::default();
@@ -692,7 +693,7 @@ mod tests {
             ..Transform::IDENTITY
         });
         world.set_parent(child, Some(parent)).expect("no cycle");
-        let mut placed = Placed::default();
+        let mut placed = Placements::default();
         placed.place(&world, None);
         world.advance();
         let mut past = Past::default();

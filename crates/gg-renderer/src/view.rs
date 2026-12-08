@@ -69,7 +69,7 @@ pub(crate) struct View<'a> {
     pub(crate) image: u32,
     /// The view's, in pixels.
     pub(crate) size: [u32; 2],
-    pub(crate) placed: Placed,
+    pub(crate) placed: ImagePlacement,
 }
 
 impl View<'_> {
@@ -89,7 +89,7 @@ impl View<'_> {
     }
 }
 
-/// Draws the view's image into the frame where it's placed ([`Placed`]).
+/// Draws the view's image into the frame where it's placed ([`ImagePlacement`]).
 pub(crate) struct ViewPass {
     pipelines: Pipelines,
 }
@@ -124,7 +124,7 @@ impl ViewPass {
         pass: &mut Pass<'_, '_>,
         view: Viewport,
         image: u32,
-        placed: Placed,
+        placed: ImagePlacement,
         light: OutputLight,
         clip: Option<Viewport>,
     ) {
@@ -160,7 +160,7 @@ impl ViewPass {
 /// The image is scaled to `shown`, blending texels where it isn't at its own size. The rest of the
 /// view is the frame's clear color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Placed {
+pub struct ImagePlacement {
     /// The image's top left from the view's, in the target's pixels. Negative where it's cut off.
     pub at: [i32; 2],
     /// How large the image shows, in the target's pixels. Neither side is 0.
@@ -169,7 +169,7 @@ pub struct Placed {
     pub size: [u32; 2],
 }
 
-impl Placed {
+impl ImagePlacement {
     /// An image `size` texels across and down at the view's top left, a pixel a texel.
     pub fn whole(size: [u32; 2]) -> Self {
         Self {

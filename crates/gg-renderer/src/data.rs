@@ -8,9 +8,9 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField,
-    DisplayOutput, Draws, Fog, Lens, Light, Materials, Meshes, MotionBlur, Outline, Pick, Placed,
-    Reflections, Scene, Shaders, ShadowQuality, Sky, Textures, Tonemapper, UploadPath, ViewMode,
-    Viewpoint, mesh, model, shader, texture,
+    DisplayOutput, Draws, Fog, ImagePlacement, Lens, Materials, Meshes, MotionBlur, Outline,
+    PixelPick, Reflections, RenderLight, Scene, Shaders, ShadowQuality, SkyImage, Textures,
+    Tonemapper, UploadPath, ViewMode, Viewpoint, mesh, model, shader, texture,
 };
 #[cfg(doc)]
 use crate::{MAX_PICKS, MIN_RENDER_SCALE, Renderer};
@@ -262,18 +262,18 @@ pub struct RenderData<'a> {
     /// The view's lights, which shaders read ([`Shaders::add`]).
     ///
     /// Without lights or a sky, models' materials draw unlit, only by base color. The brightest
-    /// directional light with a shadow distance casts shadows ([`Light::shadow_distance`]). Under
-    /// an image sky with a sun, the sky's sun lights in place of the directional lights: see
-    /// [`Sky`].
-    pub lights: &'a [Light],
+    /// directional light with a shadow distance casts shadows
+    /// ([`RenderLight::shadow_distance`]). Under an image sky with a sun, the sky's sun lights in
+    /// place of the directional lights: see [`SkyImage`].
+    pub lights: &'a [RenderLight],
     /// What the view shows behind the world, in place of the clear color, and is lit by from all
     /// around. Shaders read it too.
     ///
     /// It applies from the first frame that renders the view once its texture's slot shows its own
     /// image, and that frame prefilters the image. It applies again at each new image. While the
     /// slot shows a stand-in, there's no sky and no sky light. A shining directional light stands
-    /// for the sky's sun, and the sky's light then leaves the sun out ([`Sky`]).
-    pub sky: Option<Sky>,
+    /// for the sky's sun, and the sky's light then leaves the sun out ([`SkyImage`]).
+    pub sky: Option<SkyImage>,
     /// How much the view blooms, from 0 (none) to 1.
     ///
     /// The view is lerped toward a weighted mean of ever blurrier copies. That spreads light round
@@ -372,8 +372,8 @@ pub struct RenderData<'a> {
     /// colors show as given, clamped to 0 to 1, under any `tonemapper`. Sprites, circles, glyphs
     /// and panels draw here. Other draws don't show.
     pub canvas: &'a Draws,
-    /// At most [`MAX_PICKS`], read and answered as [`Pick`] says.
-    pub picks: &'a [Pick],
+    /// At most [`MAX_PICKS`], read and answered as [`PixelPick`] says.
+    pub picks: &'a [PixelPick],
     /// Whether the frame reads picks.
     ///
     /// A frame that doesn't, such as one rendering another view than the picks were asked of,
@@ -425,8 +425,8 @@ pub struct Pixels<'a> {
 
 impl Pixels<'_> {
     /// Where they show in the view.
-    pub(crate) fn placed(&self) -> Placed {
-        Placed {
+    pub(crate) fn placed(&self) -> ImagePlacement {
+        ImagePlacement {
             at: self.at,
             shown: self.shown,
             size: self.size,

@@ -1177,7 +1177,9 @@ impl Context {
             let [x, y] = [x.floor() - left, y.floor() - top];
             if (0.0..width).contains(&x) && (0.0..height).contains(&y) {
                 let pixel = [x as u32, y as u32];
-                frame.picks.push(gg_renderer::Pick { tag: pick.0, pixel });
+                frame
+                    .picks
+                    .push(gg_renderer::PixelPick { tag: pick.0, pixel });
             } else {
                 self.unseen.push(pick);
             }

@@ -2399,7 +2399,7 @@ The view renders into its own images, at its area's size in pixels. It remakes t
 changes.
 
 - The frame shows them pixel for pixel: under the UI, or where a dock panel's
-  [`ViewCallback`](crates/gg-renderer/src/view.rs) paints them.
+  [`ViewCallback`](crates/gg-renderer/src/egui_frame.rs) paints them.
 - So post-processing and captures read the whole view, and nothing stretches.
 
 A render scale below 1 renders everything before the canvas at that share of the view's pixels each

@@ -18,7 +18,7 @@ use gg_gpu::{BufferId, ComputePipeline, Device, Frame, Graph, PassId};
 
 use crate::draws::too_many;
 use crate::light::GpuLight;
-use crate::{Light, LightKind, Projection, Viewpoint};
+use crate::{Projection, RenderLight, RenderLightKind, Viewpoint};
 
 pub(crate) static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/clusters.spv"));
 
@@ -51,8 +51,8 @@ pub(crate) struct Lighting {
 /// nothing.
 #[derive(Default)]
 struct Chosen {
-    /// The lights kept that are [`Light::everywhere`] first, then the rest, each in the frame's
-    /// order.
+    /// The lights kept that are [`RenderLight::everywhere`] first, then the rest, each in the
+    /// frame's order.
     lights: Vec<GpuLight>,
     everywhere: u32,
     /// How far ahead of the view the farthest binned light reaches. A perspective's slices end
@@ -72,11 +72,11 @@ struct Chosen {
 /// The shadows' caster (`casts`) comes first, then directional lights. The rest follow by how far
 /// `eye` is from where each reaches, nearest first: its range's sphere, or its position for a
 /// light without a range. A distance that isn't a number counts as the farthest.
-fn rank(light: &Light, casts: bool, eye: Vec3) -> u32 {
+fn rank(light: &RenderLight, casts: bool, eye: Vec3) -> u32 {
     if casts {
         return 0;
     }
-    if light.kind == LightKind::Directional {
+    if light.kind == RenderLightKind::Directional {
         return 1;
     }
     let reach = match light.range {
@@ -105,7 +105,7 @@ impl Chosen {
     /// # Panics
     ///
     /// - There are 2^32 lights or more.
-    fn order(&mut self, lights: &[Light], caster: Option<Caster>, viewpoint: &Viewpoint) {
+    fn order(&mut self, lights: &[RenderLight], caster: Option<Caster>, viewpoint: &Viewpoint) {
         let count = u32::try_from(lights.len()).expect("fewer than 2^32 lights");
         let eye = viewpoint.position.as_vec3();
         let casts = caster.map(|(i, ..)| i);
@@ -234,7 +234,7 @@ impl Lighting {
     /// - There are 2^32 lights or more.
     pub(crate) fn order(
         &mut self,
-        lights: &[Light],
+        lights: &[RenderLight],
         caster: Option<Caster>,
         viewpoint: &Viewpoint,
     ) {
@@ -412,9 +412,9 @@ mod tests {
     }
 
     /// A point light at `position`, reaching `range`.
-    fn point(position: Vec3, range: Option<f32>) -> Light {
-        Light {
-            kind: LightKind::Point,
+    fn point(position: Vec3, range: Option<f32>) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Point,
             position,
             direction: Vec3::NEG_Z,
             color: Vec3::ONE,
@@ -424,16 +424,16 @@ mod tests {
     }
 
     /// A directional light, casting shadows if `distance` is given.
-    fn directional(distance: Option<f32>) -> Light {
-        Light {
-            kind: LightKind::Directional,
+    fn directional(distance: Option<f32>) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Directional,
             shadow_distance: distance,
             ..point(Vec3::ZERO, None)
         }
     }
 
     /// The caster found among `lights`, as the frame finds it.
-    fn caster_of(lights: &[Light]) -> Option<Caster> {
+    fn caster_of(lights: &[RenderLight]) -> Option<Caster> {
         crate::shadow::caster(lights)
     }
 

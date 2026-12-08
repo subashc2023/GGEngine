@@ -41,6 +41,12 @@ mod data;
 mod depth_of_field;
 mod display;
 mod draws;
+// Without `egui`, `none.rs` holds a UI's pass that draws none.
+#[cfg(feature = "egui")]
+mod egui_frame;
+#[cfg(not(feature = "egui"))]
+#[path = "egui_frame/none.rs"]
+mod egui_frame;
 mod exposure;
 mod fog;
 mod frame;
@@ -70,12 +76,6 @@ mod text;
 mod texture;
 mod tonemap;
 mod trace;
-// Without `egui`, `none.rs` holds a UI's pass that draws none.
-#[cfg(feature = "egui")]
-mod ui;
-#[cfg(not(feature = "egui"))]
-#[path = "ui/none.rs"]
-mod ui;
 mod upscale;
 mod view;
 mod view_blur;
@@ -106,6 +106,8 @@ pub use data::{
 pub use depth_of_field::{DepthOfField, TiltShift};
 pub use display::{ColorVision, DisplayOutput, Hdr};
 pub use draws::{Draws, DrawsMark, MAX_DRAWS, MAX_JOINTS, MAX_PARAM_BYTES, SpriteSlots};
+#[cfg(feature = "egui")]
+pub use egui_frame::{EguiFrame, ViewCallback};
 pub use exposure::{AutoExposure, light_scale};
 pub use fog::Fog;
 pub use gg_gpu::{
@@ -114,7 +116,7 @@ pub use gg_gpu::{
 };
 pub use grid::{Grid, GridLines};
 pub use lens::Lens;
-pub use light::{Light, LightKind};
+pub use light::{RenderLight, RenderLightKind};
 pub use line::Line;
 pub use mesh::{Lod, Lods, MAX_LEVELS, Mesh, MeshDraw, Meshes, Scene};
 #[doc(hidden)]
@@ -129,11 +131,11 @@ pub use packed::{
 };
 pub use panel::Panel;
 pub use particles::{Births, Bursts, Emission, EmitterShape, MAX_PARTICLES, Particles};
-pub use pick::{MAX_PICKS, Pick};
+pub use pick::{MAX_PICKS, PixelPick};
 pub use reflections::Reflections;
 pub use shader::{Compiled, Shader, ShaderSource, Shaders, compile_shader, files_slangc_named};
 pub use shadow::ShadowQuality;
-pub use sky::Sky;
+pub use sky::SkyImage;
 pub use sprite::{Sprite, SpriteSheet};
 pub use taa::Antialiasing;
 pub use text::Glyph;
@@ -141,10 +143,8 @@ pub use texture::{Map, Mipmaps, Texels, Texture, Textures};
 #[doc(hidden)]
 pub use texture::{add_levels, add_map_mipmaps, widen_by_normals};
 pub use tonemap::Tonemapper;
-#[cfg(feature = "egui")]
-pub use ui::{Ui, ViewCallback};
 pub use upscale::MIN_RENDER_SCALE;
-pub use view::{Outline, Placed};
+pub use view::{ImagePlacement, Outline};
 pub use view_mode::{Channel, FrameImage, ViewMode};
 pub use viewpoint::{Projection, Viewpoint};
 pub use vulkan::Vulkan;
@@ -154,6 +154,7 @@ use atmosphere::AtmospherePass;
 use bloom::BloomPass;
 use cluster::Lighting;
 use depth_of_field::DepthOfFieldPass;
+use egui_frame::UiPass;
 use exposure::{Adapting, ExposurePass};
 use fog::FogPass;
 use kept_view::KeptView;
@@ -169,7 +170,6 @@ use smaa::SmaaPass;
 use taa::TaaPass;
 use tonemap::TonemapPass;
 use trace::TracePass;
-use ui::UiPass;
 use upscale::UpscalePass;
 use view::{OutlinePass, ViewPass};
 use view_blur::ViewBlurPass;
@@ -231,7 +231,7 @@ pub struct Renderer {
     atmosphere_tables: atmosphere::Tables,
     /// The frame's lights: an atmosphere's sun dimmed by the air, or an image sky's sun in place of
     /// the directional lights. Kept across frames.
-    sunlit: Vec<Light>,
+    sunlit: Vec<RenderLight>,
     /// Declared afresh each frame, in the last frame's memory.
     graph: Graph,
     /// The UI passes into the other windows, in order.
@@ -621,7 +621,7 @@ impl Renderer {
 
     /// Renders a frame from `data` and presents it.
     ///
-    /// It reads `data.picks`, unless `data.read_picks` is false, and answers picks as [`Pick`]
+    /// It reads `data.picks`, unless `data.read_picks` is false, and answers picks as [`PixelPick`]
     /// says. Then it outlines what `data.outline` says from this frame's IDs.
     ///
     /// Returns `false` when there was nothing to render into, such as when the window is minimized.
@@ -706,8 +706,8 @@ impl Renderer {
     pub fn render_with_ui(
         &mut self,
         data: RenderData<'_>,
-        ui: Ui<'_>,
-        windows: &mut [(u64, Ui<'_>)],
+        ui: EguiFrame<'_>,
+        windows: &mut [(u64, EguiFrame<'_>)],
     ) -> Result<bool> {
         self.render_any(data, Some(ui), windows)
     }
@@ -716,8 +716,8 @@ impl Renderer {
     fn render_any(
         &mut self,
         data: RenderData<'_>,
-        ui: Option<ui::Ui<'_>>,
-        windows: &mut [(u64, ui::Ui<'_>)],
+        ui: Option<egui_frame::EguiFrame<'_>>,
+        windows: &mut [(u64, egui_frame::EguiFrame<'_>)],
     ) -> Result<bool> {
         self.waited = Duration::ZERO;
         self.drawn = DrawCounts::default();
@@ -792,7 +792,7 @@ impl Renderer {
     }
 
     /// Answers that came in during the last [`Renderer::render`]: each pick's tag, and the ID read,
-    /// as [`Pick`] says.
+    /// as [`PixelPick`] says.
     pub fn picked(&self) -> &[(u64, u64)] {
         self.picks.answered()
     }

@@ -11,7 +11,7 @@ use gg_renderer::{MeshDraw, Scene, Shaders};
 use tracing::warn;
 
 use crate::ecs::ComponentId;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::skins::Skins;
 use crate::transform::from_origin;
 use crate::{Entity, Transform, World};
@@ -69,7 +69,7 @@ impl OpaqueMeshes {
     pub(crate) fn hold(
         &mut self,
         world: &World,
-        placed: &Placed,
+        placed: &Placements,
         (skins, shaders, materials): (&Skins, &Shaders, u32),
         scene: &mut Scene,
         origin: DVec3,
@@ -181,7 +181,7 @@ impl OpaqueMeshes {
     fn set(
         &mut self,
         world: &World,
-        placed: &Placed,
+        placed: &Placements,
         (skins, shaders): (&Skins, &Shaders),
         scene: &mut Scene,
         entity: Entity,
@@ -324,7 +324,7 @@ mod tests {
     /// `started`). It applies the scene's changes to `held`.
     fn frame(
         world: &mut World,
-        (placed, opaque, scene, shaders): &mut (Placed, OpaqueMeshes, Scene, Shaders),
+        (placed, opaque, scene, shaders): &mut (Placements, OpaqueMeshes, Scene, Shaders),
         (past, alpha, started): (&Past, f32, u64),
         held: &mut Held,
     ) -> Vec<u32> {
@@ -370,7 +370,7 @@ mod tests {
         world.spawn((at(4.0), draw(false)));
         world.spawn(draw(true));
         let mut state = (
-            Placed::default(),
+            Placements::default(),
             OpaqueMeshes::default(),
             Scene::default(),
             shaders(),
@@ -459,7 +459,7 @@ mod tests {
         let mut shaders = shaders();
         let model = model_draw(&mut shaders, AlphaMode::Opaque);
         let mut state = (
-            Placed::default(),
+            Placements::default(),
             OpaqueMeshes::default(),
             Scene::default(),
             shaders,
@@ -541,7 +541,7 @@ mod tests {
             .map(|i| world.spawn((at(i as f32), draw(true))))
             .collect();
         let mut state = (
-            Placed::default(),
+            Placements::default(),
             OpaqueMeshes::default(),
             Scene::default(),
             shaders(),
@@ -595,7 +595,7 @@ mod tests {
         let a = world.spawn((far, draw(true)));
         let b = world.spawn((at(3.0), draw(true)));
         world.set_parent(b, Some(a)).expect("no cycle");
-        let (mut placed, mut opaque) = (Placed::default(), OpaqueMeshes::default());
+        let (mut placed, mut opaque) = (Placements::default(), OpaqueMeshes::default());
         let mut scene = Scene::default();
         let (past, shaders) = (Past::default(), shaders());
         // The slots the frame from `origin` sets, with their transforms.

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::fields::AXES;
-use super::{Edit, Placed};
+use super::{Edit, Placement};
 use crate::EntityId;
 use crate::math::DVec3;
 use crate::reflect::{Ident, Shape, Type, Types, Value};
@@ -58,8 +58,8 @@ pub(super) struct Linked {
     pub(super) stepped: u64,
     /// For [`InspectorLink::placed`] and [`InspectorLink::along`], as of a remote Inspector's last
     /// pass.
-    pub(super) placed: Option<Placed>,
-    pub(super) along: Option<Vec<Placed>>,
+    pub(super) placed: Option<Placement>,
+    pub(super) along: Option<Vec<Placement>>,
     /// The game a remote Inspector shows from its next pass. `Some(None)` leaves the game.
     pub(super) reach: Option<Option<gg_api::Session>>,
     /// Why the Inspector shows no game as it leaves one, if the caller said
@@ -349,7 +349,7 @@ impl InspectorLink {
     /// - from a change of pick until a read of the new one comes (never the old one's place);
     /// - for an entity with no transform, or whose read gave no finite place;
     /// - for the local Inspector, whose layer reads the app's own world.
-    pub fn placed(&self) -> Option<Placed> {
+    pub fn placed(&self) -> Option<Placement> {
         let linked = self.0.borrow();
         linked
             .placed
@@ -366,7 +366,7 @@ impl InspectorLink {
     ///
     /// `None` until a read of each has come since it was picked, while the active one isn't
     /// placed, and for the local Inspector.
-    pub fn along(&self) -> Option<Vec<Placed>> {
+    pub fn along(&self) -> Option<Vec<Placement>> {
         self.placed()?;
         self.0.borrow().along.clone()
     }

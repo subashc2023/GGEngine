@@ -17,6 +17,7 @@ use crate::bloom::BloomPass;
 use crate::cluster::{ClusterPlan, Lighting};
 use crate::depth_of_field::DepthOfFieldPass;
 use crate::display::OutputLight;
+use crate::egui_frame::{EguiFrame, UiPass};
 use crate::exposure::ExposurePass;
 use crate::fog::FogPass;
 use crate::lens::LensPass;
@@ -32,16 +33,15 @@ use crate::smaa::SmaaPass;
 use crate::taa::TaaPass;
 use crate::tonemap::{Look, TonemapPass};
 use crate::trace::{self, TracePass};
-use crate::ui::{Ui, UiPass};
 use crate::upscale::{self, UpscalePass};
 use crate::view::{OutlinePass, OutlinePlan, View, ViewPass};
 use crate::view_blur::ViewBlurPass;
 use crate::view_mode::ViewModePass;
 use crate::{
-    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, Light, LightKind, OFFSCREEN, Outline,
-    Output, Pixels, Placed, Projection, Reflections, RenderData, Renderer, ViewMode, Viewport, ao,
-    atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh, motion_blur, reflections, sky,
-    smaa, taa, view_blur, view_mode,
+    AmbientOcclusion, Antialiasing, DrawCounts, Fog, Hdr, ImagePlacement, OFFSCREEN, Outline,
+    Output, Pixels, Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer,
+    ViewMode, Viewport, ao, atmosphere, bloom, depth_of_field, exposure, fog, lens, mesh,
+    motion_blur, reflections, sky, smaa, taa, view_blur, view_mode,
 };
 
 mod plan;
@@ -363,7 +363,7 @@ struct ShadowPasses {
 enum Shown {
     Image(ImageId),
     /// A texture, placed within the view.
-    Texture(u32, Placed),
+    Texture(u32, ImagePlacement),
     Tonemapped(Tonemapped),
 }
 
@@ -401,7 +401,7 @@ struct Viewing<'a> {
     /// Whether the view shows paths traced: `Some(true)` on a device with ray queries.
     path_traced: Option<bool>,
     atmosphere: Option<atmosphere::Seen>,
-    shining: &'a [Light],
+    shining: &'a [RenderLight],
     sky: Option<(Source, f32)>,
     tables: &'a Option<atmosphere::Plan>,
     plan: &'a Option<sky::Plan>,
@@ -461,11 +461,11 @@ struct Recorder<'a> {
 /// viewer, or the image sky's sun in place of the directional lights. `sunlit` holds them when
 /// they aren't `lights`.
 fn shining<'a>(
-    sunlit: &'a mut Vec<Light>,
-    lights: &'a [Light],
+    sunlit: &'a mut Vec<RenderLight>,
+    lights: &'a [RenderLight],
     atmosphere: Option<&atmosphere::Seen>,
-    image_sun: Option<Light>,
-) -> &'a [Light] {
+    image_sun: Option<RenderLight>,
+) -> &'a [RenderLight] {
     match (atmosphere, image_sun) {
         (Some(seen), _) if seen.dims() => {
             sunlit.clear();
@@ -476,7 +476,7 @@ fn shining<'a>(
         (_, Some(sun)) => {
             sunlit.clear();
             sunlit.push(sun);
-            let others = (lights.iter()).filter(|light| light.kind != LightKind::Directional);
+            let others = (lights.iter()).filter(|light| light.kind != RenderLightKind::Directional);
             sunlit.extend(others);
             &sunlit[..]
         }
@@ -552,11 +552,11 @@ impl Presenter<'_> {
         pass: PassId,
         shown: Option<(Shown, [u32; 2])>,
         viewport: Viewport,
-        ui: Option<&Ui<'_>>,
-        windows: &[(u64, Ui<'_>)],
+        ui: Option<&EguiFrame<'_>>,
+        windows: &[(u64, EguiFrame<'_>)],
     ) -> Result<()> {
         let mut pass = (frame.render(pass)).expect("a frame's first target has an image");
-        let painted = ui.is_some_and(Ui::draws_view);
+        let painted = ui.is_some_and(EguiFrame::draws_view);
         let view = match shown {
             Some((Shown::Tonemapped(shown), size)) => {
                 let viewport = Some(Viewport { size, ..viewport });
@@ -570,7 +570,7 @@ impl Presenter<'_> {
             }
             Some((shown, size)) => {
                 let (image, placed) = match shown {
-                    Shown::Image(image) => (pass.sampled(image), Placed::whole(size)),
+                    Shown::Image(image) => (pass.sampled(image), ImagePlacement::whole(size)),
                     Shown::Texture(index, placed) => (index, placed),
                     Shown::Tonemapped(_) => unreachable!("drawn above"),
                 };
@@ -610,8 +610,8 @@ impl Renderer {
     pub(super) fn render_frame(
         &mut self,
         data: RenderData<'_>,
-        mut ui: Option<Ui<'_>>,
-        windows: &mut [(u64, Ui<'_>)],
+        mut ui: Option<EguiFrame<'_>>,
+        windows: &mut [(u64, EguiFrame<'_>)],
     ) -> Result<bool> {
         let _zone = gg_core::zone!();
         let data = view_mode::adjusted(data);
@@ -701,8 +701,8 @@ impl Renderer {
         // outline, a read back, and a UI painting the view among its shapes. Otherwise the frame
         // pass tonemaps the view as it draws it. An HDR output shows the image in floats. A read
         // back is SDR's, so there it has an image of its own, and what's shown stays HDR.
-        let composed =
-            data.outline.as_ref().is_some_and(Outline::shows) || ui.is_some_and(Ui::draws_view);
+        let composed = data.outline.as_ref().is_some_and(Outline::shows)
+            || ui.is_some_and(EguiFrame::draws_view);
         let hdr_kept = composed && light.hdr();
         let sdr_kept = data.read_view || (composed && !light.hdr());
         let format = self.output.format();

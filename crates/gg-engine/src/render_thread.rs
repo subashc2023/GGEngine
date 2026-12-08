@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use gg_core::math::{DVec3, Vec4};
 use gg_core::{Error, Result};
 use gg_renderer::{
-    Antialiasing, DrawCounts, Draws, MemoryBudget, Outline, Pick, Pixels, RenderData, Renderer,
-    Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
+    Antialiasing, DrawCounts, Draws, MemoryBudget, Outline, PixelPick, Pixels, RenderData,
+    Renderer, Streaming, Tonemapper, Uploads, Viewpoint, Viewport,
 };
 
 #[cfg(feature = "dev")]
@@ -46,9 +46,9 @@ pub(crate) struct Extracted {
     /// See [`RenderData::from_viewport`]; never without `dev`.
     pub(crate) from_viewport: bool,
     /// Keeps its memory.
-    pub(crate) lights: Vec<gg_renderer::Light>,
+    pub(crate) lights: Vec<gg_renderer::RenderLight>,
     /// This field and those after it, through `lens`, come from the world's environment.
-    pub(crate) sky: Option<gg_renderer::Sky>,
+    pub(crate) sky: Option<gg_renderer::SkyImage>,
     pub(crate) bloom: f32,
     pub(crate) color_grading: gg_renderer::ColorGrading,
     pub(crate) ambient_occlusion: Option<gg_renderer::AmbientOcclusion>,
@@ -73,7 +73,7 @@ pub(crate) struct Extracted {
     pub(crate) canvas: Draws,
     pub(crate) uploads: Uploads,
     /// Each pick's tag is the number of the context's ticket.
-    pub(crate) picks: Vec<Pick>,
+    pub(crate) picks: Vec<PixelPick>,
     /// The outline's color and width, for the draws of the IDs in `outline_ids`.
     ///
     /// `outline_ids` is sorted and holds the outlined entity and its descendants. It is kept from
@@ -366,12 +366,12 @@ impl Render for Renderer {
         let _loading = (uploading || !self.streaming().is_empty()).then(crate::api::loading);
         #[cfg(feature = "dev")]
         let presented = {
-            let ui = gg_renderer::Ui {
+            let ui = gg_renderer::EguiFrame {
                 primitives: &frame.ui.primitives,
                 textures: &mut frame.ui.textures.0,
                 pixels_per_point: frame.ui.pixels_per_point,
             };
-            let mut windows: Vec<_> = frame.ui.windows.iter_mut().map(Drawn::ui).collect();
+            let mut windows: Vec<_> = frame.ui.windows.iter_mut().map(Drawn::egui_frame).collect();
             self.render_with_ui(data, ui, &mut windows)
         };
         #[cfg(not(feature = "dev"))]

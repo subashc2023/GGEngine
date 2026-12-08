@@ -44,7 +44,7 @@ mod imp {
     use super::super::commands::Command;
     use super::super::inspected::{Inspected, Pending};
     use super::super::link::{Linking, Picking, Play};
-    use super::super::{Edit, Gesture, Inspector, Pass, Placed, Step, forcing};
+    use super::super::{Edit, Gesture, Inspector, Pass, Placement, Step, forcing};
     use crate::api::json::{self, Remote as Names};
     use crate::ecs::GlobalTransform;
     use crate::reflect::{Reflect, Type, Types, Value};
@@ -135,7 +135,7 @@ mod imp {
         /// The edits in words that the client's `undo` and `redo` would step through next.
         undo: Option<String>,
         redo: Option<String>,
-        /// How many times it has been reached, to a game or none ([`Placed::generation`]).
+        /// How many times it has been reached, to a game or none ([`Placement::generation`]).
         generation: u64,
         /// The assets' paths by ID, as the link last named them
         /// ([`InspectorLink::name_assets`](super::super::InspectorLink::name_assets)).
@@ -172,7 +172,7 @@ mod imp {
     /// - `asked`: when it was last asked for. `None` asks at once.
     struct Other {
         id: EntityId,
-        read: Option<Option<Placed>>,
+        read: Option<Option<Placement>>,
         asked: Option<Instant>,
     }
 
@@ -767,7 +767,7 @@ mod imp {
         }
 
         /// Where `picked` is, by the last read of it, if that gave its transform and space.
-        pub(in super::super) fn placed(&self, picked: Option<EntityId>) -> Option<Placed> {
+        pub(in super::super) fn placed(&self, picked: Option<EntityId>) -> Option<Placement> {
             let (id, Some(entity)) = self.picked.as_ref()? else {
                 return None;
             };
@@ -808,13 +808,13 @@ mod imp {
         }
 
         /// Where `entity` is, by a read of it, if that gave its transform and space.
-        fn place(&self, entity: &Known) -> Option<Placed> {
+        fn place(&self, entity: &Known) -> Option<Placement> {
             let at = entity
                 .components
                 .iter()
                 .position(|name| name == "Transform")?;
             let local = entity.values.get(at)?.as_ref().ok()?;
-            Some(Placed {
+            Some(Placement {
                 id: entity.id,
                 local: Transform::from_value(local).ok()?,
                 space: entity.space?,
@@ -832,7 +832,7 @@ mod imp {
         /// has come since it was picked.
         ///
         /// [`InspectorLink::along`]: crate::inspector::InspectorLink::along
-        pub(in super::super) fn along(&self, picks: &[EntityId]) -> Option<Vec<Placed>> {
+        pub(in super::super) fn along(&self, picks: &[EntityId]) -> Option<Vec<Placement>> {
             let &active = picks.last()?;
             let mut along = Vec::new();
             for &id in picks {
@@ -869,7 +869,7 @@ mod imp {
         /// `placed`, with the waiting sets of its transform's fields applied in order.
         ///
         /// Each applies whole or by vector component, like a link sets them.
-        fn waited(&self, mut placed: Placed) -> Placed {
+        fn waited(&self, mut placed: Placement) -> Placement {
             /// A transform's vector a set reaches: its translation, of `f64`s, or its scale.
             enum Axes<'a> {
                 Wide(&'a mut DVec3),
@@ -1914,7 +1914,7 @@ mod imp {
                 matrix: DAffine3::from_translation(DVec3::new(4.0, 5.0, 0.0)),
                 rotation: Quat::IDENTITY,
             };
-            let expected = Placed {
+            let expected = Placement {
                 id: a,
                 local,
                 space: parent,
@@ -1997,7 +1997,7 @@ mod imp {
             remote.entity(b, answer(None), Some(a));
             assert_eq!(remote.along(&picks), None, "c not read");
             remote.entity(c, answer(Some(b)), Some(a));
-            let ids = |along: Option<Vec<Placed>>| {
+            let ids = |along: Option<Vec<Placement>>| {
                 along.map(|along| along.iter().map(|placed| placed.id).collect::<Vec<_>>())
             };
             assert_eq!(ids(remote.along(&picks)), Some(vec![b, a]), "c goes with b");

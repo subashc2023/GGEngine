@@ -48,7 +48,7 @@ struct Push {
     float roughness;
     // Samples per texel.
     uint samples;
-    // How far the image sky is turned, as `Sky::rotation` in src/sky.rs says.
+    // How far the image sky is turned, as `SkyImage::rotation` in src/sky.rs says.
     float rotation;
 };
 [[vk::push_constant]] ConstantBuffer<Push> push;

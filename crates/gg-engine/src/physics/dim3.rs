@@ -1466,7 +1466,7 @@ mod tests {
     use super::super::tests::edited;
     use super::*;
     use crate::interpolation::Past;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
 
     /// A floor 10 units across and deep and a unit tall, its top at y 0.5, static.
     pub(super) fn floor(world: &mut World) -> Entity {
@@ -2592,7 +2592,7 @@ mod tests {
         let all = world.spawn((stretched, boxed, round, capsuled));
         world.spawn(boxed);
         let past = Past::default();
-        let placed = Placed::of(&world, &past, 1.0);
+        let placed = Placements::of(&world, &past, 1.0);
         let drawn_transforms =
             DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let mut found = Vec::new();

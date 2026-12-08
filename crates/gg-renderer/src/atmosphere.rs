@@ -24,7 +24,7 @@ use gg_gpu::{
     Pipeline, StorageImage, Target,
 };
 
-use crate::{Light, LightKind, Viewpoint, sky, taa};
+use crate::{RenderLight, RenderLightKind, Viewpoint, sky, taa};
 
 static COMPUTE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere.spv"));
 static SKY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/atmosphere_sky.spv"));
@@ -173,15 +173,19 @@ pub(crate) struct Seen {
 }
 
 /// Whether `light` is a sun: directional, of some light, shining some way.
-fn shines(light: &Light) -> bool {
-    light.kind == LightKind::Directional
+fn shines(light: &RenderLight) -> bool {
+    light.kind == RenderLightKind::Directional
         && light.color.cmpgt(Vec3::ZERO).any()
         && light.direction.try_normalize().is_some()
 }
 
 impl Seen {
-    pub(crate) fn new(atmosphere: Atmosphere, lights: &[Light], viewpoint: &Viewpoint) -> Self {
-        let luminance = |light: &Light| light.color.dot(LUMINANCE);
+    pub(crate) fn new(
+        atmosphere: Atmosphere,
+        lights: &[RenderLight],
+        viewpoint: &Viewpoint,
+    ) -> Self {
+        let luminance = |light: &RenderLight| light.color.dot(LUMINANCE);
         let sun = (lights.iter().enumerate())
             .filter(|(_, light)| shines(light))
             .reduce(|best, next| {
@@ -234,7 +238,7 @@ impl Seen {
 
     /// Dims the sun's light among `lights` by [`sunlight`]. `lights` are the frame's lights it was
     /// seen under.
-    pub(crate) fn dim(&self, lights: &mut [Light]) {
+    pub(crate) fn dim(&self, lights: &mut [RenderLight]) {
         if let Some(sun) = self.sun {
             lights[sun].color *= self.sunlight;
         }
@@ -817,9 +821,9 @@ mod tests {
         }
     }
 
-    fn directional(direction: Vec3, color: Vec3) -> Light {
-        Light {
-            kind: LightKind::Directional,
+    fn directional(direction: Vec3, color: Vec3) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction,
             color,
@@ -912,8 +916,8 @@ mod tests {
     fn the_brightest_directional_light_is_the_sun_dimmed_by_the_air() {
         let down = Vec3::new(0.0, -1.0, 0.0);
         let mut lights = vec![
-            Light {
-                kind: LightKind::Point,
+            RenderLight {
+                kind: RenderLightKind::Point,
                 ..directional(down, Vec3::splat(9.0e5))
             },
             directional(down, Vec3::splat(2.0e4)),
@@ -976,7 +980,7 @@ mod tests {
             let way = Vec3::new(libm::cosf(angle), -libm::sinf(angle), 0.0);
             directional(way, color)
         };
-        let lit = |light: Light, height: f32, atmosphere: Atmosphere| {
+        let lit = |light: RenderLight, height: f32, atmosphere: Atmosphere| {
             Seen::new(atmosphere, &[light], &viewpoint(height)).lit()
         };
         let earth = Atmosphere::EARTH;

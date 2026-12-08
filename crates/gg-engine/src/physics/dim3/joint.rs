@@ -196,7 +196,7 @@ mod tests {
     use super::*;
     use crate::draw::DrawnTransforms;
     use crate::interpolation::Past;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::{BodyType, BoxCollider3D, RigidBody3D, Transform, World};
 
     fn post(world: &mut World, at: Vec3) -> Entity {
@@ -828,7 +828,7 @@ mod tests {
         join(&mut world, a, gone, joint);
         world.despawn(gone).expect("alive");
         let past = Past::default();
-        let placed = Placed::of(&world, &past, 1.0);
+        let placed = Placements::of(&world, &past, 1.0);
         let drawn_transforms =
             DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let mut found = Vec::new();

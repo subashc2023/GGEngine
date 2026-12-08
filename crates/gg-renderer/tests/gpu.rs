@@ -25,14 +25,14 @@ use gg_gpu::harness::{self, Tests};
 use gg_renderer::{
     AlphaMode, AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, Births, Blend, Bursts,
     Channel, Circle, ColorGrading, ColorVision, DEFAULT_UPLOAD_BUDGET, DepthOfField, DisplayOutput,
-    DrawCounts, Draws, Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines, Hdr,
-    ImageKind, Lens, Light, LightKind, Line, Lod, Lods, MAX_MESHLET_TRIANGLES,
-    MAX_MESHLET_VERTICES, Map, Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets,
-    Mipmaps, ModelMesh, ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles, Pick,
-    Pixels, Projection, Reflections, RenderData, Renderer, Sampled, Sampler, Scene, Settings,
-    Shader, Shaders, ShadowQuality, SkinVertex, Sky, Sprite, SpriteSheet, Texels, Texture,
-    Textures, TiltShift, Tonemapper, Ui, UploadPath, Uploads, ViewCallback, ViewMode, Viewpoint,
-    Viewport, Vulkan, Workflow, Wrap,
+    DrawCounts, Draws, EguiFrame, Emission, EmitterShape, Fog, FrameImage, Glyph, Grid, GridLines,
+    Hdr, ImageKind, Lens, Line, Lod, Lods, MAX_MESHLET_TRIANGLES, MAX_MESHLET_VERTICES, Map,
+    Material, Materials, Mesh, MeshDraw, Meshes, Meshlet, Meshlets, Mipmaps, ModelMesh,
+    ModelVertex, MotionBlur, Outline, PackedVertex, Panel, Particles, PixelPick, Pixels,
+    Projection, Reflections, RenderData, RenderLight, RenderLightKind, Renderer, Sampled, Sampler,
+    Scene, Settings, Shader, Shaders, ShadowQuality, SkinVertex, SkyImage, Sprite, SpriteSheet,
+    Texels, Texture, Textures, TiltShift, Tonemapper, UploadPath, Uploads, ViewCallback, ViewMode,
+    Viewpoint, Viewport, Vulkan, Workflow, Wrap,
 };
 
 /// Runs each test by name. With `uploading by`, it passes the upload path to each test and names
@@ -420,8 +420,8 @@ struct Stores {
     materials: Materials,
     scene: Scene,
     uploads: Uploads,
-    lights: Vec<Light>,
-    sky: Option<Sky>,
+    lights: Vec<RenderLight>,
+    sky: Option<SkyImage>,
     atmosphere: Option<Atmosphere>,
     ambient_occlusion: Option<AmbientOcclusion>,
     reflections: Option<Reflections>,
@@ -654,7 +654,7 @@ fn ui_matches_its_reference() {
                 });
         });
         let primitives = egui.tessellate(output.shapes, output.pixels_per_point);
-        let ui = Ui {
+        let ui = EguiFrame {
             primitives: &primitives,
             textures: &mut output.textures_delta,
             pixels_per_point: output.pixels_per_point,
@@ -1007,8 +1007,8 @@ fn lit_sprites_shade_by_their_normals_and_surfaces() {
     };
     draws.push_sprite(place([1.5, -1.0], [1.0, 1.0]), unlit);
     // From the right and in front, shining down and to the left.
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(-1.0, 0.0, -1.0).normalize(),
         color: Vec3::splat(PI),
@@ -1992,7 +1992,7 @@ fn outlines_match_their_reference() {
         assert_eq!(differing, 0, "{outlined:?} outlined something");
     }
     // More frames than are in flight, each picking the disc's middle first.
-    let picks = [Pick {
+    let picks = [PixelPick {
         tag: 1,
         pixel: [60, 50],
     }];
@@ -2889,7 +2889,7 @@ fn levels_of_detail_match_their_reference() {
             at.map(|side| side as u32)
         };
         let (inside, outside) = (pixels([-0.7, -0.2]), pixels([0.2, 0.7]));
-        picks.push(Pick {
+        picks.push(PixelPick {
             tag: id,
             pixel: inside,
         });
@@ -2909,7 +2909,7 @@ fn levels_of_detail_match_their_reference() {
         triangles: 15,
     };
     for frame in 0..3 {
-        let asked: &[Pick] = if frame == 0 { &picks } else { &[] };
+        let asked: &[PixelPick] = if frame == 0 { &picks } else { &[] };
         let data = RenderData {
             picks: asked,
             ..stores.data(filling([WIDTH, HEIGHT]), viewpoint, &draws)
@@ -4786,8 +4786,8 @@ fn picks_answer_what_their_frame_drew() {
     let mut answered = Vec::new();
     for frame in 1..=6 {
         let draws = scene(frame, &mut stores.shaders);
-        let picks: Vec<Pick> = if [1, 2, 4].contains(&frame) {
-            let pick = |(i, &(pixel, _)): (usize, &([u32; 2], u64))| Pick {
+        let picks: Vec<PixelPick> = if [1, 2, 4].contains(&frame) {
+            let pick = |(i, &(pixel, _)): (usize, &([u32; 2], u64))| PixelPick {
                 tag: tag(frame, i),
                 pixel,
             };
@@ -4998,8 +4998,8 @@ fn a_scaled_view_upscales_under_its_canvas() {
         ([63, 53], 0),
         ([64, 4], 0),
     ];
-    let asked: Vec<Pick> = (picks.iter().enumerate())
-        .map(|(tag, &(pixel, _))| Pick {
+    let asked: Vec<PixelPick> = (picks.iter().enumerate())
+        .map(|(tag, &(pixel, _))| PixelPick {
             tag: tag as u64,
             pixel,
         })
@@ -5027,7 +5027,7 @@ fn picks_wait_through_frames_that_read_none() {
     let flat = flat_shader(&mut stores.shaders);
     let square = MeshDraw::new(square(&mut stores.meshes), flat, Vec4::ONE);
     let viewpoint = Viewpoint::default();
-    let pick = |tag, pixel| Pick { tag, pixel };
+    let pick = |tag, pixel| PixelPick { tag, pixel };
     let frames = [
         (vec![pick(1, [1, 1])], true, vec![]),
         (vec![pick(2, [3, 3]), pick(3, [8, 1])], false, vec![]),
@@ -5101,10 +5101,10 @@ fn picks_see_through_the_grid() {
     let viewport = filling([SIZE, SIZE]);
     settle(&mut renderer, &mut stores, viewport, viewpoint, &draws);
     let rows = [SIZE / 2 - 1, SIZE / 2];
-    let picks: Vec<Pick> = (rows.iter())
+    let picks: Vec<PixelPick> = (rows.iter())
         .flat_map(|&y| (0..SIZE).map(move |x| [x, y]))
         .enumerate()
-        .map(|(tag, pixel)| Pick {
+        .map(|(tag, pixel)| PixelPick {
             tag: tag as u64,
             pixel,
         })
@@ -5306,7 +5306,7 @@ fn a_view_in_the_ui_matches_its_reference() {
         &draws,
     );
     for size in [[240, 160], [0, 0]] {
-        let ui = Ui {
+        let ui = EguiFrame {
             primitives: &primitives,
             textures: &mut output.textures_delta,
             pixels_per_point: output.pixels_per_point,
@@ -6806,7 +6806,7 @@ struct Held {
     stores: Stores,
     ball: MeshDraw,
     /// What every frame picks.
-    picks: &'static [Pick],
+    picks: &'static [PixelPick],
 }
 
 /// What a frame of [`Held`] shows.
@@ -6833,20 +6833,20 @@ impl HeldFrame {
 }
 
 impl Held {
-    fn new(picks: &'static [Pick]) -> Self {
+    fn new(picks: &'static [PixelPick]) -> Self {
         let [width, height] = HeldFrame::first().size;
         let mut stores = Stores::default();
         let sky = sky_texture(&mut stores.textures, [128, 64], |x, y| {
             let shade = 0.2 + 0.6 * (x / 8 % 2) as f32;
             [shade, 0.5 * shade, 1.0 - y as f32 / 64.0]
         });
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: 1.0,
             rotation: 0.0,
         });
-        stores.lights = vec![Light {
-            kind: LightKind::Directional,
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction: Vec3::new(-0.4, -1.0, -0.3).normalize(),
             color: Vec3::splat(PI),
@@ -6882,7 +6882,7 @@ impl Held {
     }
 
     /// Renders `frame` under `canvas`, or a square, and picks `picks` besides its own.
-    fn render_over(&mut self, frame: HeldFrame, canvas: Option<&Draws>, picks: &[Pick]) {
+    fn render_over(&mut self, frame: HeldFrame, canvas: Option<&Draws>, picks: &[PixelPick]) {
         let HeldFrame {
             size,
             at,
@@ -7001,7 +7001,7 @@ fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
     // Past the frames after which a graph frees images left undeclared. Odd, because the images
     // that frames write and read by turns must go on in turn.
     const KEPT: u64 = 129;
-    const PICK: &[Pick] = &[Pick {
+    const PICK: &[PixelPick] = &[PixelPick {
         tag: 1,
         pixel: [0, 0],
     }];
@@ -7057,7 +7057,7 @@ fn a_still_blurred_view_is_kept_and_goes_on_as_if_drawn() {
 /// - the window's size, and the render scale: the view is drawn until it settles;
 /// - a blur of 0, as a page of graphics settings asks for: every frame draws it.
 fn a_kept_view_is_drawn_again_once_it_would_differ() {
-    const PICK: Pick = Pick {
+    const PICK: PixelPick = PixelPick {
         tag: 1,
         pixel: [0, 0],
     };
@@ -7129,11 +7129,11 @@ fn a_kept_view_is_drawn_again_once_it_would_differ() {
     // A pick on the canvas's sprite, and one on the floor.
     let before = keeping.renderer.frames_kept();
     let picks = [([30, 90], 0), ([96, 120], 1)];
-    let picks: Vec<(Pick, u64)> = (1..)
+    let picks: Vec<(PixelPick, u64)> = (1..)
         .zip(picks)
-        .map(|(tag, (pixel, id))| (Pick { tag, pixel }, id))
+        .map(|(tag, (pixel, id))| (PixelPick { tag, pixel }, id))
         .collect();
-    let asked: Vec<Pick> = picks.iter().map(|&(pick, _)| pick).collect();
+    let asked: Vec<PixelPick> = picks.iter().map(|&(pick, _)| pick).collect();
     keeping.render_over(frame, None, &asked);
     assert_eq!(keeping.renderer.frames_kept(), before, "a pick draws");
     assert!(keeping.keeps(frame), "drawn again after a pick");
@@ -7223,7 +7223,7 @@ fn an_hdr_output_shows_outlines_and_ui_and_reads_back_sdr() {
             read_view,
             ..stores.data(viewport, viewpoint, &draws)
         };
-        let ui = Ui {
+        let ui = EguiFrame {
             primitives: if painted { &primitives } else { &[] },
             textures: &mut output.textures_delta,
             pixels_per_point,
@@ -7300,7 +7300,7 @@ fn exposure_adapts_frame_by_frame_from_a_bright_view_to_a_dark_one() {
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [1.0; 3]);
     let lit = |stores: &mut Stores, log2: f32| {
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: math::libm::exp2f(log2),
             rotation: 0.0,
@@ -7418,7 +7418,7 @@ fn exposure_meters_between_its_percentiles() {
         [if y < size[1] / 2 { 0.0 } else { dark }; 3]
     });
     let shown = |stores: &mut Stores, texture| {
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture,
             luminance: 1.0,
             rotation: 0.0,
@@ -7537,7 +7537,7 @@ fn a_viewports_exposure_adapts_apart_from_the_games_own() {
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [1.0; 3]);
     let lit = |stores: &mut Stores, log2: f32| {
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: math::libm::exp2f(log2),
             rotation: 0.0,
@@ -7623,7 +7623,7 @@ fn an_exposure_jump_under_antialiasing_leaves_no_ghost() {
     let sky = sky_texture(&mut stores.textures, [256, 128], |x, y| {
         [if (x + y) % 2 == 0 { 1.0 } else { 0.01 }; 3]
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 4000.0,
         rotation: 0.0,
@@ -7782,12 +7782,12 @@ fn auto_exposed_frames_match_their_reference() {
     });
     let at = |stores: &mut Stores, darker: f32| {
         let dimmed = math::libm::exp2f(-darker);
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: 4000.0 * dimmed,
             rotation: 0.0,
         });
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(100_000.0 * dimmed),
             ..sun(Vec3::new(1.0, -2.0, -1.0), None)
         }];
@@ -8963,8 +8963,8 @@ fn lights_shade_as_gltf_defines() {
         draws.push_draw(Mat4::from_translation(at(i)), &draw, 0);
     }
     let pi = Vec3::splat(PI);
-    let sun = Light {
-        kind: LightKind::Directional,
+    let sun = RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::NEG_Z,
         color: pi,
@@ -9024,16 +9024,16 @@ fn lights_shade_as_gltf_defines() {
         );
     }
     let over_first = at(0) + Vec3::new(0.0, 0.0, 2.0);
-    let point = Light {
-        kind: LightKind::Point,
+    let point = RenderLight {
+        kind: RenderLightKind::Point,
         position: over_first,
         color: Vec3::splat(4.0 * PI),
         ..sun
     };
     let reach2 = (2.0_f32 / 2.5) * (2.0 / 2.5);
     let window = 1.0 - reach2 * reach2;
-    let spot = Light {
-        kind: LightKind::Spot {
+    let spot = RenderLight {
+        kind: RenderLightKind::Spot {
             inner: 0.1,
             outer: 0.2,
         },
@@ -9042,7 +9042,7 @@ fn lights_shade_as_gltf_defines() {
     let cases = [
         (point, [(0, lit(1.0))]),
         (
-            Light {
+            RenderLight {
                 range: Some(2.5),
                 ..point
             },
@@ -9118,8 +9118,8 @@ fn back_faces_flip_their_normal_maps() {
             MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
         draws.push_draw(transform, &draw, 0);
     }
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(PI),
@@ -9228,8 +9228,8 @@ fn lit_spheres_match_their_reference() {
             draws.push_draw(Mat4::from_translation(at), &draw, 0);
         }
     }
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(1.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(4.0),
@@ -9295,8 +9295,8 @@ fn many_lights_match_their_reference() {
     for row in 0..9 {
         for column in 0..9 {
             let at = Vec3::new(column as f32 * 1.5 - 6.0, 0.8, row as f32 * 1.5 - 6.0);
-            lights.push(Light {
-                kind: LightKind::Point,
+            lights.push(RenderLight {
+                kind: RenderLightKind::Point,
                 position: at,
                 direction: Vec3::NEG_Y,
                 color: colors[(row * 9 + column) % colors.len()],
@@ -9310,8 +9310,8 @@ fn many_lights_match_their_reference() {
         }
     }
     for at in [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]] {
-        lights.push(Light {
-            kind: LightKind::Spot {
+        lights.push(RenderLight {
+            kind: RenderLightKind::Spot {
                 inner: 0.3,
                 outer: 0.5,
             },
@@ -9322,8 +9322,8 @@ fn many_lights_match_their_reference() {
             shadow_distance: None,
         });
     }
-    lights.push(Light {
-        kind: LightKind::Point,
+    lights.push(RenderLight {
+        kind: RenderLightKind::Point,
         position: Vec3::new(0.0, 3.0, -9.0),
         direction: Vec3::NEG_Y,
         color: Vec3::new(2.0, 1.4, 0.8),
@@ -9401,7 +9401,7 @@ fn a_uniform_sky_lights_white_as_itself() {
     };
     // 2 times the luminance of 0.25 gives 0.5, below where brighter values clamp.
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [2.0; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 0.25,
         rotation: 0.0,
@@ -9533,7 +9533,7 @@ fn the_sky_shows_each_way_behind_the_world() {
         1 => colors[x as usize],
         _ => bottom,
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 8.0,
         rotation: 0.0,
@@ -9642,7 +9642,7 @@ fn sky_lit_spheres_match_their_reference() {
             [0.12, 0.09, 0.06]
         }
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -9751,7 +9751,7 @@ fn path_traced_metal_reflects_all_of_a_furnace() {
     let mut stores = Stores::default();
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -9843,7 +9843,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
     let viewport = filling([SIZE, SIZE]);
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -9865,7 +9865,7 @@ fn path_traced_rough_metal_scatters_as_its_microsurface() {
     };
     check(&mut stores, "the sky", albedo * SKY);
     stores.sky = None;
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(SUN),
         ..sun(Vec3::new(0.5, -1.0, 0.0), None)
     }];
@@ -9911,7 +9911,7 @@ fn path_traced_half_metal_shades_as_gltf_mixes_it() {
     let viewport = filling([SIZE, SIZE]);
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -9932,7 +9932,7 @@ fn path_traced_half_metal_shades_as_gltf_mixes_it() {
     };
     check(&mut stores, "the sky", albedo * SKY);
     stores.sky = None;
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(SUN),
         ..sun(Vec3::new(0.5, -1.0, 0.0), None)
     }];
@@ -9952,7 +9952,7 @@ fn path_traced_light_bounces_until_it_leaves_a_box_of_white_metal() {
     let mut stores = Stores::default();
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -10017,7 +10017,7 @@ fn path_traced_sunlight_matches_the_rasters() {
     let floor = MeshDraw::with_material(square, gray, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
     draws.push_draw(facing_up(40.0, Vec3::ZERO), &floor, 0);
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(2.0),
         ..sun(Vec3::new(0.3, -1.0, 0.2), None)
     }];
@@ -10129,7 +10129,7 @@ fn the_rasters_sky_light_matches_paths_traced() {
 }
 
 /// The sky-light tests' sky: a blue zenith to a pale horizon, brighter toward -X, over dark ground.
-fn graded_sky(textures: &mut Textures) -> Sky {
+fn graded_sky(textures: &mut Textures) -> SkyImage {
     let [width, height] = [128, 64];
     let texture = sky_texture(textures, [width, height], |x, y| {
         // How far up, from -1 straight down to 1 straight up, and round, from 0 at -X.
@@ -10148,7 +10148,7 @@ fn graded_sky(textures: &mut Textures) -> Sky {
             [0.12, 0.09, 0.06]
         }
     });
-    Sky {
+    SkyImage {
         texture,
         luminance: 1.0,
         rotation: 0.0,
@@ -10293,7 +10293,7 @@ fn the_rasters_lights_match_paths_traced() {
             LIGHTS_ERROR[1],
         ),
     ] {
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(lux),
             ..sun(along, None)
         }];
@@ -10405,7 +10405,7 @@ fn path_traced_light_accumulates_until_the_view_moves() {
     let sky = sky_texture(&mut stores.textures, [16, 8], |x, _| {
         if x < 8 { [0.6; 3] } else { [0.0; 3] }
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -10467,7 +10467,7 @@ fn path_traced_masks_cover_as_the_raster_draws_them() {
     let mut stores = Stores::default();
     const SKY: f32 = 0.5;
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [SKY; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -10611,7 +10611,7 @@ fn path_traced_light_is_even_where_a_normal_map_turns_from_the_view() {
     };
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -10924,7 +10924,7 @@ fn darkens_the_skys_light_near_what_hides_it(half: bool, reference: &str) {
     let mut renderer = renderer_occluding(WIDTH, HEIGHT, half);
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -11026,7 +11026,7 @@ fn ambient_occlusion_darkens_what_comes_into_view_in_the_second_pass() {
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -11042,7 +11042,7 @@ fn ambient_occlusion_darkens_what_comes_into_view_in_the_second_pass() {
     settle(&mut renderer, &mut stores, viewport, up, draws);
     drawn_again(&mut renderer, &mut stores, viewport, up, draws);
     let size = [WIDTH, HEIGHT];
-    let pick = Pick {
+    let pick = PixelPick {
         tag: 1,
         pixel: pixel_of(viewpoint, size, scene.ball),
     };
@@ -11082,7 +11082,7 @@ fn ambient_occlusion_averages_its_noise_away() {
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -11284,7 +11284,7 @@ const FLOOR_BALLS_APART: f32 = 0.8;
 /// It also sets a sky of 0.5 every way in the stores.
 fn floor_and_ball(stores: &mut Stores) -> (MeshDraw, MeshDraw) {
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -11539,13 +11539,13 @@ fn ambient_occlusion_leaves_the_lights_alone() {
     let mut renderer = renderer(WIDTH, HEIGHT);
     let mut stores = Stores::default();
     let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.0; 3]);
-    let sky = Sky {
+    let sky = SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
     };
     stores.sky = Some(sky);
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(2.0),
         ..sun(Vec3::new(1.0, -2.0, -1.0), Some(20.0))
     }];
@@ -11561,7 +11561,7 @@ fn ambient_occlusion_leaves_the_lights_alone() {
     let frame = |renderer: &mut Renderer,
                  stores: &mut Stores,
                  ambient_occlusion: Option<AmbientOcclusion>,
-                 sky: Option<Sky>,
+                 sky: Option<SkyImage>,
                  viewpoint: Viewpoint| {
         let data = RenderData {
             ambient_occlusion,
@@ -11630,7 +11630,7 @@ fn reflection_scene(
             [0.12, 0.09, 0.06]
         }
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -11787,7 +11787,7 @@ fn reflections_mirror_what_the_view_shows() {
     // With the sky twice as bright and the exposure an eighth, the mirrored sphere is a quarter as
     // bright too. Reflections take the kept colors as they are, exposed.
     let sky = stores.sky.expect("the scene's sky");
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         luminance: 2.0,
         ..sky
     });
@@ -11881,12 +11881,12 @@ fn reflections_mirror_what_lights_light_under_a_dark_sky() {
     let mut stores = Stores::default();
     let scene = reflection_scene(&mut stores, [0.05, 0.2, 0.4], None);
     let sky = stores.sky.expect("the scene's sky");
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         luminance: 0.0,
         ..sky
     });
     // From above and behind the camera, onto the spheres' fronts.
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(6.0),
         ..sun(Vec3::new(0.3, -1.0, -0.6), None)
     }];
@@ -12132,7 +12132,7 @@ fn backdrop_scene(
     color: Vec4,
 ) -> (Draws, Viewpoint) {
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [0.5; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
@@ -12296,7 +12296,7 @@ fn a_rough_balls_reflection_holds_still_as_the_view_turns() {
     let (mut draws, viewpoint) = backdrop_scene(&mut stores, 0.7, black, at, size, black);
     // A dark sky, so only the white ball's light shows, not the floor's too.
     let sky = stores.sky.expect("the scene's sky");
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         luminance: 0.0,
         ..sky
     });
@@ -12847,7 +12847,7 @@ fn specular_occlusion_dims_the_skys_reflection_by_the_way_to_the_eye() {
         ..Viewpoint::default()
     };
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [2.0; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 0.25,
         rotation: 0.0,
@@ -12957,13 +12957,13 @@ fn views_show_parts_of_shading_and_images_in_place_of_light() {
         ..Viewpoint::default()
     };
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [1.0; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 0.25,
         rotation: 0.0,
     });
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(1.0),
@@ -13203,8 +13203,8 @@ fn a_part_of_shading_shows_no_particles_and_unlit_draws_as_unlit_materials() {
         },
         ..Viewpoint::default()
     };
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(0.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(1.0),
@@ -13368,14 +13368,14 @@ fn the_light_shows_as_what_surfaces_diffuse_and_what_they_reflect() {
         ..Viewpoint::default()
     };
     let sky = sky_texture(&mut stores.textures, [128, 64], |_, _| [1.0; 3]);
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 0.25,
         rotation: 0.0,
     });
     // From the viewpoint, so each highlight faces it.
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::NEG_Z,
         color: Vec3::splat(1.0),
@@ -13496,8 +13496,8 @@ fn a_small_smooth_balls_highlight_holds_as_it_moves_within_a_pixel() {
         ..Material::default()
     });
     let draw = MeshDraw::with_material(ball, material, &stores.materials, &mut stores.shaders);
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::NEG_Z,
         color: Vec3::splat(0.05),
@@ -13644,8 +13644,8 @@ fn a_bumpy_planes_highlight_holds_as_it_shrinks() {
     });
     let square = model_square(&mut stores.meshes);
     let draw = MeshDraw::with_material(square, material, &stores.materials, &mut stores.shaders);
-    stores.lights = vec![Light {
-        kind: LightKind::Directional,
+    stores.lights = vec![RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::NEG_Z,
         color: Vec3::ONE,
@@ -13706,21 +13706,21 @@ fn specular_glossiness_shades_as_its_metallic_roughness_equal() {
             [0.15, 0.1, 0.05]
         }
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0,
         rotation: 0.0,
     });
-    let sun = Light {
-        kind: LightKind::Directional,
+    let sun = RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(1.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(2.0),
         range: None,
         shadow_distance: None,
     };
-    let point = Light {
-        kind: LightKind::Point,
+    let point = RenderLight {
+        kind: RenderLightKind::Point,
         position: Vec3::new(-1.0, 1.0, 2.0),
         color: Vec3::splat(3.0),
         ..sun
@@ -13862,11 +13862,11 @@ fn a_skys_sun_lights_once() {
     for scale in [1.0, 1.0e-3] {
         let luminance = 1.0e6 * scale;
         // The light the sun stands for, and one twice as bright another way.
-        let found = Light {
+        let found = RenderLight {
             color: Vec3::splat((6260.0 - 0.1) * solid_angle * luminance),
             ..sun(-to_sun, Some(100.0))
         };
-        let other = Light {
+        let other = RenderLight {
             color: found.color * 2.0,
             ..sun(Vec3::new(0.0, -2.0, -1.0), Some(100.0))
         };
@@ -13886,7 +13886,7 @@ fn a_skys_sun_lights_once() {
         let with = sky_pixels(SKY, texel(true));
         let replaced = (stores.textures).replace("sky", sky, SKY, with, Texels::Hdr);
         replaced.expect("a sky with its sun");
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance,
             rotation: 0.0,
@@ -13954,12 +13954,12 @@ fn a_skys_bright_cloud_isnt_its_sun() {
         }
     };
     let sky = sky_texture(&mut stores.textures, SKY, texel(true));
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 1.0e6,
         rotation: 0.0,
     });
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(1.0e5),
         ..sun(Vec3::NEG_Y, None)
     }];
@@ -14067,7 +14067,7 @@ fn a_turned_sky_shows_and_lights_as_its_image_turned() {
         frame_pixels(renderer)
     };
     let sky = sky_texture(&mut stores.textures, SKY, texel(128));
-    let at = |rotation| Sky {
+    let at = |rotation| SkyImage {
         texture: sky,
         luminance: 1.0e6,
         rotation,
@@ -14434,8 +14434,8 @@ fn fog_dims_and_lights_as_its_integral_says() {
         anisotropy: 0.5,
     };
     let to_sun = Vec3::new(1.0, 0.2, -1.0).normalize();
-    let sun_light = Light {
-        kind: LightKind::Directional,
+    let sun_light = RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: -to_sun,
         color: Vec3::splat(0.8),
@@ -14597,13 +14597,13 @@ impl FoggedScene {
                 [0.1, 0.08, 0.06]
             }
         });
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: 1.0,
             rotation: 0.0,
         });
-        stores.lights = vec![Light {
-            kind: LightKind::Directional,
+        stores.lights = vec![RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction: -Vec3::new(0.6, 0.25, -1.0).normalize(),
             color: Vec3::new(3.0, 2.8, 2.4),
@@ -14929,7 +14929,7 @@ fn atmospheres_match_their_references() {
         ("atmosphere_sunset", toward_sun(0.03, 0.3), 12.0),
     ];
     for (name, to_sun, ev100) in skies {
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(120_000.0),
             ..sun(-to_sun, Some(30.0))
         }];
@@ -15011,7 +15011,7 @@ fn the_suns_disk_shows_the_transmittance() {
     let viewport = filling([SIZE, SIZE]);
     for zenith in [0.0_f32, 60.0, 85.0] {
         let to_sun = toward_sun(FRAC_PI_2 - math::to_radians(zenith), 0.0);
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(solid_angle),
             ..sun(-to_sun, None)
         }];
@@ -15156,7 +15156,7 @@ fn the_haze_dims_and_lights_what_is_far() {
     let mut lights = Vec::new();
     for far in [5000.0, 20_000.0] {
         let (through, from_sun, from_ground) = level_way(far);
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(SUN),
             ..sun(-toward_sun(-0.5, 0.0), None)
         }];
@@ -15166,7 +15166,7 @@ fn the_haze_dims_and_lights_what_is_far() {
             (mean / through - 1.0).abs() < 0.08,
             "{far} m off, the glowing wall shows {shown}, not the transmittance {through}"
         );
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(SUN),
             ..sun(Vec3::NEG_Y, None)
         }];
@@ -15226,7 +15226,7 @@ fn the_skys_light_falls_smoothly_through_dusk() {
     };
     let at = |stores: &mut Stores, elevation: f32| {
         let to_sun = toward_sun(math::to_radians(elevation), 0.0);
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(120_000.0),
             ..sun(-to_sun, None)
         }];
@@ -15290,12 +15290,12 @@ fn an_image_sky_renders_as_it_did_before_an_atmosphere() {
             [0.15, 0.1, 0.05]
         }
     });
-    stores.sky = Some(Sky {
+    stores.sky = Some(SkyImage {
         texture: sky,
         luminance: 8000.0,
         rotation: 0.0,
     });
-    stores.lights = vec![Light {
+    stores.lights = vec![RenderLight {
         color: Vec3::splat(100_000.0),
         ..sun(Vec3::new(1.0, -1.0, -1.0), Some(20.0))
     }];
@@ -15353,9 +15353,9 @@ fn facing_up(size: f32, at: Vec3) -> Mat4 {
 }
 
 /// A white 1-lux directional light along `direction`, shadowing `shadow_distance` ahead, if given.
-fn sun(direction: Vec3, shadow_distance: Option<f32>) -> Light {
-    Light {
-        kind: LightKind::Directional,
+fn sun(direction: Vec3, shadow_distance: Option<f32>) -> RenderLight {
+    RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: direction.normalize(),
         color: Vec3::ONE,
@@ -16051,8 +16051,8 @@ fn lights_past_the_cap_keep_the_sun_and_the_nearest(log: &Path) {
     let white = MeshDraw::with_material(square, white, &stores.materials, &mut stores.shaders);
     let mut draws = Draws::default();
     draws.push_draw(Mat4::from_scale(Vec3::splat(4.0)), &white, 0);
-    let point = |position, color| Light {
-        kind: LightKind::Point,
+    let point = |position, color| RenderLight {
+        kind: RenderLightKind::Point,
         position,
         direction: Vec3::NEG_Z,
         color,
@@ -16060,11 +16060,11 @@ fn lights_past_the_cap_keep_the_sun_and_the_nearest(log: &Path) {
         shadow_distance: None,
     };
     let far = (0..40_000).map(|i| point(Vec3::new(1000.0 + i as f32, 0.0, 0.0), Vec3::Z));
-    let red = Light {
+    let red = RenderLight {
         range: Some(5.0),
         ..point(Vec3::new(0.0, 0.0, 1.0), Vec3::new(2.0, 0.0, 0.0))
     };
-    let green_sun = Light {
+    let green_sun = RenderLight {
         color: Vec3::new(0.0, 2.0, 0.0),
         ..sun(Vec3::NEG_Z, Some(20.0))
     };
@@ -16235,8 +16235,8 @@ fn a_world_that_fit_draws_again_after_two_different_spikes() {
     for i in 0..1 << 19 {
         squares.push(square, blended, place(1000.0 + i as f32, 0.0), gray);
     }
-    let point = |i: u32| Light {
-        kind: LightKind::Point,
+    let point = |i: u32| RenderLight {
+        kind: RenderLightKind::Point,
         position: Vec3::new(1000.0 + i as f32, 0.0, 0.0),
         direction: Vec3::NEG_Z,
         color: Vec3::ONE,
@@ -16776,7 +16776,7 @@ fn occlusion_culled(occluded: bool) {
         let mut stores = Stores::default();
         if occluded {
             let sky = sky_texture(&mut stores.textures, [64, 32], |_, _| [0.5; 3]);
-            stores.sky = Some(Sky {
+            stores.sky = Some(SkyImage {
                 texture: sky,
                 luminance: 1.0,
                 rotation: 0.0,
@@ -17201,7 +17201,7 @@ fn meshlets_draw_as_their_indices_do(mesh_shaders: bool) {
             let transform = Mat4::from_scale_rotation_translation(scale, Quat::IDENTITY, at);
             draws.push_draw(transform, draw, 2 + i as u64);
         }
-        stores.lights = vec![Light {
+        stores.lights = vec![RenderLight {
             color: Vec3::splat(4.0),
             ..sun(Vec3::new(0.9, -0.8, 0.7), Some(30.0))
         }];
@@ -17309,11 +17309,11 @@ fn shadowed_models_match_their_reference() {
     draws.push_draw(upright, &plate, 0);
     // The dim front light, then the shadowing one.
     stores.lights = vec![
-        Light {
+        RenderLight {
             color: Vec3::splat(0.6),
             ..sun(Vec3::new(-0.3, -0.6, -1.0), None)
         },
-        Light {
+        RenderLight {
             color: Vec3::splat(4.0),
             ..sun(Vec3::new(0.9, -0.8, 0.7), Some(20.0))
         },
@@ -17337,9 +17337,9 @@ fn shadowed_models_match_their_reference() {
 }
 
 /// The antialiasing tests' light, from the upper left, in front.
-fn front_light() -> Light {
-    Light {
-        kind: LightKind::Directional,
+fn front_light() -> RenderLight {
+    RenderLight {
+        kind: RenderLightKind::Directional,
         position: Vec3::ZERO,
         direction: Vec3::new(1.0, -1.0, -1.0).normalize(),
         color: Vec3::splat(4.0),
@@ -17633,7 +17633,7 @@ fn a_far_scene_draws_as_at_the_origin_through_its_origins_move() {
         stores.lights = vec![front_light()];
         // A uniform sky, whose light ambient occlusion darkens.
         let sky = sky_texture(&mut stores.textures, [8, 4], |_, _| [1.0; 3]);
-        stores.sky = Some(Sky {
+        stores.sky = Some(SkyImage {
             texture: sky,
             luminance: 0.6,
             rotation: 0.0,

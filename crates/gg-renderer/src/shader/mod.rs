@@ -259,7 +259,7 @@ impl Shaders {
     /// - Entry points: `vertex_main`, a vertex shader, and `fragment_main`, a fragment shader
     ///   returning a struct of two or three outputs and nothing else:
     ///   - the color, `float4 : SV_Target0`, linear RGBA, which may pass 1 (the view is HDR);
-    ///   - the ID, `uint2 : SV_Target1`, kept where the draw shows for [picks](crate::Pick):
+    ///   - the ID, `uint2 : SV_Target1`, kept where the draw shows for [picks](crate::PixelPick):
     ///     `ids[instance]`, read by the vertex shader and passed on `nointerpolation`, or 0 for no
     ///     entity;
     ///   - optionally the motion, `float4 : SV_Target2`: how far the point moved in the world since

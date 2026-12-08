@@ -364,7 +364,7 @@ mod tests {
     use crate::draw::{Scratch, draw_world};
     use crate::ecs::{Log, Operation};
     use crate::font::Fonts;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::transform::from_origin;
 
     fn at(x: f32, z: f32) -> Transform {
@@ -392,7 +392,7 @@ mod tests {
         draw_world(
             world,
             past,
-            &Placed::of(world, past, 0.5),
+            &Placements::of(world, past, 0.5),
             (0.5, DVec3::ZERO),
             None,
             gg_core::math::Quat::IDENTITY,

@@ -1,8 +1,8 @@
 //! The Inspector's items that games name, in a build without `dev`.
 //!
 //! A game's code compiles unchanged in both builds. The Inspector is a layer with [`Layer`]'s
-//! defaults. Its link is a handle whose calls change nothing. [`Placed`] is a development build's
-//! type, and the link never gives one.
+//! defaults. Its link is a handle whose calls change nothing. [`Placement`] is a development
+//! build's type, and the link never gives one.
 
 use crate::reflect::{Ident, Value};
 use crate::{EntityId, Layer};
@@ -10,7 +10,7 @@ use crate::{EntityId, Layer};
 #[path = "placed.rs"]
 mod placed;
 
-pub use placed::Placed;
+pub use placed::Placement;
 
 /// A layer that does nothing here, and the Entities and Inspector panels in a development build.
 ///
@@ -71,11 +71,11 @@ impl InspectorLink {
         true
     }
 
-    pub fn placed(&self) -> Option<Placed> {
+    pub fn placed(&self) -> Option<Placement> {
         None
     }
 
-    pub fn along(&self) -> Option<Vec<Placed>> {
+    pub fn along(&self) -> Option<Vec<Placement>> {
         None
     }
 

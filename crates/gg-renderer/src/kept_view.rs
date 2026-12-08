@@ -17,8 +17,8 @@ use gg_core::math::DVec3;
 
 use crate::{
     AmbientOcclusion, Antialiasing, Atmosphere, AutoExposure, ColorGrading, DepthOfField, Draws,
-    Fog, Lens, Light, MotionBlur, Reflections, RenderData, ShadowQuality, Sky, Tonemapper,
-    Viewpoint,
+    Fog, Lens, MotionBlur, Reflections, RenderData, RenderLight, ShadowQuality, SkyImage,
+    Tonemapper, Viewpoint,
 };
 
 /// How many frames in a row draw the view from the same inputs before it's kept.
@@ -41,7 +41,7 @@ struct Inputs {
     auto_exposure: Option<AutoExposure>,
     from_viewport: bool,
     time: f32,
-    sky: Option<Sky>,
+    sky: Option<SkyImage>,
     bloom: f32,
     color_grading: ColorGrading,
     ambient_occlusion: Option<AmbientOcclusion>,
@@ -141,7 +141,7 @@ pub(crate) struct KeptView {
     inputs: Option<Inputs>,
     /// Copies of the lights and draws, once a frame's `inputs` were the last's. So a view that's
     /// blurred while its time goes on copies nothing.
-    copies: Option<(Vec<Light>, Draws)>,
+    copies: Option<(Vec<RenderLight>, Draws)>,
     /// The frames in a row that drew the view from all of these.
     drawn: u32,
     shown: u64,
@@ -196,15 +196,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        Births, Bursts, Channel, DisplayOutput, Emission, EmitterShape, LightKind, Particles,
-        Pixels, Shaders, Sprite, Uploads, ViewMode, Viewport,
+        Births, Bursts, Channel, DisplayOutput, Emission, EmitterShape, Particles, Pixels,
+        RenderLightKind, Shaders, Sprite, Uploads, ViewMode, Viewport,
     };
 
     /// A change to a frame's data.
     type Change = for<'a> fn(RenderData<'a>) -> RenderData<'a>;
 
-    const LIGHT: Light = Light {
-        kind: LightKind::Point,
+    const LIGHT: RenderLight = RenderLight {
+        kind: RenderLightKind::Point,
         position: Vec3::ZERO,
         direction: Vec3::NEG_Y,
         color: Vec3::ONE,
@@ -414,7 +414,7 @@ mod tests {
                 ..data
             },
             |data| RenderData {
-                sky: Some(Sky {
+                sky: Some(SkyImage {
                     texture: crate::Texture::WHITE,
                     luminance: 1.0,
                     rotation: 0.0,

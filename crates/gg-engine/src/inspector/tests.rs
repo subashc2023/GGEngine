@@ -4537,7 +4537,7 @@ mod remote {
         assert!(has(&texts, &format!("Children: {kid_id}")), "{texts:?}");
         // Placed in world space by the read that shows it, the Inspector's first reach.
         let placed = inspector.link().placed().expect("placed");
-        let expected = Placed {
+        let expected = Placement {
             id: hero_id,
             local: Transform::IDENTITY,
             space: crate::ecs::GlobalTransform::IDENTITY,

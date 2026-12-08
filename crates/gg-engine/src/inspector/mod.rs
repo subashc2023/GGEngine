@@ -39,7 +39,7 @@ use fields::{Fields, Slot};
 use inspected::{Inspected, Pending};
 pub use link::{InspectorLink, Play};
 use link::{Linked, Linking, Picking, links_field};
-pub use placed::Placed;
+pub use placed::Placement;
 use presets::Preset;
 use remote::Remote;
 

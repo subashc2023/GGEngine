@@ -16,7 +16,7 @@ use gg_core::math::{Mat4, Vec3};
 use gg_core::{Result, label};
 use gg_gpu::{ComputePass, ComputePipeline, Device, Frame, Graph, ImageId, PassId};
 
-use crate::{Light, LightKind};
+use crate::{RenderLight, RenderLightKind};
 
 static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/fogging.spv"));
 
@@ -137,7 +137,12 @@ impl FogData {
     ///
     /// The fog is lit from all around by the sky's luminance `sky`, or by its own without a sky.
     /// It's also lit by [`sun`].
-    pub(crate) fn new(fog: Option<Fog>, sky: Option<f32>, lights: &[Light], exposure: f32) -> Self {
+    pub(crate) fn new(
+        fog: Option<Fog>,
+        sky: Option<f32>,
+        lights: &[RenderLight],
+        exposure: f32,
+    ) -> Self {
         let Some(fog) = fog.filter(Fog::shows) else {
             return Self::default();
         };
@@ -165,10 +170,10 @@ impl FogData {
 ///
 /// The sun is the brightest directional light that shines some way. Among equals it's the first,
 /// like for shadows.
-fn sun(lights: &[Light]) -> Option<(Vec3, Vec3)> {
+fn sun(lights: &[RenderLight]) -> Option<(Vec3, Vec3)> {
     let luminance = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     (lights.iter())
-        .filter(|light| light.kind == LightKind::Directional && luminance(light.color) > 0.0)
+        .filter(|light| light.kind == RenderLightKind::Directional && luminance(light.color) > 0.0)
         .filter_map(|light| Some((-light.direction.try_normalize()?, light.color)))
         .reduce(|best, next| {
             if luminance(next.1) > luminance(best.1) {
@@ -258,9 +263,9 @@ impl FogPass {
 mod tests {
     use super::*;
 
-    fn directional(direction: Vec3, color: Vec3) -> Light {
-        Light {
-            kind: LightKind::Directional,
+    fn directional(direction: Vec3, color: Vec3) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction,
             color,
@@ -275,8 +280,8 @@ mod tests {
     fn fog_takes_its_light_from_the_sky_or_its_own_and_the_brightest_sun() {
         let lights = [
             directional(Vec3::NEG_Y, Vec3::splat(2.0)),
-            Light {
-                kind: LightKind::Point,
+            RenderLight {
+                kind: RenderLightKind::Point,
                 ..directional(Vec3::NEG_Y, Vec3::splat(100.0))
             },
             directional(Vec3::new(0.0, 0.0, -3.0), Vec3::new(1.0, 4.0, 1.0)),

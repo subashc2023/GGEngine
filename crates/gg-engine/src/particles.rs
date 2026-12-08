@@ -492,7 +492,7 @@ mod tests {
     use crate::draw::{self, Scratch};
     use crate::font::Fonts;
     use crate::interpolation::Past;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::{Transform, World};
     use gg_renderer::{Draws, Shaders, Textures};
 
@@ -618,7 +618,7 @@ mod tests {
         draw::draw_world(
             world,
             &past,
-            &Placed::of(world, &past, 1.0),
+            &Placements::of(world, &past, 1.0),
             (1.0, DVec3::ZERO),
             None,
             gg_core::math::Quat::IDENTITY,

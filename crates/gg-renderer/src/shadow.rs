@@ -21,7 +21,7 @@ use bytemuck::NoUninit;
 use gg_core::math::camera::rh::view;
 use gg_core::math::{Mat4, Vec2, Vec3, Vec4, libm};
 
-use crate::{Light, LightKind, Projection, Viewpoint};
+use crate::{Projection, RenderLight, RenderLightKind, Viewpoint};
 
 /// Cascades per light, each its own shadow map.
 pub(crate) const CASCADES: usize = 4;
@@ -33,8 +33,8 @@ pub(crate) const OUTLINE: usize = 6;
 ///
 /// Most of shadows' cost is drawing what casts them, once for each of the four maps that it's in.
 /// So `Low` leaves out what's too small to see cast, and the maps' size matters mostly to their
-/// memory. Every quality reaches as far as the light says ([`Light::shadow_distance`]), because a
-/// camera far from what it shows would lose all its shadows with the reach.
+/// memory. Every quality reaches as far as the light says ([`RenderLight::shadow_distance`]),
+/// because a camera far from what it shows would lose all its shadows with the reach.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ShadowQuality {
     /// In maps of 1,024 texels a side, which take 16 MiB. What reaches fewer than 4 of a map's
@@ -95,13 +95,13 @@ const FADE_FROM: f32 = 0.9;
 ///
 /// The first among equals wins. A caster is directional, has some light, shines some way, and has a
 /// finite, positive shadow distance.
-pub(crate) fn caster(lights: &[Light]) -> Option<(usize, Vec3, f32)> {
-    let luminance = |light: &Light| light.color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+pub(crate) fn caster(lights: &[RenderLight]) -> Option<(usize, Vec3, f32)> {
+    let luminance = |light: &RenderLight| light.color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
     (lights.iter().enumerate())
         .filter_map(|(i, light)| {
             let distance = light.shadow_distance?;
             let direction = light.direction.try_normalize()?;
-            let casts = light.kind == LightKind::Directional
+            let casts = light.kind == RenderLightKind::Directional
                 && light.color.cmpgt(Vec3::ZERO).any()
                 && distance > 0.0
                 && distance.is_finite();
@@ -422,9 +422,9 @@ mod tests {
 
     /// A directional light along `direction`, `brightness` times white, casting shadows to
     /// `distance`.
-    fn sun(direction: Vec3, distance: Option<f32>, brightness: f32) -> Light {
-        Light {
-            kind: LightKind::Directional,
+    fn sun(direction: Vec3, distance: Option<f32>, brightness: f32) -> RenderLight {
+        RenderLight {
+            kind: RenderLightKind::Directional,
             position: Vec3::ZERO,
             direction,
             color: Vec3::splat(brightness),
@@ -435,7 +435,7 @@ mod tests {
 
     /// The cascades of [`caster`]'s light among `lights`, all of which shaders read, fitted to
     /// `viewpoint` at `aspect`.
-    fn fitted(lights: &[Light], viewpoint: &Viewpoint, aspect: f32) -> Option<Cascades> {
+    fn fitted(lights: &[RenderLight], viewpoint: &Viewpoint, aspect: f32) -> Option<Cascades> {
         let (i, direction, distance) = caster(lights)?;
         let light = crate::light::shader_index(lights, i);
         let caster = (light, direction, distance);
@@ -489,8 +489,8 @@ mod tests {
         let view = looking(Vec3::ZERO, Quat::IDENTITY);
         let down = Vec3::NEG_Y;
         let lights = [
-            Light {
-                kind: LightKind::Point,
+            RenderLight {
+                kind: RenderLightKind::Point,
                 ..sun(down, Some(50.0), 9.0)
             },
             sun(down, None, 8.0),

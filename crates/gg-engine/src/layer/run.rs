@@ -39,7 +39,7 @@ use crate::physics::{
     CircleCollider2D, Joint2D, Joint3D, MeshCollider3D, Physics2D, Physics3D, RigidBody3D,
     SphereCollider3D,
 };
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::scene_files::SceneFiles;
 use crate::skins::Skins;
 use crate::state::{Kept, Store};
@@ -362,7 +362,7 @@ impl Context {
             world,
             scratch: Scratch::default(),
             past: Past::default(),
-            placed: Placed::default(),
+            placed: Placements::default(),
             tick_started: 0,
             opaque: OpaqueMeshes::default(),
             skins: Skins::default(),

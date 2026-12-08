@@ -7,7 +7,7 @@ use gg_core::math::{DVec3, Vec3};
 
 use crate::draw::DrawnTransforms;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::{Component, Parent, Reflect, Transform, World};
 
 /// How a [`Light`] shines.
@@ -97,19 +97,19 @@ impl Default for Light {
 impl Light {
     /// Returns the light the renderer shades with, at `position` from the frame's origin, along
     /// `direction`.
-    fn lit(&self, position: Vec3, direction: Vec3) -> gg_renderer::Light {
+    fn lit(&self, position: Vec3, direction: Vec3) -> gg_renderer::RenderLight {
         // KHR_lights_punctual keeps a spot's angles to 0 <= inner < outer <= a quarter turn. The
         // renderer also keeps them apart once inner reaches outer.
         let outer = self.outer_cone.clamp(0.0, FRAC_PI_2);
         let kind = match self.kind {
-            LightKind::Directional => gg_renderer::LightKind::Directional,
-            LightKind::Point => gg_renderer::LightKind::Point,
-            LightKind::Spot => gg_renderer::LightKind::Spot {
+            LightKind::Directional => gg_renderer::RenderLightKind::Directional,
+            LightKind::Point => gg_renderer::RenderLightKind::Point,
+            LightKind::Spot => gg_renderer::RenderLightKind::Spot {
                 inner: self.inner_cone.clamp(0.0, outer),
                 outer,
             },
         };
-        gg_renderer::Light {
+        gg_renderer::RenderLight {
             kind,
             position,
             direction,
@@ -126,7 +126,7 @@ impl Light {
 /// nothing.
 #[derive(Default)]
 pub(crate) struct Lit {
-    lights: Vec<gg_renderer::Light>,
+    lights: Vec<gg_renderer::RenderLight>,
     /// When the lights were last found: the world's serial, its version and change tick then, and
     /// the frame's origin.
     seen: Option<(u64, u64, u64, DVec3)>,
@@ -137,7 +137,7 @@ pub(crate) struct Lit {
 
 impl Lit {
     /// The lights as last found.
-    pub(crate) fn lights(&self) -> &[gg_renderer::Light] {
+    pub(crate) fn lights(&self) -> &[gg_renderer::RenderLight] {
         &self.lights
     }
 
@@ -156,7 +156,7 @@ impl Lit {
         &mut self,
         world: &World,
         past: &Past,
-        placed: &Placed,
+        placed: &Placements,
         (alpha, origin): (f32, DVec3),
         started: u64,
     ) {
@@ -212,9 +212,9 @@ impl Lit {
 pub(crate) fn lights(
     world: &World,
     past: &Past,
-    placed: &Placed,
+    placed: &Placements,
     (alpha, origin): (f32, DVec3),
-    lit: &mut Vec<gg_renderer::Light>,
+    lit: &mut Vec<gg_renderer::RenderLight>,
 ) {
     lit.clear();
     let (Some(light), Some(transform)) =
@@ -277,7 +277,7 @@ mod tests {
         lights(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             &mut lit,
         );
@@ -291,7 +291,7 @@ mod tests {
         );
         assert!(light.direction.abs_diff_eq(Vec3::NEG_X, 1e-6), "{light:?}");
         assert_eq!(light.color, Vec3::new(8.0, 4.0, 2.0));
-        let gg_renderer::LightKind::Spot { inner, outer } = light.kind else {
+        let gg_renderer::RenderLightKind::Spot { inner, outer } = light.kind else {
             panic!("a spot: {light:?}");
         };
         assert_eq!((inner, outer), (FRAC_PI_2, FRAC_PI_2));
@@ -333,7 +333,8 @@ mod tests {
         let carried = world.spawn((Transform::default(), point));
         world.set_parent(carried, Some(parent)).expect("no cycle");
         world.spawn(Transform::default());
-        let (mut past, mut placed, mut kept) = (Past::default(), Placed::default(), Lit::default());
+        let (mut past, mut placed, mut kept) =
+            (Past::default(), Placements::default(), Lit::default());
         let mut started = 0;
         type Change = fn(&mut World, [Entity; 3]);
         let frames: [(&str, bool, f32, Change); 11] = [

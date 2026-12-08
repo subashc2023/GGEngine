@@ -15,7 +15,7 @@ use gg_renderer::{Draws, Mesh, MeshDraw, Meshes, ModelMesh, PackedVertex};
 
 use crate::ecs::node_id;
 use crate::model::Made;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::{Entity, ModelRoot, World};
 
 /// The skinned entities' own meshes, kept from frame to frame.
@@ -89,7 +89,7 @@ impl Skins {
     pub(crate) fn find(
         &mut self,
         world: &World,
-        placed: &Placed,
+        placed: &Placements,
         made: &[Made],
         meshes: &mut Meshes,
         draws: &mut Draws,

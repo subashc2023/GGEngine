@@ -21,7 +21,7 @@ use crate::motor_juice::{self, Squashes};
 use crate::opaque::checked;
 use crate::parallax::Shifts;
 use crate::particles::{Clock, Emitters, ParticleEmitter};
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::sand::SandTextures;
 use crate::tile_light::{self, TileLights};
 use crate::tile_map::Window;
@@ -234,7 +234,7 @@ struct Group {
 pub(crate) fn draw_world(
     world: &World,
     past: &Past,
-    placed: &Placed,
+    placed: &Placements,
     (alpha, origin): (f32, DVec3),
     view: Option<DVec3>,
     facing: Quat,
@@ -1048,7 +1048,7 @@ impl Scratch {
 /// them draw this frame, but those `fogs` hide.
 fn standing_on<'w>(
     world: &'w World,
-    placed: &'w Placed,
+    placed: &'w Placements,
     fogs: &'w Fogs,
     entity: Entity,
 ) -> impl Iterator<Item = Standing> + 'w {
@@ -1191,7 +1191,7 @@ enum Drawn<'a> {
 pub(crate) struct DrawnTransforms<'a> {
     world: &'a World,
     past: &'a Past,
-    placed: &'a Placed,
+    placed: &'a Placements,
     alpha: f32,
     origin: DVec3,
     transform: ComponentId,
@@ -1202,7 +1202,7 @@ impl<'a> DrawnTransforms<'a> {
     pub(crate) fn new(
         world: &'a World,
         past: &'a Past,
-        placed: &'a Placed,
+        placed: &'a Placements,
         alpha: f32,
         origin: DVec3,
     ) -> Option<Self> {
@@ -1675,7 +1675,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -1725,7 +1725,7 @@ mod tests {
             draw_world(
                 world,
                 &Past::default(),
-                &Placed::of(world, &Past::default(), 1.0),
+                &Placements::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
                 Quat::IDENTITY,
@@ -1858,7 +1858,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -1874,7 +1874,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -1940,7 +1940,7 @@ mod tests {
             draw_world(
                 world,
                 &Past::default(),
-                &Placed::of(world, &Past::default(), 1.0),
+                &Placements::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
                 Quat::IDENTITY,
@@ -1954,7 +1954,7 @@ mod tests {
             draw_world(
                 world,
                 &Past::default(),
-                &Placed::of(world, &Past::default(), 1.0),
+                &Placements::of(world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
                 Quat::IDENTITY,
@@ -2105,7 +2105,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2159,7 +2159,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2237,7 +2237,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2297,7 +2297,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2367,7 +2367,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2418,7 +2418,7 @@ mod tests {
             draw_world(
                 &world,
                 &Past::default(),
-                &Placed::of(&world, &Past::default(), 1.0),
+                &Placements::of(&world, &Past::default(), 1.0),
                 (1.0, DVec3::ZERO),
                 None,
                 Quat::IDENTITY,
@@ -2458,7 +2458,7 @@ mod tests {
                 draw_world(
                     &world,
                     &Past::default(),
-                    &Placed::of(&world, &Past::default(), 1.0),
+                    &Placements::of(&world, &Past::default(), 1.0),
                     (1.0, at),
                     None,
                     Quat::IDENTITY,
@@ -2519,7 +2519,7 @@ mod tests {
                 draw_world(
                     &world,
                     &Past::default(),
-                    &Placed::of(&world, &Past::default(), 1.0),
+                    &Placements::of(&world, &Past::default(), 1.0),
                     (1.0, DVec3::ZERO),
                     None,
                     Quat::IDENTITY,
@@ -2574,7 +2574,7 @@ mod tests {
                 draw_world(
                     &world,
                     &Past::default(),
-                    &Placed::of(&world, &Past::default(), 1.0),
+                    &Placements::of(&world, &Past::default(), 1.0),
                     (1.0, DVec3::ZERO),
                     None,
                     Quat::IDENTITY,
@@ -2650,7 +2650,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2713,7 +2713,7 @@ mod tests {
         draw_world(
             world,
             past,
-            &Placed::of(world, past, alpha),
+            &Placements::of(world, past, alpha),
             (alpha, DVec3::ZERO),
             None,
             Quat::IDENTITY,
@@ -2993,7 +2993,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             facing,
@@ -3034,7 +3034,7 @@ mod tests {
         draw_world(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,

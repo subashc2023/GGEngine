@@ -838,7 +838,7 @@ pub(crate) fn light_at(world: &World, at: Vec2, height: f32) -> Option<Vec3> {
 #[cfg(test)]
 pub(crate) fn light_from(world: &World, origin: DVec3, at: Vec2, height: f32) -> Option<Vec3> {
     let past = crate::interpolation::Past::default();
-    let placed = crate::placed::Placed::default();
+    let placed = crate::placed::Placements::default();
     let drawn = DrawnTransforms::new(world, &past, &placed, 1.0, origin)?;
     let mut lights = TileLights::default();
     let mut worlds = WorldsDrawn::default();

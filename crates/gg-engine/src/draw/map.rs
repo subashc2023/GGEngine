@@ -422,7 +422,7 @@ mod tests {
     use super::{BYTES, SIDE, texels};
     use crate::font::Fonts;
     use crate::interpolation::Past;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::{Entity, Transform, World};
 
     /// A square sprite of `color`, `side` units wide, at `at`.
@@ -451,7 +451,7 @@ mod tests {
         draw_world(
             world,
             &past,
-            &Placed::of(world, &past, 1.0),
+            &Placements::of(world, &past, 1.0),
             (1.0, DVec3::ZERO),
             None,
             Quat::IDENTITY,

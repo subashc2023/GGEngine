@@ -17,7 +17,7 @@ use crate::{EntityId, Transform};
 ///
 /// [`World::global_transform`]: crate::World::global_transform
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Placed {
+pub struct Placement {
     /// The pick's ID.
     pub id: EntityId,
     /// Its own transform.

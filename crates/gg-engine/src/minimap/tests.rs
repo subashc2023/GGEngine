@@ -7,7 +7,7 @@ use super::*;
 use crate::canvas::Drawn;
 use crate::font::Fonts;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::{Tile, World};
 
 /// A minimap sits `margin` in from the corner or edge its anchor names.
@@ -61,7 +61,7 @@ fn mapped() -> World {
 /// What `world`'s minimaps draw on the canvas, seen from `viewpoint`, and its area.
 fn drawn(world: &World, viewpoint: Option<Viewpoint>) -> (usize, Option<(Vec2, Vec2)>) {
     let past = Past::default();
-    let placed = Placed::of(world, &past, 1.0);
+    let placed = Placements::of(world, &past, 1.0);
     let drawn_transforms = DrawnTransforms::new(world, &past, &placed, 1.0, DVec3::ZERO);
     let drawn_transforms = drawn_transforms.expect("transforms");
     let fogs = Fogs::default();

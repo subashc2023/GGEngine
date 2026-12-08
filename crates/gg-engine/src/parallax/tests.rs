@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{Scratch, draw_world};
 use crate::font::Fonts;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 
 /// What `world` draws, seen from `view`.
 fn drawn(world: &World, view: Option<DVec3>) -> Draws {
@@ -14,7 +14,7 @@ fn drawn(world: &World, view: Option<DVec3>) -> Draws {
     draw_world(
         world,
         &past,
-        &Placed::of(world, &past, 1.0),
+        &Placements::of(world, &past, 1.0),
         (1.0, DVec3::ZERO),
         view,
         gg_core::math::Quat::IDENTITY,

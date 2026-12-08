@@ -4,7 +4,7 @@ use gg_core::math::{DVec3, Vec2, Vec3};
 
 use super::*;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::{Sprite, Tile};
 
 /// A map `columns` by `rows` of floor at `transform`, fogged by `fog`.
@@ -30,7 +30,7 @@ fn at(x: f64, y: f64) -> Transform {
 /// What a frame of `world` finds of its fog, drawn as the tick left it.
 fn found(world: &World, shown: bool) -> Fogs {
     let past = Past::default();
-    let placed = Placed::of(world, &past, 1.0);
+    let placed = Placements::of(world, &past, 1.0);
     let drawn = DrawnTransforms::new(world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
     let mut fogs = Fogs {
         shown,

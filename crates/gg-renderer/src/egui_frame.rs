@@ -22,14 +22,14 @@ static SPIRV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/egui.spv"));
 
 /// One frame of egui's output: meshes to draw, and texture changes to apply first. The renderer
 /// takes them, leaving them empty.
-pub struct Ui<'a> {
+pub struct EguiFrame<'a> {
     pub primitives: &'a [ClippedPrimitive],
     pub textures: &'a mut TexturesDelta,
     /// Physical pixels per egui point.
     pub pixels_per_point: f32,
 }
 
-impl Ui<'_> {
+impl EguiFrame<'_> {
     /// Whether it paints a [`ViewCallback`].
     pub(crate) fn draws_view(&self) -> bool {
         (self.primitives.iter()).any(|clipped| match &clipped.primitive {
@@ -96,7 +96,7 @@ impl UiPass {
 
     /// Makes the pipeline that draws `ui` into a target of `format`, if it draws anything and the
     /// pipeline isn't made yet. Must precede the frame that draws it.
-    pub(crate) fn prepare(&mut self, format: Format, ui: &Ui<'_>) -> Result<()> {
+    pub(crate) fn prepare(&mut self, format: Format, ui: &EguiFrame<'_>) -> Result<()> {
         if ui.primitives.is_empty() {
             return Ok(());
         }
@@ -104,7 +104,7 @@ impl UiPass {
     }
 
     /// Takes `ui`'s texture changes, for the next frame that renders.
-    pub(crate) fn queue(&mut self, ui: &mut Ui<'_>) {
+    pub(crate) fn queue(&mut self, ui: &mut EguiFrame<'_>) {
         #[expect(
             clippy::iter_over_hash_type,
             reason = "each texture's changes keep their order, and textures change apart"
@@ -180,7 +180,7 @@ impl UiPass {
     pub(crate) fn draw(
         &self,
         pass: &mut Pass<'_, '_>,
-        ui: &Ui<'_>,
+        ui: &EguiFrame<'_>,
         light: OutputLight,
         view: Option<&View<'_>>,
     ) -> Result<()> {

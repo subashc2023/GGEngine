@@ -502,7 +502,7 @@ pub(super) mod tests {
     use gg_core::math::DVec3;
 
     use super::*;
-    use crate::placed::Placed;
+    use crate::placed::Placements;
     use crate::reflect::Value;
     use crate::reflect::tests::{same_snapshots, snapshot};
     use crate::transform::from_origin;
@@ -840,7 +840,7 @@ pub(super) mod tests {
         draw::draw_world(
             &world,
             &past,
-            &Placed::of(&world, &past, 1.0),
+            &Placements::of(&world, &past, 1.0),
             (1.0, DVec3::ZERO),
             None,
             gg_core::math::Quat::IDENTITY,
@@ -858,7 +858,7 @@ pub(super) mod tests {
         );
         assert!(drawn.contains(&matrix), "{matrix} in {drawn}");
         let at = world.location(child).expect("alive");
-        let placed = Placed::of(&world, &past, 1.0);
+        let placed = Placements::of(&world, &past, 1.0);
         let drawn_transforms =
             DrawnTransforms::new(&world, &past, &placed, 1.0, DVec3::ZERO).expect("transforms");
         let (position, rotation) =

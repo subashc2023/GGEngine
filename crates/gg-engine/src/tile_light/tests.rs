@@ -5,7 +5,7 @@ use super::*;
 use crate::draw::{Scratch, draw_world};
 use crate::font::Fonts;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::{Tile, World};
 
 /// Rows of open sky over rock 40 rows deep, with a closed pocket at rows 20 to 22, columns 10 to
@@ -280,7 +280,7 @@ fn a_tile_world_far_out_lights_as_near() {
 /// frames allocated.
 fn lit_frames(world: &World) -> (bool, usize, u64) {
     let past = Past::default();
-    let placed = Placed::of(world, &past, 1.0);
+    let placed = Placements::of(world, &past, 1.0);
     let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
     let mut fonts = Fonts::new(&mut Textures::default());
     let mut scratch = Scratch::default();
@@ -358,7 +358,7 @@ fn lit_frames_probe() {
 
 fn lit_frames_probed(name: &str, world: &World) {
     let past = Past::default();
-    let placed = Placed::of(world, &past, 1.0);
+    let placed = Placements::of(world, &past, 1.0);
     let (mut draws, mut shaders) = (Draws::default(), Shaders::default());
     let mut fonts = Fonts::new(&mut Textures::default());
     let mut scratch = Scratch::default();

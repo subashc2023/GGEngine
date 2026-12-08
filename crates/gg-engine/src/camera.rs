@@ -18,7 +18,7 @@ use tracing::warn;
 use crate::draw::DrawnTransforms;
 use crate::ecs::Writable;
 use crate::interpolation::Past;
-use crate::placed::Placed;
+use crate::placed::Placements;
 use crate::reflect::{self, Digest, Field, Meta, Reflect, Result, Shape, Show, Type, Types, Value};
 use crate::{
     Actions, Binding, Component, Context, Entity, EntityId, Event, Key, MouseButton, Owner, Source,
@@ -405,7 +405,7 @@ pub(crate) fn checked<S: Display + PartialEq + Copy>(
 pub(crate) fn seen(
     world: &World,
     past: &Past,
-    placed: &Placed,
+    placed: &Placements,
     alpha: f32,
     player: Option<u8>,
     warned: &mut Option<Tie>,
@@ -797,7 +797,7 @@ mod tests {
         seen(
             world,
             &Past::default(),
-            &Placed::of(world, &Past::default(), 1.0),
+            &Placements::of(world, &Past::default(), 1.0),
             1.0,
             player,
             &mut None,
@@ -863,7 +863,7 @@ mod tests {
         let seen = seen(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             1.0,
             None,
             &mut warned,
@@ -882,7 +882,7 @@ mod tests {
         let seen = super::seen(
             &world,
             &Past::default(),
-            &Placed::of(&world, &Past::default(), 1.0),
+            &Placements::of(&world, &Past::default(), 1.0),
             1.0,
             None,
             &mut warned,
@@ -996,7 +996,7 @@ mod tests {
         draw_world(
             &world,
             &past,
-            &Placed::of(&world, &past, 0.5),
+            &Placements::of(&world, &past, 0.5),
             (0.5, DVec3::ZERO),
             None,
             gg_core::math::Quat::IDENTITY,
@@ -1010,7 +1010,7 @@ mod tests {
         let halfway = seen(
             &world,
             &past,
-            &Placed::of(&world, &past, 0.5),
+            &Placements::of(&world, &past, 0.5),
             0.5,
             None,
             &mut None,
@@ -1024,7 +1024,7 @@ mod tests {
         let headless = seen(
             &world,
             &past,
-            &Placed::of(&world, &past, 1.0),
+            &Placements::of(&world, &past, 1.0),
             1.0,
             None,
             &mut None,
@@ -1050,7 +1050,7 @@ mod tests {
             let halfway = seen(
                 world,
                 &past,
-                &Placed::of(world, &past, 0.5),
+                &Placements::of(world, &past, 0.5),
                 0.5,
                 None,
                 &mut None,

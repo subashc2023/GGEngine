@@ -53,7 +53,7 @@ use crate::main_loop::{Clock, Ran, Stepper, hand_off, run_frame, settings, start
 use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
 use crate::pads::Gamepads;
 use crate::pipeline_cache;
-use crate::placement::{self, Filling, Placement};
+use crate::placement::{self, Filling, WindowPlacement};
 use crate::pointer::WindowPointer;
 use crate::render_thread::{FrameUi, RenderThread};
 #[cfg(feature = "dev")]
@@ -194,7 +194,7 @@ struct Handler<'a> {
     /// What keeps the window's placement, in a run that does ([`placement`]).
     placements: Option<Store>,
     /// The placement that `placements` has.
-    placed: Option<Placement>,
+    placed: Option<WindowPlacement>,
     /// The window's opening in fullscreen, until it fills its monitor or its mode is set. While
     /// there's one, its placement isn't kept, because the player didn't choose it.
     filling: Option<Filling>,
@@ -300,7 +300,7 @@ impl Handler<'_> {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let _zone = gg_core::zone!();
         // As the player left it, else the app's size on the primary monitor, fitting the monitor.
-        self.placed = self.placements.as_ref().and_then(Placement::read);
+        self.placed = self.placements.as_ref().and_then(WindowPlacement::read);
         let kept = self.placed.clone();
         let monitors: Vec<_> = event_loop.available_monitors().collect();
         let monitor = (kept.as_ref())
@@ -478,7 +478,7 @@ impl Handler<'_> {
         };
         self.moved = None;
         let maximized = (self.placed.as_ref()).is_some_and(|placed| placed.maximized);
-        let Some(placement) = Placement::of(window, self.windowed, maximized) else {
+        let Some(placement) = WindowPlacement::of(window, self.windowed, maximized) else {
             return;
         };
         self.windowed = placement.size;

@@ -104,9 +104,10 @@ fn warn_draws(drawn: &Draws, [draws, params]: [&AtomicBool; 2], [what, what_para
 ///   parameters, textures among them. A mesh with levels of detail draws once per level its
 ///   instances draw at.
 /// - Draws draw both faces, except those of a material that isn't double-sided.
-/// - An ID is a 64-bit number the view writes where the draw shows, and [picks](crate::Pick) read
-///   it back. It's an entity's for a draw of the world's, and 0 for none, as [`push`](Self::push),
-///   [`push_sprite`](Self::push_sprite) and [`push_circle`](Self::push_circle) give.
+/// - An ID is a 64-bit number the view writes where the draw shows, and
+///   [picks](crate::PixelPick) read it back. It's an entity's for a draw of the world's, and 0 for
+///   none, as [`push`](Self::push), [`push_sprite`](Self::push_sprite) and
+///   [`push_circle`](Self::push_circle) give.
 /// - The renderer's [`Scene`](crate::Scene) draws where [`draw_scene`](Self::draw_scene) says, or
 ///   else first. Skinned meshes draw where the frame's skins move them ([`skin`](Self::skin)).
 ///   Emitters' particles draw among those that blend, where
