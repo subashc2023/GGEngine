@@ -53,13 +53,6 @@ fn png() -> Vec<u8> {
     image::tests::png(png::ColorType::Rgba, png::BitDepth::Eight, 2, &PIXELS, None)
 }
 
-/// `bytes` in base64, padded.
-fn encode(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    super::encode_base64(&mut text, bytes);
-    text
-}
-
 /// A GLB of `json`, and `bin` as its BIN chunk unless empty, each padded as glTF pads them.
 fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
     let pad = |bytes: &[u8], with: u8| {
@@ -505,7 +498,7 @@ fn a_gltf_reads_buffers_and_images_from_data_uris_and_files_beside_it() {
                 "byteLength": 60,
                 "uri": format!(
                     "data:application/octet-stream;base64,{}",
-                    encode(&positions_and_uvs)
+                    gg_core::base64::encode(&positions_and_uvs)
                 ),
             },
             {"byteLength": 12, "uri": "my%20data.bin"},
@@ -637,40 +630,6 @@ fn a_glb_that_doesnt_hold_together_is_refused() {
         let error = read_glb(&file).expect_err(case);
         assert_eq!(error.code(), code, "{case}: {error}");
         assert!(error.to_string().contains(problem), "{case}: {error}");
-    }
-}
-
-#[test]
-fn base64_decodes_as_rfc_4648_has_it() {
-    let vectors = [
-        ("", ""),
-        ("Zg==", "f"),
-        ("Zm8=", "fo"),
-        ("Zm9v", "foo"),
-        ("Zm9vYg==", "foob"),
-        ("Zm9vYmE=", "fooba"),
-        ("Zm9vYmFy", "foobar"),
-    ];
-    for (text, bytes) in vectors {
-        assert_eq!(base64(text).as_deref(), Some(bytes.as_bytes()), "{text}");
-    }
-    let every_byte: Vec<u8> = (0..=255).collect();
-    for length in [254, 255, 256] {
-        let bytes = &every_byte[..length];
-        assert_eq!(base64(&encode(bytes)).as_deref(), Some(bytes));
-    }
-    // Characters outside the alphabet (URL-safe base64's, say), and padding missing or misplaced.
-    for text in [
-        "Zm9v!A==",
-        "Zm9v YmFy",
-        "Zm9v-_==",
-        "Zg",
-        "Zg=",
-        "Z===",
-        "Zg==Zg==",
-        "Zm=v",
-    ] {
-        assert_eq!(base64(text), None, "{text}");
     }
 }
 
@@ -919,7 +878,10 @@ fn a_skin_or_clip_that_doesnt_hold_together_is_refused() {
 #[cfg(feature = "dev")]
 pub(crate) fn triangle_gltf(edit: impl FnOnce(&mut Value)) -> String {
     let (mut gltf, bin) = triangle();
-    let uri = format!("data:application/octet-stream;base64,{}", encode(&bin));
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        gg_core::base64::encode(&bin)
+    );
     gltf["buffers"][0]["uri"] = json!(uri);
     edit(&mut gltf);
     gltf.to_string()

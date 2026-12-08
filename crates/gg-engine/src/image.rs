@@ -1130,7 +1130,7 @@ pub(crate) mod tests {
             "PwD8v6+yK/Oev72K/A/p5+EP/Elv/EKv+Mh/4iV/xEr/AF5/5lP+p39i/wCp3+p//Uz4q/tH+0f9av8AqA+p/UP+Yr61",
             "/s/3X0peMf8Aio5/qL/wnf8AEG/+IN/6z/8AMZ/xEP8A1j/4iH/q9/1C8Df2R/ZH+o3/AFNP7Q/tT/mC+pf7X//Z",
         );
-        crate::gltf::base64(base64).expect("base64")
+        gg_core::base64::decode(base64).expect("base64")
     }
 
     const QUADRANTS: [[u8; 3]; 4] = [[200, 40, 40], [40, 160, 60], [50, 70, 190], [230, 210, 80]];
@@ -1145,7 +1145,7 @@ pub(crate) mod tests {
             "AQEBAQEBAQEBAQEBAQEBAQEB/8AAFAgAEAAQBEMRAE0RAFkRAEsRAP/EABgAAQEBAQEAAAAAAAAAAAAAAAoLCQcI/8QA",
             "FBABAAAAAAAAAAAAAAAAAAAAAP/aAA4EQwBNAFkASwAAPwBIAn4n5/CX+eA9QMZ3UBL1BBjOrQKMAR7Gd//Z",
         );
-        crate::gltf::base64(base64).expect("base64")
+        gg_core::base64::decode(base64).expect("base64")
     }
 
     /// The image `cmyk` holds, as YCCK from Windows' encoder at quality 100.
@@ -1166,7 +1166,7 @@ pub(crate) mod tests {
             "f/5hfqv+0fC/Ra4O/wCKcf8Ar1/wo/8AEZP+Iyf6sf8AMH/xDz/Vz/iHn+sP/UVxz/a/9r/68/8AUr/s/wDsv/mN+u/7",
             "J/fxX4z1+M9fjPX/2Q==",
         );
-        crate::gltf::base64(base64).expect("base64")
+        gg_core::base64::decode(base64).expect("base64")
     }
 
     /// `QUADRANTS` darkened by `cmyk`'s black ink.

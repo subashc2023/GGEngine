@@ -21,6 +21,7 @@ pub mod worker;
 
 use std::{
     ffi::OsString,
+    io::Write as _,
     path::{Path, PathBuf},
 };
 
@@ -93,6 +94,30 @@ fn base_in(os: &str, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> 
             .join("ggengine"),
     };
     Some(base)
+}
+
+/// Whether test `test` runs, which needs the program `find` looks for: Blender or a Craft app.
+///
+/// `skip`, an environment variable such as `GG_SKIP_BLENDER_TESTS`, skips it, as CI's jobs set it.
+/// Without it, a program not found skips the test, saying why, except in CI (`CI` set).
+///
+/// # Panics
+///
+/// - In CI, if the program isn't found and `skip` isn't set.
+pub fn test_runs<T>(test: &str, skip: &str, find: impl FnOnce() -> Result<T, Failure>) -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    if set(skip) {
+        println!("{test} skipped: {skip} is set");
+        return false;
+    }
+    let Err(failure) = find() else {
+        return true;
+    };
+    let message = failure.message;
+    assert!(!set("CI"), "{message}; {skip} skips it");
+    // Past libtest's capture, which keeps a passing test's prints.
+    let _ = writeln!(std::io::stderr(), "{test} skipped: {message}");
+    false
 }
 
 #[cfg(test)]

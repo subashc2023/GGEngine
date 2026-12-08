@@ -1170,7 +1170,7 @@ pub(crate) fn pack_world(file: &[u8]) -> io::Result<String> {
     let mut packed = String::with_capacity(characters + characters / PACKED_LINE + 1);
     // Three bytes make four characters, so each line but the last is whole groups of four.
     for line in bytes.chunks(PACKED_LINE / 4 * 3) {
-        crate::gltf::encode_base64(&mut packed, line);
+        gg_core::base64::encode_into(&mut packed, line);
         packed.push('\n');
     }
     Ok(packed)
@@ -1187,7 +1187,8 @@ pub(crate) fn unpack_world(packed: &str, size: usize) -> io::Result<Vec<u8>> {
     let _region = crate::hang::world(size);
     let invalid = |why: &str| io::Error::new(io::ErrorKind::InvalidData, why.to_owned());
     let joined: String = packed.lines().collect();
-    let bytes = crate::gltf::base64(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;
+    let bytes =
+        gg_core::base64::decode(&joined).ok_or_else(|| invalid("its lines aren't base64"))?;
     client::decompress(&bytes, None, size)
 }
 

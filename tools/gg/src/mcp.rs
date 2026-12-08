@@ -279,41 +279,7 @@ const TOOLS: &[Tool] = &[
                       and `build` check and build the project's recipes (art/NAME.art). `craft` \
                       runs `steps` in a headless Craft `app`; `pixel` makes sheets and `pictures` \
                       pixel art.",
-        properties: || {
-            json!({
-                "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "pixel"]},
-                "file": {"type": "string", "description": "A Python file to run"},
-                "code": {"type": "string", "description": "Python to run"},
-                "args": {"type": "object", "description": "The script's `args`"},
-                "port": {"type": "integer", "description": "The worker to run on"},
-                "timeout_s": {"type": "integer", "minimum": 1},
-                "keep": {"type": "boolean", "description": "Keep a worker started for this run"},
-                "count": {"type": "integer", "minimum": 1},
-                "tag": {"type": "string"},
-                "ports": {"type": "array", "items": {"type": "integer"}},
-                "name": {"type": "string", "description": "A look's name"},
-                "models": {"type": "array", "items": {"type": "string"}, "description": "glTF models' paths"},
-                "sheet": {"type": "string", "description": "The sheets' path, without extension"},
-                "look": {"type": "string", "description": "The look to bake in"},
-                "tile": {"type": "number", "description": "Metres a side of the tile cells are framed round"},
-                "directions": {"type": "integer", "minimum": 1},
-                "gutter": {"type": "integer", "minimum": 0},
-                "columns": {"type": "integer", "minimum": 0},
-                "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
-                "recipes": {"type": "array", "items": {"type": "string"}, "description": "Recipes' names"},
-                "force": {"type": "boolean"},
-                "app": {"type": "string", "enum": ["photocraft", "vectorcraft", "anicraft"]},
-                "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
-                "list": {"type": "string", "enum": ["tools", "commands"]},
-                "filter": {"type": "string", "description": "Commands whose entries hold this"},
-                "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors"},
-                "alpha": {"type": ["integer", "null"], "minimum": 1, "maximum": 255},
-                "colors": {"type": "integer", "minimum": 1, "maximum": 256},
-                "outline": {"type": "string", "description": "#rrggbb"},
-                "normals": {"type": "integer", "minimum": 1, "maximum": 256},
-                "exact": {"type": "boolean", "description": "Mark them exact in their ID files (true)"},
-            })
-        },
+        properties: crate::art::properties,
         required: &["action"],
     },
     Tool {
@@ -1418,7 +1384,7 @@ fn call_tool(pick: &Pick, params: &Value) -> Result<Value, String> {
         Ok(Ran::Image(result, pngs)) => {
             let mut content = vec![text(result)];
             for png in pngs {
-                let data = base64(&png);
+                let data = gg_core::base64::encode(&png);
                 content.push(json!({"type": "image", "data": data, "mimeType": "image/png"}));
             }
             json!({"content": content, "isError": false})
@@ -1722,25 +1688,6 @@ fn captured_as(taken: &[Box<RawValue>], listed: bool, inline: bool) -> Result<Ra
         })?);
     }
     Ok(Ran::Image(answer, pngs))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &byte)| n | u32::from(byte) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -2144,10 +2091,6 @@ mod tests {
                 assert!(properties.contains(&required), "{tool}: {required}");
             }
         }
-        // Each command gg calls with no parameters is a method.
-        for method in crate::NO_PARAMETERS {
-            assert!(gg_api::METHODS.contains(&method), "{method}");
-        }
     }
 
     /// A tool, its method, the request's fields, those the tool leaves out, those gg adds.
@@ -2209,20 +2152,6 @@ mod tests {
             "{",
         ] {
             assert!(matches!(served(other), Served::Other), "{other}");
-        }
-    }
-
-    #[test]
-    fn base64_is_rfc_4648s() {
-        let cases = [
-            ("", ""),
-            ("f", "Zg=="),
-            ("fo", "Zm8="),
-            ("foo", "Zm9v"),
-            ("foobar", "Zm9vYmFy"),
-        ];
-        for (bytes, encoded) in cases {
-            assert_eq!(base64(bytes.as_bytes()), encoded, "{bytes}");
         }
     }
 

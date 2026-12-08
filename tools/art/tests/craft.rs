@@ -2,8 +2,9 @@
 //! exports it, the export reads back at the colors drawn, and a write outside the write root is
 //! refused, leaving no file.
 //!
-//! An app whose command-line tool isn't found is skipped: `gg setup` installs them, and
-//! `GG_PHOTOCRAFT`, `GG_VECTORCRAFT` and `GG_ANICRAFT` name others.
+//! `GG_SKIP_CRAFT_TESTS` skips them, as CI's jobs set it. Without it, an app whose command-line
+//! tool isn't found fails its test in CI and skips it elsewhere, saying so. `gg setup` installs
+//! them, and `GG_PHOTOCRAFT`, `GG_VECTORCRAFT` and `GG_ANICRAFT` name others.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,11 +26,10 @@ fn folders(app: &str) -> (PathBuf, PathBuf) {
     (write, dir.join("outside.png"))
 }
 
-/// A session of `name`, or `None` with a line saying why it's skipped.
-fn session(name: &str, write: &Path) -> Option<Session> {
+/// A session of app `name` for test `test`, or `None` if the test is skipped.
+fn session(test: &str, name: &str, write: &Path) -> Option<Session> {
     let app = App::named(name).expect("an app");
-    if let Err(failure) = app.find() {
-        println!("skipped {name}: {}", failure.message);
+    if !gg_art::test_runs(test, "GG_SKIP_CRAFT_TESTS", || app.find()) {
         return None;
     }
     let roots = Roots {
@@ -70,7 +70,7 @@ fn refused(session: &mut Session, tool: &str, args: serde_json::Value, outside: 
 #[test]
 fn photocraft_draws_and_exports() {
     let (write, outside) = folders("photocraft");
-    let Some(mut app) = session("photocraft", &write) else {
+    let Some(mut app) = session("photocraft_draws_and_exports", "photocraft", &write) else {
         return;
     };
     app.done(
@@ -106,7 +106,7 @@ fn photocraft_draws_and_exports() {
 #[test]
 fn vectorcraft_draws_and_exports() {
     let (write, outside) = folders("vectorcraft");
-    let Some(mut app) = session("vectorcraft", &write) else {
+    let Some(mut app) = session("vectorcraft_draws_and_exports", "vectorcraft", &write) else {
         return;
     };
     app.command(
@@ -134,7 +134,7 @@ fn vectorcraft_draws_and_exports() {
 #[test]
 fn anicraft_animates_and_exports_a_sheet() {
     let (write, outside) = folders("anicraft");
-    let Some(mut app) = session("anicraft", &write) else {
+    let Some(mut app) = session("anicraft_animates_and_exports_a_sheet", "anicraft", &write) else {
         return;
     };
     let steps = json!([

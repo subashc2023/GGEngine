@@ -456,6 +456,7 @@ dependencies = [
  "ctt",
  "gg-api",
  "gg-art",
+ "gg-core",
  "gg-engine",
  "meshopt",
  "png",
@@ -1184,6 +1185,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gg-api",
  "gg-art",
+ "gg-core",
  "gg-sha256",
  "gg-ui",
  "object",
@@ -1212,6 +1214,7 @@ name = "gg-art"
 version = "0.1.0"
 dependencies = [
  "gg-api",
+ "gg-core",
  "gg-sha256",
  "libm",
  "png",

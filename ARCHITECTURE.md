@@ -84,7 +84,7 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
          gg-core               every crate may use gg-core
 ```
 
-- **`gg-core`:** math, logging, profiling and error types.
+- **`gg-core`:** math, logging, profiling, error types and base64.
 - **`gg-gpu`:** safe types over `ash`, including the render graph.
   - Safe code can't break the CPU side. Each type checks that its inputs came from its own device.
   - A leaked frame or pass fails the next call.
@@ -147,7 +147,7 @@ sandbox  editor   player       apps/: executables          gg  tools/: tools
 - **`tools/cook`:** `gg-cook`, the offline cooker of a game's [package](#project-state). It reuses
   `gg-engine`'s code to make each asset, so a package holds what a run would make.
 - **`tools/art`:** `gg-art`, `gg art`'s work ([Art](#art)): headless Blenders as workers, and
-  looks. It needs only `gg-api`, so `gg` builds without the engine.
+  looks. It needs `gg-api` and `gg-core`, not `gg-engine`, so `gg` builds without the engine.
 - **`tools/blender`:** Python that runs inside Blender, GPL-3.0-or-later. It's no crate: the
   workspace excludes it.
 

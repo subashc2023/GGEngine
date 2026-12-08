@@ -9,6 +9,8 @@ publish.workspace = true
 gg-api.workspace = true
 # `gg art`'s workers and looks.
 gg-art.workspace = true
+# MCP's images, in base64.
+gg-core.workspace = true
 # Its SHA-256, a crate of its own so that development builds optimize it.
 gg-sha256.workspace = true
 # `gg ui check`'s language: it checks UI files and themes as a game reads them.

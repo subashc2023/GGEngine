@@ -3733,4 +3733,76 @@ mod tests {
             Some("project.read")
         );
     }
+
+    /// The method that the command of `args` calls.
+    fn method_called(args: &[&str]) -> String {
+        match parsed(args) {
+            Ok(Command::Call { method, .. }) => method,
+            Ok(Command::Logs(..)) => "logs".to_owned(),
+            Err(failure) => panic!("{args:?}: {}", failure.message),
+            Ok(_) => panic!("{args:?} calls no method"),
+        }
+    }
+
+    /// Each of the game's methods is a command's, or `no_command` says why it has none. So a method
+    /// added to gg-api gets a command, or a reason here.
+    #[test]
+    fn each_method_is_a_commands_or_says_why_not() {
+        let commands: [&[&str]; 28] = [
+            &["step"],
+            &["scene", "save"],
+            &["capture"],
+            &["frames", "2", "frames"],
+            &["input", "[]"],
+            &["press", "play"],
+            &["viewport"],
+            &["overlays"],
+            &["pick", "1", "2"],
+            &["cast"],
+            &["world-to-screen", "Player"],
+            &["spectrogram", "hit.wav"],
+            &["fit-sound", "hit.wav", "hit.sound"],
+            &["refine-sound", "hit.sound", "hit.wav"],
+            &["entities"],
+            &["entity", "Player"],
+            &["get", "Player", "Transform"],
+            &["types"],
+            &["assets"],
+            &["snapshot"],
+            &["apply", "[]"],
+            &["save-prefab", "Player"],
+            &["undo"],
+            &["redo"],
+            &["edits"],
+            &["logs"],
+            &["quit"],
+            &["debug"],
+        ];
+        let no_command = [
+            ("hello", "each call's connection says it"),
+            ("prove", "each call's connection says it"),
+            ("ping", "`sessions` and `wait` say whether a game answers"),
+            (
+                "view",
+                "an editor's shared memory; `capture` is a command's",
+            ),
+            ("patch", "`gg run` patches a game, as `rebuild` asks"),
+            ("note", "`gg run` notes what it does to a game"),
+        ];
+        let mut called: Vec<String> = commands.iter().map(|args| method_called(args)).collect();
+        // Each command gg calls with no parameters calls the method of its name.
+        for method in NO_PARAMETERS {
+            assert_eq!(method_called(&[method]), method);
+            called.push(method.to_owned());
+        }
+        for method in gg_api::METHODS {
+            let commanded = called.iter().any(|called| called == method);
+            let why = no_command.iter().find(|&&(named, _)| named == method);
+            assert!(
+                commanded != why.is_some(),
+                "`{method}` is a command's method, or `no_command` says why it isn't, never both: \
+                 {why:?}"
+            );
+        }
+    }
 }

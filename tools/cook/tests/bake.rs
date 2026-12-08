@@ -171,6 +171,10 @@ fn model(name: &str, parts: &[Part]) -> PathBuf {
             "extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": strength}},
         }));
     }
+    let uri = format!(
+        "data:application/octet-stream;base64,{}",
+        gg_core::base64::encode(&bytes)
+    );
     let gltf = serde_json::json!({
         "asset": {"version": "2.0"},
         "extensionsUsed": ["KHR_materials_emissive_strength"],
@@ -181,32 +185,13 @@ fn model(name: &str, parts: &[Part]) -> PathBuf {
         "materials": materials,
         "accessors": accessors,
         "bufferViews": views,
-        "buffers": [{"byteLength": bytes.len(), "uri": format!("data:application/octet-stream;base64,{}", base64(&bytes))}],
+        "buffers": [{"byteLength": bytes.len(), "uri": uri}],
     });
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("bake");
     std::fs::create_dir_all(&dir).expect("a folder for the models");
     let path = dir.join(format!("{name}.gltf"));
     std::fs::write(&path, gltf.to_string()).expect("the model writes");
     path
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut text = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &b)| n | u32::from(b) << (16 - 8 * i));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                text.push(DIGITS[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                text.push('=');
-            }
-        }
-    }
-    text
 }
 
 /// A grey block a metre square, `height` tall, standing on the origin.

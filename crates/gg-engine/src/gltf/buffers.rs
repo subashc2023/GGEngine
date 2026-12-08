@@ -341,7 +341,7 @@ impl<'a, F: Fn(&Path, u64) -> io::Result<Vec<u8>>> Reader<'a, F> {
             if !header.ends_with(";base64") {
                 return Err(model.bad(format!("{what}'s data URI isn't base64")));
             }
-            return base64(data)
+            return gg_core::base64::decode(data)
                 .ok_or_else(|| model.bad(format!("{what}'s data URI isn't valid base64")));
         }
         let path = percent_decode(uri).ok_or_else(|| {
@@ -386,55 +386,6 @@ impl Component {
             Self::Float => 4,
             Self::Byte | Self::SignedByte => 1,
             Self::Short | Self::SignedShort => 2,
-        }
-    }
-}
-
-/// Decodes padded base64 (RFC 4648), the form data URIs hold.
-///
-/// Returns `None` for a character outside its alphabet, or for padding missing or misplaced.
-pub(crate) fn base64(text: &str) -> Option<Vec<u8>> {
-    let text = text.as_bytes();
-    if !text.len().is_multiple_of(4) {
-        return None;
-    }
-    let quads = text.as_chunks::<4>().0;
-    let mut bytes = Vec::with_capacity(quads.len() * 3);
-    for (i, quad) in quads.iter().enumerate() {
-        let padding = quad.iter().rev().take_while(|&&c| c == b'=').count();
-        if padding > 2 || (padding > 0 && i + 1 < quads.len()) {
-            return None;
-        }
-        let mut bits = 0;
-        for &c in &quad[..4 - padding] {
-            let sextet = match c {
-                b'A'..=b'Z' => c - b'A',
-                b'a'..=b'z' => c - b'a' + 26,
-                b'0'..=b'9' => c - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            bits = bits << 6 | u32::from(sextet);
-        }
-        let [_, decoded @ ..] = (bits << (6 * padding)).to_be_bytes();
-        bytes.extend_from_slice(&decoded[..3 - padding]);
-    }
-    Some(bytes)
-}
-
-/// Appends `bytes` to `text` as padded base64 (RFC 4648), which [`base64`] decodes.
-pub(crate) fn encode_base64(text: &mut String, bytes: &[u8]) {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    for chunk in bytes.chunks(3) {
-        let byte = |at: usize| chunk.get(at).copied().unwrap_or(0);
-        let bits = u32::from_be_bytes([0, byte(0), byte(1), byte(2)]);
-        for at in 0..4 {
-            text.push(if at <= chunk.len() {
-                char::from(ALPHABET[(bits >> (18 - 6 * at) & 63) as usize])
-            } else {
-                '='
-            });
         }
     }
 }

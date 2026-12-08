@@ -79,9 +79,11 @@ jobs:
     container: ${{ matrix.container }}
     env:
       GG_SKIP_GPU_TESTS: ${{ matrix.skip-gpu-tests }}
-      # No job installs Blender, as packages cook the art committed. So gg-art's and the cooker's
-      # tests in a real Blender skip, and without this they'd fail, as `CI` is set.
+      # No job installs Blender or the Craft apps, as packages cook the art committed. So gg-art's,
+      # gg's and the cooker's tests in a real Blender or Craft app skip, and without these they'd
+      # fail, as `CI` is set.
       GG_SKIP_BLENDER_TESTS: "1"
+      GG_SKIP_CRAFT_TESTS: "1"
     steps:
       # The runner's tool cache, which the container mounts and no step here uses: Linux x86-64's
       # jobs need its room on the runner's disk, whose space left the log shows, as each builds every

@@ -1,6 +1,9 @@
 //! `gg art`: workers, headless Blenders that run code sent to them, the Craft apps, pixel-art
 //! passes, and looks (ARCHITECTURE.md's Art). The work is gg-art's; this module parses and shows
 //! it, for the command and `gg mcp`'s `art` tool alike.
+//!
+//! The tool's arguments are defined once, here: [`properties`] lists them, [`from_arguments`]
+//! reads them, and [`parse`] makes the command's arguments into them.
 
 use std::{
     ffi::OsString,
@@ -126,216 +129,180 @@ const USAGE: &str = "art up [N] [--tag NAME] | art ls | art down [PORT...] | art
                      [--timeout S] | art pixel [PICTURE...] [--sheet PATH] [--alpha N|none] \
                      [--colors N] [--outline #RRGGBB] [--normals N] [--inexact]";
 
-/// Parses `gg art`'s arguments.
+/// How a `gg art` option's value becomes the `art` tool's argument.
+#[derive(Clone, Copy)]
+enum Given {
+    Text,
+    /// A number, or else the text, which [`from_arguments`] refuses as a number.
+    Number,
+    /// As `Number`, or `none` for null.
+    NumberOrNone,
+    Json,
+    /// A switch, which gives this.
+    Switch(bool),
+}
+
+/// Each action's options: the action, the flag, and the `art` tool's argument it gives.
+const OPTIONS: [(&str, &str, &str, Given); 22] = [
+    ("up", "--tag", "tag", Given::Text),
+    ("run", "--code", "code", Given::Text),
+    ("run", "--args", "args", Given::Json),
+    ("run", "--port", "port", Given::Number),
+    ("run", "--timeout", "timeout_s", Given::Number),
+    ("run", "--keep", "keep", Given::Switch(true)),
+    ("bake", "--sheet", "sheet", Given::Text),
+    ("bake", "--look", "look", Given::Text),
+    ("bake", "--tile", "tile", Given::Number),
+    ("bake", "--directions", "directions", Given::Number),
+    ("bake", "--gutter", "gutter", Given::Number),
+    ("bake", "--columns", "columns", Given::Number),
+    ("bake", "--no-shadow", "shadow", Given::Switch(false)),
+    ("build", "--force", "force", Given::Switch(true)),
+    ("build", "--timeout", "timeout_s", Given::Number),
+    ("craft", "--timeout", "timeout_s", Given::Number),
+    ("pixel", "--sheet", "sheet", Given::Text),
+    ("pixel", "--alpha", "alpha", Given::NumberOrNone),
+    ("pixel", "--colors", "colors", Given::Number),
+    ("pixel", "--outline", "outline", Given::Text),
+    ("pixel", "--normals", "normals", Given::Number),
+    ("pixel", "--inexact", "exact", Given::Switch(false)),
+];
+
+/// Parses `gg art`'s arguments into the `art` tool's, which [`from_arguments`] reads.
 ///
-/// Fails with `gg.args` for arguments that aren't one of [`USAGE`]'s.
+/// Fails with `gg.args` for arguments that aren't one of [`USAGE`]'s, and as [`from_arguments`]
+/// does.
 pub fn parse(parsed: &mut Parsed) -> Result<Art, Failure> {
     let given = parsed.positional(1, usize::MAX, USAGE)?;
-    let (action, rest) = given.split_first().expect("one at least");
-    let most = |count: usize| {
-        if rest.len() > count {
-            return Err(bad(format!("it's `gg {USAGE}`")));
-        }
-        Ok(())
+    let given: Vec<&str> = given.iter().map(String::as_str).collect();
+    let (&action, rest) = given.split_first().expect("one at least");
+    let number = |text: &str| match (text.parse::<u64>(), text.parse::<f64>()) {
+        (Ok(whole), _) => json!(whole),
+        (_, Ok(real)) if real.is_finite() => json!(real),
+        _ => json!(text),
     };
-    let art = match action.as_str() {
-        "up" => {
-            most(1)?;
-            let count = match rest.first() {
-                Some(count) => count
-                    .parse()
-                    .ok()
-                    .filter(|count| *count > 0)
-                    .ok_or_else(|| {
-                        bad(format!(
-                            "`gg art up` takes a number of workers above 0, not `{count}`"
-                        ))
-                    })?,
-                None => 1,
-            };
-            Art::Up {
-                count,
-                tag: parsed.value("--tag"),
-            }
-        }
-        "ls" => {
-            most(0)?;
-            Art::Ls
-        }
-        "down" => {
-            let ports = rest
-                .iter()
-                .map(|port| port_of(port))
-                .collect::<Result<_, _>>()?;
-            Art::Down(ports)
-        }
-        "run" => {
-            most(1)?;
-            let file = rest.first().map(PathBuf::from);
-            let code = parsed.value("--code");
-            let script = match (file, code) {
-                (Some(file), None) => Script::File(file),
-                (None, Some(code)) => Script::Code(code),
-                _ => return Err(bad("`gg art run` takes a FILE or `--code`, one".to_owned())),
-            };
-            let args = match parsed.value("--args") {
-                Some(text) => serde_json::from_str(&text)
-                    .map_err(|error| bad(format!("`--args` takes a JSON object: {error}")))?,
-                None => json!({}),
-            };
-            let port = parsed
-                .value("--port")
-                .map(|port| port_of(&port))
-                .transpose()?;
-            Art::Run {
-                script,
-                args: object(args)?,
-                port,
-                timeout: parsed.seconds("--timeout", RUN_TIMEOUT_S)?,
-                keep: parsed.switch("--keep"),
-            }
-        }
-        "look" => {
-            most(1)?;
-            Art::Look {
-                name: rest.first().cloned(),
-                assets: assets(parsed.scope()?.map(|scope| scope.manifest).as_deref())?,
-            }
-        }
-        "bake" => {
-            if rest.is_empty() {
-                return Err(bad("`gg art bake` takes one or more models".to_owned()));
-            }
-            let needed = |value: Option<String>, flag: &str| {
-                value.ok_or_else(|| bad(format!("`gg art bake` takes `{flag}`")))
-            };
-            let whole = |flag: &str, parsed: &mut Parsed| -> Result<Option<u32>, Failure> {
-                (parsed.value(flag))
-                    .map(|value| {
-                        (value.parse())
-                            .map_err(|_| bad(format!("`{flag}` is a whole number, not `{value}`")))
-                    })
-                    .transpose()
-            };
-            let tile = (parsed.value("--tile"))
-                .map(|value| {
-                    (value
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|side| side.is_finite() && *side > 0.0))
-                    .ok_or_else(|| bad(format!("`--tile` is metres above 0, not `{value}`")))
-                })
-                .transpose()?;
-            Art::Bake(Baking {
-                models: rest.iter().map(PathBuf::from).collect(),
-                sheet: PathBuf::from(needed(parsed.value("--sheet"), "--sheet")?),
-                look: needed(parsed.value("--look"), "--look")?,
-                tile,
-                directions: whole("--directions", parsed)?,
-                gutter: whole("--gutter", parsed)?.unwrap_or(0),
-                columns: whole("--columns", parsed)?.unwrap_or(0),
-                shadow: !parsed.switch("--no-shadow"),
-                manifest: parsed.scope()?.map(|scope| scope.manifest),
-            })
-        }
-        "lint" => {
-            if rest.is_empty() {
-                return Err(bad("`gg art lint` takes one or more models".to_owned()));
-            }
-            Art::Lint(rest.iter().map(PathBuf::from).collect())
-        }
-        "status" => Art::Status {
-            names: rest.to_vec(),
-            manifest: Some(project(parsed.scope()?)?),
-        },
-        "build" => Art::Build {
-            names: rest.to_vec(),
-            force: parsed.switch("--force"),
-            timeout: parsed.seconds("--timeout", RUN_TIMEOUT_S)?,
-            manifest: Some(project(parsed.scope()?)?),
-        },
-        "craft" => {
-            let (name, rest) = rest
-                .split_first()
-                .ok_or_else(|| bad(format!("`gg art craft` takes an app: it's `gg {USAGE}`")))?;
-            let app = App::named(name).map_err(|failure| bad(failure.message))?;
-            let crafting = match rest {
-                [what] if what == "tools" => Crafting::Tools,
-                [what] if what == "commands" => Crafting::Commands(None),
-                [what, filter] if what == "commands" => Crafting::Commands(Some(filter.clone())),
-                [what, tool] if what == "call" => Crafting::Steps(vec![Step {
-                    tool: tool.clone(),
-                    args: json!({}),
-                }]),
-                [what, tool, args] if what == "call" => Crafting::Steps(vec![Step {
-                    tool: tool.clone(),
-                    args: object(serde_json::from_str(args).map_err(|error| {
+    let mut arguments = Map::from_iter([("action".to_owned(), json!(action))]);
+    let mut put = |name: &str, value: Value| {
+        arguments.insert(name.to_owned(), value);
+    };
+    match (action, rest) {
+        ("ls" | "up" | "run" | "look" | "pixel", []) => {}
+        ("up", [count]) => put("count", number(count)),
+        ("run", [file]) => put("file", json!(file)),
+        ("look", [name]) => put("name", json!(name)),
+        ("down", ports) => put("ports", ports.iter().map(|port| number(port)).collect()),
+        ("bake" | "lint", models) => put("models", json!(models)),
+        ("status" | "build", recipes) => put("recipes", json!(recipes)),
+        ("pixel", pictures) => put("pictures", json!(pictures)),
+        ("craft", [app, crafting @ ..]) => {
+            put("app", json!(app));
+            let step = |tool: &str, args: Value| json!([{"tool": tool, "args": args}]);
+            match crafting {
+                [list @ ("tools" | "commands")] => put("list", json!(list)),
+                ["commands", filter] => {
+                    put("list", json!("commands"));
+                    put("filter", json!(filter));
+                }
+                ["call", tool] => put("steps", step(tool, json!({}))),
+                ["call", tool, args] => {
+                    let args = serde_json::from_str(args).map_err(|error| {
                         bad(format!("a call's arguments are a JSON object: {error}"))
-                    })?)?,
-                }]),
-                [what, file] if what == "run" => {
+                    })?;
+                    put("steps", step(tool, object(args)?));
+                }
+                ["run", file] => {
                     let text = std::fs::read_to_string(file)
                         .map_err(|error| bad(format!("can't read {file}: {error}")))?;
-                    Crafting::Steps(craft::steps(&text, &[])?)
+                    let steps = craft::steps(&text, &[])?;
+                    put("steps", serde_json::to_value(steps).expect("JSON"));
                 }
                 _ => {
                     return Err(bad(format!(
-                        "`gg art craft {name}` takes `tools`, `commands [FILTER]`, `call TOOL \
+                        "`gg art craft {app}` takes `tools`, `commands [FILTER]`, `call TOOL \
                          [JSON]` or `run STEPS.json`"
                     )));
                 }
-            };
-            Art::Craft {
-                app,
-                crafting,
-                manifest: parsed.scope()?.map(|scope| scope.manifest),
-                images: parsed.value("--images").map(PathBuf::from),
-                timeout: parsed.seconds("--timeout", CRAFT_TIMEOUT_S)?,
             }
         }
-        "pixel" => {
-            let whole = |flag: &str, parsed: &mut Parsed| -> Result<Option<u32>, Failure> {
-                (parsed.value(flag))
-                    .map(|value| {
-                        (value.parse())
-                            .map_err(|_| bad(format!("`{flag}` is a whole number, not `{value}`")))
-                    })
-                    .transpose()
-            };
-            let alpha =
-                match parsed.value("--alpha").as_deref() {
-                    None => Some(128),
-                    Some("none") => None,
-                    Some(value) => Some(value.parse().map_err(|_| {
-                        bad(format!("`--alpha` is 1 to 255 or `none`, not `{value}`"))
-                    })?),
-                };
-            let passes = Passes {
-                alpha,
-                colors: whole("--colors", parsed)?,
-                outline: parsed.value("--outline"),
-                normals: whole("--normals", parsed)?,
-                exact: !parsed.switch("--inexact"),
-            };
-            let sheet = parsed.value("--sheet").map(PathBuf::from);
-            if sheet.is_none() && rest.is_empty() {
-                return Err(bad(
-                    "`gg art pixel` takes pictures, `--sheet`, or both".to_owned()
-                ));
-            }
-            Art::Pixel {
-                passes,
-                sheet,
-                pictures: rest.iter().map(PathBuf::from).collect(),
-            }
+        ("craft", []) => {
+            return Err(bad(format!(
+                "`gg art craft` takes an app: it's `gg {USAGE}`"
+            )));
         }
-        other => {
+        ("ls" | "up" | "run" | "look", _) => return Err(bad(format!("it's `gg {USAGE}`"))),
+        (other, _) => {
             return Err(bad(format!(
                 "there's no `gg art {other}`: it's `gg {USAGE}`"
             )));
         }
+    }
+    for &(_, flag, name, given) in OPTIONS.iter().filter(|(of, ..)| *of == action) {
+        let value = match given {
+            Given::Switch(on) => parsed.switch(flag).then(|| json!(on)),
+            _ => parsed.value(flag).map(|text| match given {
+                Given::NumberOrNone if text == "none" => Value::Null,
+                Given::Number | Given::NumberOrNone => number(&text),
+                Given::Json => serde_json::from_str(&text).unwrap_or_else(|_| json!(text)),
+                _ => json!(text),
+            }),
+        };
+        if let Some(value) = value {
+            put(name, value);
+        }
+    }
+    let manifest = match action {
+        "look" | "bake" | "status" | "build" | "craft" => parsed.scope()?,
+        _ => None,
     };
+    let manifest = manifest.map(|scope| scope.manifest);
+    let images = (action == "craft").then(|| parsed.value("--images"));
+    let mut art = from_arguments(
+        arguments,
+        manifest.as_deref(),
+        Duration::from_secs(RUN_TIMEOUT_S),
+    )?;
+    if let Art::Craft { images: saved, .. } = &mut art {
+        *saved = images.flatten().map(PathBuf::from);
+    }
     Ok(art)
+}
+
+/// The schema of the `art` tool's arguments: those [`from_arguments`] reads, which [`OPTIONS`] and
+/// [`parse`] give from the command's.
+pub fn properties() -> Value {
+    json!({
+        "action": {"type": "string", "enum": ["run", "up", "ls", "down", "look", "bake", "lint", "status", "build", "craft", "pixel"]},
+        "file": {"type": "string", "description": "A Python file to run"},
+        "code": {"type": "string", "description": "Python to run"},
+        "args": {"type": "object", "description": "The script's `args`"},
+        "port": {"type": "integer", "description": "The worker to run on"},
+        "timeout_s": {"type": "integer", "minimum": 1},
+        "keep": {"type": "boolean", "description": "Keep a worker started for this run"},
+        "count": {"type": "integer", "minimum": 1},
+        "tag": {"type": "string"},
+        "ports": {"type": "array", "items": {"type": "integer"}},
+        "name": {"type": "string", "description": "A look's name"},
+        "models": {"type": "array", "items": {"type": "string"}, "description": "glTF models' paths"},
+        "sheet": {"type": "string", "description": "The sheets' path, without extension"},
+        "look": {"type": "string", "description": "The look to bake in"},
+        "tile": {"type": "number", "description": "Metres a side of the tile cells are framed round"},
+        "directions": {"type": "integer", "minimum": 1},
+        "gutter": {"type": "integer", "minimum": 0},
+        "columns": {"type": "integer", "minimum": 0},
+        "shadow": {"type": "boolean", "description": "Draw a shadow sheet (true)"},
+        "recipes": {"type": "array", "items": {"type": "string"}, "description": "Recipes' names"},
+        "force": {"type": "boolean"},
+        "app": {"type": "string", "enum": ["photocraft", "vectorcraft", "anicraft"]},
+        "steps": {"type": "array", "items": {"type": "object"}, "description": "Craft steps: {tool, args}"},
+        "list": {"type": "string", "enum": ["tools", "commands"]},
+        "filter": {"type": "string", "description": "Commands whose entries hold this"},
+        "pictures": {"type": "array", "items": {"type": "string"}, "description": "PNGs' paths, taken as colors"},
+        "alpha": {"type": ["integer", "null"], "minimum": 1, "maximum": 255},
+        "colors": {"type": "integer", "minimum": 1, "maximum": 256},
+        "outline": {"type": "string", "description": "#rrggbb"},
+        "normals": {"type": "integer", "minimum": 1, "maximum": 256},
+        "exact": {"type": "boolean", "description": "Mark them exact in their ID files (true)"},
+    })
 }
 
 /// `gg mcp`'s `art` tool's arguments as an [`Art`], with `manifest` the project `gg mcp` serves.
@@ -1228,13 +1195,9 @@ fn watched(place: &Place) -> Watched {
         .collect()
 }
 
-/// The manifest of the project `scope` names, which recipes need.
+/// The manifest of the project, which recipes need.
 ///
 /// Fails with `gg.project` outside a project.
-fn project(scope: Option<crate::Scope>) -> Result<PathBuf, Failure> {
-    project_of(scope.as_ref().map(|scope| scope.manifest.as_path()))
-}
-
 fn project_of(manifest: Option<&Path>) -> Result<PathBuf, Failure> {
     manifest.map(Path::to_path_buf).ok_or_else(|| {
         let message = "recipes are a project's: run gg in one, or name it with `--project`";
@@ -1303,11 +1266,6 @@ fn assets(manifest: Option<&Path>) -> Result<Option<PathBuf>, Failure> {
     Ok(Some(dir.join(project.assets)))
 }
 
-fn port_of(text: &str) -> Result<u16, Failure> {
-    text.parse()
-        .map_err(|_| bad(format!("a port is a whole number, not `{text}`")))
-}
-
 fn object(value: Value) -> Result<Value, Failure> {
     if !value.is_object() {
         return Err(bad(format!(
@@ -1370,6 +1328,73 @@ mod tests {
         assert_eq!(parsed(&["up", "0"]).expect_err("refused").code, "gg.args");
         assert_eq!(parsed(&["nope"]).expect_err("refused").code, "gg.args");
         assert_eq!(parsed(&[]).expect_err("refused").code, "gg.args");
+    }
+
+    /// The command's options become the tool's arguments; an option of another action is refused.
+    #[test]
+    fn the_command_reads_its_options_as_the_tools_arguments() {
+        let given = [
+            "bake",
+            "a.glb",
+            "--sheet",
+            "sheets/rock",
+            "--look",
+            "iso",
+            "--tile",
+            "2",
+            "--directions=4",
+            "--no-shadow",
+        ];
+        let Ok(Art::Bake(baking)) = parsed(&given) else {
+            panic!("a bake");
+        };
+        let want = Baking {
+            models: vec![PathBuf::from("a.glb")],
+            sheet: PathBuf::from("sheets/rock"),
+            look: "iso".to_owned(),
+            tile: Some(2.0),
+            directions: Some(4),
+            gutter: 0,
+            columns: 0,
+            shadow: false,
+            manifest: None,
+        };
+        assert_eq!(baking, want);
+        let pixel = parsed(&["pixel", "--sheet", "s", "--alpha", "200", "--inexact"]);
+        let Ok(Art::Pixel { passes, sheet, .. }) = pixel else {
+            panic!("passes: {pixel:?}");
+        };
+        assert_eq!((passes.alpha, passes.exact), (Some(200), false));
+        assert_eq!(sheet, Some(PathBuf::from("s")));
+        for wrong in [
+            &["up", "--keep"][..],
+            &["ls", "--tag", "x"],
+            &["look", "--images", "x"],
+            &[
+                "bake", "a.glb", "--sheet", "s", "--look", "iso", "--tile", "wide",
+            ],
+            &["pixel", "--sheet", "s", "--alpha", "300"],
+            &["run", "--code", "x", "--timeout", "0"],
+        ] {
+            let code = parsed(wrong).expect_err("refused").code;
+            assert_eq!(code, "gg.args", "{wrong:?}");
+        }
+    }
+
+    /// Each option gives an argument the tool's schema lists, and each action the schema lists is
+    /// a command's.
+    #[test]
+    fn the_commands_options_and_actions_are_the_tools() {
+        let properties = properties();
+        for (action, flag, name, _) in OPTIONS {
+            assert!(properties.get(name).is_some(), "{action} {flag}: `{name}`");
+        }
+        for action in properties["action"]["enum"].as_array().expect("actions") {
+            let action = action.as_str().expect("a name");
+            let refused = parsed(&[action]).err().map(|failure| failure.message);
+            let unknown = refused.is_some_and(|message| message.contains("there's no"));
+            assert!(!unknown, "{action}");
+        }
     }
 
     #[test]
@@ -1475,11 +1500,13 @@ mod tests {
     }
 
     /// A recipe's Craft steps draw a soft disc in PhotoCraft, and its pixel stage leaves it hard,
-    /// in 4 colors and an outline, kept exact; then it's fresh. Skipped without PhotoCraft.
+    /// in 4 colors and an outline, kept exact; then it's fresh. Skipped without PhotoCraft outside
+    /// CI, and with `GG_SKIP_CRAFT_TESTS`.
     #[test]
     fn a_recipe_crafts_a_picture_and_makes_it_pixel_art() {
-        if let Err(failure) = App::named("photocraft").and_then(|app| app.find()) {
-            println!("skipped: {}", failure.message);
+        let test = "a_recipe_crafts_a_picture_and_makes_it_pixel_art";
+        let photocraft = || App::named("photocraft").and_then(|app| app.find());
+        if !gg_art::test_runs(test, "GG_SKIP_CRAFT_TESTS", photocraft) {
             return;
         }
         let dir = std::env::temp_dir().join(format!("gg-art-craft-{}", std::process::id()));

@@ -1,7 +1,8 @@
-//! The math, logging, profiling and errors that every other `gg-*` crate except `gg-macros` uses.
+//! The math, logging, profiling, errors and base64 that the other `gg-*` crates use.
 //!
 //! It needs no other `gg-*` crate and nothing GPU- or window-specific, so any crate can use it.
 
+pub mod base64;
 mod error;
 pub mod log;
 pub mod math;

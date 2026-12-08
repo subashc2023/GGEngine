@@ -514,36 +514,13 @@ pub fn run(session: &mut Session, steps: &[Step]) -> Result<Vec<Value>, Failure>
     Ok(results)
 }
 
-/// Decodes standard base64, padding optional.
+/// Decodes standard base64, padding optional and whitespace ignored, as the apps may send it.
 fn base64(text: &str) -> Option<Vec<u8>> {
-    let value = |byte: u8| -> Option<u32> {
-        Some(u32::from(match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        }))
-    };
-    let bytes: Vec<u8> = (text.bytes())
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect();
-    let bytes = (bytes.strip_suffix(b"=="))
-        .or_else(|| bytes.strip_suffix(b"="))
-        .unwrap_or(&bytes);
-    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
-    for chunk in bytes.chunks(4) {
-        if chunk.len() == 1 {
-            return None;
-        }
-        let mut word = 0;
-        for (at, &byte) in chunk.iter().enumerate() {
-            word |= value(byte)? << (18 - 6 * at);
-        }
-        out.extend_from_slice(&word.to_be_bytes()[1..chunk.len()]);
+    let mut text: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    while !text.len().is_multiple_of(4) {
+        text.push('=');
     }
-    Some(out)
+    gg_core::base64::decode(&text)
 }
 
 #[cfg(test)]
@@ -555,6 +532,7 @@ mod tests {
         assert_eq!(base64("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
         assert_eq!(base64("aGVsbG8h").as_deref(), Some(&b"hello!"[..]));
         assert_eq!(base64("aGk=").as_deref(), Some(&b"hi"[..]));
+        assert_eq!(base64("aGVs\nbG8").as_deref(), Some(&b"hello"[..]));
         assert_eq!(base64("a"), None);
         assert_eq!(base64("a*==").as_deref(), None);
     }

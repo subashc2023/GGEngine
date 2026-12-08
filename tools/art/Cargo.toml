@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 # Failures as the tool API gives them, looks, and tokens from the OS's secure randomness.
 gg-api.workspace = true
+# The Craft apps' images, in base64.
+gg-core.workspace = true
 # Stamps: the hashes of what a recipe read and wrote.
 gg-sha256.workspace = true
 # Pixel-art passes read and write pictures as PNGs.
