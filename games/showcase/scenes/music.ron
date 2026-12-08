@@ -3,7 +3,7 @@
         "06c9d368c493ee64": (
             Name: ("Label: The bars bounce at its tempo, 120 beats a minute, once the scene plays"),
             Text: (
-                text: "The bars bounce at its tempo, 120 beats a minute, once the scene plays",
+                text: "The bars bounce at its tempo, 120 beats a minute",
                 font: None,
                 size: 0.24,
                 color: (0.62, 0.66, 0.78, 1.0),
@@ -223,7 +223,7 @@
         "c98c76c2fc4cd776": (
             Name: ("Hint"),
             Text: (
-                text: "Music, music/loop.ogg, looping while this scene is open, fading in and out",
+                text: "Music that loops without a seam while you're here, and fades in and out",
                 font: None,
                 size: 0.24,
                 color: (0.45, 0.5, 0.62, 1.0),
@@ -309,24 +309,6 @@
                     time: 0.0,
                 ),
             ]),
-        ),
-        "d44100251355b4db": (
-            Name: ("Label: Its volume is the Jukebox's: set it in the Inspector, and the music goes to it"),
-            Text: (
-                text: "Its volume is the Jukebox's: set it in the Inspector, and the music goes to it",
-                font: None,
-                size: 0.24,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, -3.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
         ),
         "edfda8083c62af76": (
             Name: ("Bar 2"),

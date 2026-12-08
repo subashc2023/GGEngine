@@ -238,23 +238,6 @@
                 scale: (16.0, 20.0, 1.0),
             ),
         ),
-        "8fad230e780dece9": (
-            Text: (
-                text: "SPACE  FIRE",
-                font: None,
-                size: 0.32,
-                color: (0.85, 0.88, 0.95, 0.75),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-13.5, 2.4, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "96f643dc0cadfa5d": (
             BulletEmitter2D: (
                 firing: true,
@@ -281,23 +264,6 @@
             Parent: ("48ecfeb649049a68"),
             Transform: (
                 translation: (0.0, 0.0, 0.1),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
-        "994b272caee3e3aa": (
-            Text: (
-                text: "ARROWS · WASD  FLY",
-                font: None,
-                size: 0.32,
-                color: (0.85, 0.88, 0.95, 0.75),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-13.5, 3.0, 0.5),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (1.0, 1.0, 1.0),
             ),

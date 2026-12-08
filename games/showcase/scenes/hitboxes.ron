@@ -424,23 +424,6 @@
                 scale: (3.0, 4.5, 1.0),
             ),
         ),
-        "7f08b46d28fd48a0": (
-            Text: (
-                text: "WALK  ARROWS     PUNCH  SPACE     KICK  E",
-                font: None,
-                size: 0.3,
-                color: (0.8, 0.82, 0.9, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (0.0, -3.55, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "96ee7941faabc455": (
             Text: (
                 text: "HURT BOXES",

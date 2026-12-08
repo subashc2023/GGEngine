@@ -393,17 +393,15 @@ impl Layer for Game {
 }
 
 impl Game {
-    /// Sets the HUD's texts and lives bar from the run, and draws it.
+    /// Gives the HUD the run's numbers, and draws it.
     fn draw_hud(&mut self, cx: &mut Context) {
         let Some(hud) = self.hud else { return };
         let (mut uis, world) = cx.uis_and_world();
         if let Some(run) = world.query::<&Run>().next() {
-            // A node the HUD lacks warns once, by itself.
-            let wave = format_args!("WAVE {}", run.wave.max(1));
-            let _ = hud.set_text_fmt(&mut uis, "wave", wave);
-            let _ = hud.set_text_fmt(&mut uis, "score", format_args!("SCORE {}", run.score));
-            let lives = Vec2::new(run.lives as f32 / LIVES as f32, 1.0);
-            let _ = hud.set_fill(&mut uis, "life_bar", lives);
+            hud.set(&mut uis, "wave", run.wave.max(1));
+            hud.set(&mut uis, "score", run.score);
+            hud.set(&mut uis, "lives", run.lives);
+            hud.set(&mut uis, "most", LIVES);
         }
         hud.draw(cx);
     }

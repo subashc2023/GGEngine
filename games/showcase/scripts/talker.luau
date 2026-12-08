@@ -3,8 +3,8 @@
 --
 -- What each says is in conversations.luau, by the speaker's `Name`. While talking, the hero
 -- stands, and `ui/dialogue.ui` shows the line typed out at `rate` characters a second. A press
--- shows the line whole, then goes on. A line with choices shows them once it's whole, the first
--- focused, and a choice's press goes where it says.
+-- shows the line whole, then goes on. A line with choices shows them once it's whole, and the UI
+-- focuses one. A choice's press goes to the line its key names.
 --
 -- The conversation is fields, so a snapshot, a replay and a reload keep it: whom the hero talks
 -- to, the line's name, how much of it shows, and whether its choices are open. The hero's gold,
@@ -15,13 +15,6 @@ local Name = gg.component("Name")
 local Transform = gg.component("Transform")
 
 local UI = "dialogue"
-local CHOICES = { "choice1", "choice2", "choice3", "choice4" }
-
--- What the prompt says near each speaker, made once.
-local PROMPTS = {}
-for name, conversation in Conversations do
-    PROMPTS[name] = `E · SPACE   TALK TO {conversation.who}`
-end
 
 local Talker = gg.declare("Talker", {
     speed = 5,
@@ -65,9 +58,12 @@ local function said(hero, line)
     return line.text
 end
 
--- Opens line `name` of `conversation`, running its `run`, which may send it to another line. A
--- nil name ends the conversation.
+-- Opens line `name` of `conversation`, running its `run`, which may send it to another line. `end`
+-- or nil ends the conversation.
 local function open(hero, conversation, name)
+    if name == "end" then
+        name = nil
+    end
     while name ~= nil do
         local line = conversation[name]
         if line == nil then
@@ -88,13 +84,9 @@ local function open(hero, conversation, name)
 end
 
 local function show_purse(hero)
-    gg.ui.set_text(UI, "gold", tostring(hero[Talker.gold]))
-    local potions = hero[Talker.potions]
-    local bag = if potions == 1 then "1 POTION" else `{potions} POTIONS`
-    if hero[Talker.sword] then
-        bag = `{bag} · A SWORD`
-    end
-    gg.ui.set_text(UI, "bag", bag)
+    gg.ui.set(UI, "gold", hero[Talker.gold])
+    gg.ui.set(UI, "potions", hero[Talker.potions])
+    gg.ui.set(UI, "sword", hero[Talker.sword])
 end
 
 -- Walks, and offers to talk to whoever is near. A press starts their conversation, shown from the
@@ -102,14 +94,10 @@ end
 local function wander(hero)
     local walk = gg.action.axis2("Walk")
     hero[Character.velocity] = vector.create(walk.x, walk.y, 0) * hero[Talker.speed]
-    gg.ui.set_visible(UI, "box", false)
+    gg.ui.set(UI, "speaker", "")
     local near, name = nearest(hero)
-    gg.ui.set_visible(UI, "prompt", near ~= nil)
-    if near == nil then
-        return
-    end
-    gg.ui.set_text(UI, "prompt_text", PROMPTS[name])
-    if pressed() then
+    gg.ui.set(UI, "near", if near ~= nil then Conversations[name].who else "")
+    if near ~= nil and pressed() then
         hero[Talker.with] = near
         open(hero, Conversations[name], "start")
     end
@@ -127,15 +115,15 @@ function Talker.tick(hero, dt)
         return
     end
     hero[Character.velocity] = vector.create(0, 0, 0)
-    gg.ui.set_visible(UI, "prompt", false)
     local line = conversation[hero[Talker.line]]
     local text = said(hero, line)
     local length = utf8.len(text)
     local choices = line.choices
     if hero[Talker.choosing] then
-        for i, choice in choices do
-            if gg.ui.pressed(UI, CHOICES[i]) then
-                open(hero, conversation, choice.go)
+        local chosen = gg.ui.pressed_item(UI, "choice")
+        for _, choice in choices do
+            if choice.key == chosen then
+                open(hero, conversation, chosen)
                 return
             end
         end
@@ -152,25 +140,17 @@ function Talker.tick(hero, dt)
             shown = math.min(length, shown + hero[Talker.rate] * dt)
         end
         hero[Talker.shown] = shown
-        if shown >= length and choices ~= nil then
-            hero[Talker.choosing] = true
-            gg.ui.set_focus(UI, CHOICES[1])
-        end
+        hero[Talker.choosing] = shown >= length and choices ~= nil
     end
     local choosing = hero[Talker.choosing]
     local shown = hero[Talker.shown]
-    gg.ui.set_visible(UI, "box", true)
-    gg.ui.set_text(UI, "speaker", conversation.who)
-    gg.ui.set_text(UI, "line", text)
-    gg.ui.set_reveal(UI, "line", shown)
-    gg.ui.set_visible(UI, "more", not choosing and shown >= length)
-    gg.ui.set_visible(UI, "choices", choosing)
-    for i, node in CHOICES do
-        local choice = if choosing then choices[i] else nil
-        gg.ui.set_visible(UI, node, choice ~= nil)
-        if choice ~= nil then
-            gg.ui.set_text(UI, node, choice[1])
-        end
+    gg.ui.set(UI, "speaker", conversation.who)
+    gg.ui.set(UI, "line", text)
+    gg.ui.set(UI, "shown", shown)
+    gg.ui.set(UI, "more", shown >= length and not choosing)
+    gg.ui.set(UI, "choosing", choosing)
+    if choosing then
+        gg.ui.list(UI, "choices", choices)
     end
 end
 

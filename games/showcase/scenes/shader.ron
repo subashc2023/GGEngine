@@ -47,7 +47,7 @@
         "759afdd8f93196fc": (
             Name: ("Label: Each is a Plasma of the showcase's, which gives its entity a draw with the shader at each tick"),
             Text: (
-                text: "Each is a Plasma of the showcase's, which gives its entity a draw with the shader at each tick",
+                text: "One shader, each time with its own cells, speed and tint",
                 font: None,
                 size: 0.24,
                 color: (0.62, 0.66, 0.78, 1.0),
@@ -134,7 +134,7 @@
         "f9e818cc6d2906f0": (
             Name: ("Hint"),
             Text: (
-                text: "A game's own shader, shaders/plasma.slang, drawn once the scene plays: save a change to it, and it reloads",
+                text: "A shader of the game's own, which reloads as it's saved",
                 font: None,
                 size: 0.24,
                 color: (0.45, 0.5, 0.62, 1.0),

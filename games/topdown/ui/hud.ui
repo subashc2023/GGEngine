@@ -1,48 +1,20 @@
-(
-    nodes: [
-        Panel(
-            name: "scoreboard",
-            anchor: (Start, Start),
-            margin: (32.0, 32.0),
-            color: (0.0, 0.0, 0.0, 0.5),
-            radius: 14.0,
-            padding: (24.0, 16.0),
-            children: [
-                Column(
-                    gap: 6.0,
-                    align: (Start, Start),
-                    children: [
-                        Text(
-                            name: "wave",
-                            text: "WAVE 1",
-                            size: 40.0,
-                        ),
-                        Text(
-                            name: "score",
-                            text: "SCORE 0",
-                            size: 32.0,
-                            color: (0.95, 0.85, 0.4, 1.0),
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        Panel(
-            name: "lives",
-            anchor: (End, Start),
-            margin: (32.0, 32.0),
-            color: (0.0, 0.0, 0.0, 0.5),
-            radius: 14.0,
-            padding: (24.0, 20.0),
-            children: [
-                Panel(
-                    name: "life_bar",
-                    width: Fixed(144.0),
-                    height: Fixed(40.0),
-                    color: (0.3, 1.0, 0.45, 1.0),
-                    radius: 10.0,
-                ),
-            ],
-        ),
-    ],
-)
+// The HUD: the wave and the score at the left, the player's lives at the right.
+data {
+    wave: 1
+    score: 0
+    lives: 3
+    most: 3
+}
+
+row {
+    anchor: start start
+    margin: $space.xl
+    gap: $space.xl
+    Stat { label: "Wave"; value: {wave} }
+    Stat { label: "Score"; value: {score} }
+}
+
+style lives: gauge { width: 280 }
+stack { anchor: end start; margin: $space.xl
+    Gauge { label: "Lives"; value: {lives}; max: {most}; low: {lives <= 1}; style: lives }
+}

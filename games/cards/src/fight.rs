@@ -1,5 +1,7 @@
 //! The fight's rules: plain functions over [`Fight`], so tests need no world.
 
+use std::iter::repeat_n;
+
 use gg_engine::prelude::*;
 
 /// The player's health and energy a turn at the start of a fight.
@@ -54,9 +56,9 @@ impl std::fmt::Display for Intent {
     /// The plan as the UI shows it.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match (self.damage(), self.block()) {
-            (damage, 0) if *self == Self::BigHit => write!(f, "BIG HIT FOR {damage}"),
-            (damage, 0) => write!(f, "ATTACKS FOR {damage}"),
-            (_, block) => write!(f, "BLOCKS FOR {block}"),
+            (damage, 0) if *self == Self::BigHit => write!(f, "Big hit for {damage}"),
+            (damage, 0) => write!(f, "Attacks for {damage}"),
+            (_, block) => write!(f, "Blocks for {block}"),
         }
     }
 }
@@ -105,26 +107,32 @@ impl Card {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub(crate) fn title(self) -> &'static str {
         match self {
-            Self::Strike => "STRIKE",
-            Self::Defend => "DEFEND",
-            Self::Heavy => "HEAVY",
-            Self::Poison => "POISON",
+            Self::Strike => "Strike",
+            Self::Defend => "Defend",
+            Self::Heavy => "Heavy",
+            Self::Poison => "Poison",
+        }
+    }
+
+    /// How much it does, and of what. `ui/fight.ui` shows both, and colors the card by the second.
+    pub(crate) fn effect(self) -> (i32, &'static str) {
+        match self {
+            Self::Strike | Self::Heavy => (self.damage(), "damage"),
+            Self::Defend => (self.block(), "block"),
+            Self::Poison => (self.poison(), "poison"),
         }
     }
 }
 
-impl std::fmt::Display for Card {
-    /// The card's button text: name, effect and cost.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (title, cost) = (self.title(), self.cost());
-        match (self.damage(), self.block(), self.poison()) {
-            (damage, 0, 0) => write!(f, "{title}\n{damage} DAMAGE\nCOST {cost}"),
-            (_, 0, poison) => write!(f, "{title}\n{poison} POISON\nCOST {cost}"),
-            (_, block, _) => write!(f, "{title}\n{block} BLOCK\nCOST {cost}"),
-        }
-    }
+/// One of the deck's cards.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Reflect)]
+pub(crate) struct Dealt {
+    /// No other card of the fight has it, so it tells apart two cards of a kind: the UI keys the
+    /// hand by it, and a press names it.
+    pub(crate) id: u32,
+    pub(crate) card: Card,
 }
 
 /// The deck, the hand and the discard pile of a fight, and its numbers.
@@ -148,9 +156,9 @@ pub(crate) struct Fight {
     pub(crate) rng: Rng,
     pub(crate) wins: u32,
     pub(crate) losses: u32,
-    pub(crate) deck: Vec<Card>,
-    pub(crate) hand: Vec<Card>,
-    pub(crate) discard: Vec<Card>,
+    pub(crate) deck: Vec<Dealt>,
+    pub(crate) hand: Vec<Dealt>,
+    pub(crate) discard: Vec<Dealt>,
 }
 
 /// The cards of a new deck: ten of them.
@@ -170,9 +178,11 @@ impl Fight {
         self.deck.clear();
         self.hand.clear();
         self.discard.clear();
-        for (card, count) in DECK {
-            self.deck.extend(std::iter::repeat_n(card, count));
-        }
+        let cards = DECK
+            .into_iter()
+            .flat_map(|(card, count)| repeat_n(card, count));
+        let deck = (0..).zip(cards).map(|(id, card)| Dealt { id, card });
+        self.deck.extend(deck);
         self.rng.shuffle(&mut self.deck);
         self.player_hp = PLAYER_HP;
         self.enemy_hp = ENEMY_HP;
@@ -212,13 +222,14 @@ impl Fight {
         }
     }
 
-    /// Plays the hand's card at `slot` if there's energy, and returns whether it was played.
+    /// Plays the hand's card `id` if there's energy, and returns whether it was played.
     ///
     /// A played card goes to the discard pile and takes effect.
-    pub(crate) fn play(&mut self, slot: usize) -> bool {
-        let Some(&card) = self.hand.get(slot) else {
+    pub(crate) fn play(&mut self, id: u32) -> bool {
+        let Some(slot) = self.hand.iter().position(|dealt| dealt.id == id) else {
             return false;
         };
+        let card = self.hand[slot].card;
         if self.outcome != Outcome::Fighting {
             return false;
         }
@@ -226,8 +237,7 @@ impl Fight {
             return false;
         }
         self.energy -= card.cost();
-        self.hand.remove(slot);
-        self.discard.push(card);
+        self.discard.push(self.hand.remove(slot));
         let absorbed = card.damage().min(self.enemy_block);
         self.enemy_block -= absorbed;
         self.enemy_hp -= card.damage() - absorbed;
@@ -290,6 +300,12 @@ mod tests {
         fight
     }
 
+    /// A hand of `cards`, their IDs from 0.
+    fn hand(cards: &[Card]) -> Vec<Dealt> {
+        let cards = (0..).zip(cards);
+        cards.map(|(id, &card)| Dealt { id, card }).collect()
+    }
+
     #[test]
     fn a_fight_starts_with_a_hand_of_six_from_ten() {
         let fight = started();
@@ -301,11 +317,12 @@ mod tests {
     #[test]
     fn playing_costs_energy_and_discards() {
         let mut fight = started();
-        fight.hand = vec![Card::Heavy, Card::Strike];
+        fight.hand = hand(&[Card::Heavy, Card::Strike]);
         assert!(fight.play(0));
         assert_eq!((fight.energy, fight.enemy_hp), (1, ENEMY_HP - 12));
-        assert_eq!(fight.discard, [Card::Heavy]);
-        fight.hand = vec![Card::Heavy];
+        assert_eq!(fight.discard, hand(&[Card::Heavy]));
+        assert!(!fight.play(0), "it's no longer in the hand");
+        fight.hand = hand(&[Card::Heavy]);
         assert!(!fight.play(0), "one energy is short of a Heavy");
     }
 
@@ -325,10 +342,10 @@ mod tests {
     fn enemy_block_absorbs_damage_until_its_next_turn() {
         let mut fight = started();
         fight.enemy_block = 4;
-        fight.hand = vec![Card::Strike, Card::Strike];
+        fight.hand = hand(&[Card::Strike, Card::Strike]);
         assert!(fight.play(0));
         assert_eq!((fight.enemy_block, fight.enemy_hp), (0, ENEMY_HP - 2));
-        assert!(fight.play(0));
+        assert!(fight.play(1));
         assert_eq!(fight.enemy_hp, ENEMY_HP - 8);
     }
 
@@ -349,7 +366,7 @@ mod tests {
     #[test]
     fn poison_hurts_the_enemy_each_turn_and_wanes() {
         let mut fight = started();
-        fight.hand = vec![Card::Poison];
+        fight.hand = hand(&[Card::Poison]);
         assert!(fight.play(0));
         assert_eq!(fight.enemy_poison, 3);
         fight.end_turn();

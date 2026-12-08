@@ -3,7 +3,7 @@
         "02f460519b5685a0": (
             Name: ("Hint"),
             Text: (
-                text: "Press Play: joints hold bodies together, and continuous collision stops fast bodies at what a step would carry them through",
+                text: "Joints hold bodies together, and continuous collision stops fast bodies at what a step would carry them through",
                 font: None,
                 size: 0.22,
                 color: (0.45, 0.5, 0.62, 1.0),

@@ -218,8 +218,7 @@ impl Layer for Game {
         let Some(hud) = self.hud else { return };
         let (mut uis, world) = cx.uis_and_world();
         if let Some(player) = world.query::<&Player>().next() {
-            // A node the HUD lacks warns once, by itself.
-            let _ = hud.set_text_fmt(&mut uis, "coins", format_args!("COINS {}", player.coins));
+            hud.set(&mut uis, "coins", player.coins);
         }
         hud.draw(cx);
     }

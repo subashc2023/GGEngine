@@ -227,7 +227,7 @@
         "c0472ab2e0fe150e": (
             Name: ("Hint"),
             Text: (
-                text: "Walk and jump with the keys. Hold R, or a pad's left shoulder, to rewind up to 10 seconds: the balls fly back into the cannon.",
+                text: "Rewind up to 10 seconds, and the balls fly back into the cannon.",
                 font: None,
                 size: 0.55,
                 color: (0.62, 0.66, 0.78, 1.0),

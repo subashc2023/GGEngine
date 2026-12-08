@@ -1,149 +1,63 @@
-(
-    nodes: [
-        Panel(
-            name: "purse",
-            anchor: (End, Start),
-            margin: (40.0, 36.0),
-            color: (0.0, 0.0, 0.0, 0.55),
-            radius: 18.0,
-            padding: (30.0, 20.0),
-            children: [
-                Column(
-                    gap: 6.0,
-                    align: (Start, Start),
-                    children: [
-                        Row(
-                            gap: 14.0,
-                            children: [
-                                Text(
-                                    text: "GOLD",
-                                    size: 22.0,
-                                    color: (0.3, 0.36, 0.5, 1.0),
-                                ),
-                                Text(
-                                    name: "gold",
-                                    text: "0",
-                                    font: "d2f1930c7b1ab233",
-                                    size: 36.0,
-                                    color: (1.0, 0.78, 0.2, 1.0),
-                                ),
-                            ],
-                        ),
-                        Text(
-                            name: "bag",
-                            text: "",
-                            size: 22.0,
-                            color: (0.62, 0.66, 0.78, 1.0),
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        Panel(
-            name: "prompt",
-            visible: false,
-            anchor: (Center, End),
-            margin: (0.0, 120.0),
-            color: (0.0, 0.0, 0.0, 0.6),
-            radius: 16.0,
-            padding: (28.0, 14.0),
-            children: [
-                Text(
-                    name: "prompt_text",
-                    text: "",
-                    size: 26.0,
-                ),
-            ],
-        ),
-        Panel(
-            name: "box",
-            visible: false,
-            anchor: (Center, End),
-            margin: (0.0, 36.0),
-            width: Fixed(1280.0),
-            color: (0.012, 0.014, 0.026, 1.0),
-            radius: 22.0,
-            padding: (44.0, 30.0),
-            children: [
-                Column(
-                    width: Fill(1.0),
-                    gap: 14.0,
-                    align: (Start, Start),
-                    children: [
-                        Text(
-                            name: "speaker",
-                            text: "",
-                            font: "d2f1930c7b1ab233",
-                            size: 30.0,
-                            color: (1.0, 0.78, 0.2, 1.0),
-                        ),
-                        Text(
-                            name: "line",
-                            text: "",
-                            size: 36.0,
-                            wrap: 1192.0,
-                            height: Fixed(132.0),
-                            align: (Start, Start),
-                        ),
-                        Column(
-                            name: "choices",
-                            visible: false,
-                            gap: 8.0,
-                            align: (Start, Start),
-                            children: [
-                            Button(
-                                name: "choice1",
-                                text: "",
-                                width: Fixed(1192.0),
-                                height: Fixed(60.0),
-                                size: 28.0,
-                                align: (Start, Center),
-                                padding: (26.0, 0.0),
-                                radius: 12.0,
-                            ),
-                            Button(
-                                name: "choice2",
-                                text: "",
-                                width: Fixed(1192.0),
-                                height: Fixed(60.0),
-                                size: 28.0,
-                                align: (Start, Center),
-                                padding: (26.0, 0.0),
-                                radius: 12.0,
-                            ),
-                            Button(
-                                name: "choice3",
-                                text: "",
-                                width: Fixed(1192.0),
-                                height: Fixed(60.0),
-                                size: 28.0,
-                                align: (Start, Center),
-                                padding: (26.0, 0.0),
-                                radius: 12.0,
-                            ),
-                            Button(
-                                name: "choice4",
-                                text: "",
-                                width: Fixed(1192.0),
-                                height: Fixed(60.0),
-                                size: 28.0,
-                                align: (Start, Center),
-                                padding: (26.0, 0.0),
-                                radius: 12.0,
-                            ),
-                            ],
-                        ),
-                        Text(
-                            name: "more",
-                            visible: false,
-                            text: "SPACE · E  »",
-                            anchor: (End, Start),
-                            size: 22.0,
-                            color: (0.45, 0.5, 0.62, 1.0),
-                        ),
-                    ],
-                ),
-            ],
-        ),
-    ],
-)
+// talk.ron's UI: what the hero carries, whom it can talk to, and the conversation. The `Talker`
+// script sets all of it, and reads which choice was pressed.
+data {
+    gold: 30
+    potions: 0
+    sword: false
+
+    near: ""                // who's near enough to talk to, or ""
+    speaker: ""             // who's speaking, or ""
+    line: "What'll it be? You've 30 gold to spend."
+    shown: 0                // how many of its characters have been said
+    more: false             // whether it waits to go on
+    choosing: false         // or for a choice
+    choices: [
+        { key: potion, label: "A potion, 10 gold" }
+        { key: sword, label: "A sword, 25 gold" }
+        { key: bye, label: "Nothing today" }
+    ]
+}
+
+// A strip along the view's foot, tall enough for four choices, so it never grows as they come.
+style speech {
+    anchor: start end
+    width: fill; min_height: 9.4em
+    padding: $margin.x $space.l
+    gap: $space.xl
+    fill: $color.black
+    enter { opacity: 0; offset: 0 48; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+}
+
+row { anchor: end start; margin: $space.xl; gap: $space.xl
+    if sword { text "Sword" { style: hud.label } }
+    if potions > 0 { Stat { label: "Potions"; value: {potions} } }
+    Stat { label: "Gold"; value: {gold} }
+}
+
+if speaker != "" {
+    row { style: speech
+        column { width: fill 2; gap: $space.s
+            text "{speaker}" { style: hud.label; text.color: $color.text.dim }
+            text "{line}" {
+                width: fill; text.size: $type.item; text.line: 1.4; wrap: true; reveal: {shown} }
+        }
+        column { width: fill; height: fill; align: end end
+            if choosing {
+                column { width: fill; focus: group trap         // takes the focus as it shows
+                    Menu {
+                        for choice in choices {
+                            button choice "{choice.label}" { style: list.item }
+                        }
+                    }
+                }
+            }
+            if more { Prompt { action: "Talk"; label: "Go on" } }
+        }
+    }
+} else {
+    row { style: fade; anchor: center end; margin: $space.l; gap: $space.xl
+        Prompt { action: "Walk"; label: "Walk" }
+        if near != "" { Prompt { action: "Talk"; label: "Talk to {near}" } }
+    }
+}

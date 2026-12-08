@@ -995,7 +995,7 @@
         "a8e18ddf0daa2aa0": (
             Name: ("Hint"),
             Text: (
-                text: "Villagers keep their day by the clock. [ and ] slow time down and speed it up.",
+                text: "Villagers keep their day by the clock. Slow it down, or speed it up.",
                 font: None,
                 size: 0.5,
                 color: (0.62, 0.66, 0.78, 1.0),

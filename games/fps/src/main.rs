@@ -9,7 +9,8 @@
 //! - The mouse looks about while the cursor is grabbed (`Look`). A click grabs the cursor, and
 //!   Escape lets it go (`CursorGrab`).
 //! - A click while the cursor is grabbed fires a ray from the eye. Three hits sink a target, and
-//!   each hit throws sparks, which go once they're done (`DespawnWhenDone`), and flashes the target.
+//!   each hit throws sparks, which go once they're done (`DespawnWhenDone`), and flashes the
+//!   target.
 //! - The gun holds 12 rounds. R reloads in a second, and an empty gun's click reloads too.
 //! - N stands the targets up for a new round.
 //!
@@ -237,6 +238,8 @@ impl Game {
         );
         let click = Control::Source(Source::Button(MouseButton::Left));
         actions.describe_control(click, fire);
+        let trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
+        actions.describe_control(trigger, "Fires, as a click does. The right stick looks");
         let escape = Control::Source(Source::Key(Key::Escape));
         actions.describe_control(escape, "Lets go of the cursor, so the mouse stops looking");
         Self {
@@ -522,6 +525,7 @@ impl Layer for Game {
 
     /// Grabs the cursor while the mouse looks, and draws the HUD.
     fn update(&mut self, cx: &mut Context, _: std::time::Duration) {
+        cx.set_stick_as_mouse(Some(Stick::Right));
         self.grab.update(cx);
         let player = cx.world().query::<&Player>().next().copied();
         let mut canvas = cx.canvas([Align::Center; 2]);
@@ -610,6 +614,14 @@ impl Layer for Game {
                 _ => commands.push(Command::Look { by }),
             },
             _ => {}
+        }
+        if let Event::PadButton {
+            button: PadButton::RightTrigger,
+            pressed: true,
+            ..
+        } = event
+        {
+            commands.push(Command::Fire);
         }
         ControlFlow::Continue(())
     }

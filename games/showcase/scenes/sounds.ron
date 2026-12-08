@@ -89,7 +89,7 @@
         "668f3eaf369511c4": (
             Name: ("Label: Each is a Chime of the showcase's: its tone, the seconds between its rings, and its time"),
             Text: (
-                text: "Each is a Chime of the showcase's: its tone, the seconds between its rings, and its time",
+                text: "Each has a tone and a time of its own",
                 font: None,
                 size: 0.24,
                 color: (0.62, 0.66, 0.78, 1.0),
@@ -107,7 +107,7 @@
         "71073031615b7d58": (
             Name: ("Hint"),
             Text: (
-                text: "Sounds, each played from where its entity is: press Play and listen",
+                text: "Sounds, each heard from where it's played",
                 font: None,
                 size: 0.24,
                 color: (0.45, 0.5, 0.62, 1.0),

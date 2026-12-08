@@ -3,7 +3,7 @@
         "2b7c40e19d5a63f8": (
             Name: ("Hint"),
             Text: (
-                text: "Endless, a billion tiles out. Walk runs and Jump jumps. Hold the left button to dig, and click the right to place a torch. What you dig stays dug.",
+                text: "Endless, a billion tiles out. What you dig stays dug.",
                 font: None,
                 size: 0.4,
                 color: (0.85, 0.88, 0.95, 1.0),

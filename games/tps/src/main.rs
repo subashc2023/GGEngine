@@ -255,6 +255,10 @@ impl Game {
                     shoulder, the player faces where the camera looks and walks at \
                     `Player.aim_speed`. Letting go stops it";
         actions.describe_control(aim, zoom);
+        let trigger = Control::Source(Source::PadButton(PadButton::RightTrigger));
+        actions.describe_control(trigger, "Fires, as a click does. The right stick looks");
+        let trigger = Control::Source(Source::PadButton(PadButton::LeftTrigger));
+        actions.describe_control(trigger, "Aims while held, as the right button does");
         let escape = Control::Source(Source::Key(Key::Escape));
         let release = "Lets go of the cursor, so the mouse stops looking, and stops aiming";
         actions.describe_control(escape, release);
@@ -315,12 +319,12 @@ impl Layer for Game {
         if let Some(hud) = self.hud {
             let (mut uis, world) = cx.uis_and_world();
             let pickups = world.query::<&Score>().next().map_or(0, |s| s.pickups);
-            // A node the HUD lacks warns once, by itself.
-            let _ = hud.set_text_fmt(&mut uis, "pickups", format_args!("PICKUPS {pickups}"));
+            hud.set(&mut uis, "pickups", pickups);
             hud.draw(cx);
         }
         self.grab
             .set_allowed(cx.world().query::<&Rig>().next().is_some());
+        cx.set_stick_as_mouse(Some(Stick::Right));
         self.grab.update(cx);
     }
 
@@ -354,6 +358,20 @@ impl Layer for Game {
                 Some(Command::Look { by: queued }) => *queued += by,
                 _ => commands.push(Command::Look { by }),
             },
+            _ => {}
+        }
+        // A pad's triggers are the mouse's buttons.
+        match *event {
+            Event::PadButton {
+                button: PadButton::RightTrigger,
+                pressed: true,
+                ..
+            } => commands.push(Command::Fire),
+            Event::PadButton {
+                button: PadButton::LeftTrigger,
+                pressed,
+                ..
+            } => commands.push(Command::Aim { on: pressed }),
             _ => {}
         }
         ControlFlow::Continue(())

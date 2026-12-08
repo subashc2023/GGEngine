@@ -333,7 +333,7 @@
         "3bf585bed7c35883": (
             Name: ("Hint"),
             Text: (
-                text: "Press Play: boxes stack and topple, balls bounce down the ramp, a kinematic paddle turns and a chain swings",
+                text: "Boxes stack and topple, balls bounce down the ramp, a paddle turns and a chain swings",
                 font: None,
                 size: 0.24,
                 color: (0.45, 0.5, 0.62, 1.0),

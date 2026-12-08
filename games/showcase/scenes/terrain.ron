@@ -20,7 +20,7 @@
             Name: ("Hint"),
             Parent: ("7e5a1c0d00000001"),
             Text: (
-                text: "Terrain from a seed: levels, cliffs, ramps, and a bridge arched for a boat to pass under. Walk pans, Shift pans faster, - and = zoom",
+                text: "Terrain from a seed: levels, cliffs, ramps, and a bridge arched for a boat to pass under",
                 font: None,
                 size: 0.9,
                 color: (0.95, 0.95, 0.9, 1.0),

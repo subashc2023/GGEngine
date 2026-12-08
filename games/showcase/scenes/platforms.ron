@@ -726,7 +726,7 @@
         ),
         "c9708b416db4f359": (
             Text: (
-                text: "JUMP UP THROUGH · DOWN + SPACE DROPS",
+                text: "JUMP UP THROUGH · DOWN AND JUMP DROPS",
                 font: None,
                 size: 0.26,
                 color: (0.85, 0.88, 0.95, 0.75),
@@ -924,23 +924,6 @@
                 translation: (14.5, 2.05, 0.0),
                 rotation: (0.0, 0.0, 0.0, 1.0),
                 scale: (4.0, 0.3, 1.0),
-            ),
-        ),
-        "de737fe3e17d9979": (
-            Text: (
-                text: "ARROWS · WASD  RUN     SPACE  JUMP",
-                font: None,
-                size: 0.32,
-                color: (0.85, 0.88, 0.95, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-7.0, 4.2, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
             ),
         ),
         "f0d011d3f0c87d10": (

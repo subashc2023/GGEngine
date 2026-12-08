@@ -52,7 +52,7 @@
         "1eb319c2c30a62b1": (
             Name: ("Hint"),
             Text: (
-                text: "Each child moves with its parent: press Play, and each turns what it carries",
+                text: "Each child moves with its parent, and each turns what it carries",
                 font: None,
                 size: 0.24,
                 color: (0.45, 0.5, 0.62, 1.0),

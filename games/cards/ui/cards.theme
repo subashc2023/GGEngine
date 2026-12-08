@@ -1,0 +1,3 @@
+// The fight's own colors, over the engine's look. Each means one thing, on cards and beside them.
+color.block:   #8ab4f8
+color.poison:  #8fd14f

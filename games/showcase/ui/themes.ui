@@ -1,0 +1,53 @@
+// ui_themes.ron's page, in whichever theme the run has: a menu, rows of settings, widgets in boxes,
+// and a HUD over the live scene. It names no color, font or motion itself, so a theme reaches all.
+data { brutal: false }
+focus: volume
+
+Shade
+
+row { anchor: start start; margin: $margin.x $margin.y; gap: $space.xl
+    column { width: 290; gap: $space.l
+        text "Themes" { style: title.page }
+        Menu {
+            button resume "Resume" { style: menu.item }
+            button levels "Levels" { style: menu.item; disabled: true }
+            button settings "Settings" { style: menu.item }
+            button quit "Quit" { style: menu.item }
+        }
+    }
+    column { width: 500; gap: $space.l
+        if brutal { text "Brutal" { style: title.page } } else {
+            text "The engine's own" { style: title.page }
+        }
+        column { width: fill; focus: group; highlight: MenuHighlight
+            slider volume { style: setting.row; value: 0.7; step: 0.05
+                text "Volume" { style: setting.label }
+            }
+            toggle subtitles { style: setting.row; on: true
+                text "Subtitles" { style: setting.label }
+            }
+            stepper difficulty { style: setting.row
+                options: ["Easy", "Normal", "Hard"]; choice: 1
+                text "Difficulty" { style: setting.label }
+            }
+        }
+        field name { width: fill; hint: "Type a name" }
+        dropdown size { width: fill; options: ["Small", "Medium", "Large"]; choice: 1 }
+        row { gap: $space.m
+            button apply "Apply"
+            button reset "Reset"
+            button erase "Erase" { disabled: true }
+        }
+    }
+}
+
+column { anchor: end start; margin: $margin.x $margin.y; gap: $space.m
+    row { gap: $space.xl
+        Stat { label: "Wave"; value: "7" }
+        Stat { label: "Score"; value: "12480" }
+    }
+    bar { value: 0.64 }
+    bar { value: 0.18; flag low: true }
+}
+
+Footer { confirm: "Select"; alt: "Other theme" }

@@ -9,7 +9,7 @@ use gg_engine::reflect::Value;
 use gg_engine::{ParticleEmitter, UiValue};
 
 use super::*;
-use crate::components::{Burster, Chime, Plasma, StateLabel};
+use crate::components::{Burster, Chime, Plasma, StateLabel, Themes, Widgets};
 use crate::systems::RING;
 
 /// The game's project's directory.
@@ -99,7 +99,7 @@ fn fetched_files_stay_out_of_the_repository() {
 #[test]
 fn every_scene_loads_and_saves_as_it_is() {
     let scenes = scenes();
-    assert_eq!(scenes.len(), 66, "{scenes:?}");
+    assert_eq!(scenes.len(), 67, "{scenes:?}");
     let unfetched = unfetched();
     // One context serves every scene, and each scene loads into an empty world. A scene finds what
     // it names, by ID or path, whether or not an earlier scene loaded it. The prefabs' own tests
@@ -370,6 +370,53 @@ fn the_scripts_turn_and_bob_what_theyre_on() {
         .get_field(bobbed, "Bob", "time")
         .expect("its time");
     assert_eq!(time, Value::F64(2.0));
+}
+
+/// Drift sways what it's on round its home, facing its look.
+///
+/// - It's never farther from home than its sway along any axis, and moves a little each tick.
+/// - A period ends at home, where the next begins, so it never jumps.
+#[test]
+fn a_drift_sways_round_its_home_and_faces_its_look() {
+    let (mut cx, mut showcase) = loaded();
+    let (home, look) = (Vec3::new(1.0, 2.0, 8.0), Vec3::new(-3.0, 4.0, 0.0));
+    let sway = Vec3::new(1.0, 0.25, 0.5);
+    let world = cx.world_mut();
+    let entity = world.spawn(Transform::from_translation(home.as_dvec3()));
+    world
+        .add_default(entity, "Drift")
+        .expect("its script loaded");
+    for (field, value) in [
+        ("home", Value::Vec3(home)),
+        ("look", Value::Vec3(look)),
+        ("period", Value::F64(4.0)),
+        ("sway", Value::Vec3(sway)),
+    ] {
+        let set = world.set_field(entity, "Drift", field, &value);
+        set.unwrap_or_else(|error| panic!("{error:#}"));
+    }
+    let mut before = home;
+    let mut farthest = Vec3::ZERO;
+    // Two periods and a tick, at 64 ticks a second.
+    for number in 0..=512 {
+        showcase.tick(world, Tick { number });
+        let at = *world.get::<Transform>(entity).expect("placed");
+        let place = at.translation.as_vec3();
+        assert!(place.distance(before) < 0.1, "tick {number}: {place}");
+        assert!(
+            (place - home).abs().cmple(sway + 1e-4).all(),
+            "tick {number}: {place}"
+        );
+        let ahead = at.rotation * Vec3::NEG_Z;
+        let way = (look - place).normalize();
+        assert!(ahead.distance(way) < 1e-3, "tick {number}: {ahead}");
+        if number == 255 || number == 511 {
+            assert!(place.distance(home) < 1e-3, "tick {number}: {place}");
+        }
+        farthest = farthest.max((place - home).abs());
+        before = place;
+    }
+    assert!(farthest.cmpgt(sway * 0.99).all(), "{farthest}");
 }
 
 /// Pulse pops what it's on to its size once its seconds have passed.
@@ -712,7 +759,7 @@ fn a_hud_counts_ticks_and_clicks_and_a_plasma_draws() {
 
 /// The menu's UI takes input only while a menu is in the world.
 ///
-/// - A key moves its focus, past its disabled button.
+/// - A key moves its focus, past its disabled button and round from its top to its end.
 /// - Enter presses the button with the focus.
 /// - Escape asks for back.
 ///
@@ -738,23 +785,23 @@ fn the_menus_presses_reach_the_world_as_commands() {
     let _ = showcase.event(&mut cx, &key(Key::ArrowDown));
     let _ = showcase.event(&mut cx, &key(Key::Enter));
     assert_eq!(presses(&showcase), [], "no menu, no input");
+
+    let scene = dir().join("scenes").join("menu.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    showcase.update(&mut cx, frame);
     assert_eq!(
         ui.focused(&mut cx).as_deref(),
         Some("new_game"),
         "the file's"
     );
-
-    let scene = dir().join("scenes").join("menu.ron");
-    cx.load_scene_file(&scene).expect("the scene loads");
-    showcase.update(&mut cx, frame);
-    let _ = showcase.event(&mut cx, &key(Key::ArrowUp));
-    assert_eq!(
-        ui.focused(&mut cx).as_deref(),
-        Some("new_game"),
-        "past the disabled one"
-    );
-    let _ = showcase.event(&mut cx, &key(Key::ArrowDown));
-    assert_eq!(ui.focused(&mut cx).as_deref(), Some("options"));
+    for (way, name) in [
+        (Key::ArrowUp, "quit"),
+        (Key::ArrowDown, "new_game"),
+        (Key::ArrowDown, "options"),
+    ] {
+        let _ = showcase.event(&mut cx, &key(way));
+        assert_eq!(ui.focused(&mut cx).as_deref(), Some(name));
+    }
     let _ = showcase.event(&mut cx, &key(Key::Enter));
     let _ = showcase.event(&mut cx, &key(Key::Escape));
     let press = |button: &str| Command::Press {
@@ -800,7 +847,7 @@ fn the_page_keys_step_through_the_scenes() {
 
 /// The widgets' UI takes input only while widgets are in the world.
 ///
-/// - The right arrow steps its slider, and the slider's label follows it as it's drawn.
+/// - The right arrow steps its slider.
 /// - The down arrow and Enter flip its toggle.
 ///
 /// Each change queues a command that the next tick records on the widgets.
@@ -845,6 +892,38 @@ fn the_widgets_changes_reach_the_world_as_commands() {
         panic!("the slider's value");
     };
     assert!((volume - 0.75).abs() < 1e-5, "{volume}");
+}
+
+/// The themes' page swaps the run's theme by R, through a command, while [`Themes`] are in the
+/// world. The run has the engine's look back once they're gone.
+#[test]
+fn the_themes_page_swaps_the_theme_by_a_key() {
+    let (mut cx, mut showcase) = loaded();
+    let frame = Duration::from_millis(16);
+    let swap = |cx: &mut Context, showcase: &mut Showcase| {
+        for pressed in [true, false] {
+            let event = Event::Key {
+                key: Key::KeyR,
+                pressed,
+                repeat: false,
+            };
+            let _ = showcase.event(cx, &event);
+        }
+        showcase.tick(cx.world_mut(), Tick { number: 0 });
+        showcase.update(cx, frame);
+        showcase.brutal
+    };
+    showcase.update(&mut cx, frame);
+    assert!(!swap(&mut cx, &mut showcase), "no page, no input");
+    let scene = dir().join("scenes").join("ui_themes.ron");
+    cx.load_scene_file(&scene).expect("the scene loads");
+    showcase.update(&mut cx, frame);
+    assert!(swap(&mut cx, &mut showcase));
+    assert!(!swap(&mut cx, &mut showcase));
+    assert!(swap(&mut cx, &mut showcase));
+    cx.world_mut().clear();
+    showcase.update(&mut cx, frame);
+    assert!(cx.world().query::<&Themes>().next().is_none() && !showcase.brutal);
 }
 
 /// A look turns its camera by the mouse while the cursor is grabbed.
@@ -927,6 +1006,49 @@ fn a_jukebox_plays_the_music_while_its_there() {
     cx.world_mut().despawn(jukebox).expect("despawned");
     showcase.update(&mut cx, frame);
     assert_eq!(cx.music_playing(), None);
+}
+
+/// The title's music decodes whole, 16 bars at 50 beats a minute, and its loop has no jump.
+///
+/// It plays from its last sample into its first. That step is no greater than its steps are, most
+/// of the time. Neither is the kink, the change from a step to the next.
+#[cfg(feature = "dev")]
+#[test]
+fn the_title_s_music_loops_without_a_jump() {
+    let path = dir().join("music/title.ogg");
+    let bytes = fs::read(&path).expect("the music");
+    assert!(bytes.len() < 1_500_000, "{} bytes", bytes.len());
+    let music = gg_engine::DecodedSound::decode(&path, bytes).expect("it decodes");
+    assert_eq!((music.rate(), music.seconds()), (48_000, 76.8));
+    // Past a WAV's header, 16-bit samples, left and right in turn.
+    let wav = music.wav();
+    let samples: Vec<i32> = (wav[44..].as_chunks::<2>().0.iter())
+        .map(|&bytes| i32::from(i16::from_le_bytes(bytes)))
+        .collect();
+    for side in 0..2 {
+        let side: Vec<i32> = samples.iter().skip(side).step_by(2).copied().collect();
+        let loudest = side.iter().map(|sample| sample.abs()).max();
+        assert!(
+            loudest.is_some_and(|loudest| (3_000..30_000).contains(&loudest)),
+            "it peaks at {loudest:?}"
+        );
+        let count = side.len();
+        // Frames counted round the loop.
+        let at = |frame: usize| side[frame % count];
+        let step = |frame: usize| (at(frame + 1) - at(frame)).abs();
+        let kink = |frame: usize| (at(frame + 2) - 2 * at(frame + 1) + at(frame)).abs();
+        // What 19 in 20 are within, of every 16th.
+        let usual = |of: &dyn Fn(usize) -> i32| {
+            let mut some: Vec<i32> = (0..count).step_by(16).map(of).collect();
+            some.sort_unstable();
+            some[some.len() / 20 * 19]
+        };
+        let (steps, kinks) = (usual(&step), usual(&kink));
+        assert!(step(count - 1) <= steps, "{}", step(count - 1));
+        for frame in [count - 2, count - 1] {
+            assert!(kink(frame) <= kinks, "{} past {kinks}", kink(frame));
+        }
+    }
 }
 
 /// The states scene's fox walks through its states, and its label says each state and speed.
@@ -1591,7 +1713,7 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
     run(&mut showcase, &mut cx, 96);
     assert_eq!(text(field(&cx, "line")), "menu");
     assert_eq!(field(&cx, "choosing"), Value::Bool(true));
-    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice1"));
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice:potion"));
 
     press(&mut showcase, &mut cx, Key::Enter);
     run(&mut showcase, &mut cx, 2);
@@ -1605,7 +1727,7 @@ fn the_talk_scenes_hero_shops_at_miras_stall_by_keys() {
     run(&mut showcase, &mut cx, 96);
     assert_eq!(field(&cx, "choosing"), Value::Bool(true), "the menu again");
     press(&mut showcase, &mut cx, Key::ArrowDown);
-    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice2"));
+    assert_eq!(ui.focused(&mut cx).as_deref(), Some("choice:sword"));
     press(&mut showcase, &mut cx, Key::Enter);
     run(&mut showcase, &mut cx, 2);
     assert_eq!(text(field(&cx, "line")), "poor", "25 gold for a sword");
@@ -2613,8 +2735,4 @@ fn the_horde_scenes_hero_kills_foes_and_collects_their_gems() {
         .expect("collecting")
         .collected;
     assert!(collected > 10, "{collected} gems collected of {killed}");
-    assert!(
-        showcase.ticked > Duration::ZERO,
-        "the HUD has a tick's time"
-    );
 }

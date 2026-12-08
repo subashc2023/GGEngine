@@ -55,7 +55,7 @@
         "3b6d9f1a2c8e4705": (
             Name: ("Hint"),
             Text: (
-                text: "prefabs/lantern.prefab, placed four times, and prefabs/lamppost.prefab, which links it twice: each instance keeps only what it changes.\nEdit lantern.prefab while this runs, and every lantern takes the change, but in what it changes itself.",
+                text: "One lantern, placed four times on its own and twice on the lamppost.\nEach keeps only what's different about it, and follows the first in everything else.",
                 font: None,
                 size: 0.2,
                 color: (0.45, 0.5, 0.62, 1.0),

@@ -325,24 +325,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "c10dc419bcdc5a78": (
-            Name: ("Hint"),
-            Text: (
-                text: "Arrows or WASD walk. Near someone, E or Space talks; a press shows a line whole, then goes on.",
-                font: None,
-                size: 0.42,
-                color: (0.62, 0.66, 0.78, 1.0),
-                align: [
-                    Center,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (12.0, -14.7, 0.5),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "c2909ca59f8ccc29": (
             Name: ("Floor"),
             TileMap: (

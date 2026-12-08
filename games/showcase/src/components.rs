@@ -89,6 +89,15 @@ pub(crate) struct Widgets {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Component)]
 pub(crate) struct Dialogue;
 
+/// Has the showcase draw `ui/themes.ui` and give it input while its entity is in the world.
+///
+/// It is used in `ui_themes.ron`. Alt on the page swaps the theme, as a command.
+#[derive(Clone, Copy, Debug, PartialEq, Component)]
+pub(crate) struct Themes {
+    /// Whether the run's theme is `ui/brutal.theme`, and not the engine's own look.
+    pub(crate) brutal: bool,
+}
+
 /// Has the game's shader, `shaders/plasma.slang`, draw its entity as a unit square of drifting
 /// waves, once the world ticks. It is used in `shader.ron`.
 #[derive(Clone, Copy, Debug, PartialEq, Component)]
@@ -169,5 +178,5 @@ impl Writable for Quarry {}
 /// one.
 pub(crate) fn register(world: &mut World) -> Result<(), Error> {
     world.register_all::<(Chime, Burster, Jukebox, Hud, Menu, Widgets, Plasma, Look)>()?;
-    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Quarry)>()
+    world.register_all::<(StateLabel, Tether, Launch, Dialogue, Themes, Quarry)>()
 }

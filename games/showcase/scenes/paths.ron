@@ -217,7 +217,7 @@
         "8c0befd71f5f725d": (
             Name: ("Hint"),
             Text: (
-                text: "Arrows or WASD move the hero. The slimes find their way round the walls to it.",
+                text: "The slimes find their way to you, round the walls.",
                 font: None,
                 size: 0.45,
                 color: (0.62, 0.66, 0.78, 1.0),

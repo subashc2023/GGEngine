@@ -11,7 +11,7 @@ use gg_engine::{
 };
 
 use crate::components::{
-    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Widgets,
+    Burster, Chime, Hud, Launch, Menu, Plasma, Quarry, StateLabel, Tether, Themes, Widgets,
 };
 use crate::{Command, Showcase, Waves};
 
@@ -44,7 +44,16 @@ pub(crate) fn apply(world: &mut World, command: &Command) {
                 widgets.changed.push_str(value);
             }
         }
-        Command::Scene { ref path } => world.change_scene(path),
+        Command::SwapTheme => {
+            for themes in world.query_mut::<&mut Themes>() {
+                themes.brutal = !themes.brutal;
+            }
+        }
+        Command::Scene { ref path } => {
+            // `village.ron`'s timekeeper may have changed it, and no other scene would put it back.
+            world.set_time_scale(1.0);
+            world.change_scene(path);
+        }
         Command::Look { by } => turn_looks(world, by),
         Command::Aim { at } => {
             let at = Value::Vec3(at.extend(0.0));

@@ -106,7 +106,7 @@
         "6f8b0d2e4a5c7913": (
             Name: ("Hint"),
             Text: (
-                text: "Click to look about with the mouse, Escape to let go: each chime is heard from where it is, behind you too, fainter the farther it is",
+                text: "Look about. Each chime is heard from where it is, behind you too, fainter the farther it is",
                 font: None,
                 size: 0.13,
                 color: (0.62, 0.66, 0.78, 1.0),

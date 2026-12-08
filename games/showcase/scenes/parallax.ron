@@ -2171,24 +2171,6 @@
                 scale: (1.0, 1.0, 1.0),
             ),
         ),
-        "7d256f5f60fb8226": (
-            Parent: ("a02d9523b044ba47"),
-            Text: (
-                text: "ARROWS · WASD  RUN     SPACE  JUMP",
-                font: None,
-                size: 0.3,
-                color: (0.92, 0.94, 1.0, 0.8),
-                align: [
-                    Start,
-                    Center,
-                ],
-            ),
-            Transform: (
-                translation: (-10.0, 6.95, 0.0),
-                rotation: (0.0, 0.0, 0.0, 1.0),
-                scale: (1.0, 1.0, 1.0),
-            ),
-        ),
         "7d34386afbcc11a4": (
             Camera: (
                 projection: Orthographic(

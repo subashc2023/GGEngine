@@ -1,197 +1,148 @@
-(
-    nodes: [
-        Stack(
-            width: Fill(1.0),
-            height: Fill(1.0),
-            children: [
-            Column(
-                width: Fill(1.0),
-                height: Fill(1.0),
-                padding: (60.0, 40.0),
-                gap: 24.0,
-                children: [
-                    // Shaken sideways by code (`set_offset`) when the enemy is hit.
-                    Panel(
-                        name: "enemy_panel",
-                        width: Fill(1.0),
-                        color: (0.25, 0.05, 0.07, 0.9),
-                        radius: 16.0,
-                        padding: (32.0, 24.0),
-                        children: [
-                            Column(
-                                gap: 8.0,
-                                children: [
-                                    Text(name: "intent", text: "INTENT", size: 32.0, color: (0.9, 0.6, 0.6, 1.0)),
-                                    Text(name: "enemy", text: "ENEMY", size: 56.0),
-                                    Text(name: "poison", text: "POISON", size: 32.0, color: (0.5, 0.95, 0.4, 1.0)),
-                                ],
-                            ),
-                        ],
-                    ),
-                    Text(name: "log", text: "", size: 32.0, color: (0.7, 0.8, 1.0, 1.0)),
-                    Stack(height: Fill(1.0)),
-                    Panel(
-                        width: Fill(1.0),
-                        color: (0.05, 0.1, 0.25, 0.9),
-                        radius: 16.0,
-                        padding: (32.0, 24.0),
-                        children: [
-                            Row(
-                                gap: 60.0,
-                                children: [
-                                    Text(name: "player", text: "PLAYER", size: 48.0),
-                                    Text(name: "energy", text: "ENERGY", size: 48.0, color: (1.0, 0.85, 0.3, 1.0)),
-                                    Text(name: "piles", text: "PILES", size: 36.0, color: (0.7, 0.7, 0.8, 1.0)),
-                                ],
-                            ),
-                        ],
-                    ),
-                    Row(
-                        width: Fill(1.0),
-                        height: Fixed(376.0),
-                        gap: 24.0,
-                        align: (Start, End),
-                        children: [
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot0",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card0", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot1",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card1", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot2",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card2", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot3",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card3", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot4",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card4", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            // A card over its slot: the slot, an invisible disabled button, keeps the cursor
-                            // over the card's place while the card is lifted off it.
-                            Stack(
-                                children: [
-                                    Button(
-                                        name: "slot5",
-                                        disabled: true,
-                                        width: Fixed(220.0),
-                                        height: Fixed(340.0),
-                                        looks: (normal: (color: (0.0, 0.0, 0.0, 0.0)), disabled: (color: (0.0, 0.0, 0.0, 0.0))),
-                                    ),
-                                    Button(name: "card5", text: "CARD", width: Fixed(220.0), height: Fixed(340.0), radius: 20.0, size: 34.0),
-                                ],
-                            ),
-                            Stack(width: Fill(1.0)),
-                            Button(
-                                name: "end_turn",
-                                text: "END TURN",
-                                width: Fixed(300.0),
-                                height: Fixed(120.0),
-                                radius: 20.0,
-                                looks: (normal: (color: (0.6, 0.3, 0.05, 1.0), text_color: (1.0, 1.0, 1.0, 1.0))),
-                            ),
-                        ],
-                    ),
-                ],
-            ),
-            // Over everything, hand and End Turn included, while the fight is over; Play Again starts a
-            // fresh one.
-            Panel(
-                name: "victory",
-                visible: false,
-                width: Fill(1.0),
-                height: Fill(1.0),
-                color: (0.02, 0.15, 0.05, 0.92),
-                children: [
-                    Column(
-                        width: Fill(1.0),
-                        height: Fill(1.0),
-                        gap: 60.0,
-                        align: (Center, Center),
-                        children: [
-                            Text(text: "VICTORY", size: 160.0, color: (0.5, 1.0, 0.5, 1.0)),
-                            Button(name: "again_win", text: "PLAY AGAIN", width: Fixed(520.0), height: Fixed(150.0), radius: 24.0, size: 56.0),
-                        ],
-                    ),
-                ],
-            ),
-            // Over everything, hand and End Turn included, while the fight is over; Play Again starts a
-            // fresh one.
-            Panel(
-                name: "defeat",
-                visible: false,
-                width: Fill(1.0),
-                height: Fill(1.0),
-                color: (0.2, 0.02, 0.03, 0.92),
-                children: [
-                    Column(
-                        width: Fill(1.0),
-                        height: Fill(1.0),
-                        gap: 60.0,
-                        align: (Center, Center),
-                        children: [
-                            Text(text: "DEFEAT", size: 160.0, color: (1.0, 0.45, 0.45, 1.0)),
-                            Button(name: "again_lose", text: "PLAY AGAIN", width: Fixed(520.0), height: Fixed(150.0), radius: 24.0, size: 56.0),
-                        ],
-                    ),
-                ],
-            ),
-            ],
-        ),
-    ],
-)
+// The fight: the enemy and what it does next, the player, and the hand. Code sets the fight as it
+// stands, and everything that moves is here.
+data {
+    turn: 1
+    wins: 0
+    losses: 0
+    outcome: ""             // "won" or "lost" once it's over
+
+    intent: "Attacks for 5"
+    enemy_hp: 34
+    enemy_most: 40
+    enemy_block: 0
+    poison: 3
+
+    energy: 2
+    energy_most: 3
+    hp: 30
+    most: 30
+    block: 5
+
+    deck: 4
+    discard: 1
+    hand: [
+        { key: 0, title: "Strike", amount: 6, kind: "damage", cost: 1, playable: true }
+        { key: 3, title: "Defend", amount: 5, kind: "block", cost: 1, playable: true }
+        { key: 4, title: "Defend", amount: 5, kind: "block", cost: 1, playable: true }
+        { key: 6, title: "Heavy", amount: 12, kind: "damage", cost: 3, playable: false }
+        { key: 8, title: "Poison", amount: 3, kind: "poison", cost: 1, playable: true }
+    ]
+}
+focus: hand
+
+// All there is of a side, which jolts as its health changes.
+style side {
+    gap: $space.s
+    pulse change { offset: 18 0; motion: $motion.flash }
+}
+style enemy: gauge { width: 680 }
+style health: gauge { width: 13em }
+style energy: gauge { width: 7.2em; part trail { fill: $color.text.faint } }    // spent, not lost
+
+// Block or poison on a side, there only while there's some.
+style status: hud.label {
+    enter { opacity: 0; offset: 0 12; motion: $motion.enter }
+    leave { opacity: 0; motion: $motion.page }
+    pulse change { scale: 1.2; motion: $motion.flash }
+}
+
+// A card's place in the hand. It stays put while the face on it lifts, so the pointer stays on it.
+style card {
+    transition.place: $motion.slide
+    sound.focus: $sound.move
+    sound.press: $sound.confirm
+    sound.deny: $sound.deny
+    enter { opacity: 0; offset: 0 120; motion: $motion.enter }
+    leave { opacity: 0; offset: 0 -80; scale: 0.9; motion: ease 0.2 }
+}
+style card.face {
+    width: 5.7em; height: 9em
+    padding: $space.s
+    gap: $space.xs
+    radius: $radius.m
+    fill: $color.surface
+    border: $line.w $color.line
+    transition: $motion.quick
+    transition.offset: $motion.slide
+    focus    { offset: 0 -28; border: $line.w $color.accent }
+    press    { offset: 0 -20 }
+    disabled { opacity: 0.35 }
+}
+style card.kind {
+    width: 40; height: $bar.w
+    fill: $color.text
+    block  { fill: $color.block }
+    poison { fill: $color.poison }
+}
+
+stack { width: fill; height: fill; fill: down #14161b #000000 }
+
+row { anchor: start start; margin: $space.xl; gap: $space.l
+    text "Turn {turn}" { style: hud.label }
+    text "{wins} won" { style: hud.label; text.color: $color.text.dim }
+    text "{losses} lost" { style: hud.label; text.color: $color.text.dim }
+}
+row { anchor: end start; margin: $space.xl; gap: $space.l
+    text "Deck {deck}" { style: hud.label; text.color: $color.text.dim }
+    text "Discard {discard}" { style: hud.label; text.color: $color.text.dim }
+}
+
+column { style: side; anchor: center start; margin: 0 220; width: 680; watch: {enemy_hp}
+    row { gap: $space.l
+        text "Enemy" { style: hud.label }
+        if enemy_block > 0 {
+            text "Block {enemy_block}" { style: status; text.color: $color.block }
+        }
+        if poison > 0 { text "Poison {poison}" { style: status; text.color: $color.poison } }
+    }
+    row { width: fill
+        text "{intent}" { style: head }
+        spacer
+        text "{enemy_hp}" { style: hud.value }
+    }
+    bar { style: enemy; value: {enemy_hp}; max: {enemy_most}; flag low: {enemy_hp <= 10} }
+}
+
+// The hand and the player make way for the outcome, whose button takes the focus as it shows.
+if outcome == "" {
+    // As wide as a hand of six. In ems, so that it all grows with the player's text size.
+    column { anchor: center end; margin: $space.l $space.xl; width: 36.4em; gap: $space.xl
+        row { width: fill; gap: $space.xl; align: start end
+            column { style: side; watch: {hp}
+                Gauge { label: "You"; value: {hp}; max: {most}; low: {hp <= 10}; style: health
+                    if block > 0 {
+                        text "Block {block}" { style: status; text.color: $color.block }
+                    }
+                }
+            }
+            Gauge { label: "Energy"; value: {energy}; max: {energy_most}; style: energy }
+            spacer
+            button end_turn "End turn" { shortcut: alt; prompt { control: alt } }
+        }
+        row hand { width: fill; height: 9em; gap: $space.s; align: center end
+            focus: group; stagger: $motion.stagger
+            for card in hand {
+                button card { style: card; disabled: {!card.playable}
+                    column { style: card.face
+                        text "{card.cost}" { style: head }
+                        spacer
+                        stack { style: card.kind
+                            flag block: {card.kind == "block"}
+                            flag poison: {card.kind == "poison"}
+                        }
+                        text "{card.title}" { text.font: $font.strong }
+                        text "{card.amount} {card.kind}" { style: small; wrap: true }
+                    }
+                }
+            }
+        }
+    }
+} else {
+    stack { style: shade.page }
+    column { align: center; gap: $space.l; focus: group trap
+        if outcome == "won" { text "Victory" { style: title } } else {
+            text "Defeat" { style: title; text.color: $color.danger }
+        }
+        button again "Play again"
+    }
+}

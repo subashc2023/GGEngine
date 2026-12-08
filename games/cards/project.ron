@@ -5,4 +5,5 @@
         "scenes",
     ],
     start: "scenes/main.ron",
+    theme: Some("ui/cards.theme"),
 )

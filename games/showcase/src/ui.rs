@@ -1,15 +1,11 @@
-//! The showcase's UI: the HUD it draws by code, and the menu and widgets from UI files.
+//! The showcase's UI: the HUDs it draws by code, and what its UI files show.
 
 use std::fmt::Write as _;
-use std::time::Duration;
 
 use gg_engine::prelude::*;
-use gg_engine::{Clock, GameUi, UiValue};
+use gg_engine::{Collector2D, GameUi, Horde2D, Rewind, SwarmSpawner2D, UiValue};
 
-use crate::components::{Hud, Menu, Widgets};
-
-/// The widgets' drop-down's options, as `ui/widgets.ui` names them.
-const DIFFICULTIES: [&str; 4] = ["EASY", "NORMAL", "HARD", "NIGHTMARE"];
+use crate::components::{Dialogue, Hud, Menu, Themes, Widgets};
 
 /// How far the HUD's labels are from the canvas's edges, in its units.
 const HUD_INSET: f32 = 36.0;
@@ -29,65 +25,92 @@ const ANCHORED: [([Align; 2], &str); 8] = [
 /// The HUD's button: its middle and its half size, from the canvas's middle.
 const BUTTON: (Vec2, Vec2) = (Vec2::new(0.0, -40.0), Vec2::new(190.0, 56.0));
 
-/// Draws the menu's UI as `menu` has it, writing its texts through `text`.
-/// A node the UI's file no longer names goes unset, because the file says what shows.
-pub(crate) fn drive_menu(cx: &mut Context, ui: GameUi, menu: &Menu, text: &mut String) {
-    let seconds = (Tick::DT * menu.ticks).as_secs();
-    let clock = format_args!("{:02}:{:02}", seconds / 60, seconds % 60);
-    let _ = ui.set_text_fmt(cx, "clock", clock);
-    let _ = ui.set_text_fmt(cx, "presses", menu.presses);
-    let label = |text: &mut String, name: &str| {
-        text.clear();
-        let capitals = name.chars().map(|c| match c {
-            '_' => ' ',
-            c => c.to_ascii_uppercase(),
-        });
-        text.extend(capitals);
-    };
-    match menu.pressed.as_str() {
-        "" => label(text, "nothing yet"),
-        pressed => label(text, pressed),
-    }
-    let _ = ui.set_text(cx, "pressed", text);
-    match ui.focused(cx) {
-        Some(focused) => label(text, &focused),
-        None => label(text, "none"),
-    }
-    let _ = ui.set_text(cx, "focus", text);
-    ui.draw(cx);
-}
-
-/// Draws the widgets' UI, with `text` as its last line, as [`write_changed`] wrote it.
-/// A node the UI's file no longer names goes unset, like the menu's nodes.
-pub(crate) fn drive_widgets(cx: &mut Context, ui: GameUi, text: &str) {
-    let _ = ui.set_text(cx, "changed", text);
-    if let Ok(UiValue::Number(volume)) = ui.value(cx, "volume") {
-        let percent = format_args!("{:.0}%", volume * 100.0);
-        let _ = ui.set_text_fmt(cx, "volume_value", percent);
+/// Shows the menu's UI while the world has a [`Menu`], with what it counted and where the focus is.
+///
+/// A UI that's hidden is drawn all the same, as these are, so that it's seen to leave.
+pub(crate) fn drive_menu(cx: &mut Context, ui: GameUi) {
+    let (mut uis, world) = cx.uis_and_world();
+    let menu = world.query::<&Menu>().next();
+    ui.show(&mut uis, menu.is_some());
+    if let Some(menu) = menu {
+        ui.set(&mut uis, "seconds", (Tick::DT * menu.ticks).as_secs());
+        ui.set(&mut uis, "presses", menu.presses);
+        ui.set(&mut uis, "pressed", &menu.pressed);
+        let focused = ui.focused(&mut uis);
+        ui.set(&mut uis, "focused", focused.as_deref().unwrap_or("nothing"));
     }
     ui.draw(cx);
 }
 
-/// Writes the widgets' UI's last line into `text`: what changed last, and how many changes there
-/// have been.
-pub(crate) fn write_changed(widgets: &Widgets, text: &mut String) {
-    text.clear();
-    if widgets.changed.is_empty() {
-        text.push_str("NOTHING CHANGED YET");
-    } else {
-        let capitals = widgets.changed.chars().map(|c| match c {
-            '_' => ' ',
-            c => c.to_ascii_uppercase(),
-        });
-        text.extend(capitals);
-        let changes = if widgets.changes == 1 {
-            "CHANGE"
-        } else {
-            "CHANGES"
-        };
-        let written = write!(text, "  ·  {} {changes}", widgets.changes);
-        written.expect("a string takes any text");
+/// Shows the widgets' UI while the world has [`Widgets`], with the last change.
+pub(crate) fn drive_widgets(cx: &mut Context, ui: GameUi) {
+    let (mut uis, world) = cx.uis_and_world();
+    let widgets = world.query::<&Widgets>().next();
+    ui.show(&mut uis, widgets.is_some());
+    if let Some(widgets) = widgets {
+        ui.set(&mut uis, "changed", &widgets.changed);
     }
+    ui.draw(cx);
+}
+
+/// Shows the dialogue's UI while the world has a [`Dialogue`]. `talk.ron`'s script sets its data.
+pub(crate) fn drive_dialogue(cx: &mut Context, ui: GameUi) {
+    let talk = cx.world().query::<&Dialogue>().next().is_some();
+    ui.show(cx, talk);
+    ui.draw(cx);
+}
+
+/// Shows the themes' page while the world has [`Themes`], in the theme it says.
+///
+/// The theme is the run's, the front end's too, so it goes as the [`Themes`] do. `brutal` is
+/// whether the run has it.
+pub(crate) fn drive_themes(cx: &mut Context, ui: GameUi, brutal: &mut bool) {
+    let themes = cx.world().query::<&Themes>().next().copied();
+    let wanted = themes.is_some_and(|themes| themes.brutal);
+    if wanted != *brutal {
+        *brutal = wanted;
+        if !wanted {
+            cx.clear_ui_theme();
+        } else if let Err(error) = cx.set_ui_theme("ui/brutal.theme") {
+            warn!(code = error.code(), "{error:#}");
+        }
+    }
+    ui.show(cx, themes.is_some());
+    ui.set(cx, "brutal", wanted);
+    ui.draw(cx);
+}
+
+/// Shows what the scene counts, in `ui/hud.ui`: its clock, the time its [`Rewind`] keeps, and its
+/// horde.
+pub(crate) fn drive_hud(cx: &mut Context, ui: GameUi) {
+    let (mut uis, world) = cx.uis_and_world();
+    let uis = &mut uis;
+    let clock = world.clock();
+    ui.set(uis, "clock", clock.is_some());
+    if let Some(clock) = clock {
+        ui.set(uis, "day", clock.day_of_season());
+        ui.set(uis, "weekday", clock.weekday());
+        ui.set(uis, "season", clock.season());
+        let (hour, minute) = (clock.hour(), clock.minute_of_hour());
+        ui.set_fmt(uis, "time", format_args!("{hour:02}:{minute:02}"));
+        ui.set(uis, "scale", world.time_scale());
+    }
+    let rewind = world.query::<&Rewind>().next();
+    ui.set(uis, "rewind", rewind.is_some());
+    if let Some(rewind) = rewind {
+        ui.set(uis, "rewinding", rewind.rewinding);
+        ui.set(uis, "kept", rewind.kept);
+    }
+    let horde = world.query::<&SwarmSpawner2D>().next().is_some();
+    ui.set(uis, "horde", horde);
+    if horde {
+        let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
+        let gems: u32 = world.query::<&Collector2D>().map(|c| c.collected).sum();
+        ui.set(uis, "foes", foes);
+        ui.set(uis, "gems", gems);
+    }
+    ui.show(uis, true);
+    ui.draw(cx);
 }
 
 /// A widget's `value`, as [`Widgets`] records it.
@@ -95,7 +118,7 @@ pub(crate) fn said(value: &UiValue) -> String {
     match value {
         UiValue::Number(number) => format!("{number:.2}"),
         UiValue::On(on) => (if *on { "on" } else { "off" }).to_owned(),
-        UiValue::Choice(choice) => DIFFICULTIES.get(*choice).unwrap_or(&"?").to_string(),
+        UiValue::Choice(choice) => choice.to_string(),
         UiValue::Text(text) => text.clone(),
     }
 }
@@ -105,33 +128,6 @@ pub(crate) fn on_button(at: Vec2) -> bool {
     let (middle, half) = BUTTON;
     let off = (at - middle).abs();
     off.x <= half.x && off.y <= half.y
-}
-
-/// Draws how much time a `Rewind` keeps at the top of the view's canvas, in `font`, writing it
-/// through `text`: `(rewinding, kept)`, as the latest tick left them.
-pub(crate) fn draw_rewind(
-    cx: &mut Context,
-    (rewinding, kept): (bool, f32),
-    font: Font,
-    text: &mut String,
-) {
-    let color = if rewinding {
-        Vec4::new(1.0, 0.55, 0.3, 1.0)
-    } else {
-        Vec4::new(0.62, 0.66, 0.78, 1.0)
-    };
-    let style = TextStyle {
-        font: Some(font),
-        size: 40.0,
-        color,
-        align: [Align::Center, Align::Start],
-    };
-    text.clear();
-    let label = if rewinding { "<< REWINDING" } else { "KEPT" };
-    write!(text, "{label} {kept:.1} s").expect("a string takes any text");
-    let at = Mat4::from_translation(Vec3::new(0.0, -HUD_INSET, 0.0));
-    cx.canvas([Align::Center, Align::Start])
-        .draw_text(at, text, &style);
 }
 
 /// Draws `hud` on the view's canvas in `font`, writing its numbers through `text`.
@@ -190,61 +186,4 @@ pub(crate) fn draw_hud(cx: &mut Context, hud: Hud, font: Font, text: &mut String
     let hint =
         "PLAY COUNTS THE TICKS AND THE CLICKS: THE LABELS KEEP TO THE VIEW'S EDGES AS IT RESIZES";
     canvas.draw_text(at(0.0, -260.0), hint, &style(24.0, dim, middle));
-}
-
-/// Writes the clock's day, weekday, season and time, and the time scale, into `text`, for
-/// [`draw_clock`], allocating nothing once `text` has room.
-pub(crate) fn write_clock(clock: &Clock, scale: f32, text: &mut String) {
-    text.clear();
-    write!(text, "DAY {}  ", clock.day).expect("a string takes any text");
-    text.extend(clock.weekday().chars().flat_map(char::to_uppercase));
-    text.push_str("  ");
-    text.extend(clock.season().chars().flat_map(char::to_uppercase));
-    let (hour, minute) = (clock.hour(), clock.minute_of_hour());
-    write!(text, "   {hour:02}:{minute:02}   x{scale}").expect("a string takes any text");
-}
-
-/// Draws `text`, which [`write_clock`] wrote, at the top left of the view's canvas, in `font`.
-pub(crate) fn draw_clock(cx: &mut Context, font: Font, text: &str) {
-    let style = TextStyle {
-        font: Some(font),
-        size: 40.0,
-        color: Vec4::new(0.96, 0.93, 0.8, 1.0),
-        align: [Align::Start, Align::Start],
-    };
-    let at = Mat4::from_translation(Vec3::new(HUD_INSET, -HUD_INSET, 0.0));
-    cx.canvas([Align::Start, Align::Start])
-        .draw_text(at, text, &style);
-}
-
-/// What the horde's HUD shows: foes, gems collected, and the last horde step's and tick's times.
-pub(crate) struct HordeShown {
-    pub(crate) foes: u32,
-    pub(crate) gems: u32,
-    pub(crate) horde: Duration,
-    pub(crate) tick: Duration,
-}
-
-/// Draws the horde's HUD at the canvas's top left in `font`, writing its numbers through `text`.
-pub(crate) fn draw_horde(cx: &mut Context, shown: &HordeShown, font: Font, text: &mut String) {
-    let style = |color: Vec4| TextStyle {
-        font: Some(font),
-        size: 36.0,
-        color,
-        align: [Align::Start, Align::Start],
-    };
-    let ms = |time: Duration| time.as_secs_f64() * 1_000.0;
-    let at = |down: f32| Mat4::from_translation(Vec3::new(HUD_INSET, -HUD_INSET - down, 0.0));
-    let bright = style(Vec4::new(0.85, 0.88, 0.95, 1.0));
-    let mut canvas = cx.canvas([Align::Start, Align::Start]);
-    text.clear();
-    let (foes, gems) = (shown.foes, shown.gems);
-    write!(text, "FOES {foes}   GEMS {gems}").expect("a string takes any text");
-    canvas.draw_text(at(0.0), text, &bright);
-    text.clear();
-    let (horde, tick) = (ms(shown.horde), ms(shown.tick));
-    write!(text, "HORDE {horde:.2} MS   TICK {tick:.2} MS").expect("a string takes any text");
-    canvas.draw_text(at(48.0), text, &bright);
-    let dim = style(Vec4::new(0.62, 0.66, 0.78, 0.8));
-    canvas.draw_text(at(96.0), "ARROWS · WASD  WALK", &dim);
 }

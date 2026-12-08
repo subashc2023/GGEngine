@@ -1,0 +1,55 @@
+// What some scenes count, over play: the village's clock, the time a rewind keeps, and the horde.
+data {
+    clock: false
+    day: 1
+    weekday: "Monday"
+    season: "Spring"
+    time: "07:05"
+    scale: 1                // how fast time goes
+
+    rewind: false
+    rewinding: false
+    kept: 9.8               // the seconds it can go back
+
+    horde: false
+    foes: 30000
+    gems: 12
+}
+
+// A number that changes all the time, so it doesn't flash like a `hud.value`.
+style count {
+    text.font: $font.strong
+    text.size: $type.head
+    text.shadow: $text.shadow.scene
+    text.outline: $text.outline.scene
+    back { text.color: $color.accent }
+}
+
+// At the top left, out of the way of the toast at the lower left. The clock is in one line, because
+// the village is right under it.
+row { anchor: start start; margin: $margin.x $space.l; gap: $space.xl
+    if clock {
+        row { gap: $space.m; align: start center
+            text "{time}" { style: count }
+            text "{weekday}, {season} {day}" { style: hud.label }
+            if scale != 1 { text "{scale}×" { style: hud.label } }
+        }
+    }
+    if rewind {
+        column {
+            if rewinding {
+                text "Rewinding" { style: hud.label }
+            } else {
+                text "Can rewind" { style: hud.label }
+            }
+            text "{kept:.1} s" { style: count; flag back: {rewinding} }
+        }
+    }
+    if horde {
+        column {
+            text "Foes" { style: hud.label }
+            text "{foes}" { style: count }
+        }
+        Stat { label: "Gems"; value: {gems} }
+    }
+}

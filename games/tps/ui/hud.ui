@@ -1,20 +1,6 @@
-(
-    nodes: [
-        Panel(
-            name: "pickups_panel",
-            anchor: (Start, Start),
-            margin: (32.0, 32.0),
-            color: (0.0, 0.0, 0.0, 0.5),
-            radius: 14.0,
-            padding: (24.0, 16.0),
-            children: [
-                Text(
-                    name: "pickups",
-                    text: "PICKUPS 0",
-                    size: 40.0,
-                    color: (0.4, 0.9, 1.0, 1.0),
-                ),
-            ],
-        ),
-    ],
-)
+// The HUD: how many pickups the player has found.
+data { pickups: 0 }
+
+stack { anchor: start start; margin: $space.xl
+    Stat { label: "Pickups"; value: {pickups} }
+}

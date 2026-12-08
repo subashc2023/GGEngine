@@ -42,7 +42,7 @@ use bytemuck::NoUninit;
 #[cfg(doc)]
 use gg_engine::Owner;
 use gg_engine::prelude::*;
-use gg_engine::{Grant, Mods};
+use gg_engine::{Grant, Mods, SoundOptions};
 
 use components::{Match, Player, register};
 use systems::{build, collect, steer, to_starts};
@@ -478,9 +478,9 @@ impl Layer for Shards {
         // The menu's sounds are this run's own, like its menu.
         if let Some(sounds) = sounds {
             if chosen.is_some() {
-                cx.play_sound(sounds.choose, Place::Nowhere);
+                cx.play_interface_sound(sounds.choose, SoundOptions::default());
             } else if *menu != was {
-                cx.play_sound(sounds.focus, Place::Nowhere);
+                cx.play_interface_sound(sounds.focus, SoundOptions::default());
             }
         }
         // The music is quieter under this run's menu.

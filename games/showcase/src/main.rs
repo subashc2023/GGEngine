@@ -1,8 +1,17 @@
 //! The showcase: a scene per feature the engine draws or simulates, in `scenes/`.
 //!
 //! The editor's Scenes panel opens each one. While the game plays, Page Down and Page Up step
-//! through them in name order, through `World::change_scene`. Each has its own camera, and play
-//! starts in `welcome.ron`.
+//! through them in name order, through `World::change_scene`. Each has its own camera.
+//!
+//! Play starts in `welcome.ron`, the backdrop behind the title and menus, so it holds no text. The
+//! engine's mark, `models/mark.gltf`, stands at night on a wet floor, `models/wet_floor.glb`. The
+//! left of the view stays dark for a menu.
+//!
+//! - Its metal mirrors the soft boxes of an image sky, `textures/studio.hdr`, which is black where
+//!   the view looks except for a low glow that the floor mirrors.
+//! - The camera and a light sway without end (`scripts/drift.luau`).
+//! - A script outside the repository made the mark, the floor and the sky. The mark's outline is
+//!   the engine's `assets/front_end/mark.png`'s.
 //!
 //! # 2D
 //!
@@ -28,10 +37,13 @@
 //! - `ui.ron`: a UI drawn by code on the view's canvas: labels at its edges and corners, a tick
 //!   count, and a button that lights under the cursor and counts clicks.
 //! - `menu.ron`: a UI file, `ui/menu.ui`, which reloads as it's saved. Keys, a pad and the mouse
-//!   move the focus over its buttons, to `sounds/tick.wav` and `sounds/click.wav`. Its HUD and
-//!   corner panels show the layer's state, and presses reach the world as commands.
-//! - `widgets.ron`: `ui/widgets.ui`'s slider, toggle, drop-down, text field and scrolling list,
-//!   each change reaching the world as a command.
+//!   move the focus over its buttons. It shows the layer's state too, and presses reach the world
+//!   as commands.
+//! - `widgets.ron`: `ui/widgets.ui`'s slider, toggle, stepper, drop-down, text field and scrolling
+//!   list, each change reaching the world as a command.
+//! - `ui_themes.ron`: `ui/themes.ui`, a page of them all, in the engine's look or in
+//!   `ui/brutal.theme`, which plays `sounds/tick.wav` and `sounds/click.wav`. R or a pad's North
+//!   swaps them.
 //!
 //! # Sound
 //!
@@ -92,9 +104,9 @@
 //! - `navigation.ron`: a navmesh baked from a maze, a dozen agents walking it, shown as lines.
 //! - `paths.ron`: a 2D navmesh baked from a dungeon's tile map. Slimes find their way round its
 //!   walls to the hero, whom the `Walk` keys move (`scripts/roam.luau`, `scripts/chase.luau`).
-//! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out, choices,
-//!   and Mira's shop spending the hero's gold (`scripts/talker.luau`, `scripts/conversations.luau`).
-//!   `Walk` walks, and `Talk` or `Jump` talks and goes on.
+//! - `talk.ron`: a town square whose folk talk in `ui/dialogue.ui`: wrapped lines typed out,
+//!   choices, and Mira's shop spending the hero's gold (`scripts/talker.luau`,
+//!   `scripts/conversations.luau`). `Walk` walks, and `Talk` or `Jump` talks and goes on.
 //! - `platforms.ron`: a run past slopes, one too steep to climb, one-way ledges to jump up through
 //!   and drop through, crates resting on them, a lift, a platform sweeping over a pit and a turning
 //!   bar (`scripts/hop.luau`, `scripts/shuttle.luau`). `Walk` runs, `Jump` jumps, and down with
@@ -134,7 +146,7 @@
 //!   from a seed (`TileGen`) a chunk at a time round the miner (`StreamingSource`) and where the
 //!   view looks: hills, dirt, stone, caves, ore and lava. Light floods it by tile (`TileLight`):
 //!   the sky down open columns, ore and lava glowing deep, and the miner's lamp. `Walk` runs and
-//!   `Jump` jumps; `Dig` digs where the mouse points and `Place` places a torch, within reach
+//!   `Jump` jumps; `Dig` digs where the pointer is and `Place` places a torch, within reach
 //!   (`scripts/digger.luau`). Chunks far behind are dropped, and what was dug in them stays dug.
 //! - `sand.ron`: a cave of 384 by 216 cells of falling sand (`Sand`), each a material that falls,
 //!   flows, rises, burns or eats. Sand pours through an hourglass onto crates, oil rises through
@@ -170,11 +182,11 @@
 //!   coasts, grassland, forest, dry ground, hills and mountains by height and moisture, rivers, ore
 //!   patches, ruins built by wave function collapse, and caves winding through the mountains.
 //!   Ground draws between tiles, so coasts and banks round, and walls connect (`Joins`). Roofs
-//!   draw the mountain over its caves and shingles over the ruins (`Roof`). The land rises in levels with cliffs and ramps
-//!   between. A bridge climbs from each bank to a run high enough for a boat to pass under, and a
-//!   walker rises and falls as it crosses (`scripts/crossing.luau`), behind the near rail, a tile
-//!   world of the deck's fronts over it. `Walk` pans, `Dash` pans faster, and `Time` zooms
-//!   (`scripts/survey.luau`).
+//!   draw the mountain over its caves and shingles over the ruins (`Roof`). The land rises in
+//!   levels with cliffs and ramps between. A bridge climbs from each bank to a run high enough for
+//!   a boat to pass under, and a walker rises and falls as it crosses (`scripts/crossing.luau`),
+//!   behind the near rail, a tile world of the deck's fronts over it. `Walk` pans, `Dash` pans
+//!   faster, and `Time` zooms (`scripts/survey.luau`).
 //! - `roofs.ron`: the terrain's mountains and ruins from inside. An explorer starts in a cave,
 //!   its roof lifted (`Peeks`); walking out through its mouth, the mountain closes over it, and
 //!   walking into another cave or a ruin lifts that roof instead. Rock and cliffs' feet stop it.
@@ -209,6 +221,7 @@
 #![cfg_attr(not(feature = "dev"), windows_subsystem = "windows")]
 
 mod components;
+mod gallery;
 mod systems;
 mod ui;
 
@@ -216,22 +229,20 @@ use std::fmt::Write as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytemuck::NoUninit;
 use gg_engine::math::IVec3;
 use gg_engine::prelude::*;
-use gg_engine::{Cell, CursorGrab, FogOfWar, Grab, Look, MeshDraw, Music, Rewind};
-use gg_engine::{Collector2D, Horde2D, SwarmSpawner2D};
+use gg_engine::{Cell, CursorGrab, FogOfWar, FrontEnd, Grab, Look, MeshDraw, Music};
 use gg_engine::{Data, GameMod, Grant, Mods};
 
+use components::{Hud, Jukebox, Menu, Themes, Tone, register};
 #[cfg(doc)]
-use components::Plasma;
-use components::{Dialogue, Hud, Jukebox, Menu, Tone, Widgets, register};
+use components::{Plasma, Widgets};
 use systems::apply;
 use ui::{
-    HordeShown, draw_clock, draw_horde, draw_hud, draw_rewind, drive_menu, drive_widgets,
-    on_button, said, write_changed, write_clock,
+    draw_hud, drive_dialogue, drive_hud, drive_menu, drive_themes, drive_widgets, on_button, said,
 };
 
 #[cfg(test)]
@@ -248,7 +259,29 @@ fn app() -> App {
         .project(env!("CARGO_MANIFEST_DIR"))
         .source(env!("GG_SOURCE"))
         .hot(app);
-    app.layer(Showcase::new()).debug_overlays()
+    app.layer(Showcase::new())
+        .debug_overlays()
+        .front_end(front_end())
+}
+
+/// The title, the gallery and the credits, over [`START`].
+fn front_end() -> FrontEnd {
+    let fox = [
+        "Fox by PixelMannen",
+        "Rigged and animated by tomkranis, CC BY 4.0",
+        "Made glTF by AsoboStudio and scurest, CC BY 4.0",
+    ];
+    FrontEnd::new("SHOWCASE")
+        .card("Every scene plays live")
+        .levels(gallery::levels())
+        .levels_called("Scene", "Scenes")
+        .music("music/title.ogg")
+        .credit(
+            "Places",
+            ["Sponza by Crytek", "Bistro by Amazon Lumberyard, CC BY 4.0"],
+        )
+        .credit("Characters", fox)
+        .credit("Sky", ["Kloofendal 48d Partly Cloudy by Poly Haven"])
 }
 
 /// What the keys and a pad do: walk the walkers of `walk.luau`, have them jump, talk in
@@ -281,14 +314,16 @@ enum Command {
     /// Records on each [`Widgets`] that the widget named `widget` changed to `value`, or that it
     /// was pressed.
     Change { widget: String, value: String },
+    /// Swaps the theme of each [`Themes`].
+    SwapTheme,
     /// Replaces the world's entities with the scene at `path`, from the game's directory.
     Scene { path: String },
-    /// Sets the `aim` of each entity of [`AIMED`]'s types to `at`, where the mouse points in the
+    /// Sets the `aim` of each entity of [`AIMED`]'s types to `at`, where the pointer is in the
     /// world.
     Aim { at: Vec2 },
 }
 
-/// The scripts' types whose `aim` follows the mouse: `scripts/digger.luau`'s,
+/// The scripts' types whose `aim` follows the pointer: `scripts/digger.luau`'s,
 /// `scripts/painter.luau`'s and `scripts/builder.luau`'s.
 const AIMED: [&str; 3] = ["Digger", "Painter", "Builder"];
 
@@ -444,22 +479,22 @@ fn scenes(cx: &Context) -> Vec<String> {
 struct Assets {
     /// The sounds, by [`Tone`].
     tones: [Sound; 2],
-    /// The menu's and widgets' cues, quiet and short.
-    /// `focus` plays as the focus moves, and `press` plays as a button is pressed.
-    focus: Sound,
-    press: Sound,
     music: Music,
     /// Inter Bold, for the HUD.
     font: Font,
     /// The plasma's square and shader.
     square: Mesh<Corner>,
     plasma: Shader<Corner, Waves>,
+    /// What the scenes count, `ui/hud.ui`.
+    hud: GameUi,
     /// The menu, `ui/menu.ui`, as [`Menu`] drives it.
     menu: GameUi,
     /// The widgets, `ui/widgets.ui`, as [`Widgets`] drives them.
     widgets: GameUi,
-    /// The dialogue's box, choices and purse, `ui/dialogue.ui`, which `talk.ron`'s script sets.
+    /// The conversation and the hero's purse, `ui/dialogue.ui`, which `talk.ron`'s script sets.
     dialogue: GameUi,
+    /// The page of widgets, `ui/themes.ui`, that [`Themes`] gives a theme.
+    themes: GameUi,
 }
 
 impl Assets {
@@ -468,7 +503,6 @@ impl Assets {
     fn load(cx: &mut Context) -> Result<Self, Error> {
         let sound = |cx: &mut Context, name: &str| cx.add_sound(name, format!("sounds/{name}.wav"));
         let tones = [sound(cx, "bell")?, sound(cx, "pluck")?];
-        let (focus, press) = (sound(cx, "tick")?, sound(cx, "click")?);
         let music = cx.add_music("loop", "music/loop.ogg")?;
         let font = cx.add_font("Inter Bold", "fonts/Inter-Bold.ttf")?;
         let plasma = cx.add_shader("plasma", "shaders/plasma.slang", Blend::Opaque)?;
@@ -478,20 +512,22 @@ impl Assets {
         });
         let square = cx.add_mesh("plasma", &corners, &[0, 1, 2, 0, 2, 3]);
         let square = square.expect("the square is two whole triangles");
+        let hud = cx.add_ui("hud", "ui/hud.ui")?;
         let menu = cx.add_ui("menu", "ui/menu.ui")?;
         let widgets = cx.add_ui("widgets", "ui/widgets.ui")?;
         let dialogue = cx.add_ui("dialogue", "ui/dialogue.ui")?;
+        let themes = cx.add_ui("themes", "ui/themes.ui")?;
         Ok(Self {
             tones,
-            focus,
-            press,
             music,
             font,
             square,
             plasma,
+            hud,
             menu,
             widgets,
             dialogue,
+            themes,
         })
     }
 }
@@ -518,6 +554,8 @@ struct Showcase {
     commands: Vec<Command>,
     /// Once loaded.
     assets: Option<Assets>,
+    /// Whether the run's theme is `ui/brutal.theme`, as [`Themes`] last asked.
+    brutal: bool,
     /// Each tick's scratch, kept so ticks reuse its room.
     rang: Vec<(Entity, Tone)>,
     drawn: Vec<(Entity, MeshDraw)>,
@@ -534,8 +572,6 @@ struct Showcase {
     scenes: Vec<String>,
     /// Where the mouse last pointed in the world, as queued for the diggers.
     aimed: Option<Vec2>,
-    /// How long the last tick took, which the horde's HUD shows.
-    ticked: Duration,
     /// Tiles a quarry looks at in a tick, kept for its memory.
     tiles: Vec<[i64; 2]>,
 }
@@ -565,8 +601,16 @@ impl Showcase {
             ),
             (Act::Dig, Binding::Button(Source::Button(MouseButton::Left))),
             (
+                Act::Dig,
+                Binding::Button(Source::PadButton(PadButton::RightTrigger)),
+            ),
+            (
                 Act::Place,
                 Binding::Button(Source::Button(MouseButton::Right)),
+            ),
+            (
+                Act::Place,
+                Binding::Button(Source::PadButton(PadButton::LeftTrigger)),
             ),
             (
                 Act::Time,
@@ -580,6 +624,13 @@ impl Showcase {
                 Binding::Axis {
                     negative: Source::Key(Key::Minus),
                     positive: Source::Key(Key::Equal),
+                },
+            ),
+            (
+                Act::Time,
+                Binding::Axis {
+                    negative: Source::PadButton(PadButton::DPadLeft),
+                    positive: Source::PadButton(PadButton::DPadRight),
                 },
             ),
             (Act::Dash, Binding::Button(Source::Key(Key::KeyX))),
@@ -611,10 +662,10 @@ impl Showcase {
         let rewind = "In `rewind.ron`, held, plays the last 10 seconds back a tick at a time \
                       (`Rewind`)";
         actions.describe(Act::Rewind, rewind);
-        let dig = "In `caves.ron`, held, digs out the tile where the mouse points, within the \
-                   digger's reach. In `sand.ron`, held, paints the brush where the mouse points";
+        let dig = "In `caves.ron`, held, digs out the tile where the pointer is, within the \
+                   digger's reach. In `sand.ron`, held, paints the brush where the pointer is";
         actions.describe(Act::Dig, dig);
-        let place = "In `caves.ron`, places a torch where the mouse points, in open air within the \
+        let place = "In `caves.ron`, places a torch where the pointer is, in open air within the \
                      digger's reach. In `sand.ron`, takes the next brush";
         actions.describe(Act::Place, place);
         let time = "In `village.ron`, a press halves the time scale (negative) or doubles it \
@@ -634,17 +685,19 @@ impl Showcase {
         actions.describe_control(Control::Motion, look);
         let click = "In `listen.ron`, a press in the view, off its UI, grabs the cursor. In \
                      `ui.ron`, a press with the cursor on the HUD's button counts a click. In \
-                     `menu.ron` and `widgets.ron`, a press chooses the button or widget under the \
-                     cursor";
+                     `menu.ron`, `widgets.ron` and `ui_themes.ron`, a click presses the button or \
+                     widget under the cursor";
         let left = Control::Source(Source::Button(MouseButton::Left));
         actions.describe_control(left, click);
-        let cursor =
-            "In `menu.ron` and `widgets.ron`, the cursor over a button or widget focuses it";
+        let cursor = "In `menu.ron`, `widgets.ron` and `ui_themes.ron`, the cursor over a button \
+                      or widget focuses it";
         actions.describe_control(Control::Cursor, cursor);
         let escape = Control::Source(Source::Key(Key::Escape));
         let back = "Lets go of the grabbed cursor, so the mouse stops looking. In `menu.ron` it \
                     also presses back";
         actions.describe_control(escape, back);
+        let swap = "In `ui_themes.ron`, swaps the engine's theme and `ui/brutal.theme`";
+        actions.describe_control(Control::Source(Source::Key(Key::KeyR)), swap);
         let next = "Changes to the next scene in name order, wrapping from the last to the first";
         actions.describe_control(Control::Source(Source::Key(Key::PageDown)), next);
         let before = "Changes to the previous scene in name order, wrapping from the first to the \
@@ -657,6 +710,7 @@ impl Showcase {
             actions,
             commands: Vec::new(),
             assets: None,
+            brutal: false,
             rang: Vec::new(),
             drawn: Vec::new(),
             tethered: Vec::new(),
@@ -666,21 +720,41 @@ impl Showcase {
             grab: CursorGrab::default(),
             scenes: Vec::new(),
             aimed: None,
-            ticked: Duration::ZERO,
             tiles: Vec::new(),
         }
     }
 }
 
 impl Showcase {
-    /// Queues where the mouse points in the world, on the plane z 0, while the world has an entity
-    /// of [`AIMED`]'s types. Each frame looks again, because the camera moves under a still mouse.
-    fn aim(&mut self, cx: &Context) {
+    /// Hides the scenes' own screens, which the front end's are there instead of. Each is drawn
+    /// until it has left.
+    fn give_way(&mut self, cx: &mut Context) {
+        let Some(assets) = &self.assets else {
+            return;
+        };
+        let themed = cx.world().query::<&Themes>().next().is_some();
+        // The run's theme is the menus' too, so it goes with its scene.
+        if !themed {
+            drive_themes(cx, assets.themes, &mut self.brutal);
+        }
+        let others = [assets.hud, assets.menu, assets.widgets, assets.dialogue];
+        for ui in (others.into_iter()).chain(themed.then_some(assets.themes)) {
+            ui.show(cx, false);
+            ui.draw(cx);
+        }
+    }
+
+    /// Queues where the pointer is in the world, on the plane z 0, while the world has an entity of
+    /// [`AIMED`]'s types. A pad's right stick moves it. Each frame looks again, because the camera
+    /// moves under a still pointer.
+    fn aim(&mut self, cx: &mut Context) {
         let world = cx.world();
         let aimed = AIMED.iter().any(|&kind| {
             let found = world.entities(Some(kind));
             found.is_ok_and(|mut found| found.next().is_some())
         });
+        let looks = cx.world().query::<&Look>().next().is_some();
+        cx.set_stick_as_mouse((aimed || looks).then_some(Stick::Right));
         if !aimed {
             self.aimed = None;
             return;
@@ -726,7 +800,6 @@ impl Layer for Showcase {
     }
 
     fn tick(&mut self, world: &mut World, tick: Tick) {
-        let start = Instant::now();
         for command in self.commands.drain(..) {
             apply(world, &command);
         }
@@ -758,7 +831,6 @@ impl Layer for Showcase {
         self.tether(world);
         self.shade(world);
         self.label(world);
-        self.ticked = start.elapsed();
     }
 
     fn commands(&mut self) -> Option<&mut dyn Commands> {
@@ -771,7 +843,7 @@ impl Layer for Showcase {
     }
 
     /// Grabs the cursor while the looks want it, plays the music while a jukebox is in the world,
-    /// and draws the HUD while a HUD is in the world.
+    /// and draws the HUD while a HUD is in the world and the front end's menus don't show.
     fn update(&mut self, cx: &mut Context, _: Duration) {
         self.grab
             .set_allowed(cx.world().query::<&Look>().next().is_some());
@@ -792,54 +864,22 @@ impl Layer for Showcase {
         {
             cx.set_volume(Bus::Music, volume, VOLUME_FADE);
         }
+        // The scenes' captions would run through the menus' words. The pause blurs them with the
+        // rest, and `text.ron` has nothing else.
+        let only_texts = cx.world().scene() == Some("scenes/text.ron");
+        cx.set_texts_shown(!cx.in_menus() || cx.world_held() || only_texts);
+        if cx.in_menus() {
+            self.give_way(cx);
+            return;
+        }
         if let Some(hud) = cx.world().query::<&Hud>().next().copied() {
             draw_hud(cx, hud, font, &mut self.text);
         }
-        if let Some(rewind) = cx.world().query::<&Rewind>().next() {
-            let shown = (rewind.rewinding, rewind.kept);
-            draw_rewind(cx, shown, font, &mut self.text);
-        }
-        let scale = cx.world().time_scale();
-        if let Some(clock) = cx.world().clock() {
-            write_clock(clock, scale, &mut self.text);
-            draw_clock(cx, font, &self.text);
-        }
-        if cx.world().query::<&SwarmSpawner2D>().next().is_some() {
-            let world = cx.world();
-            let foes = world.resource::<Horde2D>().map_or(0, Horde2D::swarmers);
-            let horde = world
-                .resource::<Horde2D>()
-                .map_or(Duration::ZERO, Horde2D::time);
-            let gems = world.query::<&Collector2D>().map(|c| c.collected).sum();
-            let tick = self.ticked;
-            let shown = HordeShown {
-                foes,
-                gems,
-                horde,
-                tick,
-            };
-            draw_horde(cx, &shown, font, &mut self.text);
-        }
-        let (ui, widgets_ui) = (assets.menu, assets.widgets);
-        let menu = cx.world().query::<&Menu>().next().cloned();
-        ui.set_input(cx, menu.is_some());
-        if let Some(menu) = menu {
-            drive_menu(cx, ui, &menu, &mut self.text);
-        }
-        // The widgets are read in place, and their record is written into the text that shows it.
-        // So a frame copies none of the world's strings.
-        let widgets = cx.world().query::<&Widgets>().next();
-        let shown = widgets.map(|widgets| write_changed(widgets, &mut self.text));
-        widgets_ui.set_input(cx, shown.is_some());
-        if shown.is_some() {
-            drive_widgets(cx, widgets_ui, &self.text);
-        }
-        // The script sets what the dialogue shows. Its choices' presses reach it as input.
-        let talk = cx.world().query::<&Dialogue>().next().is_some();
-        assets.dialogue.set_input(cx, talk);
-        if talk {
-            assets.dialogue.draw(cx);
-        }
+        drive_hud(cx, assets.hud);
+        drive_menu(cx, assets.menu);
+        drive_widgets(cx, assets.widgets);
+        drive_dialogue(cx, assets.dialogue);
+        drive_themes(cx, assets.themes, &mut self.brutal);
     }
 
     fn event(&mut self, cx: &mut Context, event: &Event<'_>) -> ControlFlow<()> {
@@ -860,44 +900,31 @@ impl Layer for Showcase {
             commands.push(Command::Click);
         }
         if let Some(assets) = &self.assets {
-            // The menu is this run's own, like a lockstep peer's. A press reaches the world as a
-            // command.
-            let (menu, focus, press) = (assets.menu, assets.focus, assets.press);
-            match menu.event(cx, event) {
-                Some(UiEvent::Pressed(button)) => {
-                    let button = button.to_string();
-                    commands.push(Command::Press { button });
-                    cx.play_sound(press, Place::Nowhere);
-                }
-                Some(UiEvent::Back) => {
-                    let button = "back".to_owned();
-                    commands.push(Command::Press { button });
-                }
-                Some(UiEvent::Focused(_)) => cx.play_sound(focus, Place::Nowhere),
-                Some(UiEvent::Changed(..)) | None => {}
+            // The UIs are this run's own, like a lockstep peer's. What they say reaches the world
+            // as commands.
+            match assets.menu.event(cx, event) {
+                Some(UiEvent::Pressed(button)) => commands.push(Command::Press {
+                    button: button.to_string(),
+                }),
+                Some(UiEvent::Back) => commands.push(Command::Press {
+                    button: "back".to_owned(),
+                }),
+                _ => {}
             }
-            // Like the menu's, a change or a press of a widget reaches the world as a command.
             let change = match assets.widgets.event(cx, event) {
                 Some(UiEvent::Changed(widget, value)) => Some((widget, said(&value))),
-                Some(UiEvent::Pressed(widget)) => {
-                    cx.play_sound(press, Place::Nowhere);
-                    Some((widget, "pressed".to_owned()))
-                }
-                Some(UiEvent::Focused(_)) => {
-                    cx.play_sound(focus, Place::Nowhere);
-                    None
-                }
-                Some(UiEvent::Back) | None => None,
+                Some(UiEvent::Pressed(widget)) => Some((widget, "pressed".to_owned())),
+                _ => None,
             };
-            match assets.dialogue.event(cx, event) {
-                Some(UiEvent::Pressed(_)) => cx.play_sound(press, Place::Nowhere),
-                Some(UiEvent::Focused(_)) => cx.play_sound(focus, Place::Nowhere),
-                Some(UiEvent::Changed(..) | UiEvent::Back) | None => {}
-            }
             if let Some((widget, value)) = change {
                 let widget = widget.to_string();
                 commands.push(Command::Change { widget, value });
             }
+            if let Some(UiEvent::Alt) = assets.themes.event(cx, event) {
+                commands.push(Command::SwapTheme);
+            }
+            // The script reads the choice pressed as input.
+            let _ = assets.dialogue.event(cx, event);
         }
         // Each tick turns the looks once, by the motion since the tick before.
         if let Grab::Motion(by) = self.grab.event(cx, event) {

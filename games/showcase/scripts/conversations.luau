@@ -5,7 +5,8 @@
 --
 -- - `text`: what it says, a string, or a function of the hero and `Talker`'s handles giving one.
 -- - `next`: the line after it, or nil to end the conversation.
--- - `choices`: in place of `next`, up to four `{ text, go }`, each going to line `go`, nil ending.
+-- - `choices`: in place of `next`, up to four items of `ui/dialogue.ui`'s `choices`. Each goes to
+--   the line that its `key` names, and `end` ends the conversation.
 -- - `run`: a function of the hero and `Talker`'s handles, run as the line opens. It may return
 --   another line's name to show that one instead, as a shop does for a purse too light.
 
@@ -20,7 +21,7 @@ end
 
 return {
     Mira = {
-        who = "MIRA",
+        who = "Mira",
         start = {
             text = "Welcome to my stall, traveller! Everything here came in on this morning's cart, fresh from the coast.",
             next = "menu",
@@ -30,10 +31,10 @@ return {
                 return `What'll it be? You've {hero[Talker.gold]} gold to spend.`
             end,
             choices = {
-                { "A potion, 10 gold", go = "potion" },
-                { "A sword, 25 gold", go = "sword" },
-                { "Sell a potion back, 6 gold", go = "sell" },
-                { "Nothing today", go = "bye" },
+                { key = "potion", label = "A potion, 10 gold" },
+                { key = "sword", label = "A sword, 25 gold" },
+                { key = "sell", label = "Sell a potion back, 6 gold" },
+                { key = "bye", label = "Nothing today" },
             },
         },
         potion = {
@@ -91,7 +92,7 @@ return {
     },
 
     Oak = {
-        who = "ELDER OAK",
+        who = "Elder Oak",
         start = {
             text = "Ah, a new face. Few come through the old town since the mines went quiet, and fewer still stop to talk to an old man.",
             next = "slimes",
@@ -103,9 +104,9 @@ return {
         ask = {
             text = "Tell me, what brings you here?",
             choices = {
-                { "Adventure!", go = "adventure" },
-                { "Trade.", go = "trade" },
-                { "I'm lost.", go = "lost" },
+                { key = "adventure", label = "Adventure!" },
+                { key = "trade", label = "Trade." },
+                { key = "lost", label = "I'm lost." },
             },
         },
         adventure = {
@@ -131,7 +132,7 @@ return {
     },
 
     Pip = {
-        who = "PIP",
+        who = "Pip",
         start = {
             text = "Mrrp.",
             next = "pet",
@@ -139,8 +140,8 @@ return {
         pet = {
             text = "Pip looks at you, then at your hand.",
             choices = {
-                { "Pet Pip", go = "purr" },
-                { "Leave Pip be", go = nil },
+                { key = "purr", label = "Pet Pip" },
+                { key = "end", label = "Leave Pip be" },
             },
         },
         purr = {

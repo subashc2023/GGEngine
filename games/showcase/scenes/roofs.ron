@@ -29,7 +29,7 @@
             Name: ("Hint"),
             Parent: ("5e0f1a2c00000001"),
             Text: (
-                text: "Roofs and caves: walk out of the cave and the mountain closes over it; walk into a cave or a ruin and its roof lifts. Walk moves",
+                text: "Walk out of the cave and the mountain closes over it. Walk into a cave or a ruin and its roof lifts.",
                 font: None,
                 size: 0.55,
                 color: (0.95, 0.95, 0.9, 1.0),

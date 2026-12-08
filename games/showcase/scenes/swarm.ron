@@ -213,7 +213,7 @@
         "a7c04e92b6d15f38": (
             Name: ("Hint"),
             Text: (
-                text: "Arrows or WASD move the flag. 400 units follow one flow field to it, round the walls and each other. The navigation overlay shows the field.",
+                text: "400 units follow one flow field to the flag, round the walls and each other.",
                 font: None,
                 size: 0.55,
                 color: (0.62, 0.66, 0.78, 1.0),
