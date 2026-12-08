@@ -99,7 +99,7 @@ impl Context {
         change(&mut self.front.progress);
         let pretty = ron::ser::PrettyConfig::default();
         let text = ron::ser::to_string_pretty(&self.front.progress, pretty);
-        self.keep_text(FILE, &text.expect("progress writes as RON"));
+        self.keep_text(FILE, text.expect("progress writes as RON"));
     }
 }
 

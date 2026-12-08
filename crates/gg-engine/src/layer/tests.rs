@@ -2223,6 +2223,7 @@ fn an_unknown_id_the_fetch_list_gives_names_what_fetches_it() {
     std::fs::create_dir_all(dir.join("content")).expect("a directory");
     let project = gg_api::Project {
         game: "tested".to_owned(),
+        identifier: None,
         assets: "content".to_owned(),
         scenes: vec!["content/scenes".to_owned()],
         start: "content/scenes/main.ron".to_owned(),

@@ -113,6 +113,9 @@ Each phase's milestones, and what each deferred, are in git history.
   (2026-12-08)
 - **What a player comes back to**: the main menu's Continue, levels locked until they're reached,
   and files that can't be read moved aside, never written over, with backups (2026-12-08)
+- **A game's first launch**: shipped games open fullscreen, Reset returns to the graphics picked for
+  the machine, V-sync turns off on every driver that can, files are written by a thread, and one
+  identifier names a game's saves and its bundle (2026-12-08)
 
 ## Open
 
@@ -532,7 +535,7 @@ Defects are in [DEFECTS.md](DEFECTS.md).
 | A safe layer of the engine's own over Luau's C API, in place of mlua: no hidden methods called, no garbage for each string or table given to a script | The next Luau upgrade, if mlua still needs its workarounds |
 | Scripts: a machine's state; a mod's grant to set or read its game's UIs, or read its actions | A script needs it |
 | Script state: declared rotations and colors, lists of numbers, vectors or entities, enums with fields, asset references | A game asks for one |
-| Script saves: slots listed and deleted, versions and migration, written off the main thread | A game ships save slots, or a save hitches |
+| Script saves: slots listed and deleted, versions and migration, their text made off the main thread | A game ships save slots, or a save hitches |
 | sRGB colors in scene files' color fields, as `"#rrggbb"` | A scene copies colors from a design |
 | Rust hearing the events scripts send; calls into a script that return an answer | A game's Rust code needs what a script decided |
 | A tick's budget for all of a game's script calls, or one by time in development builds | A runaway script's crawl gets in the way |

@@ -12,11 +12,11 @@
 //! The format, every number little-endian:
 //!
 //! ```text
-//! header   48 bytes: "GGPK", the version (9), the number of entries, the string table's length,
+//! header   56 bytes: "GGPK", the version (10), the number of entries, the string table's length,
 //!          then the asset root's path and the start scene's, each from the project's directory,
-//!          the project's relay, and its UIs' theme's path from the asset root, as its manifest
-//!          gives them, each its start and length in the string table, all but the asset root's 0
-//!          long for none
+//!          the project's relay, its UIs' theme's path from the asset root, and its identifier, as
+//!          its manifest gives them, each its start and length in the string table, all but the
+//!          asset root's 0 long for none
 //! entries  40 bytes each, in the order of their paths' bytes: an ID (0 for none), the offset and
 //!          length of its data, its length once read, its path's start in the string table, its
 //!          path's length (16 bits), its kind and its codec (8 bits each)
@@ -51,10 +51,9 @@ const MAGIC: &[u8; 4] = b"GGPK";
 /// The format's version.
 ///
 /// It changes whenever the format changes, or what an entry of some kind holds (a baked font's
-/// layout, a cooked model's). It is 9 since entries may be compressed and gg-msdf makes fonts'
-/// fields.
-const VERSION: u32 = 9;
-const HEADER: usize = 48;
+/// layout, a cooked model's). It is 10 since the header names the game's identifier.
+const VERSION: u32 = 10;
+const HEADER: usize = 56;
 const ENTRY: usize = 40;
 /// Each entry's data starts at a multiple of this, so mapped data is aligned for any of the GPU's
 /// types.
@@ -159,6 +158,8 @@ pub(crate) struct Package {
     relay: Option<Box<str>>,
     /// The path of the UIs' theme from the asset root.
     theme: Option<Box<str>>,
+    /// A folder's name on every OS.
+    identifier: Option<Box<str>>,
 }
 
 impl Package {
@@ -226,6 +227,13 @@ impl Package {
         let start = optional(24).map_err(bad)?;
         let relay = optional(32).map_err(bad)?;
         let theme = optional(40).map_err(bad)?;
+        let identifier = optional(48).map_err(bad)?;
+        if identifier
+            .as_deref()
+            .is_some_and(|identifier| !dirs::is_folder_name(identifier))
+        {
+            return Err(bad("its identifier isn't a folder's name".to_owned()));
+        }
         if theme.as_deref().is_some_and(|theme| !inside(theme)) {
             return Err(bad(
                 "its theme isn't a path inside the asset root".to_owned()
@@ -301,6 +309,7 @@ impl Package {
             start,
             relay,
             theme,
+            identifier,
         })
     }
 
@@ -322,6 +331,11 @@ impl Package {
     /// The path of the UIs' theme from the asset root, as the manifest gives it, if any.
     pub(crate) fn theme(&self) -> Option<&str> {
         self.theme.as_deref()
+    }
+
+    /// The game's identifier, as the manifest gives it, if any.
+    pub(crate) fn identifier(&self) -> Option<&str> {
+        self.identifier.as_deref()
     }
 
     /// Whether it holds any model.
@@ -647,6 +661,7 @@ pub struct Writer {
     start: Option<String>,
     relay: Option<String>,
     theme: Option<String>,
+    identifier: Option<String>,
     /// Each entry's ID (0 for none), kind and data, by path.
     entries: BTreeMap<String, (u64, Kind, Vec<u8>)>,
 }
@@ -662,6 +677,7 @@ impl Writer {
             start: start.map(str::to_owned),
             relay: relay.map(str::to_owned),
             theme: None,
+            identifier: None,
             entries: BTreeMap::new(),
         }
     }
@@ -670,6 +686,13 @@ impl Writer {
     #[must_use]
     pub fn theme(mut self, theme: Option<&str>) -> Self {
         self.theme = theme.map(str::to_owned);
+        self
+    }
+
+    /// Names the game's identifier, if the project's manifest does.
+    #[must_use]
+    pub fn identifier(mut self, identifier: Option<&str>) -> Self {
+        self.identifier = identifier.map(str::to_owned);
         self
     }
 
@@ -736,6 +759,7 @@ impl Writer {
         let start = optional(&self.start)?;
         let relay = optional(&self.relay)?;
         let theme = optional(&self.theme)?;
+        let identifier = optional(&self.identifier)?;
         let mut paths = Vec::with_capacity(self.entries.len());
         for path in self.entries.keys() {
             paths.push(string(path)?);
@@ -756,6 +780,8 @@ impl Writer {
             relay.1,
             theme.0,
             theme.1,
+            identifier.0,
+            identifier.1,
         ] {
             bytes.extend_from_slice(&number.to_le_bytes());
         }
@@ -819,7 +845,8 @@ mod tests {
     #[test]
     fn a_package_reads_back_what_was_written() {
         let (relay, theme) = (Some("relay.example.com:7800"), Some("ui/night.theme"));
-        let mut writer = Writer::new(".", Some("scenes/arena.ron"), relay).theme(theme);
+        let named = |writer: Writer| writer.theme(theme).identifier(Some("com.studio.game"));
+        let mut writer = named(Writer::new(".", Some("scenes/arena.ron"), relay));
         let id = 0x5f3c_9a1e_07b2_d846;
         writer
             .add("textures/stone.png", Some(id), Kind::File, vec![1, 2, 3])
@@ -835,6 +862,7 @@ mod tests {
         assert_eq!(package.assets(), ".");
         assert_eq!(package.start(), Some("scenes/arena.ron"));
         assert_eq!((package.relay(), package.theme()), (relay, theme));
+        assert_eq!(package.identifier(), Some("com.studio.game"));
         let stone = package
             .read("textures/stone.png", Kind::File, u64::MAX)
             .unwrap();
@@ -859,7 +887,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(wrong.kind(), io::ErrorKind::InvalidData);
 
-        let mut reversed = Writer::new(".", Some("scenes/arena.ron"), relay).theme(theme);
+        let mut reversed = named(Writer::new(".", Some("scenes/arena.ron"), relay));
         reversed
             .add("scenes/arena.ron", None, Kind::File, b"()".to_vec())
             .unwrap();
@@ -900,7 +928,7 @@ mod tests {
     ///
     /// - A file that isn't a package.
     /// - A table that doesn't hold together.
-    /// - An asset root, start scene or theme a manifest couldn't have.
+    /// - An asset root, start scene, theme or identifier a manifest couldn't have.
     /// - An entry's path outside the root, or one that shares its bytes with another's.
     ///
     /// A file that isn't there is `package.unreadable`.
@@ -917,7 +945,7 @@ mod tests {
         let good = std::fs::read(&path).unwrap();
         let package = Package::open(&path).unwrap();
         assert_eq!((package.start(), package.relay()), (None, None));
-        assert_eq!(package.theme(), None);
+        assert_eq!((package.theme(), package.identifier()), (None, None));
         let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
         let mut magic = good.clone();
         magic[0] = b'X';
@@ -992,6 +1020,17 @@ mod tests {
             let path = written(&Writer::new(assets, start, None).theme(theme), "outside");
             let error = Package::open(&path).unwrap_err();
             assert_eq!(error.code(), "package.bad", "{assets}: {error:#}");
+            let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        }
+        for identifier in ["..", "com.studio/game", "/tmp", ""] {
+            let writer = Writer::new(".", None, None).identifier(Some(identifier));
+            let path = written(&writer, "identified");
+            let opened = Package::open(&path);
+            match identifier {
+                // As none.
+                "" => assert_eq!(opened.unwrap().identifier(), None),
+                _ => assert_eq!(opened.unwrap_err().code(), "package.bad", "{identifier}"),
+            }
             let _ = std::fs::remove_dir_all(path.parent().unwrap());
         }
         let gone = Package::open(&path.with_file_name("gone.ggpk")).unwrap_err();

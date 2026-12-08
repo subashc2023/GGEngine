@@ -126,7 +126,6 @@ Deferred. [AGENTS.md](../AGENTS.md) says how to keep this file, under Workflow.
 | On Windows, a game offers HDR where the driver lists HDR formats (unchecked). If a driver lists them with the display's HDR mode off, players get a setting that washes the picture out | Ask `DisplayConfigGetDeviceInfo` | A player without HDR sees the setting |
 | On a Mac, highlights can clip under HDR. How far a screen goes past white changes with its brightness, and the peak is the player's number | Cap the peak by the screen's current headroom | It shows |
 | A change of the display's abilities, such as HDR turned on in the OS, is noticed only as the window moves, resizes or gets the focus | Listen to the OS's notices | Players change it with the game in front |
-| A window closed while minimized on Windows leaves the placement kept before, so that run's moves and resizes are lost. Minimized, it has no area, and winit gives no restored rectangle | Keep the last windowed size and position as `Resized` and `Moved` arrive, and save those | Players close games from the taskbar |
 
 ## Input
 

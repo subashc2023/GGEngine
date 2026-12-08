@@ -463,9 +463,8 @@ impl Context {
             }
         } else if asked.save
             && let Some(line) = saves::line(&self.world)
-            && let Err(error) = self.save_state(saves::FILE, line.as_bytes())
         {
-            saves::unsaved(&error);
+            self.keep_text(saves::FILE, line);
         }
         if asked.quit {
             self.exit();

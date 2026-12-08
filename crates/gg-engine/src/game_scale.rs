@@ -63,7 +63,7 @@ pub(crate) fn settings(ui: &mut egui::Ui, cx: &mut Context) {
     });
     if picked != shown {
         cx.set_game_render_scale(picked);
-        cx.keep_text(KEPT, &kept_text(picked));
+        cx.keep_text(KEPT, kept_text(picked));
     }
 }
 
@@ -129,14 +129,14 @@ mod tests {
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), None, "nothing kept");
-        cx.keep_text(KEPT, &kept_text(Some(0.5)));
+        cx.keep_text(KEPT, kept_text(Some(0.5)));
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), Some(0.5));
         let mut cx = context(&scratch.0, false);
         start(&mut cx);
         assert_eq!(cx.game_render_scale(), None, "no game to scale");
-        cx.keep_text(KEPT, "Some(7.0)");
+        cx.keep_text(KEPT, "Some(7.0)".to_owned());
         let mut cx = context(&scratch.0, true);
         start(&mut cx);
         assert_eq!(

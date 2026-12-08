@@ -118,11 +118,8 @@ fn main() -> ExitCode {
 /// Its front end is the engine's: a title over the start scene, a pause, the player's settings and
 /// a Quit. A player's run opens on it, and `gg run` starts in the game, unless given `-- --menu`.
 /// `FrontEnd`'s methods name its levels, its credits and its music.
-///
-/// The identifier keys the player's saves and mods. Make it the studio's own before the game ships.
 fn app() -> App {
     let app = App::new("{name}")
-        .identifier("com.example.{name}")
         .project(env!("CARGO_MANIFEST_DIR"))
         .source(env!("GG_SOURCE"))
         .hot(app);
@@ -374,8 +371,10 @@ open a new shell. A build that panics naming `gg setup` means this step was skip
   and a `CameraFollow` follows its target. A world that holds bodies or agents that no layer steps
   warns `physics.unstepped` or `navigation.unstepped`, and a `CameraFollow` or `CameraShake` that no
   layer steps warns `camera.unstepped`.
-- The app's identifier, `com.example.<NAME>`, keys the player's saves and mods. Make it the
-  studio's own before the game ships.
+- `project.ron`'s `identifier` names the folders of the player's saves, settings and mods, and the
+  macOS app. It starts as a placeholder, `com.example.<NAME>`, which `gg ship` refuses. Make it the
+  studio's own, such as `com.studio.<NAME>`, and keep it once the game has players: with another,
+  they'd start over.
 - The front end is the engine's, as `FrontEnd` in `src/main.rs` configures it: the title, the menus,
   the settings and the pause. `gg run` starts in the game, and `gg run -- --menu` as a player does.
   A script goes on to the next level behind its fade by `gg.open_level`, and starts this one again
@@ -606,6 +605,11 @@ const MCP: &str = r#"{
 pub(crate) fn project(name: &str) -> Project {
     Project {
         game: name.to_owned(),
+        identifier: Some(format!(
+            "{}{}",
+            Project::PLACEHOLDER,
+            name.replace('_', "-")
+        )),
         assets: ".".to_owned(),
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),
@@ -1104,10 +1108,9 @@ mod tests {
         assert!(main.contains("App::new(\"probe\")"), "{main}");
         assert!(main.contains(".source(env!(\"GG_SOURCE\"))"), "{main}");
         // Its saves and mods are its own, by an identifier, whatever another game's name.
-        assert!(
-            main.contains(".identifier(\"com.example.probe\")"),
-            "{main}"
-        );
+        let identifier = super::project("probe").identifier;
+        assert_eq!(identifier.as_deref(), Some("com.example.probe"));
+        assert_eq!(super::project("_my_game").check(), Ok(()));
         // Bodies, characters, agents and camera rigs that scenes, scripts or `gg add` give it move.
         for step in [
             "step_animation(world);",

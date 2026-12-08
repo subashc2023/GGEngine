@@ -91,6 +91,8 @@ pub(crate) struct Front {
     asked: Option<((u64, u64), Instant)>,
     /// Whether the window's mode or display is being tried, so the run doesn't keep it if it ends.
     pub(crate) tries_window: bool,
+    /// Whether the window is still to fill its monitor as it opened to, so its size will change.
+    pub(crate) fills: bool,
     pub(crate) settings: PlayerSettings,
     /// How many seconds until the settings are kept, if they changed since.
     pub(crate) unkept: Option<f32>,

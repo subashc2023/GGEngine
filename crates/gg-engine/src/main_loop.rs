@@ -19,7 +19,6 @@ use crate::audio;
 use crate::chrome::Chrome;
 #[cfg(feature = "dev")]
 use crate::dock::{Dock, Ui};
-#[cfg(feature = "dev")]
 use crate::frame_rate;
 use crate::frame_rate::Limiter;
 use crate::front_end::{self, Opens};
@@ -1044,9 +1043,12 @@ fn known_shaders(app: &App, args: &Args) -> &'static [&'static str] {
 pub(crate) fn settings<'a>(app: &'a App, args: &'a Args) -> Settings<'a> {
     Settings {
         gpu: args.gpu.as_deref(),
-        // An app that embeds a game starts at the display's rate, its limit's default
-        // (`frame_rate::start`).
-        vsync: args.vsync || app.embeds_game,
+        // Before the limit kept is read. If that's another, the first frame makes the swapchain
+        // again.
+        vsync: args.vsync
+            || !args.headless
+                && args.max_fps.is_none()
+                && frame_rate::matches_monitor(app.embeds_game),
         uploads: None,
         mesh_shaders: None,
         // Only development views trace. A device opened with ray queries takes about 10 MiB more

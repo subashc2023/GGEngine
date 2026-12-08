@@ -719,7 +719,9 @@ save: a table under a name.
     addresses for keys that are tables, and is alike on every peer.
 - The saves are written whole, as the file `scripts.saves` in the app's per-user data folder
   (Rust's `Context::read_state`). Headless runs and tests write and read none. A run reads the file
-  as it starts. A file that can't be read or written warns `script.bad_saves`, and the run goes on.
+  as it starts. A file that can't be read warns `script.bad_saves`, one that can't be written warns
+  `engine.state`, and the run goes on.
+  - A thread writes the file, so a save never holds up a frame.
   - One that can't be read is never written over. The run starts with its backup, the saves as the
     last run that saved found them, and the next `gg.save` moves the file aside, as
     `scripts.saves.unread`. The front end's main menu tells the player.
@@ -1507,7 +1509,7 @@ Each has a stable `code` and names its subject. The scripts' own:
 | `script.loading` | in a chunk, a call that changes the world (field writes included) or the scene, plays a sound or music, sets a volume, shakes a gamepad, sets or reads the time scale, sets or reads a UI, reads an action, draws a random number, saves, loads or quits, or reads or sets the clock |
 | `script.bad_argument` | an argument of the wrong kind to `gg.spawn`, `gg.despawn`, `gg.send`, `gg.add`, `gg.remove`, `gg.alive`, `gg.each`, `gg.has`, `gg.find`, `gg.tween`, `gg.play_sound`, `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level`, `gg.unlock_level`, `gg.set_unsaved`, `gg.set_time_scale`, `gg.srgb`, `gg.hex`, `gg.save`, `gg.load`, `gg.strike`, `gg.paint_sand`, `gg.ui`'s or `gg.action`'s calls, `gg.set_tile`, `gg.set_floor`, `gg.set_clock`, the [factory and colony calls](#factories-and-colonies); a key of `entity[...]` that isn't a field's handle; bounds `math.random` refuses; or an axis or angle `gg.quat.from_axis_angle` refuses |
 | `script.bad_option` | an unknown option of `gg.spawn`, or an unknown option or one of another kind of `gg.tween`, `gg.send`, `gg.play_sound` or `gg.post_job` |
-| `script.bad_saves` | warn: the saves' file can't be read or written, or doesn't read as saves |
+| `script.bad_saves` | warn: the saves' file can't be read, or doesn't read as saves |
 | `script.unsaved` | info, once a run and again after a restart in place: the scripts saved, but the run writes no saves file, because its world came from a lockstep host or a server |
 | `script.names` | warn, once until a script loads: the scripts gave more names than their VM keeps, so calls naming more allocate |
 | `script.error` | warn, once per script until it reloads: a hook failed. Carries `script`, `entity` and `cause`; `cause` is the code of the engine's error the hook failed with |

@@ -11,6 +11,7 @@ pub(super) struct Display {
     output: DisplayOutput,
     view_blur: f32,
     hdr_supported: bool,
+    vsync_forced: bool,
 }
 
 impl Display {
@@ -53,6 +54,17 @@ impl Context {
 
     pub(crate) fn set_hdr_supported(&mut self, supported: bool) {
         self.display.hdr_supported = supported;
+    }
+
+    /// Whether the window presents at the display's refresh rate whatever
+    /// [`set_vsync`](Self::set_vsync) asks, because the display driver offers nothing else. False
+    /// headless.
+    pub fn vsync_forced(&self) -> bool {
+        self.display.vsync_forced
+    }
+
+    pub(crate) fn set_vsync_forced(&mut self, forced: bool) {
+        self.display.vsync_forced = forced;
     }
 
     /// Blurs the game's view under its UI from this frame on, 0 for none to 1, as a menu does

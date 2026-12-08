@@ -29,6 +29,16 @@ pub const UNBUILT: [&str; 4] = ["target", "tests", "benches", "examples"];
 pub struct Project {
     /// The game's package, which `gg run` and `gg check` build inside the project.
     pub game: String,
+    /// What tells the game from every other: the studio's domain turned round, then the game, such
+    /// as `com.studio.game`.
+    ///
+    /// It names the folders that hold a player's saves, settings and mods (gg-engine's
+    /// `App::identifier`), and the macOS bundle. So a game keeps it once it has players, who would
+    /// otherwise start over. The game's package holds it for builds without `dev`. `gg new` writes
+    /// a [`PLACEHOLDER`](Self::PLACEHOLDER). `None`, left out of the manifest, for the game's name
+    /// among GGEngine's.
+    #[serde(default)]
+    pub identifier: Option<String>,
     /// The directory the game names its assets' files from; see `App::root`. `.` for the
     /// manifest's own directory.
     pub assets: String,
@@ -74,6 +84,9 @@ impl Project {
     /// The manifest's file name.
     pub const FILE: &str = "project.ron";
 
+    /// What a new game's `identifier` starts with, before its name. `gg ship` refuses it.
+    pub const PLACEHOLDER: &str = "com.example.";
+
     /// Reads a manifest's text, and checks it like [`check`](Self::check).
     ///
     /// Fails with `project.bad` for text that isn't a project's, such as text with an unknown
@@ -111,6 +124,8 @@ impl Project {
     ///   with a letter or `_`. It's also a name a folder may have on every OS, not a Windows
     ///   device's, because `gg new` makes the game's folder of that name in the workspace, and
     ///   Cargo reads every member of the workspace;
+    /// - `identifier`, if any: two parts or more of ASCII letters, digits and `-`, `.` between
+    ///   them, as macOS takes a bundle's, at most 255 bytes, the first no Windows device's name;
     /// - each path relative, its parts named, neither `.` nor `..`, `/` between them, except that
     ///   `assets` may be `.`;
     /// - `scenes`: at least one folder, each once and inside `assets`. `start`: a `.ron` file in
@@ -126,6 +141,8 @@ impl Project {
     pub fn check(&self) -> Result<(), Failure> {
         let bad = |message: String| Err(Failure::new("project.bad", message));
         let strings = [("game", &self.game), ("assets", &self.assets)].into_iter();
+        let identifier = self.identifier.iter();
+        let strings = strings.chain(identifier.map(|identifier| ("identifier", identifier)));
         let strings = strings.chain(self.scenes.iter().map(|scene| ("scenes", scene)));
         let strings = strings.chain([("start", &self.start)]);
         let strings = strings.chain(self.theme.iter().map(|theme| ("theme", theme)));
@@ -150,6 +167,13 @@ impl Project {
                  starting with a letter or `_`, and not a name Windows keeps for a device, as \
                  `con` or `nul`",
                 self.game
+            ));
+        }
+        if let Some(identifier) = (self.identifier.as_deref()).filter(|&id| !is_identifier(id)) {
+            return bad(format!(
+                "`identifier` is `{identifier}`, which doesn't tell a game from every other as \
+                 `com.studio.game` does: parts of ASCII letters, digits and `-`, with `.` between \
+                 them"
             ));
         }
         if self.assets != "." {
@@ -223,11 +247,14 @@ impl Project {
     ///
     /// For a project [`check`](Self::check) passes, the text reads back unchanged. It has a part to
     /// a line, four spaces to a level, a comma after each part, and lines ending in `\n`. It has no
-    /// line for a theme, a relay, an icon or textures the project doesn't have.
+    /// line for an identifier, a theme, a relay, an icon or textures the project doesn't have.
     pub fn text(&self) -> String {
         let (game, assets, start) = (&self.game, &self.assets, &self.start);
-        let mut text =
-            format!("(\n    game: \"{game}\",\n    assets: \"{assets}\",\n    scenes: [\n");
+        let mut text = format!("(\n    game: \"{game}\",\n");
+        if let Some(identifier) = &self.identifier {
+            let _ = writeln!(text, "    identifier: Some(\"{identifier}\"),");
+        }
+        let _ = writeln!(text, "    assets: \"{assets}\",\n    scenes: [");
         for scene in &self.scenes {
             let _ = writeln!(text, "        \"{scene}\",");
         }
@@ -345,6 +372,18 @@ fn is_device(part: &str) -> bool {
         )
 }
 
+/// Whether `identifier` names a game apart from others, as [`Project::check`] says.
+fn is_identifier(identifier: &str) -> bool {
+    let named = |part: &str| {
+        !part.is_empty() && (part.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    };
+    identifier.len() <= 255
+        && identifier.contains('.')
+        && identifier.split('.').all(named)
+        // Windows takes `con.game` for the device too.
+        && !identifier.split('.').next().is_some_and(device)
+}
+
 /// Whether `address` is a relay's `host:port`.
 ///
 /// The host is letters, digits, `.` and `-`, a name or an IPv4 address, or an IPv6 address in
@@ -403,6 +442,7 @@ mod tests {
     fn shards() -> Project {
         Project {
             game: "shards".to_owned(),
+            identifier: None,
             assets: ".".to_owned(),
             scenes: vec!["scenes".to_owned()],
             start: "scenes/arena.ron".to_owned(),
@@ -419,6 +459,7 @@ mod tests {
         assert_eq!(Project::parse(SHARDS), Ok(shards()));
         let nested = Project {
             game: "Big_Game-2".to_owned(),
+            identifier: None,
             assets: "content".to_owned(),
             scenes: vec!["content/levels".to_owned(), "content/menus".to_owned()],
             start: "content/menus/title/main.ron".to_owned(),
@@ -428,6 +469,15 @@ mod tests {
             textures: Vec::new(),
         };
         assert_eq!(Project::parse(&nested.text()), Ok(nested));
+        // An identifier, its line after the game's.
+        let line = "    identifier: Some(\"com.night-owl.Shards2\"),\n    assets:";
+        let identified = SHARDS.replace("    assets:", line);
+        let project = Project {
+            identifier: Some("com.night-owl.Shards2".to_owned()),
+            ..shards()
+        };
+        assert_eq!(project.text(), identified);
+        assert_eq!(Project::parse(&identified), Ok(project));
         // A theme, its line after the start scene's.
         let themed = SHARDS.replace(")\n", "    theme: Some(\"ui/night.theme\"),\n)\n");
         let project = Project {
@@ -526,7 +576,29 @@ mod tests {
             change(&mut project);
             project
         };
-        let cases: [(Change, &str); 36] = [
+        let cases: [(Change, &str); 43] = [
+            (|p| p.identifier = Some(String::new()), "identifier"),
+            (|p| p.identifier = Some("shards".to_owned()), "identifier"),
+            (
+                |p| p.identifier = Some("../shards".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("com..shards".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("com.shards.".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("com.my_shards".to_owned()),
+                "identifier",
+            ),
+            (
+                |p| p.identifier = Some("con.shards".to_owned()),
+                "identifier",
+            ),
             (|p| p.theme = Some("../night.theme".to_owned()), "theme"),
             (|p| p.theme = Some("/night.theme".to_owned()), "theme"),
             (|p| p.theme = Some("ui/night.ui".to_owned()), "theme"),

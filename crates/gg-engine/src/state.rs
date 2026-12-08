@@ -9,12 +9,15 @@
 //! - A file that another program holds for a moment is tried again, and left as it is until the app
 //!   writes it. So a run that keeps nothing costs nothing.
 //! - A file that isn't there has no backup read in its place, because its user may have deleted it.
+//! - A thread of its own writes them, because a flush to the disk can take longer than a frame. It
+//!   lives while there's something to write. Reads, and the run's end, wait for it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use tracing::warn;
@@ -26,12 +29,30 @@ use crate::dirs;
 const TRIES: u32 = 5;
 const BETWEEN: Duration = Duration::from_millis(50);
 
-/// An app's files in one folder, and what the run knows of them.
+/// An app's files in one folder, and what the run knows of them. Dropped, it waits until they're
+/// written.
 #[derive(Debug)]
 pub(crate) struct Store {
+    files: Arc<Files>,
+    /// The thread last started to write them.
+    thread: RefCell<Option<JoinHandle<()>>>,
+}
+
+/// What a [`Store`] and its thread share.
+#[derive(Debug)]
+struct Files {
     dir: PathBuf,
+    work: Mutex<Work>,
+}
+
+#[derive(Debug, Default)]
+struct Work {
     /// The files that the next write does more to than replace.
-    found: RefCell<HashMap<String, Found>>,
+    found: HashMap<String, Found>,
+    /// Each file to write, the one asked for first in front, and the last bytes asked for.
+    waiting: VecDeque<(String, Vec<u8>)>,
+    /// Whether a thread takes what waits. It ends once nothing does.
+    writes: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,22 +76,26 @@ pub(crate) enum Kept<T> {
 impl Store {
     pub(crate) fn new(dir: PathBuf) -> Self {
         Self {
-            dir,
-            found: RefCell::default(),
+            files: Arc::new(Files {
+                dir,
+                work: Mutex::default(),
+            }),
+            thread: RefCell::default(),
         }
     }
 
     pub(crate) fn path(&self, name: &str) -> PathBuf {
-        self.dir.join(name)
+        self.files.path(name)
     }
 
-    /// The bytes of file `name`. `None` if there's no such file.
+    /// The bytes of file `name`, as last written. `None` if there's no such file.
     pub(crate) fn read(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
+        self.wait();
         let read = read(&self.path(name));
         match &read {
-            Ok(Some(_)) => self.find(name, Found::Good),
+            Ok(Some(_)) => self.files.find(name, Found::Good),
             Ok(None) => {}
-            Err(_) => self.find(name, Found::Bad),
+            Err(_) => self.files.find(name, Found::Bad),
         }
         read
     }
@@ -85,28 +110,98 @@ impl Store {
             },
             Err(error) => error.to_string(),
         };
-        self.find(name, Found::Bad);
-        let backup = read(&self.backup(name)).ok().flatten();
+        self.files.find(name, Found::Bad);
+        let backup = read(&self.files.backup(name)).ok().flatten();
         Kept::Bad(why, backup.and_then(|bytes| take(&bytes).ok()))
     }
 
-    /// Writes `data` as file `name`, whole or not at all.
+    /// Has the thread write `data` as file `name`, whole or not at all, in place of what still
+    /// waits to be written there.
     ///
-    /// Fails, leaving the file as it was, if it couldn't be read and can't be moved aside.
-    pub(crate) fn write(&self, name: &str, data: &[u8]) -> io::Result<()> {
+    /// It warns `engine.state` if the file can't be written. One that couldn't be read and can't be
+    /// moved aside is such a file, and stays as it was.
+    pub(crate) fn write(&self, name: &str, data: Vec<u8>) {
+        let mut work = self.files.work();
+        match work.waiting.iter_mut().find(|(waits, _)| waits == name) {
+            Some((_, waits)) => *waits = data,
+            None => work.waiting.push_back((name.to_owned(), data)),
+        }
+        if std::mem::replace(&mut work.writes, true) {
+            return;
+        }
+        drop(work);
+        let files = self.files.clone();
+        let thread = thread::Builder::new().name("gg-state".to_owned());
+        match thread.spawn(move || files.write_all()) {
+            Ok(thread) => drop(self.thread.replace(Some(thread))),
+            Err(_) => self.files.write_all(),
+        }
+    }
+
+    /// Waits until every file is written.
+    pub(crate) fn wait(&self) {
+        let Some(thread) = self.thread.take() else {
+            return;
+        };
+        if thread.join().is_err() {
+            // It panicked, so what's left is written here.
+            self.files.write_all();
+        }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.wait();
+    }
+}
+
+impl Files {
+    fn work(&self) -> MutexGuard<'_, Work> {
+        self.work.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    fn find(&self, name: &str, found: Found) {
+        self.work().found.insert(name.to_owned(), found);
+    }
+
+    /// Writes what waits, until nothing does.
+    fn write_all(&self) {
+        while let Some((name, data)) = self.next() {
+            if let Err(error) = self.write(&name, &data) {
+                warn!(
+                    code = "engine.state",
+                    file = name,
+                    "can't keep what the app keeps in {}: {error}",
+                    self.path(&name).display()
+                );
+            }
+        }
+    }
+
+    /// What to write next. If nothing waits, a write asked for from then on starts a thread.
+    fn next(&self) -> Option<(String, Vec<u8>)> {
+        let mut work = self.work();
+        let next = work.waiting.pop_front();
+        work.writes = next.is_some();
+        next
+    }
+
+    fn write(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let _zone = gg_core::zone!("write state");
         let path = self.path(name);
-        let found = self.found.borrow().get(name).copied();
+        let found = self.work().found.get(name).copied();
         match found {
             Some(Found::Good) => self.back_up(name, &path),
             Some(Found::Bad) => self.set_aside(name, &path)?,
             None => {}
         }
-        self.found.borrow_mut().remove(name);
+        self.work().found.remove(name);
         dirs::write(&path, data)
-    }
-
-    fn find(&self, name: &str, found: Found) {
-        self.found.borrow_mut().insert(name.to_owned(), found);
     }
 
     fn backup(&self, name: &str) -> PathBuf {
@@ -221,15 +316,18 @@ mod tests {
         let dir = Scratch::new("state-backup");
         let first = Store::new(dir.0.clone());
         assert_eq!(first.load(NAME, number), Kept::None);
-        first.write(NAME, b"1").expect("written");
-        first.write(NAME, b"2").expect("written");
+        first.write(NAME, b"1".to_vec());
+        first.write(NAME, b"2".to_vec());
+        first.wait();
         assert_eq!(files(&dir.0), held(&[("scores", "2")]));
 
         let next = Store::new(dir.0.clone());
         assert_eq!(next.load(NAME, number), Kept::Read(2));
         assert_eq!(files(&dir.0), held(&[("scores", "2")]), "nothing written");
-        next.write(NAME, b"3").expect("written");
-        next.write(NAME, b"4").expect("written");
+        next.write(NAME, b"3".to_vec());
+        next.wait();
+        next.write(NAME, b"4".to_vec());
+        next.wait();
         let both = held(&[("scores", "4"), ("scores.backup", "2")]);
         assert_eq!(files(&dir.0), both);
     }
@@ -244,18 +342,22 @@ mod tests {
         let first = Store::new(dir.0.clone());
         assert_eq!(first.load(NAME, number), bad("torn", None));
         assert_eq!(files(&dir.0), held(&[("scores", "torn")]));
-        first.write(NAME, b"1").expect("written");
-        first.write(NAME, b"2").expect("written");
+        first.write(NAME, b"1".to_vec());
+        first.wait();
+        first.write(NAME, b"2".to_vec());
+        first.wait();
         let aside = held(&[("scores", "2"), ("scores.unread", "torn")]);
         assert_eq!(files(&dir.0), aside);
 
         let second = Store::new(dir.0.clone());
         assert_eq!(second.load(NAME, number), Kept::Read(2));
-        second.write(NAME, b"3").expect("written");
+        second.write(NAME, b"3".to_vec());
+        drop(second);
         fs::write(dir.0.join(NAME), "worn").expect("written");
         let third = Store::new(dir.0.clone());
         assert_eq!(third.load(NAME, number), bad("worn", Some(2)));
-        third.write(NAME, b"5").expect("written");
+        third.write(NAME, b"5".to_vec());
+        third.wait();
         let all = held(&[
             ("scores", "5"),
             ("scores.backup", "2"),
@@ -263,6 +365,38 @@ mod tests {
             ("scores.unread-2", "worn"),
         ]);
         assert_eq!(files(&dir.0), all);
+    }
+
+    /// Each file ends as it was last written, however the writes and the thread meet. A read has
+    /// what was written before it.
+    #[test]
+    fn the_last_write_of_each_file_holds() {
+        let dir = Scratch::new("state-last");
+        let store = Store::new(dir.0.clone());
+        for n in 0..200_u32 {
+            store.write(NAME, n.to_string().into_bytes());
+            store.write("other", (n * 2).to_string().into_bytes());
+            if n % 9 == 0 {
+                assert_eq!(store.load(NAME, number), Kept::Read(n));
+            }
+        }
+        drop(store);
+        let next = Store::new(dir.0.clone());
+        assert_eq!(next.load(NAME, number), Kept::Read(199));
+        assert_eq!(next.load("other", number), Kept::Read(398));
+    }
+
+    /// A file that can't be written keeps no other from being written.
+    #[test]
+    fn a_failed_write_stops_no_other() {
+        let dir = Scratch::new("state-fails");
+        fs::create_dir_all(dir.0.join(NAME)).expect("a folder in the file's place");
+        let store = Store::new(dir.0.clone());
+        store.files.write(NAME, b"1").expect_err("a folder");
+        store.write(NAME, b"1".to_vec());
+        store.write("other", b"2".to_vec());
+        assert_eq!(store.load("other", number), Kept::Read(2));
+        assert!(dir.0.join(NAME).is_dir());
     }
 
     /// A file that the user deleted starts over, whatever its backup holds.
@@ -296,7 +430,8 @@ mod tests {
         let store = Store::new(dir.0.clone());
         let held = store.load(NAME, number);
         assert!(matches!(held, Kept::Bad(_, None)), "{held:?}");
-        store.write(NAME, b"1").expect("written");
+        store.write(NAME, b"1".to_vec());
+        store.wait();
         assert_eq!(fs::read(&file).expect("read"), b"1");
         let aside = dir.0.join("scores.unread");
         fs::set_permissions(&aside, fs::Permissions::from_mode(0o600)).expect("set");

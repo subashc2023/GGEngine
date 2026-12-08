@@ -618,14 +618,6 @@ pub(crate) fn unread(why: &str, backup: bool) {
     );
 }
 
-/// Warns `script.bad_saves` that `error` kept the saves from the disk.
-pub(crate) fn unsaved(error: &Error) {
-    warn!(
-        code = "script.bad_saves",
-        "{error:#}; the scripts' saves keep only for this run"
-    );
-}
-
 /// The world's saves as one line, for their file and a recording. `None` without any.
 pub(crate) fn line(world: &World) -> Option<String> {
     let saves = world

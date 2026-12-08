@@ -28,7 +28,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 #[cfg(feature = "dev")]
 use winit::monitor::MonitorHandle;
-use winit::window::{Fullscreen, Icon, Window, WindowId};
+use winit::window::{Icon, Window, WindowId};
 
 use crate::api::{self, Api, Waited, Waiting};
 use crate::args::Args;
@@ -53,12 +53,13 @@ use crate::main_loop::{Clock, Ran, Stepper, hand_off, run_frame, settings, start
 use crate::main_loop::{keeps_egui, load_vulkan, tessellate};
 use crate::pads::Gamepads;
 use crate::pipeline_cache;
-use crate::placement::{self, Placement};
+use crate::placement::{self, Filling, Placement};
 use crate::pointer::WindowPointer;
 use crate::render_thread::{FrameUi, RenderThread};
 #[cfg(feature = "dev")]
 use crate::restart::{self, Restart};
 use crate::snapshot::Snapshot;
+use crate::state::Store;
 #[cfg(feature = "dev")]
 use crate::view_input::{Reach, ViewInput};
 #[cfg(feature = "dev")]
@@ -110,14 +111,17 @@ pub(crate) fn run(
     }
     // A development build opens at the app's size each run, as tools expect, unless it opens as a
     // player's run does.
-    let placement = (!cfg!(feature = "dev") || opens != Opens::Asleep)
+    let placements = (!cfg!(feature = "dev") || opens != Opens::Asleep)
         .then(|| app.user_dir(dirs::Kind::State))
         .flatten()
-        .map(|dir| dir.join(placement::FILE));
+        .map(Store::new);
     let mut handler = Handler {
         pipelines,
         opens,
-        placement,
+        placements,
+        placed: None,
+        filling: None,
+        moved: None,
         windowed: app.window_size,
         app,
         args,
@@ -187,10 +191,16 @@ struct Handler<'a> {
     pipelines: Option<PathBuf>,
     /// How the run opens its front end.
     opens: Opens,
-    /// The window's placement's file, in a build without `dev` ([`placement`]). It is read as the
-    /// window opens and written as the run ends.
-    placement: Option<PathBuf>,
-    /// The window's windowed size in logical pixels, as it opened, kept while maximized or
+    /// What keeps the window's placement, in a run that does ([`placement`]).
+    placements: Option<Store>,
+    /// The placement that `placements` has.
+    placed: Option<Placement>,
+    /// The window's opening in fullscreen, until it fills its monitor or its mode is set. While
+    /// there's one, its placement isn't kept, because the player didn't choose it.
+    filling: Option<Filling>,
+    /// When the window last moved, or was resized, if its placement since isn't kept yet.
+    moved: Option<Instant>,
+    /// The window's size in logical pixels as it was last windowed, kept while maximized or
     /// fullscreen.
     windowed: [u32; 2],
     /// The main window's size since the renderer was last told. The renderer is told once back
@@ -290,7 +300,8 @@ impl Handler<'_> {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<()> {
         let _zone = gg_core::zone!();
         // As the player left it, else the app's size on the primary monitor, fitting the monitor.
-        let kept = self.placement.as_deref().and_then(Placement::read);
+        self.placed = self.placements.as_ref().and_then(Placement::read);
+        let kept = self.placed.clone();
         let monitors: Vec<_> = event_loop.available_monitors().collect();
         let monitor = (kept.as_ref())
             .and_then(|kept| placement::named(&monitors, kept.monitor.as_deref()))
@@ -309,23 +320,22 @@ impl Handler<'_> {
             .with_title(self.app.name)
             .with_inner_size(size)
             .with_visible(false);
-        let attributes = match &kept {
-            Some(kept) => {
-                let rects = monitors
-                    .iter()
-                    .map(|monitor| (monitor.position(), monitor.size()));
-                let at = kept.position.and_then(|at| placement::on_screen(at, rects));
-                let attributes = attributes.with_maximized(kept.maximized);
-                match at {
-                    Some(at) => attributes.with_position(at),
-                    None => attributes,
-                }
-            }
+        let rects = monitors
+            .iter()
+            .map(|monitor| (monitor.position(), monitor.size()));
+        let at = (kept.as_ref())
+            .and_then(|kept| kept.position)
+            .and_then(|at| placement::on_screen(at, rects));
+        let maximized = kept.as_ref().is_some_and(|kept| kept.maximized);
+        let attributes = attributes.with_maximized(maximized);
+        let attributes = match at {
+            Some(at) => attributes.with_position(at),
             None => attributes,
         };
-        let fullscreen = kept
-            .as_ref()
-            .map_or(self.app.fullscreen, |kept| kept.fullscreen);
+        let fullscreen = match &kept {
+            Some(kept) => kept.fullscreen,
+            None => self.app.opens_fullscreen(self.opens),
+        };
         // The taskbar and Alt+Tab show the big icon. winit sets it apart from the title bar's.
         #[cfg(target_os = "windows")]
         let attributes = {
@@ -343,6 +353,13 @@ impl Handler<'_> {
             self.dev.frame = Some(Frame::install(&window)?);
         }
         let window = Arc::new(window);
+        // macOS opens the window's inside there, and its title bar above. Each run would open it
+        // higher than the last left it.
+        if cfg!(target_os = "macos")
+            && let Some(at) = at.filter(|_| !maximized)
+        {
+            window.set_outer_position(at);
+        }
         let size = window.inner_size();
         info!(
             width = size.width,
@@ -377,14 +394,19 @@ impl Handler<'_> {
             self.args.paused,
             self.api.is_some(),
         )?;
-        // Fullscreen once shown: macOS gives a fullscreen window a space of its own.
+        // Fullscreen before it shows, so it never shows windowed. On macOS once shown, because a
+        // fullscreen window gets a space of its own, which the system moves it to.
         if let Some(window) = &self.window {
+            let mut fill = |now: bool| {
+                if fullscreen && now {
+                    self.filling = Some(Filling::start(window, monitor.clone()));
+                }
+            };
+            fill(cfg!(not(target_os = "macos")));
             window.set_visible(true);
+            fill(cfg!(target_os = "macos"));
             self.shown = true;
             self.focused = window.has_focus();
-            if fullscreen {
-                window.set_fullscreen(Some(Fullscreen::Borderless(monitor)));
-            }
         }
         Ok(())
     }
@@ -437,10 +459,33 @@ impl Handler<'_> {
             self.cx.set_render_scale(self.args.render_scale);
         }
         if let Some(render) = &mut self.render {
-            self.cx.set_hdr_supported(render.renderer().hdr_supported());
+            let renderer = render.renderer();
+            self.cx.set_hdr_supported(renderer.hdr_supported());
+            self.cx.set_vsync_forced(renderer.vsync_forced());
         }
         api::debug(&self.api, &mut self.cx);
         crate::debug_overlays::start(&mut self.cx, self.args.overlays.as_deref());
+    }
+
+    /// Keeps the window's placement for the next run, if it changed.
+    ///
+    /// Not if the window never showed, because the run failed as it started, nor while it's still
+    /// to fill its monitor or the player is asked whether to keep its mode.
+    fn keep_placement(&mut self) {
+        let keeps = self.shown && self.filling.is_none() && !self.cx.front.tries_window;
+        let (Some(store), Some(window), true) = (&self.placements, &self.window, keeps) else {
+            return;
+        };
+        self.moved = None;
+        let maximized = (self.placed.as_ref()).is_some_and(|placed| placed.maximized);
+        let Some(placement) = Placement::of(window, self.windowed, maximized) else {
+            return;
+        };
+        self.windowed = placement.size;
+        if self.placed.as_ref() != Some(&placement) {
+            placement.save(store);
+            self.placed = Some(placement);
+        }
     }
 
     /// Restarts the run in place, as `restart` says ([`Restart`]), in the window it has.
@@ -551,6 +596,16 @@ impl Handler<'_> {
             return;
         }
         (self.awake).keep(self.focused && front_end::keeps_awake(&self.cx));
+        if let (Some(filling), Some(window)) = (&mut self.filling, &self.window) {
+            let asked = self.cx.window().is_some_and(crate::Window::mode_asked);
+            if asked || !filling.goes_on(window, self.focused) {
+                self.filling = None;
+            }
+        }
+        self.cx.front.fills = self.filling.as_ref().is_some_and(Filling::tries);
+        if (self.moved).is_some_and(|moved| moved.elapsed() >= placement::RESTS) {
+            self.keep_placement();
+        }
         // As the frames before asked.
         self.hold_cursor();
         if let Some(window) = &self.window {
@@ -690,6 +745,7 @@ impl Handler<'_> {
                 renderer.check_display();
             }
             self.cx.set_hdr_supported(renderer.hdr_supported());
+            self.cx.set_vsync_forced(renderer.vsync_forced());
             // The game's view, which is the whole window without egui.
             let size = window.inner_size();
             let view = Viewport {
@@ -1158,6 +1214,9 @@ impl ApplicationHandler for Handler<'_> {
                 | WindowEvent::ScaleFactorChanged { .. }
                 | WindowEvent::Focused(true)
         );
+        if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_)) {
+            self.moved = Some(Instant::now());
+        }
         match event {
             WindowEvent::Resized(size) => {
                 self.resized = Some(size);
@@ -1290,7 +1349,7 @@ impl ApplicationHandler for Handler<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // Frames run back to back, paced by the render thread. Presentation paces the render
-        // thread: the GPU under mailbox, the display under FIFO (`--vsync`).
+        // thread: the GPU under mailbox and immediate, the display under FIFO (`--vsync`).
         #[cfg(not(target_os = "macos"))]
         self.request_frame(event_loop);
         // winit's macOS loop takes its whole list of windows to redraw each turn, dropping its
@@ -1356,14 +1415,7 @@ impl ApplicationHandler for Handler<'_> {
         let _zone = gg_core::zone!("shutdown");
         #[cfg(feature = "dev")]
         self.dev.dock.save();
-        // Unless the window never showed, because the run failed as it started, or its mode is one
-        // the player was still asked about.
-        let keeps = self.shown && !self.cx.front.tries_window;
-        if let (Some(path), Some(window), true) = (&self.placement, &self.window, keeps)
-            && let Some(placement) = Placement::of(window, self.windowed)
-        {
-            placement.save(path);
-        }
+        self.keep_placement();
         if let Some((renderer, last)) = stopped {
             match last.map(|last| last.presented) {
                 Some(Ok(true)) => self.frames += 1,
@@ -1412,6 +1464,8 @@ impl ApplicationHandler for Handler<'_> {
             self.dev.egui_winit = None;
         }
         self.window = None;
+        // Waits for its last write, because a Mac that shuts down ends the process from here.
+        self.placements = None;
     }
 }
 

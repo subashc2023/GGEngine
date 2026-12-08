@@ -50,6 +50,7 @@ fn window() -> Screens {
         monitor: 0,
         size: [1280, 720],
         hdr: true,
+        vsync_forced: false,
     }
 }
 

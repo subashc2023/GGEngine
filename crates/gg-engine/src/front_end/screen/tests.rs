@@ -750,6 +750,8 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     runs(&mut slow, [6.0, 11.0, 18.0, 25.0], 200);
     assert_eq!(preset(&slow), "Balanced");
     assert!(slow.says("Balanced"), "{:?}", slow.texts());
+    let picked = |bench: &Bench| bench.cx.player_settings().picked_preset.clone();
+    assert_eq!(picked(&slow).as_deref(), Some("Balanced"));
     let mut weak = first_run("front-tunes-weak");
     runs(&mut weak, [40.0; 4], 400);
     assert_eq!(preset(&weak), "Performance");
@@ -763,6 +765,14 @@ fn a_first_run_picks_graphics_the_machine_runs() {
     let mut fast = first_run("front-tunes-fast");
     runs(&mut fast, [8.0; 4], 200);
     assert_eq!(preset(&fast), "Cinematic");
+    assert_eq!(picked(&fast), None);
+    // A window that's still to fill its monitor isn't timed, quick as it is at its first size.
+    let mut fills = first_run("front-tunes-fills");
+    fills.cx.front.fills = true;
+    runs(&mut fills, [8.0; 4], 200);
+    fills.cx.front.fills = false;
+    runs(&mut fills, [6.0, 11.0, 18.0, 25.0], 200);
+    assert_eq!(preset(&fills), "Balanced");
 }
 
 /// What a tick asks is carried out when it can be: in a new level's first ticks, after a session as

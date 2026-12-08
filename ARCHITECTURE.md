@@ -797,6 +797,9 @@ lines.
     ([project.rs](crates/gg-api/src/project.rs)).
   - The manifest may also name the relay its sessions meet through, its icon, its UIs' theme, and
     the images its code loads as textures by path (`textures`).
+  - Its `identifier`, such as `com.studio.game`, names the folders of a player's saves, settings and
+    mods, and the macOS bundle. `gg ship` refuses the placeholder that `gg new` writes, because a
+    game that changes it later loses its players' saves.
   - Tools never rewrite the manifest.
   - A `CREDITS.txt` beside the manifest heads a shipped folder's notices.
   - Its fetch list, `fetch.ron`, pins files the repository can't hold by URL and SHA-256
@@ -1802,8 +1805,12 @@ needs no other code.
   reads it, and a guest in another's world adds nothing to it
   ([progress.rs](crates/gg-engine/src/front_end/progress.rs)).
 - What an app keeps for its user is never written over unread: saves, settings, controls and
-  progress. Each file has a backup, which takes its place if it's damaged, and the main menu says so
+  progress. Each file has a backup, which takes its place if it's damaged, and the main menu says
+  so. A thread writes the files, because a flush to the disk can take longer than a frame
   ([state.rs](crates/gg-engine/src/state.rs)).
+- A shipped game first opens fullscreen, unless it asks for a window (`App::windowed`), and then as
+  the player left it. So a first run times its graphics at the size they're played at. Development
+  builds open windowed.
 - It takes the player's input above every layer while it shows, and in the dark that a level loads
   in. The game then hears only what's let go, polls nothing held, and has no grab on the cursor.
   Once the input is the game's again, it hears what's still held.
@@ -1830,7 +1837,10 @@ The player's settings work in every game without its code
   player keeps it, and a first run's answers once the player continues.
 - A first run picks its graphics preset by timing the scene behind the title on the GPU, from the top
   down, while the mark and the first page hide it
-  ([tune.rs](crates/gg-engine/src/front_end/tune.rs)).
+  ([tune.rs](crates/gg-engine/src/front_end/tune.rs)). A reset of the graphics goes back to that
+  preset.
+- With V-sync off, frames don't wait for the display. They tear only on drivers that can't replace a
+  frame that waits, such as macOS's. Where a driver always waits, the setting says so.
 - They lie over what the game asks for and don't replace it. A bus is heard at the game's volume
   times the player's, and an effect the player turned off is left out wherever a scene has it.
 - The player's bindings lie over the game's, by the action's name and the source the game bound. So

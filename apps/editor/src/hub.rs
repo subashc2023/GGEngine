@@ -868,6 +868,7 @@ fn ago(at: u64, now: u64) -> String {
 fn new_project(name: &str) -> Result<(), String> {
     let project = Project {
         game: name.to_owned(),
+        identifier: None,
         assets: ".".to_owned(),
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),
@@ -952,6 +953,7 @@ mod tests {
         fs::create_dir_all(dir).expect("made");
         let manifest = Project {
             game: game.to_owned(),
+            identifier: None,
             assets: ".".to_owned(),
             scenes: vec!["scenes".to_owned()],
             start: "scenes/main.ron".to_owned(),

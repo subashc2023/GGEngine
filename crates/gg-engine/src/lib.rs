@@ -535,6 +535,8 @@ pub struct App {
     name: &'static str,
     /// What keys the player's folders in place of the name ([`identifier`](Self::identifier)).
     identifier: Option<String>,
+    /// What does in place of `identifier`, from the manifest or the package.
+    project_identifier: Option<String>,
     /// The package's file stem, which keys a [`from_package`](Self::from_package) app's folders
     /// under `GGEngine` in place of its name, unless it has an identifier.
     package_stem: Option<String>,
@@ -549,8 +551,9 @@ pub struct App {
     docked: Vec<(&'static str, dock::Docked)>,
     /// In points.
     window_size: [u32; 2],
-    /// Whether the window first opens filling its monitor ([`App::fullscreen`]).
-    fullscreen: bool,
+    /// Whether the window first opens filling its monitor, if the app says
+    /// ([`opens_fullscreen`](Self::opens_fullscreen)).
+    fullscreen: Option<bool>,
     /// A PNG's bytes.
     icon: Option<&'static [u8]>,
     /// The game's title, menus and settings ([`App::front_end`]).
@@ -602,6 +605,7 @@ impl App {
         Self {
             name,
             identifier: None,
+            project_identifier: None,
             package_stem: None,
             stack: Stack::default(),
             #[cfg(feature = "dev")]
@@ -611,7 +615,7 @@ impl App {
             #[cfg(feature = "dev")]
             docked: Vec::new(),
             window_size: [1280, 720],
-            fullscreen: false,
+            fullscreen: None,
             icon: None,
             front_end: None,
             pointer: None,
@@ -713,6 +717,10 @@ impl App {
     /// as `~/Library/Application Support/com.studio.game` on macOS. Logs and caches stay under the
     /// name.
     ///
+    /// This is for an app that isn't a [project](Self::project)'s game. A project names its
+    /// `identifier` in its manifest, which holds in place of this one, and which names its macOS
+    /// bundle too.
+    ///
     /// # Panics
     ///
     /// - If `identifier` isn't 1 to 255 ASCII letters, digits, `.`, `-` and `_`, or starts with
@@ -732,7 +740,11 @@ impl App {
     /// [`identifier`](Self::identifier) says. `None` without the OS's variables.
     pub(crate) fn user_dir(&self, kind: dirs::Kind) -> Option<PathBuf> {
         let (os, var) = (std::env::consts::OS, |name: &str| std::env::var_os(name));
-        match (&self.identifier, &self.package_stem) {
+        let identifier = self
+            .project_identifier
+            .as_ref()
+            .or(self.identifier.as_ref());
+        match (identifier, &self.package_stem) {
             (Some(identifier), _) => dirs::own_dir(identifier, kind, os, var),
             (None, Some(stem)) => dirs::dir(stem, kind, os, var),
             (None, None) => dirs::dir(self.name, kind, os, var),
@@ -844,7 +856,8 @@ impl App {
     /// `dir` is the game's directory, `env!("CARGO_MANIFEST_DIR")` (ARCHITECTURE.md's Project
     /// state). The layers' assets are named from the project's asset root, like
     /// [`root`](Self::root). [`Context::load_start_scene`] loads its start scene. Its UIs draw by
-    /// its `theme`, until a layer sets another ([`Context::set_ui_theme`]). The tool API's session
+    /// its `theme`, until a layer sets another ([`Context::set_ui_theme`]). Its `identifier` keys
+    /// the player's folders, like [`identifier`](Self::identifier) says. The tool API's session
     /// file names the manifest, so tools inside the project find the run. A manifest that doesn't
     /// read ends the run as it starts, with its error.
     ///
@@ -866,6 +879,7 @@ impl App {
                 self.start = Some(manifest.start.clone());
                 self.relay.clone_from(&manifest.relay);
                 self.theme.clone_from(&manifest.theme);
+                (self.project_identifier).clone_from(&manifest.identifier);
             }
             self.project = Some(manifest);
         }
@@ -881,7 +895,8 @@ impl App {
     /// For a project's game the root is under the project's directory.
     /// [`Context::load_start_scene`] loads its start scene. [`Context::package_files`] lists its
     /// files. Without an [`identifier`](Self::identifier), the player's folders are keyed by the
-    /// package's file name without `.ggpk`, so each game the app runs keeps its own saves.
+    /// package's file name without `.ggpk`, so each game the app runs keeps its own saves. The
+    /// package's own identifier doesn't, because the package may be a stranger's.
     #[must_use]
     pub fn from_package(mut self) -> Self {
         self.from_package = true;
@@ -950,6 +965,10 @@ impl App {
         self.start = package.start().map(|start| package::under(&dir, start));
         self.relay = package.relay().map(str::to_owned);
         self.theme = package.theme().map(str::to_owned);
+        // An app that runs any package doesn't let one choose its folder.
+        if !self.from_package {
+            self.project_identifier = package.identifier().map(str::to_owned);
+        }
         self.files = Files::package(package, root.clone());
         self.root = Some(root);
         info!(path = %path.display(), "Running from the game's package");
@@ -1096,14 +1115,34 @@ impl App {
 
     /// Opens the window filling its monitor, borderless, until the player leaves fullscreen.
     ///
-    /// Alt+Enter (Ctrl+Cmd+F on macOS) and [`Window::set_mode`] switch it. A build without `dev`
-    /// then opens as the player left it.
+    /// A build without `dev` of a game with a [front end](Self::front_end) does by itself, unless
+    /// it's [`windowed`](Self::windowed). Development builds open windowed without this.
+    ///
+    /// Alt+Enter (Ctrl+Cmd+F on macOS), the front end's settings and [`Window::set_mode`] switch
+    /// it. A build without `dev` then opens as the player left it.
     #[must_use]
     pub fn fullscreen(self) -> Self {
         Self {
-            fullscreen: true,
+            fullscreen: Some(true),
             ..self
         }
+    }
+
+    /// Opens the window in its frame, at [`window_size`](Self::window_size), where a game with a
+    /// [front end](Self::front_end) would open in [`fullscreen`](Self::fullscreen).
+    #[must_use]
+    pub fn windowed(self) -> Self {
+        Self {
+            fullscreen: Some(false),
+            ..self
+        }
+    }
+
+    /// Whether a window that no earlier run placed opens filling its monitor, in a run that opens
+    /// its front end as `opens` says. One as a player has it does, unless the app says otherwise.
+    fn opens_fullscreen(&self, opens: front_end::Opens) -> bool {
+        let player = !cfg!(feature = "dev") && opens != front_end::Opens::Asleep;
+        self.fullscreen.unwrap_or(player)
     }
 
     /// Docks `panel` where `docked` says when the panel first shows in a layout that lacks it.
@@ -1505,6 +1544,8 @@ pub(crate) struct Manifest {
     #[cfg(feature = "dev")]
     pub(crate) theme: Option<String>,
     #[cfg(feature = "dev")]
+    pub(crate) identifier: Option<String>,
+    #[cfg(feature = "dev")]
     pub(crate) scenes: Vec<PathBuf>,
 }
 
@@ -1531,6 +1572,7 @@ impl Manifest {
                 scenes: project.scene_dirs(dir),
                 relay: project.relay,
                 theme: project.theme,
+                identifier: project.identifier,
             })
         }
         #[cfg(not(feature = "dev"))]
@@ -1720,10 +1762,29 @@ mod tests {
         }
     }
 
-    /// A run's sessions use the manifest's relay, and its UIs the manifest's theme, like its start
-    /// scene.
+    /// A game with menus opens fullscreen as a player runs it, and windowed in development, unless
+    /// it says otherwise.
+    #[test]
+    fn a_shipped_game_with_menus_opens_fullscreen() {
+        use front_end::Opens;
+        let shipped = cfg!(not(feature = "dev"));
+        for (opens, fullscreen) in [
+            (Opens::OnMenus, shipped),
+            (Opens::InPlay, shipped),
+            (Opens::Asleep, false),
+        ] {
+            let app = || App::new("Game");
+            assert_eq!(app().opens_fullscreen(opens), fullscreen, "{opens:?}");
+            assert!(app().fullscreen().opens_fullscreen(opens), "{opens:?}");
+            assert!(!app().windowed().opens_fullscreen(opens), "{opens:?}");
+        }
+    }
+
+    /// A run's sessions use the manifest's relay, its UIs the manifest's theme, and its folders the
+    /// manifest's identifier, like its start scene.
     ///
-    /// A run from a package uses the package's, or none.
+    /// A run from a package uses the package's, or none. An app for any package names its folders
+    /// itself.
     #[cfg(feature = "dev")]
     #[test]
     fn a_run_takes_its_project_s_relay_and_theme_from_its_manifest_or_its_package() {
@@ -1732,6 +1793,7 @@ mod tests {
         std::fs::create_dir_all(dir).expect("a directory");
         let project = gg_api::Project {
             game: "tested".to_owned(),
+            identifier: Some("com.studio.manifest".to_owned()),
             assets: ".".to_owned(),
             scenes: vec!["scenes".to_owned()],
             start: "scenes/main.ron".to_owned(),
@@ -1744,14 +1806,25 @@ mod tests {
         let app = App::new("Relayed").project(dir);
         assert_eq!(app.relay.as_deref(), Some("manifest.example.com:7800"));
         assert_eq!(app.theme.as_deref(), Some("ui/manifest.theme"));
+        let keyed = |app: &App, by: &str| {
+            let dir = app.user_dir(dirs::Kind::Data).expect("the OS's folders");
+            assert!(dir.ends_with(by), "{} for {by}", dir.display());
+        };
+        keyed(&app.identifier("com.studio.code"), "com.studio.manifest");
         let given = (Some("package.example.com:7800"), Some("ui/package.theme"));
         for (relay, theme) in [given, (None, None)] {
             let path = dir.join(format!("{}.ggpk", relay.is_some()));
-            let writer = package::Writer::new(".", Some("scenes/main.ron"), relay).theme(theme);
+            let identifier = relay.map(|_| "com.studio.package");
+            let writer = package::Writer::new(".", Some("scenes/main.ron"), relay);
+            let writer = writer.theme(theme).identifier(identifier);
             writer.write(&path).expect("written");
+            let any = App::new("Any").from_package().package(&path);
+            let stem = format!("{}", relay.is_some());
+            keyed(&any.unwrap_or_else(|error| panic!("{error:#}")), &stem);
             let app = App::new("Relayed").project(dir).package(&path);
             let app = app.unwrap_or_else(|error| panic!("{error:#}"));
             assert_eq!((app.relay.as_deref(), app.theme.as_deref()), (relay, theme));
+            keyed(&app, identifier.unwrap_or("Relayed"));
         }
     }
 

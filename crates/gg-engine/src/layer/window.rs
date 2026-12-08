@@ -1,5 +1,6 @@
 //! The app's window, as layers see it: its size, its monitors and whether it fills one.
 
+use std::cell::Cell;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -12,6 +13,8 @@ use crate::{Input, Key};
 /// The app's window.
 pub struct Window {
     pub(super) raw: Arc<winit::window::Window>,
+    /// Whether the player or the game has set its mode.
+    asked: Cell<bool>,
 }
 
 /// How the window shows ([`Window::set_mode`]).
@@ -40,7 +43,10 @@ pub struct Monitor {
 
 impl Window {
     pub(crate) fn new(raw: Arc<winit::window::Window>) -> Self {
-        Self { raw }
+        Self {
+            raw,
+            asked: Cell::new(false),
+        }
     }
 
     /// The drawable area's width and height in physical pixels.
@@ -124,7 +130,13 @@ impl Window {
             }
         };
         debug!(?mode, "Window mode");
+        self.asked.set(true);
         self.raw.set_fullscreen(fullscreen);
+    }
+
+    /// Whether [`set_mode`](Self::set_mode) has set its mode, in place of the one it opened in.
+    pub(crate) fn mode_asked(&self) -> bool {
+        self.asked.get()
     }
 
     /// Toggles between windowed and fullscreen on the window's monitor.

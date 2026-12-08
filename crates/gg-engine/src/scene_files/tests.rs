@@ -39,6 +39,7 @@ pub(crate) fn project(dir: &Path, count: usize) -> (World, Vec<EntityId>) {
     fs::create_dir_all(dir.join("scenes")).expect("a directory");
     let project = gg_api::Project {
         game: "tested".to_owned(),
+        identifier: None,
         assets: ".".to_owned(),
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),
@@ -142,6 +143,7 @@ fn the_start_scene_loads_as_a_scene_file_of_its_project() {
     fs::create_dir_all(dir.0.join("scenes")).expect("a directory");
     let project = gg_api::Project {
         game: "tested".to_owned(),
+        identifier: None,
         assets: ".".to_owned(),
         scenes: vec!["scenes".to_owned()],
         start: "scenes/main.ron".to_owned(),

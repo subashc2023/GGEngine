@@ -436,7 +436,8 @@ impl Pixels<'_> {
 pub struct Settings<'a> {
     /// Use the GPU whose name contains this, ignoring case.
     pub gpu: Option<&'a str>,
-    /// Present at the display's refresh rate, rather than as fast as frames are rendered.
+    /// Present at the display's refresh rate, rather than as fast as frames are rendered. That
+    /// tears where the driver has no way around it.
     pub vsync: bool,
     /// Upload meshes and textures this way rather than the GPU's best, to test or measure each. A
     /// way the GPU lacks keeps the renderer from starting (`gpu.no_upload_path`).

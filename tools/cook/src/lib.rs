@@ -159,7 +159,8 @@ pub fn cook(dir: &Path, out: &Path) -> Result<Cook> {
             Some(&project.start),
             project.relay.as_deref(),
         )
-        .theme(project.theme.as_deref()),
+        .theme(project.theme.as_deref())
+        .identifier(project.identifier.as_deref()),
         cooked: BTreeMap::new(),
     };
     // An image only models name is left out before anything is made, so it's never compressed.
@@ -720,19 +721,20 @@ Targets fragment_main(Varyings input) {
     /// - It holds a compressed texture, a cooked model, and a scene, prefab, UI and script as they
     ///   are.
     /// - It holds a compiled shader, but not the module the shader includes.
-    /// - It leaves out the manifest, though not its relay; the icon and its ID file; the fetch
-    ///   list; a mod's folder; and code and notes.
+    /// - It leaves out the manifest, though not its relay and identifier; the icon and its ID file;
+    ///   the fetch list; a mod's folder; and code and notes.
     #[test]
     fn a_package_holds_what_runs_load() {
         let stone = id_file("5f3c9a1e07b2d846");
         let lamp = id_file("6a4d0b2f18c9e357");
         let menu = id_file("7b5e1c3a29d0f468");
         let icon = id_file("8c6f2d4b3ae1f579");
-        let relay = "relay.example.com:7800";
-        let project = PROJECT.replace(
-            ")\n",
-            &format!("    relay: Some(\"{relay}\"),\n    icon: Some(\"art/icon.png\"),\n)\n"),
+        let (relay, identifier) = ("relay.example.com:7800", "com.studio.game");
+        let lines = format!(
+            "    identifier: Some(\"{identifier}\"),\n    relay: Some(\"{relay}\"),\n    \
+             icon: Some(\"art/icon.png\"),\n)\n"
         );
+        let project = PROJECT.replace(")\n", &lines);
         let fixture = Fixture::new(
             "holds",
             &[
@@ -785,12 +787,10 @@ Targets fragment_main(Varyings input) {
         assert_eq!(held, expected);
         let first = fs::read(&out).unwrap();
         // In its header's strings, which gg-engine's tests read back.
-        assert!(
-            first
-                .windows(relay.len())
-                .any(|bytes| bytes == relay.as_bytes()),
-            "the relay"
-        );
+        for named in [relay, identifier] {
+            let mut held = first.windows(named.len());
+            assert!(held.any(|bytes| bytes == named.as_bytes()), "{named}");
+        }
         cook(&fixture.0, &out).unwrap_or_else(|error| panic!("{error:#}"));
         assert_eq!(fs::read(&out).unwrap(), first, "the same bytes");
     }

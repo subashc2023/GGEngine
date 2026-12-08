@@ -359,6 +359,9 @@ jobs:
         if: matrix.part == 'shipping'
         run: |
           cargo gg new probe
+          # It's refused under the identifier that a new game has, before it builds.
+          if cargo gg ship probe; then exit 1; fi
+          perl -pi -e 's/com\.example\./com.ggengine./' games/probe/project.ron
           cargo gg ship probe
       # Hot reload end to end, as an agent uses it: `gg run` serves a game `gg new` made, headless
       # on lavapipe; an edit inside a function body patches in, a field added to its layer restarts

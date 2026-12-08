@@ -26,8 +26,10 @@ pub struct Swapchain {
     shows_past_white: bool,
     /// What the frames hold while HDR is asked for, whether or not the display takes it.
     hdr: Option<HdrLight>,
+    /// As last asked ([`Swapchain::set_vsync`]).
+    vsync: bool,
     present_mode: vk::PresentModeKHR,
-    /// The surface's present modes, which [`Swapchain::set_vsync`] chooses from.
+    /// The surface's present modes, which `present_mode` is chosen from.
     present_modes: Vec<vk::PresentModeKHR>,
     /// Signaled by each paced acquire once the display has let go of the image. Reset after the
     /// wait on it.
@@ -69,9 +71,9 @@ impl Swapchain {
     ///
     /// It is sized to the window's `width` and `height` where the surface doesn't set its own
     /// size. The device's graphics queue must be able to present to the surface. With `vsync`, it
-    /// presents at the display's refresh rate. Otherwise it presents as fast as frames render,
-    /// where the device can without tearing. Its objects are named after the surface's window, as
-    /// [`Surface::new`] says.
+    /// presents at the display's refresh rate. Otherwise it presents as fast as frames render, if
+    /// the driver can ([`Swapchain::vsync_forced`]), and tears only if the driver has no way
+    /// around it. Its objects are named after the surface's window, as [`Surface::new`] says.
     ///
     /// # Panics
     ///
@@ -134,6 +136,7 @@ impl Swapchain {
             formats,
             shows_past_white,
             hdr: None,
+            vsync,
             present_mode,
             present_modes,
             available,
@@ -266,12 +269,19 @@ impl Swapchain {
     /// With `vsync`, it presents at the refresh rate. Without, it presents as fast as frames
     /// render, as [`Swapchain::new`] says. A change rebuilds the swapchain.
     pub fn set_vsync(&mut self, vsync: bool) {
+        self.vsync = vsync;
         let mode = choose_present_mode(&self.present_modes, vsync);
         if mode != self.present_mode {
             self.present_mode = mode;
             self.stale = true;
             info!(window = self.surface.name(), present_mode = ?mode, "Present mode changed");
         }
+    }
+
+    /// Whether it presents at the display's refresh rate whatever's asked, because the driver
+    /// offers nothing else.
+    pub fn vsync_forced(&self) -> bool {
+        choose_present_mode(&self.present_modes, false) == vk::PresentModeKHR::FIFO
     }
 
     /// Acquires the next image and signals `acquired` for the GPU to wait on.
@@ -361,7 +371,7 @@ impl Swapchain {
     ///
     /// It does so once the device is idle and the lost surface's swapchain and objects are
     /// destroyed. The next acquire rebuilds the swapchain on the new surface, in the present mode
-    /// chosen before, and the format if the new surface offers it. Fails if the window is gone, or
+    /// and format chosen before, if the new surface offers them. Fails if the window is gone, or
     /// if the new surface offers no format or can't present from the graphics queue.
     fn remake_surface(&mut self) -> Result<()> {
         let _zone = gg_core::zone!();
@@ -387,9 +397,7 @@ impl Swapchain {
             ));
         }
         self.formats = formats;
-        if !modes.contains(&self.present_mode) {
-            self.present_mode = vk::PresentModeKHR::FIFO;
-        }
+        self.present_mode = choose_present_mode(&modes, self.vsync);
         self.present_modes = modes;
         // The lost surface goes here, after the swapchain made on it.
         self.surface = surface;
@@ -962,22 +970,40 @@ fn formats(device: &Device, surface: &Surface) -> Result<Vec<vk::SurfaceFormatKH
     })
 }
 
-/// Chooses FIFO with `vsync`, else mailbox where available.
+/// Chooses FIFO with `vsync`, else mailbox, else immediate, where available.
 ///
-/// Mailbox renders as fast as the GPU can and shows the newest finished frame at each vertical
-/// sync, without tearing. Every device supports FIFO. FIFO waits for vertical sync, so the frame
-/// rate is the display's.
+/// - FIFO waits for vertical sync, so the frame rate is the display's. Every device supports it.
+/// - Mailbox renders as fast as the GPU can and shows the newest finished frame at each vertical
+///   sync, without tearing. Some drivers lack it, such as AMD's on Windows.
+/// - Immediate shows each frame as it finishes, and can tear.
 fn choose_present_mode(modes: &[vk::PresentModeKHR], vsync: bool) -> vk::PresentModeKHR {
-    if !vsync && modes.contains(&vk::PresentModeKHR::MAILBOX) {
-        vk::PresentModeKHR::MAILBOX
-    } else {
-        vk::PresentModeKHR::FIFO
-    }
+    let free = [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE];
+    (free.into_iter())
+        .find(|mode| !vsync && modes.contains(mode))
+        .unwrap_or(vk::PresentModeKHR::FIFO)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without vsync, frames don't wait for the display wherever the driver has a way, and don't
+    /// tear where it has one for that. With vsync they always wait.
+    #[test]
+    fn frames_wait_for_the_display_only_with_vsync_or_no_other_way() {
+        use vk::PresentModeKHR as Mode;
+        for (modes, free) in [
+            (
+                &[Mode::IMMEDIATE, Mode::MAILBOX, Mode::FIFO][..],
+                Mode::MAILBOX,
+            ),
+            (&[Mode::FIFO, Mode::IMMEDIATE], Mode::IMMEDIATE),
+            (&[Mode::FIFO, Mode::FIFO_RELAXED], Mode::FIFO),
+        ] {
+            assert_eq!(choose_present_mode(modes, false), free, "{modes:?}");
+            assert_eq!(choose_present_mode(modes, true), Mode::FIFO, "{modes:?}");
+        }
+    }
 
     /// Each failure maps to what it leaves the swapchain to do.
     ///

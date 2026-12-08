@@ -512,7 +512,7 @@ impl Context {
     }
 
     fn keep_bindings(&self) {
-        self.keep_text(KEPT, &self.bindings.text());
+        self.keep_text(KEPT, self.bindings.text());
     }
 
     /// Takes the bindings the player kept in earlier runs, as a run starts.

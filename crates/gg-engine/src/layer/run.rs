@@ -679,21 +679,30 @@ impl Context {
 
     /// Keeps `data` as file `name` for [`read_state`](Self::read_state) in later runs.
     ///
-    /// The file is written whole or not at all, so a crash leaves what the file held. The run's
-    /// first save of a file it read keeps that one beside it, as `<name>.backup`. Headless runs
-    /// keep nothing.
+    /// Headless runs keep nothing.
     ///
-    /// Fails with `engine.state`, naming the file, if `name` isn't only a file name, or the file
-    /// can't be written. One that couldn't be read is moved aside, or this fails.
+    /// - A thread writes the file, so a frame never waits for the disk. A read in this run waits
+    ///   until it's written, and so does the run's end. Of several saves in quick succession, only
+    ///   the last may be written.
+    /// - The file is written whole or not at all, so a crash leaves what the file held.
+    /// - The run's first save of a file it read keeps that one beside it, as `<name>.backup`. One
+    ///   that couldn't be read is moved aside.
+    /// - A file that can't be written, or moved aside, stays as it was and warns `engine.state`.
+    ///
+    /// Fails with `engine.state` if `name` isn't only a file name.
     pub fn save_state(&self, name: &str, data: &[u8]) -> Result<()> {
-        let Some(store) = self.store(name)? else {
-            return Ok(());
-        };
-        store.write(name, data).map_err(|e| {
-            let path = store.path(name);
-            let message = format!("can't keep what the app keeps in {}", path.display());
-            Error::new("engine.state", message).with_source(e)
-        })
+        self.save_bytes(name, data.to_vec())
+    }
+
+    /// [`save_state`](Self::save_state), of bytes that are its own.
+    pub(crate) fn save_bytes(&self, name: &str, data: Vec<u8>) -> Result<()> {
+        if let Some(store) = self.store(name)? {
+            store.write(name, data);
+            // A test's next run starts beside this one, which hasn't ended.
+            #[cfg(test)]
+            store.wait();
+        }
+        Ok(())
     }
 
     /// What an earlier run [kept](Self::keep_text) as file `name`, as `read` reads its text.
@@ -727,11 +736,10 @@ impl Context {
         })
     }
 
-    /// Keeps `text` as file `name` for later runs, warning `engine.state` if it can't.
-    pub(crate) fn keep_text(&self, name: &str, text: &str) {
-        if let Err(error) = self.save_state(name, text.as_bytes()) {
-            warn!(code = error.code(), "{error:#}");
-        }
+    /// Keeps `text` as file `name` for later runs ([`save_state`](Self::save_state)).
+    pub(crate) fn keep_text(&self, name: &str, text: String) {
+        let kept = self.save_bytes(name, text.into_bytes());
+        kept.expect("the engine's file names");
     }
 
     /// Keeps the user's state in `dir` instead of the OS's directory, for a test's context.
@@ -836,8 +844,11 @@ impl Context {
     ///
     /// A game's settings menu does this, beside [`set_max_fps`](Self::set_max_fps). Presenting at
     /// the refresh rate neither tears nor judders. [`Window::refresh_rate`] says what the rate is.
+    /// Off, frames tear on drivers that have no way around it, and
+    /// [`vsync_forced`](Self::vsync_forced) says where it can't be off.
     ///
-    /// - A build without `dev` starts with it on, unless `--max-fps` sets a cap.
+    /// - A build without `dev` starts with it on, and so does any on macOS, unless `--max-fps` sets
+    ///   a cap.
     /// - `--vsync` sets it at the start. In a development build, the settings' Match monitor sets
     ///   it after.
     /// - Changing it rebuilds the swapchain. Headless and embedded runs ignore it.

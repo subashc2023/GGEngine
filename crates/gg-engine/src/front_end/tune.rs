@@ -25,6 +25,8 @@ const TIMED: usize = 31;
 pub(super) struct Tune {
     /// The one that's timed. Another in the settings is the player's choice.
     pub(super) preset: Option<Preset>,
+    /// The view's size in pixels, as it's timed.
+    pub(super) size: [u32; 2],
     /// Frames since the preset was set.
     frames: usize,
     times: Vec<f32>,

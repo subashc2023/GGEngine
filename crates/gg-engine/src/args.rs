@@ -214,7 +214,7 @@ Options:
   --validation        Run under Vulkan validation (the default in debug builds)
   --no-validation     Run without it (the default in release builds)
   --vsync             Present at the display's refresh rate, in place of the frame rate limit a
-                      development build's title bar keeps; a build without `dev` does by default
+                      development build's title bar keeps; the default without `dev` and on macOS
   --max-fps <N>       In a window, render at most N frames a second, in place of that limit; an
                       embedded run goes at its tool's pace
   --render-scale <S>  Render the view at S of its pixels across and down, 0.25 to 1, upscaled to its

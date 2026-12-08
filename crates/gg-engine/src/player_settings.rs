@@ -125,6 +125,11 @@ pub struct PlayerSettings {
     /// The size of text in UIs, the game's own too, from 1 to 1.4 times its usual.
     pub text_size: f32,
 
+    /// The graphics preset that the first run picked for this machine by timing it, such as
+    /// `Balanced`. The settings screen resets the graphics to it. `None` if the machine runs the
+    /// highest.
+    pub picked_preset: Option<String>,
+
     /// The game's own settings, by name ([`FrontEnd::setting`](crate::FrontEnd::setting)): a
     /// toggle's 0 or 1, a choice's index, or a slider's value.
     pub game: BTreeMap<String, f32>,
@@ -167,6 +172,7 @@ impl Default for PlayerSettings {
             camera_shake: 1.0,
             reduce_motion: false,
             text_size: 1.0,
+            picked_preset: None,
             game: BTreeMap::new(),
         }
     }
@@ -320,7 +326,7 @@ impl Context {
         self.front.unkept = None;
         let pretty = ron::ser::PrettyConfig::default();
         let text = ron::ser::to_string_pretty(&self.front.settings, pretty);
-        self.keep_text(FILE, &text.expect("settings write as RON"));
+        self.keep_text(FILE, text.expect("settings write as RON"));
     }
 
     /// Keeps the settings that changed, `dt` seconds after the last frame, once it's time, or at

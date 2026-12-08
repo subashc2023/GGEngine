@@ -446,7 +446,7 @@ pub(crate) fn keep(cx: &mut Context) {
     }
     let pretty = ron::ser::PrettyConfig::default();
     let text = ron::ser::to_string_pretty(&cx.dev.overlays.kept(), pretty).expect("RON");
-    cx.keep_text(KEPT, &text);
+    cx.keep_text(KEPT, text);
 }
 
 /// Whether two overlays' names are the same: in any case, `_` and `-` matching a space.

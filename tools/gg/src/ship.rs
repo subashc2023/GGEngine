@@ -136,6 +136,26 @@ fn licensed(manifest: &Path, licensed: bool) -> Result<(), Failure> {
     Err(Failure::new("gg.ship", message))
 }
 
+/// Checks that `project`, in `dir`, doesn't ship under the identifier `gg new` gave it.
+///
+/// Fails with `gg.ship`, naming the manifest, for the placeholder. Two studios' games that kept it
+/// could share a player's folders, and changing it later loses the players' saves.
+fn identified(project: &Project, dir: &Path) -> Result<(), Failure> {
+    let placeholder =
+        |identifier: &&String| (identifier.to_ascii_lowercase()).starts_with(Project::PLACEHOLDER);
+    let Some(identifier) = project.identifier.as_ref().filter(placeholder) else {
+        return Ok(());
+    };
+    let game = identifier.split_at(Project::PLACEHOLDER.len()).1;
+    let message = format!(
+        "{}'s `identifier` is still `gg new`'s placeholder, `{identifier}`. It names the folders \
+         of the players' saves, and changing it later loses them: make it your own, such as \
+         `com.<studio>.{game}`",
+        dir.join(Project::FILE).display()
+    );
+    Err(Failure::new("gg.ship", message))
+}
+
 /// The cargo-about release that writes a shipped game's notices, as CI installs it.
 pub(crate) const CARGO_ABOUT: &str = "0.9.2";
 
@@ -236,6 +256,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
     })?;
     // Checked before the build, because the build takes minutes.
     licensed(&package.manifest, package.licensed)?;
+    identified(&project, project_dir)?;
     about(&package.root)?;
     let bundle = if cfg!(target_os = "macos") {
         let sdk = sdk(std::env::var_os("VULKAN_SDK"))?;
@@ -317,7 +338,7 @@ pub(crate) fn ship(ship: &Ship) -> Result<(), Failure> {
         Kept::Pdb(_) | Kept::Dsym => built.exe.clone(),
     };
     let folder = Folder {
-        game: &project.game,
+        identifier: bundle_identifier(&project),
         name: &name,
         version: &package.version,
         exe: &exe,
@@ -431,8 +452,9 @@ enum Content {
 }
 
 struct Folder<'a> {
-    /// The game's package, and its `Project::name`. The files take that name.
-    game: &'a str,
+    /// The macOS bundle's ([`bundle_identifier`]).
+    identifier: String,
+    /// The game's `Project::name`. The files take that name.
     name: &'a str,
     version: &'a str,
     /// The executable players get, and its package.
@@ -485,7 +507,7 @@ fn files(folder: &Folder) -> Vec<(String, Content)> {
     };
     let contents = format!("{name}.app/Contents");
     let icon = bundle.icon.is_some();
-    let plist = info_plist(folder.game, name, folder.version, &exe, icon);
+    let plist = info_plist(&folder.identifier, name, folder.version, &exe, icon);
     let manifest = Content::Bytes(bundle.sdk.manifest.clone().into_bytes());
     let mut files = vec![
         (
@@ -527,16 +549,21 @@ fn icns(png: &[u8]) -> Vec<u8> {
     icns
 }
 
-/// The Info.plist of the app bundle of `game`, named `name`, with executable `exe`.
+/// The identifier of the bundle of `project`'s game: its own, else `com.ggengine.<game>`, with `-`
+/// for `_`, because identifiers can't hold `_`.
+fn bundle_identifier(project: &Project) -> String {
+    let named = || format!("com.ggengine.{}", project.game.replace('_', "-"));
+    project.identifier.clone().unwrap_or_else(named)
+}
+
+/// The Info.plist of the app bundle `identifier`, named `name`, with executable `exe`.
 ///
-/// - The identifier is `com.ggengine.<game>`, with `-` for `_`, because identifiers can't hold `_`.
 /// - The name is cut to the 15 characters macOS shows.
 /// - The versions are `version`'s `MAJOR.MINOR.PATCH`.
 /// - It needs macOS 26, for KosmicKrisp.
 /// - `LSEnvironment` keeps the loader to the bundle's own driver. Launch Services sets it only for
 ///   Finder and `open` launches.
-fn info_plist(game: &str, name: &str, version: &str, exe: &str, icon: bool) -> String {
-    let identifier = format!("com.ggengine.{}", game.replace('_', "-"));
+fn info_plist(identifier: &str, name: &str, version: &str, exe: &str, icon: bool) -> String {
     let escaped = |text: &str| {
         text.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -1107,7 +1134,7 @@ mod tests {
 
     fn shards<'a>(exe: &'a Path, runtime: &'a [PathBuf], bundle: Option<&'a Bundle>) -> Folder<'a> {
         Folder {
-            game: "shards",
+            identifier: "com.ggengine.shards".to_owned(),
             name: "Shards",
             version: "0.1.0",
             exe,
@@ -1219,7 +1246,7 @@ mod tests {
 
     #[test]
     fn the_info_plist_names_the_game_and_its_version_and_keeps_the_loader_in_the_bundle() {
-        let plist = info_plist("shards", "Shards", "0.1.0", "Shards", true);
+        let plist = info_plist("com.ggengine.shards", "Shards", "0.1.0", "Shards", true);
         let entry = |key: &str, value: &str| format!("<key>{key}</key>\n    {value}\n");
         for (key, value) in [
             ("CFBundleExecutable", "<string>Shards</string>"),
@@ -1243,10 +1270,9 @@ mod tests {
                            <key>VK_LOADER_SEARCH_ONLY_IN_BUNDLE</key>\n        \
                            <string>1</string>\n    </dict>\n";
         assert!(plist.contains(environment), "{plist}");
-        // Only a version's numbers, an identifier without `_`, a name cut to 15 characters, and
-        // an executable's name escaped.
+        // Only a version's numbers, a name cut to 15 characters, and an executable's name escaped.
         let plist = info_plist(
-            "a_very_long_game_name",
+            "com.studio.long",
             "A_very_long_game_name",
             "1.2.3-beta.1+7",
             "A&b",
@@ -1254,13 +1280,36 @@ mod tests {
         );
         for value in [
             "<string>1.2.3</string>",
-            "<string>com.ggengine.a-very-long-game-name</string>",
+            "<string>com.studio.long</string>",
             "<string>A_very_long_gam</string>",
             "<string>A&amp;b</string>",
         ] {
             assert!(plist.contains(value), "{value} in {plist}");
         }
         assert!(!plist.contains("CFBundleIconFile"), "{plist}");
+    }
+
+    /// A game ships under its own identifier, or the engine's without one, and never under a new
+    /// game's placeholder.
+    #[test]
+    fn a_game_ships_under_an_identifier_of_its_own() {
+        let mut project = crate::new::project("my_game");
+        let refused = identified(&project, Path::new("games/my_game")).expect_err("refused");
+        assert_eq!(refused.code, "gg.ship");
+        for named in ["project.ron", "com.example.my-game", "com.<studio>.my-game"] {
+            assert!(refused.message.contains(named), "{named}: {refused:?}");
+        }
+        project.identifier = Some("Com.Example.Other".to_owned());
+        assert!(identified(&project, Path::new(".")).is_err(), "in any case");
+        for (identifier, bundle) in [
+            (Some("com.studio.game"), "com.studio.game"),
+            (Some("com.examples.game"), "com.examples.game"),
+            (None, "com.ggengine.my-game"),
+        ] {
+            project.identifier = identifier.map(str::to_owned);
+            assert_eq!(identified(&project, Path::new(".")), Ok(()), "{bundle}");
+            assert_eq!(bundle_identifier(&project), bundle);
+        }
     }
 
     #[test]

@@ -189,6 +189,8 @@ pub(super) struct Screens {
     pub(super) size: [u32; 2],
     /// Whether the display takes HDR.
     pub(super) hdr: bool,
+    /// Whether frames wait for the display whatever's asked ([`Context::vsync_forced`]).
+    pub(super) vsync_forced: bool,
 }
 
 impl Screens {
@@ -210,6 +212,7 @@ impl Screens {
             monitor: window.monitor().unwrap_or(0),
             size: window.size(),
             hdr: cx.hdr_supported(),
+            vsync_forced: cx.vsync_forced(),
         }
     }
 
@@ -426,6 +429,17 @@ impl Preset {
         Some(name)
     }
 
+    /// The settings as they are by default on the machine of `settings`: the first run picked their
+    /// graphics.
+    fn defaults(settings: &PlayerSettings) -> PlayerSettings {
+        let mut default = PlayerSettings::default();
+        let picked = settings.picked_preset.as_deref();
+        if let Some((_, preset)) = PRESETS.iter().find(|(name, _)| picked == Some(name)) {
+            preset.apply(&mut default);
+        }
+        default
+    }
+
     fn apply(self, settings: &mut PlayerSettings) {
         settings.render_scale = self.render_scale;
         settings.antialiasing = self.antialiasing;
@@ -559,7 +573,7 @@ impl Setting {
             Self::WindowSize => "The window's size in pixels. Drag its edges for any other size.",
             Self::Vsync => {
                 "Shows each frame as the display refreshes, for an even picture without tearing. \
-                 Off renders as fast as it can, for a slightly quicker response."
+                 Off renders as fast as it can, for a slightly quicker response, and may tear."
             }
             Self::MaxFps => {
                 "The most frames rendered each second. A limit the machine can hold looks smoother \
@@ -675,6 +689,9 @@ impl Setting {
                 Some("Fullscreen has the display's own size. Window mode changes that.")
             }
             Self::ConfinePointer if windowed => Some("It works only in fullscreen."),
+            Self::Vsync if screens.vsync_forced => {
+                Some("This display driver always waits for the display.")
+            }
             _ => None,
         }
     }
@@ -855,9 +872,10 @@ impl Setting {
         }
     }
 
-    /// Puts it back as it is by default. Returns whether it changed. What's the window's stays.
+    /// Puts it back as it is by default on this machine ([`Preset::defaults`]). Returns whether it
+    /// changed. What's the window's stays.
     pub(super) fn reset(self, settings: &mut PlayerSettings) -> bool {
-        let default = PlayerSettings::default();
+        let default = Preset::defaults(settings);
         let before = settings.clone();
         if let (Some(value), Some(to)) = (number!(self, settings, mut), number!(self, default)) {
             *value = *to;
@@ -1083,6 +1101,7 @@ mod tests {
             monitor: 0,
             size: [1280, 720],
             hdr: true,
+            vsync_forced: false,
         }
     }
 
@@ -1128,6 +1147,12 @@ mod tests {
         // What changes only a window says why not in fullscreen, and the other way round.
         assert!(Setting::WindowSize.locked(&full).is_some());
         assert!(Setting::Display.locked(&windowed).is_some());
+        // V-sync says why not where a driver always has it.
+        let forced = Screens {
+            vsync_forced: true,
+            ..full.clone()
+        };
+        assert!(Setting::Vsync.locked(&forced).is_some());
         // White and peak show only while HDR is on.
         let off = PlayerSettings::default();
         assert!(Setting::Hdr.shows(&off, &windowed) && !Setting::Peak.shows(&off, &windowed));
@@ -1186,6 +1211,38 @@ mod tests {
             assert!(setting.reset(&mut settings), "{setting:?}");
             assert_eq!(settings, default, "{setting:?}");
             assert!(!setting.reset(&mut settings), "{setting:?} again");
+        }
+    }
+
+    /// Graphics go back to the preset that the first run picked, each setting alone too. One that
+    /// this engine doesn't have is as none.
+    #[test]
+    fn graphics_reset_to_the_preset_picked_for_the_machine() {
+        let graphics = [Setting::Preset, Setting::RenderScale, Setting::Reflections];
+        for (picked, scale, reflections) in [
+            (Some("Balanced"), 0.8, false),
+            (Some("Quality"), 1.0, true),
+            (Some("Ultra"), 1.0, true),
+            (None, 1.0, true),
+        ] {
+            for setting in graphics {
+                let mut settings = PlayerSettings {
+                    render_scale: 0.5,
+                    reflections: !reflections,
+                    picked_preset: picked.map(str::to_owned),
+                    ..PlayerSettings::default()
+                };
+                assert!(setting.reset(&mut settings), "{setting:?}");
+                let scaled = settings.render_scale == scale;
+                let reflects = settings.reflections == reflections;
+                let wants = match setting {
+                    Setting::RenderScale => (true, false),
+                    Setting::Reflections => (false, true),
+                    _ => (true, true),
+                };
+                assert_eq!((scaled, reflects), wants, "{setting:?} of {picked:?}");
+                assert!(!setting.changed(&settings), "{setting:?} again");
+            }
         }
     }
 

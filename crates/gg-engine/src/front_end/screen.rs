@@ -966,8 +966,11 @@ impl Shell {
             self.tune = None;
             return;
         }
-        // What loads takes the GPU's time too.
-        if !self.shared.loaded(cx) {
+        // What loads takes the GPU's time too. A window that's still to fill its monitor, or that
+        // changed its size, has other pixels to draw.
+        let size = cx.view().map_or([0; 2], |view| view.size);
+        let sized = std::mem::replace(&mut tune.size, size) == size;
+        if !self.shared.loaded(cx) || cx.front.fills || !sized {
             tune.again();
             return;
         }
@@ -984,6 +987,9 @@ impl Shell {
             _ => None,
         };
         tune.preset = Some(Preset::of(&settings));
+        if let Some(picked) = lower {
+            settings.picked_preset = Some(picked.to_owned());
+        }
         info!(
             code = "front_end.tuned",
             ?timed,

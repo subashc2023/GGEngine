@@ -1,22 +1,33 @@
-//! Where a windowed run's window opens, and how a build without `dev` keeps that for its next run.
+//! Where a windowed run's window opens, and how a player's run keeps that for its next one.
 //!
-//! A build without `dev` keeps the window's size, place, maximized state and fullscreen monitor in
-//! [`FILE`], in the app's state directory, as the run ends. A window with no area then, minimized on
-//! Windows, leaves what was kept. A development build opens at the app's size each run, as tools
-//! expect.
+//! A build without `dev`, or one that opens its menus, keeps the window's size, place, maximized
+//! state and fullscreen monitor in [`FILE`], in the app's state directory. It does as the window
+//! comes to rest ([`RESTS`]) and as the run ends, so a crash loses none. A window with no area
+//! then, minimized on Windows, leaves what was kept. Other development runs open at the app's size,
+//! as tools expect.
 
-use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tracing::warn;
+use tracing::{debug, warn};
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::monitor::MonitorHandle;
-use winit::window::Window;
+use winit::window::{Fullscreen, Window};
 
-use crate::dirs;
+use crate::state::{Kept, Store};
 
 /// The file in the app's state directory that keeps the window's placement.
 pub(crate) const FILE: &str = "window.ron";
+
+/// How long the window holds still before its placement is kept. A change of mode takes about as
+/// long to show, and a drag moves it many times a second.
+pub(crate) const RESTS: Duration = Duration::from_secs(1);
+
+/// How long a window that opens fullscreen has to fill its monitor before it's asked again.
+const FILLS: Duration = Duration::from_secs(1);
+
+/// How many times it's asked again.
+const TRIES: u32 = 5;
 
 /// Room a first window leaves on its monitor for the taskbar, the menu bar and its own frame, in
 /// logical pixels across and down.
@@ -25,7 +36,7 @@ pub(crate) const FILE: &str = "window.ron";
 /// would put its bottom under Windows' taskbar.
 const BARS: [f64; 2] = [32.0, 96.0];
 
-/// How the window was as a run ended.
+/// How the window was as it last came to rest.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Placement {
     /// The inner size, windowed, in logical pixels.
@@ -42,11 +53,16 @@ pub(crate) struct Placement {
 impl Placement {
     /// How `window` is now, keeping `windowed` as its size while maximized or fullscreen.
     ///
-    /// `None` while it has no area, as Windows gives a minimized window, so the placement kept
-    /// before holds.
-    pub(crate) fn of(window: &Window, windowed: [u32; 2]) -> Option<Self> {
+    /// While fullscreen, it's `maximized` as it was before: macOS calls any fullscreen window
+    /// maximized. `None` while it has no area, as Windows gives a minimized window, so the
+    /// placement kept before holds.
+    pub(crate) fn of(window: &Window, windowed: [u32; 2], maximized: bool) -> Option<Self> {
         let fullscreen = window.fullscreen().is_some();
-        let maximized = window.is_maximized();
+        let maximized = if fullscreen {
+            maximized
+        } else {
+            window.is_maximized()
+        };
         let size: LogicalSize<u32> = window.inner_size().to_logical(window.scale_factor());
         let size = kept_size([size.width, size.height], windowed, fullscreen || maximized)?;
         Some(Self {
@@ -61,44 +77,89 @@ impl Placement {
         })
     }
 
-    /// The placement kept in `path`. `None` if none is, or if it doesn't read, which warns
-    /// `engine.state`.
-    pub(crate) fn read(path: &Path) -> Option<Self> {
-        let bytes = match dirs::read_file(path, 1 << 16) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => {
-                let path = path.display();
+    /// The placement kept in `store`, or its backup if it doesn't read, which warns `engine.state`.
+    pub(crate) fn read(store: &Store) -> Option<Self> {
+        let take = |bytes: &[u8]| {
+            let text = std::str::from_utf8(bytes).map_err(|error| error.to_string())?;
+            ron::from_str(text).map_err(|error| error.to_string())
+        };
+        match store.load(FILE, take) {
+            Kept::None => None,
+            Kept::Read(placement) => Some(placement),
+            Kept::Bad(why, backup) => {
+                let path = store.path(FILE);
+                let instead = match backup {
+                    Some(_) => "where it was before",
+                    None => "at the app's size",
+                };
                 warn!(
                     code = "engine.state",
-                    "Can't read the window's placement in {path}: {error}; it opens at the app's size"
+                    "can't read the window's placement in {}: {why}; it opens {instead}",
+                    path.display()
                 );
-                return None;
+                // At once, because a window that ends where the backup has it keeps nothing new.
+                if let Some(backup) = &backup {
+                    backup.save(store);
+                }
+                backup
             }
-        };
-        let read = std::str::from_utf8(&bytes)
-            .map_err(|error| error.to_string())
-            .and_then(|text| ron::from_str(text).map_err(|error| error.to_string()));
-        read.inspect_err(|error| {
-            let path = path.display();
-            warn!(
-                code = "engine.state",
-                "The window's placement in {path} isn't one: {error}; it opens at the app's size"
-            );
-        })
-        .ok()
+        }
     }
 
-    /// Keeps the placement in `path`, warning `engine.state` if it can't.
-    pub(crate) fn save(&self, path: &Path) {
+    /// Keeps the placement in `store`.
+    pub(crate) fn save(&self, store: &Store) {
         let text = ron::to_string(self).expect("a placement writes as RON");
-        if let Err(error) = dirs::write(path, text.as_bytes()) {
-            let path = path.display();
-            warn!(
-                code = "engine.state",
-                "Can't keep the window's placement in {path}: {error}"
-            );
+        store.write(FILE, text.into_bytes());
+    }
+}
+
+/// A window's opening in fullscreen, asked for again while the system refuses it.
+///
+/// macOS refuses it while it moves between spaces, which takes about a second. It does as the run
+/// starts from a fullscreen app, and just after a fullscreen run ended.
+pub(crate) struct Filling {
+    on: Option<MonitorHandle>,
+    asked: Instant,
+    tries: u32,
+}
+
+impl Filling {
+    /// Has `window` fill the monitor `on`, or its own.
+    pub(crate) fn start(window: &Window, on: Option<MonitorHandle>) -> Self {
+        window.set_fullscreen(Some(Fullscreen::Borderless(on.clone())));
+        Self {
+            on,
+            asked: Instant::now(),
+            tries: TRIES,
         }
+    }
+
+    /// Asks `window` again if it was refused, while it's `focused`: the system also refuses a
+    /// window that's behind another app or a locked screen. Gives whether it's still to fill its
+    /// monitor.
+    pub(crate) fn goes_on(&mut self, window: &Window, focused: bool) -> bool {
+        if self.asked.elapsed() < FILLS {
+            return true;
+        }
+        if window.fullscreen().is_some() {
+            return false;
+        }
+        if focused && self.tries > 0 {
+            debug!(
+                tries = self.tries,
+                "Fullscreen refused, so it's asked again"
+            );
+            *self = Self {
+                tries: self.tries - 1,
+                ..Self::start(window, self.on.take())
+            };
+        }
+        true
+    }
+
+    /// Whether it may still be asked again.
+    pub(crate) fn tries(&self) -> bool {
+        self.tries > 0
     }
 }
 
@@ -231,8 +292,8 @@ mod tests {
     #[test]
     fn a_placement_reads_back_as_kept_and_a_bad_one_is_none() {
         let scratch = Scratch::new("placement");
-        let path = scratch.0.join(FILE);
-        assert_eq!(Placement::read(&path), None, "none kept");
+        let store = Store::new(scratch.0.clone());
+        assert_eq!(Placement::read(&store), None, "none kept");
         let kept = Placement {
             size: [1600, 900],
             position: Some([-1200, 40]),
@@ -240,11 +301,39 @@ mod tests {
             fullscreen: true,
             monitor: Some("DELL U2720Q".to_owned()),
         };
-        kept.save(&path);
-        assert_eq!(Placement::read(&path), Some(kept));
+        kept.save(&store);
+        assert_eq!(Placement::read(&store), Some(kept));
         let logged = crate::testing::logged();
-        std::fs::write(&path, "(size: [1600])").expect("written");
-        assert_eq!(Placement::read(&path), None);
+        std::fs::write(store.path(FILE), "(size: [1600])").expect("written");
+        assert_eq!(Placement::read(&store), None);
         assert!(logged.codes.try_iter().any(|code| code == "engine.state"));
+    }
+
+    /// A placement that can't be read is as its backup has it, and is written from it at once. So
+    /// the next run reads it without a warning, though nothing moved the window.
+    #[test]
+    fn a_bad_placement_is_mended_from_its_backup() {
+        let scratch = Scratch::new("placement-mended");
+        let placed = |size| Placement {
+            size,
+            position: None,
+            maximized: false,
+            fullscreen: true,
+            monitor: None,
+        };
+        // Each run reads it before it writes it, which keeps the one before.
+        for size in [[800, 600], [1600, 900]] {
+            let store = Store::new(scratch.0.clone());
+            Placement::read(&store);
+            placed(size).save(&store);
+        }
+        let store = Store::new(scratch.0.clone());
+        std::fs::write(store.path(FILE), "(size: [1600])").expect("written");
+        let backup = Placement::read(&store).expect("its backup reads");
+        drop(store);
+        let logged = crate::testing::logged();
+        let next = Store::new(scratch.0.clone());
+        assert_eq!(Placement::read(&next), Some(backup));
+        assert_eq!(logged.codes.try_iter().count(), 0, "it warns again");
     }
 }

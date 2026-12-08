@@ -170,11 +170,21 @@ fn next_due(due: Instant, start: Instant, period: Duration) -> Instant {
     if start >= next { start + period } else { next }
 }
 
+/// Whether a window presents at the display's refresh rate unless a flag or what's kept says
+/// otherwise, in an app that `embeds` a game or doesn't.
+///
+/// Builds without `dev` do, and so do apps that embed a game. On macOS all do: its driver has no
+/// mailbox, so uncapped frames tear, and under `gg run` they keep a laptop's GPU busy in the
+/// background too.
+pub(crate) fn matches_monitor(embeds: bool) -> bool {
+    cfg!(not(feature = "dev")) || embeds || cfg!(target_os = "macos")
+}
+
 /// Applies the limits the settings kept, as a windowed run starts.
 ///
 /// In an app that embeds a game, it applies the game's limit to `cx`. Returns whether the app's
 /// own frames present at the display's refresh rate, and their cap. Both come from the kept limit,
-/// else from Match monitor in an app that embeds a game and Uncapped elsewhere. Call it once the
+/// else from Match monitor where [`matches_monitor`] says, and Uncapped elsewhere. Call it once the
 /// window's refresh rate is noted ([`set_refresh_rate`]).
 #[cfg(feature = "dev")]
 pub(crate) fn start(cx: &mut Context) -> (bool, Option<NonZeroU32>) {
@@ -183,10 +193,9 @@ pub(crate) fn start(cx: &mut Context) -> (bool, Option<NonZeroU32>) {
         let game = kept(cx, KEPT_GAME).unwrap_or(Limit::Uncapped);
         set_game(cx, game);
     }
-    let default = if embeds {
-        Limit::Monitor
-    } else {
-        Limit::Uncapped
+    let default = match matches_monitor(embeds) {
+        true => Limit::Monitor,
+        false => Limit::Uncapped,
     };
     kept(cx, KEPT).unwrap_or(default).own()
 }
@@ -256,11 +265,11 @@ pub(crate) fn settings(ui: &mut Ui<'_>, cx: &mut Context) {
         let (vsync, max) = limit.own();
         cx.set_vsync(vsync);
         cx.set_max_fps(max);
-        cx.keep_text(KEPT, &limit.kept_text());
+        cx.keep_text(KEPT, limit.kept_text());
     }
     if let Some(limit) = game_picked {
         set_game(cx, limit);
-        cx.keep_text(KEPT_GAME, &limit.kept_text());
+        cx.keep_text(KEPT_GAME, limit.kept_text());
     }
 }
 
@@ -528,8 +537,8 @@ mod tests {
         }
     }
 
-    /// A run starts at the limits kept, else at Match monitor in an app that embeds a game and
-    /// Uncapped elsewhere.
+    /// A run starts at the limits kept, else at Match monitor in an app that embeds a game or on
+    /// macOS, and Uncapped elsewhere.
     ///
     /// A game matching the monitor follows its refresh rate until another cap replaces it. It
     /// keeps following through the editor's sync of the same cap each frame.
@@ -544,11 +553,12 @@ mod tests {
             cx
         };
         let rate = NonZeroU32::new;
-        assert_eq!(start(&mut context(false)), (false, None));
+        let mac = cfg!(target_os = "macos");
+        assert_eq!(start(&mut context(false)), (mac, None));
         let mut cx = context(true);
         assert_eq!((start(&mut cx), cx.game_max_fps()), ((true, None), None));
-        cx.keep_text(KEPT, &Limit::rate(30).kept_text());
-        cx.keep_text(KEPT_GAME, &Limit::Monitor.kept_text());
+        cx.keep_text(KEPT, Limit::rate(30).kept_text());
+        cx.keep_text(KEPT_GAME, Limit::Monitor.kept_text());
         let mut cx = context(true);
         set_refresh_rate(&mut cx, rate(144));
         let started = (start(&mut cx), cx.game_max_fps());

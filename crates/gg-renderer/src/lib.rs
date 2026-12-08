@@ -580,6 +580,15 @@ impl Renderer {
         }
     }
 
+    /// Whether the main window presents at the display's refresh rate whatever's asked, because the
+    /// driver offers nothing else. False headless.
+    pub fn vsync_forced(&self) -> bool {
+        match &self.output {
+            Output::Window(swapchain) => swapchain.vsync_forced(),
+            Output::Offscreen(..) => false,
+        }
+    }
+
     /// Whether the main window's display takes HDR ([`RenderData::display`]), as of the last
     /// [`Renderer::check_display`]. False headless.
     pub fn hdr_supported(&self) -> bool {
