@@ -173,43 +173,11 @@ impl Proto {
 /// - Why it can't read the bytecode. No compiler of the Luau the engine builds writes such
 ///   bytecode.
 pub(super) fn scan(bytecode: &[u8]) -> Result<Scan, String> {
-    let mut read = Reader {
-        bytes: bytecode,
-        at: 0,
-    };
-    let version = read.byte()?;
-    if !VERSIONS.contains(&version) {
-        return Err(format!(
-            "Luau's bytecode of version {version}, which the engine doesn't read"
-        ));
-    }
-    let types = if version >= 4 { read.byte()? } else { 0 };
-    let strings = read.var()?;
-    let mut names = Vec::new();
-    for _ in 0..strings {
-        let length = read.var()? as usize;
-        names.push(String::from_utf8_lossy(read.bytes(length)?).into_owned());
-    }
-    if types == 3 {
-        while read.byte()? != 0 {
-            read.var()?;
-        }
-    }
-    let count = read.var()? as usize;
-    let mut protos = Vec::new();
-    for _ in 0..count {
-        let size = if version >= 12 {
-            Some(read.var()? as usize)
-        } else {
-            None
-        };
-        let start = read.at;
-        protos.push(read.proto(version, types)?);
-        if let Some(size) = size {
-            read.at = start + size;
-        }
-    }
-    let main = read.var()? as usize;
+    let Functions {
+        names,
+        protos,
+        main,
+    } = functions(bytecode)?;
     // Whether each function's upvalues are locals of the chunk. It is found as the function that
     // makes it is scanned, from the chunk down.
     let mut chunk_locals: Vec<Option<Vec<bool>>> = (0..protos.len()).map(|_| None).collect();
@@ -278,6 +246,71 @@ pub(super) fn scan(bytecode: &[u8]) -> Result<Scan, String> {
         assigned,
         held: held.collect(),
     })
+}
+
+/// A chunk's functions, as [`functions`] reads them.
+struct Functions {
+    /// The chunk's string table.
+    names: Vec<String>,
+    protos: Vec<Proto>,
+    /// The chunk's own function, by its index among `protos`.
+    main: usize,
+}
+
+/// Reads `bytecode`'s functions, failing as [`scan`] says.
+fn functions(bytecode: &[u8]) -> Result<Functions, String> {
+    let mut read = Reader {
+        bytes: bytecode,
+        at: 0,
+    };
+    let version = read.byte()?;
+    if !VERSIONS.contains(&version) {
+        return Err(format!(
+            "Luau's bytecode of version {version}, which the engine doesn't read"
+        ));
+    }
+    let types = if version >= 4 { read.byte()? } else { 0 };
+    let strings = read.var()?;
+    let mut names = Vec::new();
+    for _ in 0..strings {
+        let length = read.var()? as usize;
+        names.push(String::from_utf8_lossy(read.bytes(length)?).into_owned());
+    }
+    if types == 3 {
+        while read.byte()? != 0 {
+            read.var()?;
+        }
+    }
+    let count = read.var()? as usize;
+    let mut protos = Vec::new();
+    for _ in 0..count {
+        let size = if version >= 12 {
+            Some(read.var()? as usize)
+        } else {
+            None
+        };
+        let start = read.at;
+        protos.push(read.proto(version, types)?);
+        if let Some(size) = size {
+            read.at = start + size;
+        }
+    }
+    let main = read.var()? as usize;
+    Ok(Functions {
+        names,
+        protos,
+        main,
+    })
+}
+
+/// How many of the instructions of `bytecode`'s functions are `opcode`'s.
+#[cfg(test)]
+pub(super) fn count(bytecode: &[u8], opcode: u8) -> Result<usize, String> {
+    let Functions { protos, .. } = functions(bytecode)?;
+    let instructions = protos.iter().flat_map(Proto::instructions);
+    Ok(instructions
+        .filter(|&(_, insn)| insn as u8 == opcode)
+        .count())
 }
 
 /// Reads bytecode from where it's at, like the loader's `read` and `readVarInt` do.

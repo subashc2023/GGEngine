@@ -2,6 +2,8 @@
 // This code is based on Lua 5.x implementation licensed under MIT License; see lua_LICENSE.txt for details
 #pragma once
 
+#include "Luau/ggpow.h"
+
 #include <math.h>
 #include <cstdint>
 
@@ -9,7 +11,8 @@
 #define luai_numsub(a, b) ((a) - (b))
 #define luai_nummul(a, b) ((a) * (b))
 #define luai_numdiv(a, b) ((a) / (b))
-#define luai_numpow(a, b) (pow(a, b))
+// GG: libm's pow, as every power
+#define luai_numpow(a, b) (gg_luau_pow(a, b))
 #define luai_numunm(a) (-(a))
 #define luai_numisnan(a) ((a) != (a))
 #define luai_numeq(a, b) ((a) == (b))

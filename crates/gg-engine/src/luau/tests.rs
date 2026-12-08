@@ -276,32 +276,25 @@ fn library_functions_refuse_numbers_that_platforms_make_other_integers_of() {
 }
 
 #[test]
-fn a_script_that_raises_to_a_power_or_sets_how_it_compiles_is_refused() {
-    let pow = refused("pow", "local x = 2\nlocal y = x ^ 3");
-    assert_eq!(pow.code(), "script.pow");
-    assert!(
-        pow.to_string().starts_with("scripts/refused.luau:2: "),
-        "{pow}"
-    );
-    assert_eq!(
-        refused("compound", "local x = 2\nx ^= 2").code(),
-        "script.pow"
-    );
-    assert_eq!(
-        refused("interpolated", "local s = `{2 ^ 3}`").code(),
-        "script.pow"
-    );
+fn a_script_that_sets_how_it_compiles_is_refused() {
     assert_eq!(
         refused("optimize", "--!optimize 2\nreturn 1").code(),
         "script.header"
     );
+    let native = refused("native", "local x = 1\n--!native\nreturn 1");
+    assert_eq!(native.code(), "script.header");
+    assert!(
+        native.to_string().starts_with("scripts/refused.luau:2: "),
+        "{native}"
+    );
     assert_eq!(
-        refused("native", "--!native\nreturn 1").code(),
+        refused("interpolated", "local s = `{2 --!native\n}`").code(),
         "script.header"
     );
-    let quoted = "--!strict\n-- a ^ in a comment\n--[==[ and ^ ]==]\n\
-            local s = \"^\" .. '\\'^' .. [[^]] .. `^{\"}\"}^{ {1} }^`\n";
-    check(quoted).expect("no `^` outside strings and comments");
+    let quoted = "--!strict\n-- a --!native in a comment\n--[==[ and\n--!native ]==]\n\
+            local s = \"--!native\" .. '\\'--!native' .. [[--!native]]\n\
+            local t = `--!native{\"}\"}--!native{ {1} }--!native`\n";
+    check(quoted).expect("no header outside strings and comments");
 }
 
 #[test]
@@ -4825,6 +4818,7 @@ fn a_script_queues_music_volumes_and_sounds_with_their_volume_and_pitch() {
         gg.play_music("boss", 1.5)
         gg.set_volume("music", 0.25, 2)
         gg.set_volume("sounds", 0.75)
+        gg.set_volume("interface", 0.5)
     "#;
     called::<()>(&mut host, &mut world, text, ()).expect("queued");
     let queue = world.resource::<Queue>().expect("a queue");
@@ -4843,6 +4837,7 @@ fn a_script_queues_music_volumes_and_sounds_with_their_volume_and_pitch() {
     let music = Some((0.25, Duration::from_secs(2)));
     assert_eq!(queue.volume(Bus::Music), music);
     assert_eq!(queue.volume(Bus::Sounds), Some((0.75, Duration::ZERO)));
+    assert_eq!(queue.volume(Bus::Interface), Some((0.5, Duration::ZERO)));
     for (text, code) in [
         (
             "gg.play_sound(\"coin\", nil, { pitch = 0 })",
@@ -4868,6 +4863,55 @@ fn a_script_queues_music_volumes_and_sounds_with_their_volume_and_pitch() {
     let held = Held::new("dj".to_owned(), Grant::default());
     let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
     called::<()>(&mut modded, &mut world, text, ()).expect("a mod needs no grant");
+}
+
+/// A script queues a rumble for a player, player 0 if it names none. A mod needs no grant for it.
+#[test]
+fn a_script_queues_a_rumble_for_a_player() {
+    use std::time::Duration;
+
+    use crate::Rumble;
+    use crate::grant::Grant;
+    use crate::rumble::Queue;
+
+    let mut world = World::default();
+    let mut host = Host::new(None).expect("Luau starts");
+    let text = "gg.rumble(0.5, 1, 0.25)\ngg.rumble(1, 0, 2, 3)";
+    called::<()>(&mut host, &mut world, text, ()).expect("queued");
+    let rumble = |low, high, ms| Rumble {
+        low,
+        high,
+        duration: Duration::from_millis(ms),
+    };
+    let both = [(0, rumble(0.5, 1.0, 250)), (3, rumble(1.0, 0.0, 2_000))];
+    let queued = |world: &World| {
+        world
+            .resource::<Queue>()
+            .expect("a queue")
+            .queued()
+            .to_vec()
+    };
+    assert_eq!(queued(&world), both);
+    for text in [
+        "gg.rumble()",
+        "gg.rumble(1, 1)",
+        "gg.rumble(\"hard\", 1, 1)",
+        "gg.rumble(0 / 0, 1, 1)",
+        "gg.rumble(1, 1 / 0, 1)",
+        "gg.rumble(1, 1e300, 1)",
+        "gg.rumble(1, 1, -1)",
+        "gg.rumble(1, 1, 1 / 0)",
+        "gg.rumble(1, 1, 1, -1)",
+        "gg.rumble(1, 1, 1, \"me\")",
+    ] {
+        let ran = called::<()>(&mut host, &mut world, text, ());
+        assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
+    }
+    assert_eq!(queued(&world), both, "a refused one queues nothing");
+    let held = Held::new("shaker".to_owned(), Grant::default());
+    let mut modded = Host::new(Some((held, 1 << 24))).expect("Luau starts");
+    called::<()>(&mut modded, &mut world, text, ()).expect("a mod needs no grant");
+    assert_eq!(queued(&world).len(), 4);
 }
 
 /// A script sets and reads the world's time scale, clamped as Rust's is. A refused set changes
@@ -5090,6 +5134,11 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
         "gg.save(\"x\", {})",
         "return gg.load(\"best\")",
         "gg.quit()",
+        "gg.open_level(\"scenes/next.ron\")",
+        "gg.restart_level()",
+        "gg.leave_level()",
+        "gg.roll_credits()",
+        "gg.set_unsaved(true)",
     ] {
         let ran = called::<Lua_>(&mut modded, cx.world_mut(), text, ());
         assert_eq!(code_of(&ran), Some("mod.ungranted"), "{text}");
@@ -5112,15 +5161,54 @@ fn a_script_s_saves_reach_the_next_run_and_its_quit_ends_this_one() {
     assert!(none.expect("loaded").is_nil());
 }
 
-/// A chunk neither saves, loads nor quits, nor plays music or sets a volume.
+/// A script asks the front end for a level, its restart, the menu and the credits, and says what's
+/// unsaved, like Rust's ticks. The last ask counts.
+#[test]
+fn a_script_takes_the_player_elsewhere() {
+    use crate::asks::{Asks, Goes};
+    let mut cx = Context::seeded(3);
+    let mut host = Host::new(None).expect("Luau starts");
+    for (text, goes) in [
+        (
+            "gg.leave_level() gg.open_level(\"scenes/next.ron\")",
+            Goes::Level("scenes/next.ron".to_owned()),
+        ),
+        ("gg.restart_level()", Goes::Restart),
+        ("gg.leave_level()", Goes::Menu),
+        ("gg.roll_credits()", Goes::Credits),
+    ] {
+        called::<()>(&mut host, cx.world_mut(), text, ()).expect("asked");
+        let goes = Some((0, goes));
+        let asked = Asks {
+            goes,
+            ..Asks::default()
+        };
+        assert_eq!(cx.world_mut().take_asks(), asked, "{text}");
+    }
+    for unsaved in [true, false] {
+        let text = format!("gg.set_unsaved({unsaved})");
+        called::<()>(&mut host, cx.world_mut(), &text, ()).expect("said");
+        cx.play_queued();
+        assert_eq!(cx.unsaved(), unsaved);
+    }
+    for text in ["gg.open_level(1)", "gg.set_unsaved()"] {
+        let ran = called::<()>(&mut host, cx.world_mut(), text, ());
+        assert_eq!(code_of(&ran), Some("script.bad_argument"), "{text}");
+    }
+}
+
+/// A chunk neither saves, loads nor quits, nor plays music, sets a volume or shakes a gamepad.
 #[test]
 fn a_chunk_neither_saves_loads_quits_nor_plays_music() {
     for (name, call) in [
         ("save", "gg.save(\"x\", {})"),
         ("load", "gg.load(\"x\")"),
         ("quit", "gg.quit()"),
+        ("level", "gg.open_level(\"x\")"),
+        ("unsaved", "gg.set_unsaved(true)"),
         ("music", "gg.play_music(\"x\")"),
         ("volume", "gg.set_volume(\"main\", 1)"),
+        ("rumble", "gg.rumble(1, 1, 1)"),
         ("time-scale", "gg.set_time_scale(1)"),
         ("time-scale-read", "gg.time_scale()"),
     ] {
@@ -5558,6 +5646,26 @@ fn digits_given_as_an_integer_pay_for_each_conversion() {
     assert_eq!(paid, 3 * (65_536 * 3 / 8));
 }
 
+/// `^` pays what `+` does: as an instruction, of numbers and of a constant, and for its conversion
+/// where it's given a string.
+#[test]
+fn a_power_pays_what_a_sum_does() {
+    // Numbers the compiler doesn't know, or it would fold what they're raised or added to.
+    let setup = "local s, x = string.rep(\"0\", 65535) .. \"1\", tonumber(\"1.5\")\n\
+                 local y, v = x + 1, x";
+    let paid = |power: &str, sum: &str| {
+        let [power, sum] = [power, sum].map(|line| format!("{line}\n").repeat(1000));
+        paid_beside(setup, "", &power, &sum)
+    };
+    assert_eq!(paid("v = x ^ y", "v = x + y"), 0, "of numbers");
+    assert_eq!(paid("v = x ^ 2.5", "v = x + 2.5"), 0, "of a constant");
+    assert_eq!(paid("v ^= y", "v += y"), 0, "assigned");
+    let strings = paid_beside(setup, "", "v = s ^ y", "v = s + y");
+    assert_eq!(strings, 0, "of a string");
+    let converted = paid_beside(setup, "", "v = s ^ y", "v = x ^ y");
+    assert_eq!(converted, 65_536 * 3 / 8, "a string's conversion");
+}
+
 /// A table made of values given again, as `{...}` or `{f()}` makes it, pays for them twice, as a
 /// call given `...` does: as `...` gives them, and as the table copies them, each 3 interrupts for
 /// 16 values. Where the table's copy was free, it paid once.
@@ -5629,6 +5737,7 @@ fn charges_last_about_a_loop_s_budget() {
     let next = "x = (x * 1103515245 + 12345) % 2147483648";
     let lines = "local s = string.rep(string.rep(\"x\", 79) .. \"\\n\", 820)\n";
     let assignments = format!("local x = 0\n{}", "x += 1\n".repeat(4000));
+    let powers = format!("local x = 1.5\n{}", "x ^= 1.0001\n".repeat(4000));
     let cases = [
         ("while true do end", "while true do end".to_owned()),
         (
@@ -5915,6 +6024,10 @@ fn charges_last_about_a_loop_s_budget() {
         (
             "CODE: a loop of 4,000 assignments",
             format!("while true do\n{assignments}\nend"),
+        ),
+        (
+            "CODE: a loop of 4,000 powers",
+            format!("while true do\n{powers}\nend"),
         ),
         (
             "SLOT: next over an empty table",

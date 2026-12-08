@@ -1,5 +1,5 @@
 //! The rest of what scripts call: `print`, `tostring`, casts, paths, tweens, clips, params,
-//! sounds, music and volumes.
+//! sounds, music, volumes and rumble.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,14 +15,14 @@ use super::fields::{
     bits, entity_of, field_of, handle, missing, named, quat_of, reaching, shown_field, vec3_of,
     vector3_of,
 };
-use super::{Shared, denied, entities, hooks, room, shared, shown};
+use super::{Shared, action, denied, entities, hooks, room, shared, shown};
 use crate::animation::{PLAY_BYTES, PLAYER_BYTES};
 use crate::audio::{Bus, QUEUED_BYTES, SoundOptions};
 use crate::grant::Capability;
 use crate::reflect::{Reflect, Value};
 use crate::{
-    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Tween,
-    TweenValue, World,
+    AnimationPlayer, CastShape, Curve, Ease, Hit3D, ParamValue, Place, Playback, Ray, Rumble,
+    Tween, TweenValue, World,
 };
 
 /// The most bytes of a printed line. A longer line is cut, saying so.
@@ -1073,8 +1073,8 @@ pub(super) fn play_music(_: &Lua, (name, fade): (Lua_, Lua_)) -> mlua::Result<()
     })
 }
 
-/// `gg.set_volume(bus, volume, fade)`: [`World::set_volume`] of the bus named `main`, `music` or
-/// `sounds`.
+/// `gg.set_volume(bus, volume, fade)`: [`World::set_volume`] of the bus named `main`, `music`,
+/// `sounds` or `interface`.
 ///
 /// What plays never feeds the world, so a mod needs nothing to set a volume.
 pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
@@ -1084,7 +1084,7 @@ pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> ml
             .as_string()
             .and_then(|bus| Bus::named(&bus.to_str().ok()?));
         let Some(bus) = named else {
-            let expected = "`\"main\"`, `\"music\"` or `\"sounds\"`";
+            let expected = "`\"main\"`, `\"music\"`, `\"sounds\"` or `\"interface\"`";
             return Err(entities::argument("`gg.set_volume`'s bus", expected, &bus));
         };
         let volume = match volume {
@@ -1104,6 +1104,50 @@ pub(super) fn set_volume(_: &Lua, (bus, volume, fade): (Lua_, Lua_, Lua_)) -> ml
         }
         let fade = fade_of("gg.set_volume", fade)?;
         shared.world.borrow_mut().set_volume(bus, volume, fade);
+        Ok(())
+    })
+}
+
+/// `gg.rumble(low, high, duration, player)`: [`World::rumble`], for player 0 if none is given.
+///
+/// Like a sound, it never feeds the world, so a mod needs nothing to call it. The world's queue
+/// holds only so many of a tick's, so a mod's needs no room either.
+pub(super) fn rumble(
+    _: &Lua,
+    (low, high, duration, player): (Lua_, Lua_, Lua_, Lua_),
+) -> mlua::Result<()> {
+    shared(|shared| {
+        entities::ticking(shared, "shakes a gamepad")?;
+        let number = |value: Lua_, what: &str| match value {
+            Lua_::Number(x) => Ok(x),
+            Lua_::Integer(n) => Ok(n as f64),
+            other => Err(entities::argument(
+                &format!("`gg.rumble`'s {what}"),
+                "a number",
+                &other,
+            )),
+        };
+        let bad = |message| mlua::Error::external(Error::new("script.bad_argument", message));
+        let (low, high) = (number(low, "low strength")?, number(high, "high strength")?);
+        let seconds = number(duration, "duration")?;
+        let duration = Duration::try_from_secs_f64(seconds).map_err(|_| {
+            bad(format!(
+                "`gg.rumble`'s duration is a number of seconds from 0, not {seconds}"
+            ))
+        })?;
+        let player = match player {
+            Lua_::Nil => 0,
+            player => action::player_of(&player, "`gg.rumble`'s player")?,
+        };
+        let rumble = Rumble {
+            low: low as f32,
+            high: high as f32,
+            duration,
+        };
+        if let Some(refused) = rumble.refused() {
+            return Err(bad(refused));
+        }
+        shared.world.borrow_mut().rumble(player, rumble);
         Ok(())
     })
 }

@@ -3,6 +3,7 @@
 
 #include "Luau/Bytecode.h"
 #include "Luau/Lexer.h"
+#include "Luau/ggpow.h" // GG: libm's pow
 
 #include <array>
 #include <limits>
@@ -278,7 +279,7 @@ Constant foldBuiltin(AstNameTable& stringTable, int bfid, const Constant* args, 
 
     case LBF_MATH_POW:
         if (count == 2 && args[0].type == Constant::Type_Number && args[1].type == Constant::Type_Number)
-            return cnum(pow(args[0].valueNumber, args[1].valueNumber));
+            return cnum(gg_luau_pow(args[0].valueNumber, args[1].valueNumber)); // GG: libm's pow, as the VM's
         break;
 
     case LBF_MATH_RAD:

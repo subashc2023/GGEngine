@@ -1080,6 +1080,8 @@ fn installed(dir: &Path, most: usize, mut left: u64, record: Option<&Record>) ->
 
 #[cfg(test)]
 mod tests {
+    use gg_core::math::libm;
+
     use super::*;
     use crate::Component;
     use crate::DataValue;
@@ -1241,7 +1243,7 @@ mod tests {
         // objects more of one size can move it by a page.
         assert_eq!(
             held(&mods).1,
-            543_560,
+            546_632,
             "the memory the mod's VM holds as it has loaded"
         );
         let counts = |cx: &Context| {
@@ -1308,6 +1310,56 @@ mod tests {
         .expect("set");
         mods.run(cx.world_mut());
         assert_eq!(count(&cx), 1, "four fills fit the next tick's budget");
+    }
+
+    /// A mod's tick raises to powers with `^`, with libm's bits, and can't escape its budget by
+    /// them: a loop of them that never ends, and one of long straight-line code, each fail past the
+    /// tick's budget, and the mod's next tick goes on.
+    #[test]
+    fn a_mod_s_powers_are_libm_s_and_pay_from_its_tick_s_budget() {
+        let logged = crate::testing::logged();
+        let dir = Scratch::new("mods-powers");
+        let raising = format!(
+            "local Counter = gg.component(\"Counter\")\n\
+             local Raising = gg.declare(\"Raising\", {{ endless = 0, power = 0, turns = 0 }},\n\
+                 {{ on = \"Counter\" }})\n\
+             function Raising.tick(entity, dt)\n\
+                 local endless, x = entity[Raising.endless], 1.1\n\
+                 while endless == 1 do x = x ^ 1.0001 end\n\
+                 while endless == 2 do\n\
+                     entity[Raising.turns] += 1\n{}\
+                 end\n\
+                 entity[Raising.power] = x ^ 2.4\n\
+                 entity[Counter.count] = entity[Counter.count] + 1\n\
+             end\n\
+             return Raising\n",
+            "x ^= 1.0001\n".repeat(8000)
+        );
+        let both = "\"read:Counter\", \"write:Counter\"";
+        install(&dir.0, "raising", "Modded", both, &raising);
+        let (mut cx, counters) = modded(&dir.0, 1);
+        let mut mods = Mods::load(&mut cx, Grant::all());
+        let number = |cx: &Context, field| match cx.world().get_field(counters[0], "Raising", field)
+        {
+            Ok(Value::F64(x)) => x,
+            other => panic!("`{field}` is a number: {other:?}"),
+        };
+        let count = |cx: &Context| cx.world().get::<Counter>(counters[0]).expect("one").count;
+        mods.run(cx.world_mut());
+        assert_eq!(count(&cx), 1);
+        for (endless, counted) in [(1.0, 1), (2.0, 1), (0.0, 2)] {
+            (cx.world_mut())
+                .set_field(counters[0], "Raising", "endless", &Value::F64(endless))
+                .expect("set");
+            mods.run(cx.world_mut());
+            assert_eq!(count(&cx), counted, "endless: {endless}");
+        }
+        assert_eq!(codes(&logged), ["script.error"]);
+        assert_eq!(number(&cx, "power"), libm::pow(1.1, 2.4));
+        // A turn's 8,000 powers cost 3 interrupts for 8, as any instructions do.
+        let turns = number(&cx, "turns");
+        let most = f64::from(BUDGET) / 3000.0;
+        assert!((most - 4.0..=most + 1.0).contains(&turns), "{turns} turns");
     }
 
     /// A mod's scripts' chunks share one budget as it loads, however many it lists. Two that each
@@ -1534,7 +1586,7 @@ mod tests {
             function Long.tick(entity, dt)\n\
                 local ticking = math.max(\n\
                     length(pcall(gg.action.held, \"jump\")),\n\
-                    length(pcall(gg.ui.set_text, \"hud\", \"label\", \"x\")),\n\
+                    length(pcall(gg.ui.set, \"hud\", \"label\", \"x\")),\n\
                     length(pcall(function() error(\"as it ticks\") end))\n\
                 )\n\
                 entity[Counter.count] = math.max(entity[Long.loading], ticking)\n\
@@ -1936,9 +1988,9 @@ mod tests {
     }
 
     /// The reads of the data after each mod share a pool of 16 full reads a load. Past it, every
-    /// installed mod is refused (`mod.budget`), as past the reruns' budgets, and the game's own load
-    /// again without them, from a pool of their own. Past that too, they're refused. A mod without
-    /// data scripts leaves the data as it was, unread.
+    /// installed mod is refused (`mod.budget`), as past the reruns' budgets, and the game's own
+    /// load again without them, from a pool of their own. Past that too, they're refused. A mod
+    /// without data scripts leaves the data as it was, unread.
     ///
     /// The pool here holds three reads of a mod's data, a small scale of the load's. Where each
     /// read had a full read's room, 64 mods after one that left a million values read 64 million.

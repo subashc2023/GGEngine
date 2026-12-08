@@ -5,6 +5,7 @@
 #include "Utils.h"
 #include "Luau/Bytecode.h"
 #include "Luau/Lexer.h"
+#include "Luau/ggpow.h" // GG: libm's pow
 
 #include <vector>
 #include <math.h>
@@ -463,7 +464,7 @@ static void foldBinary(Constant& result, AstExprBinary::Op op, const Constant& l
         if (la.type == Constant::Type_Number && ra.type == Constant::Type_Number)
         {
             result.type = Constant::Type_Number;
-            result.valueNumber = pow(la.valueNumber, ra.valueNumber);
+            result.valueNumber = gg_luau_pow(la.valueNumber, ra.valueNumber); // GG: libm's pow, as the VM's
         }
         break;
 

@@ -4,6 +4,7 @@
 
 #include "lstate.h"
 #include "ggcharge.h" // GG: math.noise's conversions
+#include "Luau/ggpow.h" // GG: libm's pow
 
 #include <limits>
 #include <math.h>
@@ -140,7 +141,7 @@ static int math_sqrt(lua_State* L)
 
 static int math_pow(lua_State* L)
 {
-    lua_pushnumber(L, pow(luaL_checknumber(L, 1), luaL_checknumber(L, 2)));
+    lua_pushnumber(L, gg_luau_pow(luaL_checknumber(L, 1), luaL_checknumber(L, 2))); // GG: libm's pow
     return 1;
 }
 

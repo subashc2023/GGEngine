@@ -11,8 +11,6 @@ pub struct Build {
     max_cstack_size: usize,
     // Use longjmp instead of C++ exceptions
     use_longjmp: bool,
-    // Enable code generator (jit)
-    enable_codegen: bool,
     // Vector size, must be 3 (default) or 4
     vector_size: usize,
 }
@@ -39,7 +37,6 @@ impl Default for Build {
             host: env::var("HOST").ok(),
             max_cstack_size: 1000000,
             use_longjmp: false,
-            enable_codegen: false,
             vector_size: 3,
         }
     }
@@ -91,11 +88,19 @@ impl Build {
         self
     }
 
-    /// Sets whether to enable the code generator (JIT).
+    // GG: kept because mlua-sys's build script calls it, with false unless mlua's `luau-codegen`
+    // feature is on. The engine's scripts run only in the VM, so the code generator's sources
+    // aren't here (README.md).
+    /// Refuses the code generator (JIT), whose sources GGEngine's copy of Luau leaves out.
     ///
-    /// Default is false.
+    /// # Panics
+    ///
+    /// - `enable` is true.
     pub fn enable_codegen(&mut self, enable: bool) -> &mut Build {
-        self.enable_codegen = enable;
+        assert!(
+            !enable,
+            "GGEngine's copy of Luau has no code generator: build mlua without `luau-codegen`"
+        );
         self
     }
 
@@ -192,26 +197,6 @@ impl Build {
             .add_files_by_ext_sorted(&ast_source_dir, "cpp")
             .out_dir(&build_dir)
             .compile(ast_lib_name);
-
-        // Build `CodeGen` library
-        let codegen_lib_name = "luaucodegen";
-        let codegen_source_dir = luau_source_dir.join("CodeGen").join("src");
-        let codegen_include_dir = luau_source_dir.join("CodeGen").join("include");
-        if self.enable_codegen {
-            if target.ends_with("emscripten") {
-                panic!("codegen (jit) is not supported on emscripten");
-            }
-
-            config
-                .clone()
-                .include(&codegen_include_dir)
-                .include(&vm_include_dir)
-                .include(&vm_source_dir)
-                .define("LUACODEGEN_API", "extern \"C\"")
-                .add_files_by_ext_sorted(&codegen_source_dir, "cpp")
-                .out_dir(&build_dir)
-                .compile(codegen_lib_name);
-        }
 
         // Build `Common` library
         let common_lib_name = "luaucommon";
@@ -311,7 +296,7 @@ impl Build {
             .out_dir(&build_dir)
             .compile(vm_lib_name);
 
-        let mut artifacts = Artifacts {
+        Artifacts {
             lib_dir: build_dir,
             libs: vec![
                 inliner_lib_name.to_string(),
@@ -325,13 +310,7 @@ impl Build {
                 require_lib_name.to_string(),
             ],
             cpp_stdlib: Self::get_cpp_link_stdlib(target, host),
-        };
-
-        if self.enable_codegen {
-            artifacts.libs.push(codegen_lib_name.to_string());
         }
-
-        artifacts
     }
 
     /// Returns the C++ standard library:

@@ -5,6 +5,7 @@
 //!   of Luau, in `vendor/luau0-src`, passes it the cost of work at a safepoint, and charges work
 //!   inside an operation to [`charge`].
 //! - In development builds: breakpoints, steps and the stack a stop reads.
+//! - The power `^` computes ([`gg_luau_pow`]), a symbol the patched Luau links to.
 //!
 //! [`super`] decides what to do at each.
 //!
@@ -26,6 +27,7 @@ use std::{panic, process, ptr};
 use Cast::{Int, Long, LongNumber};
 #[cfg(feature = "dev")]
 use gg_api::StopReason;
+use gg_core::math::libm;
 use mlua::state::RawLua;
 use mlua::{FromLuaMulti, Function, IntoLuaMulti, Lua, MultiValue, Table, Value, Variadic, ffi};
 
@@ -586,8 +588,8 @@ const DIGESTED: Rate = Rate {
 /// The library functions scripts reach that cast a number to an integer, or whose work grows with
 /// their arguments.
 ///
-/// Each fails on an argument that wouldn't cast alike everywhere ([`Cast::defined`]), like `^` is
-/// refused. The other casting functions are iterators, which [`super::Scripts`] lists.
+/// Each fails on an argument that wouldn't cast alike everywhere ([`Cast::defined`]). The other
+/// casting functions are iterators, which [`super::Scripts`] lists.
 ///
 /// Each takes ⌈units / rate⌉ interrupts for its work before it runs, failing past the budget as the
 /// interrupt does. Units come from the arguments alone: bytes, slots, comparisons, and the
@@ -943,6 +945,7 @@ static CALLS: &[(&str, Pays)] = &[
     ),
     ("play_music", Pays::Texts(&[1])),
     ("set_volume", Pays::Texts(&[1])),
+    ("rumble", Pays::Nothing),
     ("change_scene", Pays::Texts(&[1])),
     ("set_time_scale", Pays::Nothing),
     ("time_scale", Pays::Nothing),
@@ -965,6 +968,11 @@ static CALLS: &[(&str, Pays)] = &[
     ("save", Pays::Texts(&[1])),
     ("load", Pays::Texts(&[1])),
     ("quit", Pays::Nothing),
+    ("open_level", Pays::Texts(&[1])),
+    ("restart_level", Pays::Nothing),
+    ("leave_level", Pays::Nothing),
+    ("roll_credits", Pays::Nothing),
+    ("set_unsaved", Pays::Nothing),
     (
         "spawn",
         Pays::Tables {
@@ -988,17 +996,26 @@ static CALLS: &[(&str, Pays)] = &[
     ("each", Pays::Texts(&[1])),
     ("has", Pays::Texts(&[2])),
     ("find", Pays::Texts(&[1])),
-    ("ui.set_text", Pays::Texts(&[1, 2, 3])),
-    ("ui.set_visible", Pays::Texts(&[1, 2])),
-    ("ui.set_disabled", Pays::Texts(&[1, 2])),
-    ("ui.set_value", Pays::Texts(&[1, 2, 3])),
-    ("ui.set_offset", Pays::Texts(&[1, 2])),
-    ("ui.set_fill", Pays::Texts(&[1, 2])),
-    ("ui.set_reveal", Pays::Texts(&[1, 2])),
-    ("ui.set_color", Pays::Texts(&[1, 2])),
-    ("ui.set_image", Pays::Texts(&[1, 2, 3])),
-    ("ui.set_focus", Pays::Texts(&[1, 2])),
+    (
+        "ui.set",
+        Pays::Tables {
+            texts: &[1, 2, 3],
+            tables: &[2],
+            levels: 1,
+        },
+    ),
+    (
+        "ui.list",
+        Pays::Tables {
+            texts: &[1, 2],
+            tables: &[3],
+            levels: 2,
+        },
+    ),
+    ("ui.focus", Pays::Texts(&[1, 2])),
+    ("ui.show", Pays::Texts(&[1])),
     ("ui.pressed", Pays::Texts(&[1, 2])),
+    ("ui.pressed_item", Pays::Texts(&[1, 2])),
     ("ui.changed", Pays::Texts(&[1, 2])),
     // The tables it makes hold `gg.ui`'s setters for one player, which a mod can't call.
     ("ui.of", Pays::Nothing),
@@ -1310,7 +1327,8 @@ impl<A: FromLuaMulti> FromLuaMulti for Args<A> {
 
     // mlua's `#[doc(hidden)]` conversion, which `Lua::create_function` calls, as of the 0.12.2 the
     // workspace pins. Passed on, the arguments convert as they would without `Args`: from the
-    // stack, each named by its place, allocating nothing. mlua's default makes a list of them first.
+    // stack, each named by its place, allocating nothing. mlua's default makes a list of them
+    // first.
     unsafe fn from_stack_args(
         nargs: c_int,
         i: usize,
@@ -2490,10 +2508,10 @@ thread_local! {
 /// The most strings [`TEXTS`] keeps room for between sorts: 1.5 MiB, and half as much to merge.
 ///
 /// So a script that sorts a list of up to so many each tick allocates only for its first sort, as
-/// a frame mustn't. A game's sort of more strings allocates each time. A mod's runs past its budget,
-/// in any order: the merge sort isn't adaptive, and each merge compares at least as often as its
-/// shorter half has strings, (n/2)·log2 n times in all for strings in order. With their reads and
-/// writes back, a mod sorts at most about 31,000 strings.
+/// a frame mustn't. A game's sort of more strings allocates each time. A mod's runs past its
+/// budget, in any order: the merge sort isn't adaptive, and each merge compares at least as often
+/// as its shorter half has strings, (n/2)·log2 n times in all for strings in order. With their
+/// reads and writes back, a mod sorts at most about 31,000 strings.
 const KEPT_TEXTS: usize = 1 << 16;
 
 /// Reads the `n` values of the list at argument 1 and, if all are strings, sorts them as Luau's
@@ -3793,6 +3811,21 @@ unsafe extern "C-unwind" {
     /// The slots of the table at `index`, its array part's and its hash part's, in constant time.
     /// It raises no error.
     fn lua_tableroom(state: *mut ffi::lua_State, index: c_int) -> c_int;
+}
+
+/// Every power Luau computes: `^` and `^=` as the VM runs them, and a power its compiler folds.
+///
+/// The engine's patch of Luau calls it in place of the C library's `pow`, whose last bits are the
+/// platform's (the vendored Luau's ggpow.h). It's the scripts' `math.pow` too, so a power has the
+/// same bits however a script writes it.
+///
+/// It's a symbol Luau's C++ links to, not a hook the engine sets. So every VM and every compile has
+/// it, whatever ran before, and an executable without it doesn't link.
+// SAFETY: only the vendored Luau declares the symbol, with this signature, and nothing else defines
+// it.
+#[unsafe(no_mangle)]
+pub(super) extern "C" fn gg_luau_pow(x: f64, y: f64) -> f64 {
+    libm::pow(x, y)
 }
 
 /// Installs the hooks in `lua`'s VM.

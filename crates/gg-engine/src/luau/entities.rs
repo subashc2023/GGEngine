@@ -1262,7 +1262,7 @@ return Kid
             "gg.add(gg.entity, \"Body\")",
             "gg.remove(gg.entity, \"Body\")",
             "gg.play_sound(\"bell\")",
-            "gg.ui.set_text(\"hud\", \"gold\", \"GOLD\")",
+            "gg.ui.set(\"hud\", \"gold\", 3)",
             "local _ = gg.ui.pressed(\"menu\", \"play\")",
             "local _ = gg.action.held(\"Jump\")",
             "local _ = math.random()",

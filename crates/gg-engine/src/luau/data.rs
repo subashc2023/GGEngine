@@ -109,7 +109,7 @@ pub(super) enum Short {
 ///
 /// - `data.bad`: a chunk failed, declared a component, or left a value that isn't data, more than
 ///   [`read`] makes, or a prototype of the engine's kinds that doesn't read ([`check`]).
-/// - The chunk's own refusal, such as `script.pow` or `script.loading`.
+/// - The chunk's own refusal, such as `script.header` or `script.loading`.
 /// - [`Short::Spent`]: the mod's chunks ran past what the reruns had left.
 /// - [`Short::Read`]: the read after the mod passed what `pool` had left.
 pub(super) fn stage(
@@ -272,8 +272,8 @@ fn data_bad(what: String) -> Error {
 /// Kinds of prototypes, each by name, as [`read`] makes them.
 type Kinds = BTreeMap<String, BTreeMap<String, Prototype>>;
 
-/// Reads `raw`, `data.raw` in `lua` after mod `name`'s scripts, as kinds of prototypes, making no more than
-/// `pool` has left. What it makes comes off `pool`.
+/// Reads `raw`, `data.raw` in `lua` after mod `name`'s scripts, as kinds of prototypes, making no
+/// more than `pool` has left. What it makes comes off `pool`.
 ///
 /// Fails with:
 ///
@@ -334,7 +334,8 @@ struct Reader {
     roomed: usize,
     /// Each table walked as data, by its pointer, as its place in `nodes`.
     tables: BTreeMap<*const c_void, usize>,
-    /// Each table of prototypes walked, by its pointer: its prototypes' names and places in `nodes`.
+    /// Each table of prototypes walked, by its pointer: its prototypes' names and places in
+    /// `nodes`.
     kinds: BTreeMap<*const c_void, Vec<(String, usize)>>,
     nodes: Vec<Node>,
 }
@@ -949,8 +950,8 @@ mod tests {
             assert!(message.contains(says), "{script}: {message}");
         }
         assert_eq!(staged(&[item]).expect("data").items(), 1);
-        let (_, error) = staged(&["local a = 2 ^ 3"]).expect_err("a power");
-        assert_eq!(error.code(), "script.pow");
+        let (_, error) = staged(&["--!native\nlocal a = 1"]).expect_err("a header");
+        assert_eq!(error.code(), "script.header");
     }
 
     /// Data is counted each time it's reached, so what many places hold can't make more than the
@@ -1271,8 +1272,8 @@ mod tests {
         }
     }
 
-    /// A data script reaches no world: calls that change one fail as a loading chunk's do, and those
-    /// needing a capability fail as ungranted.
+    /// A data script reaches no world: calls that change one fail as a loading chunk's do, and
+    /// those needing a capability fail as ungranted.
     #[test]
     fn a_data_script_reaches_no_world() {
         let (_, error) = staged(&["gg.spawn()"]).expect_err("a spawn");

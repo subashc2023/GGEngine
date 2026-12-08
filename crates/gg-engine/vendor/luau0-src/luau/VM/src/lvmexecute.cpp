@@ -2140,7 +2140,7 @@ reentry:
                 // fast-path
                 if (ttisnumber(rb) && ttisnumber(rc))
                 {
-                    setnvalue(ra, pow(nvalue(rb), nvalue(rc)));
+                    setnvalue(ra, luai_numpow(nvalue(rb), nvalue(rc))); // GG: libm's pow
                     VM_NEXT();
                 }
                 else
@@ -2371,13 +2371,8 @@ reentry:
                 // fast-path
                 if (ttisnumber(rb))
                 {
-                    double nb = nvalue(rb);
-                    double nk = nvalue(kv);
-
-                    // pow is very slow so we specialize this for ^2, ^0.5 and ^3
-                    double r = (nk == 2.0) ? nb * nb : (nk == 0.5) ? sqrt(nb) : (nk == 3.0) ? nb * nb * nb : pow(nb, nk);
-
-                    setnvalue(ra, r);
+                    // GG: libm's pow, without Luau's shortcuts for ^2, ^0.5 and ^3, so a constant power gives the bits a variable one does
+                    setnvalue(ra, luai_numpow(nvalue(rb), nvalue(kv)));
                     VM_NEXT();
                 }
                 else

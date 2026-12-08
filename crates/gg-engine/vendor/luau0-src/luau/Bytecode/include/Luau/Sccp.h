@@ -7,6 +7,7 @@
 #include "Luau/BytecodeValidation.h"
 #include "Luau/VecDeque.h"
 #include "Luau/DenseHash.h"
+#include "Luau/ggpow.h" // GG: libm's pow
 
 #include <cstdint>
 #include <optional>
@@ -82,7 +83,7 @@ inline std::optional<double> evaluateNumberBinaryOp(double a, double b, LuauOpco
     case LuauOpcode::LOP_MOD:
         return a - floor(a / b) * b;
     case LuauOpcode::LOP_POW:
-        return pow(a, b);
+        return gg_luau_pow(a, b); // GG: libm's pow, as the VM's
     case LuauOpcode::LOP_IDIV:
         return floor(a / b);
     default:

@@ -48,9 +48,12 @@ mod finding;
 #[allow(unsafe_code)]
 mod hooks;
 mod host;
+mod levels;
 mod mods;
 mod modules;
 mod patterns;
+#[cfg(test)]
+mod powers;
 #[cfg(test)]
 mod probe;
 mod random;
@@ -194,32 +197,34 @@ thread_local! {
 /// VM's scripts start on what these calls spawn or give an entity at the next tick. Another VM's
 /// scripts that run later in the tick, such as a mod's, start on it as it comes. A chunk calls none
 /// of these functions, nor `gg.tween`, `gg.play`, `gg.set_param`, `gg.play_sound`,
-/// `gg.play_music`, `gg.set_volume`, `gg.change_scene`, `gg.set_time_scale`, `gg.time_scale`,
-/// `gg.save`, `gg.load`, `gg.quit`, `gg.ui`'s, `gg.action`'s or `math.random`, and writes no field
-/// (`script.loading`). The reason is that a chunk runs again as a lockstep joiner loads it.
-/// Failures keep the engine's codes, such as `ecs.no_entity` for a despawned entity and
-/// `script.bad_argument` for an argument of another kind. A script gets each as a string,
-/// `path:line: [code] message`, which its VM's memory holds.
+/// `gg.play_music`, `gg.set_volume`, `gg.rumble`, `gg.change_scene`, `gg.open_level` and the calls
+/// beside it, `gg.set_time_scale`, `gg.time_scale`, `gg.save`, `gg.load`, `gg.quit`, `gg.ui`'s,
+/// `gg.action`'s or `math.random`, and writes no field (`script.loading`). The reason is that a
+/// chunk runs again as a lockstep joiner loads it. Failures keep the engine's codes, such as
+/// `ecs.no_entity` for a despawned entity and `script.bad_argument` for an argument of another
+/// kind. A script gets each as a string, `path:line: [code] message`, which its VM's memory holds.
 ///
 /// `gg.quat`, the casts, `gg.find_path`, `gg.tween`, `gg.play` and `gg.set_param` work like
 /// [`World::cast_ray`], [`World::cast_shape`], [`World::find_path`], [`World::tween`],
 /// [`World::play`] and [`World::set_param`]. `gg.change_scene` asks like
-/// [`World::change_scene`], and `gg.set_time_scale` sets like [`World::set_time_scale`]. `gg.srgb`
-/// and `gg.hex` make linear colors like [`gg_core::math::srgb`] and [`gg_core::math::hex`].
-/// `gg.each`, `gg.has` and `gg.find` find entities by component and by [`Name`](crate::Name),
-/// ordered by ID. `gg.play_sound` queues a sound by the
-/// name a layer added it as, like [`World::play_sound`] queues one by handle. `gg.play_music` and
-/// `gg.set_volume` queue like [`World::play_music`] and [`World::set_volume`]. `gg.send`'s `after`
-/// waits like [`World::send_after`]. `gg.save` keeps a save in the world, which `gg.load` reads,
-/// and asks the run to write the saves; `gg.quit` asks the run to end. `gg.ui`'s sets
-/// queue what they set of the UIs a layer added, by name. They apply once the tick has run.
-/// `gg.ui.pressed` and `gg.ui.changed` read what players did to those UIs since the last tick,
-/// which is the tick's input. `gg.action`'s calls read the actions a layer shares
+/// [`World::change_scene`], and `gg.open_level`, `gg.restart_level`, `gg.leave_level`,
+/// `gg.roll_credits` and `gg.set_unsaved` like the `World`'s of their names. `gg.set_time_scale`
+/// sets like [`World::set_time_scale`]. `gg.srgb` and `gg.hex` make linear colors like
+/// [`gg_core::math::srgb`] and [`gg_core::math::hex`]. `gg.each`, `gg.has` and `gg.find` find
+/// entities by component and by [`Name`](crate::Name), ordered by ID. `gg.play_sound` queues a
+/// sound by the name a layer added it as, like [`World::play_sound`] queues one by handle.
+/// `gg.play_music` and `gg.set_volume` queue like [`World::play_music`] and [`World::set_volume`],
+/// and `gg.rumble` like [`World::rumble`]. `gg.send`'s `after` waits like [`World::send_after`].
+/// `gg.save` keeps a save in the world, which `gg.load` reads, and asks the run to write the saves;
+/// `gg.quit` asks the run to end. `gg.ui`'s sets queue what they set of the UIs a layer added, by
+/// name. They apply once the tick has run. `gg.ui.pressed`, `gg.ui.pressed_item` and
+/// `gg.ui.changed` read what players did to those UIs since the last tick, which is the tick's
+/// input. `gg.action`'s calls read the actions a layer shares
 /// ([`Actions::event_shared`](crate::Actions::event_shared)). A mod neither sets nor reads a UI,
 /// and reads no action. A call that takes a name allocates nothing once its VM keeps that name: it
-/// keeps up to 1024 until a chunk runs. `gg.ui.changed` of a text field makes its string.
-/// Each UI's node and action read is queued once for the run to check, which warns of names
-/// nothing has and never feeds the world.
+/// keeps up to 1024 until a chunk runs. `gg.ui.changed` of a text field makes its string, and
+/// `gg.ui.pressed_item` its key's. Each UI's node and action read is queued once for the run to
+/// check, which warns of names nothing has and never feeds the world.
 ///
 /// Scripts run alike on every platform, because the simulation must. docs/LUAU.md's sandbox lists
 /// what is gone or checked.
@@ -227,8 +232,12 @@ thread_local! {
 /// - Luau's C++ is built, by `.cargo/config.toml`, to fuse no multiplication into an addition.
 /// - libm provides the `math` functions whose precision would be the platform's. The compiler is
 ///   told they aren't builtins, or it would call the C library's.
-/// - `^` is refused, because it calls the platform's `pow` past any hook. `--!optimize` and
-///   `--!native` are refused too.
+/// - `^` gives `math.pow`'s bits, libm's, whether the compiler folds it or the VM runs it. The
+///   engine's patch of Luau calls libm's `pow` in place of the C library's.
+/// - `--!optimize` and `--!native` are refused, because they set how a script compiles.
+/// - A NaN's sign and payload are the platform's, as arithmetic leaves them, `^` included. The
+///   world's hash and diffs take every NaN as one, and `tostring` writes it as one. Only `buffer`
+///   and `string.pack` show a script its bits (docs/DEFECTS.md).
 /// - Library functions that cast a number to an integer in C fail as an error before they run, at
 ///   a number past the integer's range or not finite. C leaves such a cast undefined, and
 ///   platforms differ. `string.format` fails the same way at a number its conversion would cast
@@ -1104,14 +1113,15 @@ impl Scripts {
     ///
     /// A relative `path` is from the asset root ([`Context::resolve_path`]). Returns the type's
     /// name. [`World::add_default`] takes the name to give an entity the script. A development
-    /// build reloads the file as it's saved ([`Scripts`]), unless the run reads its game's package ([`App::project`](crate::App::project)), which holds it. Loading
-    /// the same path again takes the script's own place. Register the Rust component types a
-    /// script names first, because its chunk finds only those already registered.
+    /// build reloads the file as it's saved ([`Scripts`]), unless the run reads its game's package
+    /// ([`App::project`](crate::App::project)), which holds it. Loading the same path again takes
+    /// the script's own place. Register the Rust component types a script names first, because its
+    /// chunk finds only those already registered.
     ///
     /// # Errors
     ///
     /// - `script.unreadable`: the file can't be read, isn't a regular file or isn't UTF-8.
-    /// - `script.pow`, `script.header`: refused as [`Scripts`] says.
+    /// - `script.header`: refused as [`Scripts`] says.
     /// - `script.bad`: it doesn't compile, fails as its chunk runs (as by naming a type not yet
     ///   registered), or returns other than the component `gg.declare` returned.
     /// - `script.no_module`: a module it requires can't be read, or isn't there.

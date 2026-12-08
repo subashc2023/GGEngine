@@ -14,7 +14,7 @@ use tracing::{debug, info, warn};
 
 use super::api::{
     carve, cast_box, cast_capsule, cast_ray, cast_sphere, change_scene, find_path, fits, floor,
-    hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print, sand, set_floor,
+    hex, nearest_swarmer, paint_sand, play, play_music, play_sound, print, rumble, sand, set_floor,
     set_param, set_tile, set_time_scale, set_volume, srgb, strike, tile, time_scale, tween,
     unit_axis, written,
 };
@@ -29,8 +29,8 @@ use super::fields::{
 use super::hooks::Code;
 use super::{
     BUDGET, Chunk, Declaring, Field, GAME_BUDGET, Heard, Held, Host, Loaded, Loading, SHARED,
-    Shared, action, contacts, data, entities, events, factory, finding, hooks, modules, random,
-    room, saves, ui,
+    Shared, action, contacts, data, entities, events, factory, finding, hooks, levels, modules,
+    random, room, saves, ui,
 };
 #[cfg(doc)]
 use super::{Hosts, Scripts};
@@ -181,7 +181,8 @@ impl Host {
         }
         let atan2 = hooks::function(&lua, |_, (y, x): (f64, f64)| Ok(libm::atan2(y, x)))?;
         math.raw_set("atan2", atan2)?;
-        let pow = hooks::function(&lua, |_, (x, y): (f64, f64)| Ok(libm::pow(x, y)))?;
+        // The function `^` calls.
+        let pow = hooks::function(&lua, |_, (x, y): (f64, f64)| Ok(hooks::gg_luau_pow(x, y)))?;
         math.raw_set("pow", pow)?;
         // Luau's `log` on libm; bases 2 and 10 use their own functions.
         let log = hooks::function(&lua, |_, (x, base): (f64, Option<f64>)| {
@@ -254,6 +255,7 @@ impl Host {
         gg.raw_set("play_sound", hooks::function(&lua, play_sound)?)?;
         gg.raw_set("play_music", hooks::function(&lua, play_music)?)?;
         gg.raw_set("set_volume", hooks::function(&lua, set_volume)?)?;
+        gg.raw_set("rumble", hooks::function(&lua, rumble)?)?;
         gg.raw_set("change_scene", hooks::function(&lua, change_scene)?)?;
         gg.raw_set("set_time_scale", hooks::function(&lua, set_time_scale)?)?;
         gg.raw_set("time_scale", hooks::function(&lua, time_scale)?)?;
@@ -264,6 +266,7 @@ impl Host {
         contacts::install(&lua, &gg)?;
         events::install(&lua, &gg)?;
         saves::install(&lua, &gg)?;
+        levels::install(&lua, &gg)?;
         entities::register(&lua, &gg)?;
         finding::install(&lua, &gg)?;
         ui::install(&lua, &gg)?;

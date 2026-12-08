@@ -43,7 +43,7 @@ const SOURCES: [&str; 16] = [
 ];
 
 /// Each key of `gg` in `host`'s VM. Keys of its tables are written like `quat.identity` and
-/// `ui.set_text`.
+/// `ui.set`.
 fn keys(host: &Host) -> BTreeSet<String> {
     keys_of(host, "gg")
 }
@@ -65,8 +65,7 @@ fn keys_of(host: &Host, global: &str) -> BTreeSet<String> {
     keys
 }
 
-/// The names `text` gives `gg` (`gg.spawn`, `gg.quat.rotate`, `gg.ui.set_text`), without the
-/// `gg.`.
+/// The names `text` gives `gg` (`gg.spawn`, `gg.quat.rotate`, `gg.ui.set`), without the `gg.`.
 fn mentioned(text: &str) -> BTreeSet<String> {
     let name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
     let mut found = BTreeSet::new();
@@ -200,6 +199,25 @@ fn docs_luau_names_each_diagnostic_code_a_script_or_a_mod_s_load_can_see() {
         missing.is_empty(),
         "docs/LUAU.md doesn't name the diagnostic codes: {missing:?}"
     );
+}
+
+/// The definitions' `type`s are Luau's syntax. Its parser refuses `declare`, which only luau-lsp
+/// reads.
+#[test]
+fn the_definitions_types_parse() {
+    let [game, _] = hosts();
+    let types = DEFINITIONS.split("\n\n").filter_map(|block| {
+        let start = block.find("\ntype ").map(|at| at + 1);
+        let start = start.or(block.starts_with("type ").then_some(0))?;
+        Some(&block[start..])
+    });
+    let mut parsed = 0;
+    for text in types {
+        let read = game.lua.load(text).into_function();
+        assert!(read.is_ok(), "{text}: {}", read.expect_err("refused"));
+        parsed += 1;
+    }
+    assert!(parsed >= 10, "{parsed} types");
 }
 
 #[test]

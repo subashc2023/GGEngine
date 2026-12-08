@@ -69,18 +69,21 @@ type TweenOptions = {
     delay: number?,
 }
 
+--- What a name of a UI's data holds. A string names an image too, and a vector is a linear color.
+type UiData = number | boolean | string | vector
+
+--- An item of a UI's list: the key that tells it from the others, and its fields.
+type UiItem = { key: number | string, [string]: UiData }
+
+--- Sets a name of a UI's data, or each name of a table.
+type UiSet = ((ui: string, name: string, value: UiData) -> ()) & ((ui: string, values: { [string]: UiData }) -> ())
+
 --- `gg.ui`'s setters for one player's run (`gg.ui.of`).
 type UiSetters = {
-    set_text: (ui: string, node: string, text: string) -> (),
-    set_visible: (ui: string, node: string, visible: boolean) -> (),
-    set_disabled: (ui: string, node: string, disabled: boolean) -> (),
-    set_value: (ui: string, node: string, value: number | boolean | string) -> (),
-    set_offset: (ui: string, node: string, offset: vector) -> (),
-    set_fill: (ui: string, node: string, across: number, down: number?) -> (),
-    set_color: (ui: string, node: string, color: vector) -> (),
-    set_image: (ui: string, node: string, texture: string) -> (),
-    set_reveal: (ui: string, node: string, characters: number?) -> (),
-    set_focus: (ui: string, node: string) -> (),
+    set: UiSet,
+    list: (ui: string, name: string, items: { UiItem }) -> (),
+    focus: (ui: string, node: string) -> (),
+    show: (ui: string, shown: boolean) -> (),
 }
 
 --- The world's clock as `gg.clock` reads it: `hours` has its fraction, and `daylight` is a color.
@@ -170,8 +173,10 @@ declare gg: {
     play_sound: (name: string, at: (Entity | vector)?, options: SoundOptions?) -> (),
     --- Plays the music added as `name`, or silence for nil, fading over `fade` seconds.
     play_music: (name: string?, fade: number?) -> (),
-    --- Fades bus `"main"`, `"music"` or `"sounds"` to `volume` over `fade` seconds.
-    set_volume: (bus: "main" | "music" | "sounds", volume: number, fade: number?) -> (),
+    --- Fades bus `"main"`, `"music"`, `"sounds"` or `"interface"` to `volume` over `fade` seconds.
+    set_volume: (bus: "main" | "music" | "sounds" | "interface", volume: number, fade: number?) -> (),
+    --- Shakes `player`'s gamepad, player 0's if not given, for `duration` seconds: its low and high motors, each from 0 to 1.
+    rumble: (low: number, high: number, duration: number, player: number?) -> (),
     --- Keeps `save` as save `name`, and writes the saves to the player's disk.
     save: (name: string, save: Save) -> (),
     --- A new table of save `name`, or nil.
@@ -180,6 +185,16 @@ declare gg: {
     quit: () -> (),
     --- Replaces every entity with the scene file at `scene`, from the asset root, once the tick returns.
     change_scene: (scene: string) -> (),
+    --- Takes the player to the level at `scene`, from the asset root, behind the front end's fade.
+    open_level: (scene: string) -> (),
+    --- Plays the level there is from its start, behind the front end's fade.
+    restart_level: () -> (),
+    --- Takes the player to the front end's main menu.
+    leave_level: () -> (),
+    --- Rolls the front end's credits, which lead to its main menu.
+    roll_credits: () -> (),
+    --- Says whether leaving the level now would lose something, so the menus ask first.
+    set_unsaved: (unsaved: boolean) -> (),
     --- Runs ticks `scale` times as fast as real time from the next frame on, within 1/64 to 4.
     set_time_scale: (scale: number) -> (),
     --- How fast ticks run against real time: 1 is real time.
@@ -204,28 +219,18 @@ declare gg: {
     paint_sand: (at: vector, radius: number, material: string, over: string?) -> number,
     --- What a game's UIs show, and what players press and change in them.
     ui: {
-        --- Has a text, button, toggle or text field say `text`.
-        set_text: (ui: string, node: string, text: string) -> (),
-        --- Shows or hides a node and what's under it.
-        set_visible: (ui: string, node: string, visible: boolean) -> (),
-        --- Disables or enables a button or widget.
-        set_disabled: (ui: string, node: string, disabled: boolean) -> (),
-        --- Sets what a widget holds.
-        set_value: (ui: string, node: string, value: number | boolean | string) -> (),
-        --- Moves a node and its subtree by a vector's `x` and `y`, in canvas units, +Y down.
-        set_offset: (ui: string, node: string, offset: vector) -> (),
-        --- Draws a panel or image cut to `across` of its width and `down` of its height, 0 to 1.
-        set_fill: (ui: string, node: string, across: number, down: number?) -> (),
-        --- Has a panel, text, image or list draw in linear red, green, blue and alpha.
-        set_color: (ui: string, node: string, color: vector) -> (),
-        --- Has a panel or image show the texture of this asset ID or path.
-        set_image: (ui: string, node: string, texture: string) -> (),
-        --- Draws only a text's first `characters`, where the whole text puts them; nil draws all.
-        set_reveal: (ui: string, node: string, characters: number?) -> (),
-        --- Moves the focus to a button or widget.
-        set_focus: (ui: string, node: string) -> (),
+        --- Sets a name of the data the UI's file declares, or each name of a table.
+        set: UiSet,
+        --- Writes a list of the UI's data whole, from an array of items with a `key` each.
+        list: (ui: string, name: string, items: { UiItem }) -> (),
+        --- Moves the focus to a button or widget, or to one in a container.
+        focus: (ui: string, node: string) -> (),
+        --- Shows the UI, or hides it.
+        show: (ui: string, shown: boolean) -> (),
         --- The player who pressed the button since the last tick, or nil.
         pressed: (ui: string, node: string) -> number?,
+        --- The key of the list's item whose button was pressed since the last tick, and who pressed it; or nil.
+        pressed_item: (ui: string, node: string) -> (number | string | nil, number?),
         --- What a widget holds after changes since the last tick, and who made the last; or nil.
         changed: (ui: string, node: string) -> (number | boolean | string | nil, number?),
         --- The setters, whose sets only this player's run applies.

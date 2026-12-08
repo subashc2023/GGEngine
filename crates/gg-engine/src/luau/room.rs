@@ -3,8 +3,8 @@
 //! A run of a mod's VM measures the world as it first adds to it ([`World::measure`], with what
 //! [`beside`] counts). Each call then counts what it copies into the world, before copying it. A
 //! call that would take the measure and the run's counts past [`MAX_WORLD`] fails with
-//! `script.world_full`, as a call past the budget fails. So the mod's calls add nothing more until a
-//! later run measures room in the world.
+//! `script.world_full`, as a call past the budget fails. So the mod's calls add nothing more until
+//! a later run measures room in the world.
 //!
 //! - The counts come from the world and the scripts' values, never from a VM's memory or a
 //!   capacity. So every peer refuses at the same call. A server's client measures its own view,
@@ -573,6 +573,7 @@ mod tests {
             "gg.play_sound(\"Ping\")",
             "gg.play_music(\"Theme\")",
             "gg.change_scene(\"scenes/next.scene\")",
+            "gg.open_level(\"scenes/next.scene\")",
             "gg.set_tile(vector.create(0, 0, 0), \"#\")",
             "gg.set_floor(vector.create(0, 0, 0), \"#\")",
             "gg.carve(vector.create(0, 0, 0), 2)",

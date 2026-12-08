@@ -1,12 +1,16 @@
 # luau0-src, as GGEngine patches it
 
-This is crates.io's luau0-src 0.22.0+luau740, Luau 740, with GGEngine's edits, which charge Luau's
-own work to a script's budget by its size.
+This is crates.io's luau0-src 0.22.0+luau740, Luau 740, with GGEngine's edits. They charge Luau's
+own work to a script's budget by its size, and compute `^` alike on every platform.
 
 - Luau interrupts only at calls, returns and loops' back-edges. Without the edits, work between them
   costs one interrupt at any size: `next` over a table's empty room, a long string's comparison, a
   function of 100,000 statements, a caught error. A mod's loop of it could hang the run, and a mod
   is a stranger, which mustn't (ARCHITECTURE.md's Trust).
+- Luau computes a power with the C library's `pow`, whose last bits differ between platforms. A
+  script's results must not. So the edits call libm's, the Rust crate's, through `gg_luau_pow`.
+- The folder leaves out `luau/CodeGen`, Luau's JIT. The engine runs scripts only in the VM, and
+  nothing it compiles includes the JIT's sources.
 - The engine's root `Cargo.toml` names this folder under `[patch.crates-io]`, and so does a game in a
   workspace of its own, as `gg new` writes it. gg-engine's build script refuses a build of crates.io's
   luau0-src (`build.unpatched`), which lacks `Build::GG_PATCHED`.
@@ -34,12 +38,19 @@ Each edit is marked `GG:`. Every rate is in `luau/VM/src/ggcharge.h`, beside how
 | `lcorolib.cpp` | The errors a resume catches, and a wrapped coroutine's message |
 | `ltablib.cpp` | `table.foreach`, `table.maxn`, `table.clear` and `table.clone`. `table.move`, `table.insert` and `table.remove` settle what each value they move owed |
 | `lbuiltins.cpp`, `laux.cpp`, `lmathlib.cpp`, `lutf8lib.cpp` | Strings converted to numbers: the `tonumber` builtin, `luaL_checknumber`, `luaL_checkinteger`, `luaL_checkunsigned`, `math.noise` and a `utf8.codes` iterator's place. The `table.insert` and `rawset` builtins settle what their insert owed |
-| `src/lib.rs` | `Build::GG_PATCHED`, and a rebuild of Luau when its C++ changes |
+| `luau/Common/include/Luau/ggpow.h` (new) | `gg_luau_pow`, which gg-engine's `luau/hooks.rs` defines |
+| `lnumutils.h`, `lvmexecute.cpp`, `lbuiltins.cpp`, `lmathlib.cpp` | The VM's powers through `gg_luau_pow`: `^` of numbers, of a constant exponent and of strings, and Luau's own `math.pow`, which the engine's replaces. POWK goes without its shortcuts for 2, 0.5 and 3 |
+| `luau/Compiler/src/ConstantFolding.cpp`, `BuiltinFolding.cpp`, `luau/Bytecode/include/Luau/Sccp.h` | The powers the compiler and the bytecode's optimizer fold, through `gg_luau_pow` |
+| `src/lib.rs` | `Build::GG_PATCHED`, and a rebuild of Luau when its C++ changes. `Build::enable_codegen`, which mlua-sys calls, refuses the JIT, and the code that built it is gone |
 | `Cargo.toml` | An empty `[workspace]`, so that cargo run on this crate, as the source digest's `cargo metadata` is, takes it as a workspace of its own |
 | `README.md` | This text |
 
 The edits keep these rules:
 
+- No power calls the C library's `pow`, and none has a shortcut of its own. So a power has the same
+  bits folded, of a constant exponent, of a variable one and by `math.pow`.
+- `gg_luau_pow` is a symbol the C++ links to, not a hook to set. So it's there before any VM or
+  compile, and an executable without it doesn't link.
 - A charge comes before the work changes anything, with the running function's savedpc set, so an
   error past the budget names its line. Only a charge at a function's entry comes once its frame is
   set, so the error names the function's first line.
@@ -64,12 +75,17 @@ The edits keep these rules:
 
 1. Copy the new luau0-src from crates.io over this folder, except this README, in a commit of its
    own. Keep its version, and name it in the root `Cargo.toml`'s pin.
-2. List the old edits: `git diff` between the commit that copied the old luau0-src and the
+2. Delete `luau/CodeGen`, and from `src/lib.rs` the code that builds it. The build fails if a source
+   the engine compiles has come to include from it.
+3. List the old edits: `git diff` between the commit that copied the old luau0-src and the
    repository's head, limited to this folder, or a search for `GG:`. Apply each to the new copy.
-3. Read the code around each edit: an opcode, an iterator or a library function that walks, copies,
+4. Read the code around each edit: an opcode, an iterator or a library function that walks, copies,
    compares or converts by a size Luau doesn't charge, or inserts in a loop, needs an edit of its
    own. `tmove`'s growth of its destination's array has none yet (docs/DEFECTS.md's Scripts).
-4. Build, and run gg-engine's `luau::` tests and its measure of the rates in release:
+5. Search `luau/` for other calls of `pow`, and send each through `gg_luau_pow`:
+   `grep -rnE '(^|[^_[:alnum:]])pow[fl]? *\(' luau`. An opcode or a fold that computes a power
+   otherwise needs a way of its own in gg-engine's `luau/powers.rs`.
+6. Build, and run gg-engine's `luau::` tests and its measure of the rates in release:
    `cargo test -p gg-engine --release --lib charges_last -- --ignored --nocapture`.
 
 ## Upstream

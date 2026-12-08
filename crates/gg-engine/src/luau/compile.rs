@@ -117,9 +117,8 @@ pub(super) fn compiled(path: &str, text: &str) -> Result<Compiled> {
 
 /// Checks what the compiler doesn't check of the script `text`, and returns the paths it requires.
 ///
-/// The script has no `^` (`script.pow`) and sets nothing of how it compiles (`script.header`).
-/// Either message starts with its line, then `: `. Strings, comments and interpolated strings' text
-/// are skipped.
+/// The script sets nothing of how it compiles (`script.header`). The message starts with its line,
+/// then `: `. Strings, other comments and interpolated strings' text are skipped.
 ///
 /// The paths are those `require` takes as a string literal, in the order the text gives them. A
 /// module required so loads before the script's chunk runs: [`Scripts`] says where from.
@@ -159,16 +158,6 @@ pub(super) fn check(text: &str) -> Result<Vec<String>> {
             requires.push(path);
         }
         match c {
-            b'^' => {
-                return Err(Error::new(
-                    "script.pow",
-                    format!(
-                        "{line}: `^` raises to a power with the platform's `pow`, whose results \
-                         differ from platform to platform; `x * x`, or `math.pow`, libm's, gives \
-                         the same everywhere"
-                    ),
-                ));
-            }
             b'-' if bytes.get(i + 1) == Some(&b'-') => {
                 i += 2;
                 if let Some(level) = long_bracket(bytes, i) {

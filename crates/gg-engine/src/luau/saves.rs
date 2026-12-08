@@ -3,9 +3,9 @@
 //!
 //! Saves are simulation state, kept in the world as the saved resource [`Saves`]. So `gg.load`
 //! reads alike in a replay, on each lockstep peer and in a tick run again, and a scene change keeps
-//! them. Writing them to the player's disk is output, like a sound: [`Asked`] queues it, and the
-//! run writes the file once the tick has run. The file comes back into the world as the next run
-//! starts. A recording holds what it held, so a replay starts from the same saves.
+//! them. Writing them to the player's disk is output, like a sound: [`Asks`](crate::asks::Asks)
+//! queues it, and the run writes the file once the tick has run. The file comes back into the world
+//! as the next run starts. A recording holds what it held, so a replay starts from the same saves.
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -187,24 +187,6 @@ fn size_of(name: &str, value: &Value) -> Size {
     size
 }
 
-/// What the scripts asked of the run in a tick: to write their saves to disk, and to quit.
-///
-/// It's a resource, empty between ticks, so no snapshot holds one. No hash, recording or scene
-/// reads it, because it never feeds the world.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Asked {
-    pub(crate) save: bool,
-    pub(crate) quit: bool,
-}
-
-/// What `world`'s scripts asked of the run since it was last taken.
-fn asked(world: &mut World) -> &mut Asked {
-    if world.resource::<Asked>().is_none() {
-        world.insert_resource(Asked::default());
-    }
-    world.resource_mut::<Asked>().expect("inserted")
-}
-
 /// Adds `gg.save`, `gg.load` and `gg.quit` to `gg`.
 pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     gg.raw_set("save", super::hooks::function(lua, save)?)?;
@@ -269,7 +251,7 @@ fn save(lua: &Lua, (name, table): (Lua_, Lua_)) -> mlua::Result<()> {
         }
         let saves = world.resource_mut::<Saves>().expect("inserted");
         saves.keep(name, value, size);
-        asked(&mut world).save = true;
+        world.asks().save = true;
         Ok(())
     })
 }
@@ -336,7 +318,7 @@ fn quit(_: &Lua, (): ()) -> mlua::Result<()> {
             || Capability::Write(None),
             || "quitting, which ends the run,".to_owned(),
         )?;
-        asked(&mut shared.world.borrow_mut()).quit = true;
+        shared.world.borrow_mut().asks().quit = true;
         Ok(())
     })
 }
@@ -615,8 +597,8 @@ impl<'s> Reader<'s> {
     }
 }
 
-/// Puts the saves in `read`, what [`Context::read_state`](crate::Context::read_state) read of [`FILE`], into `world`, as a
-/// run starts.
+/// Puts the saves in `read`, what [`Context::read_state`](crate::Context::read_state) read of
+/// [`FILE`], into `world`, as a run starts.
 ///
 /// A file that can't be read or doesn't read as saves warns `script.bad_saves`, and the run starts
 /// without saves.
@@ -645,11 +627,6 @@ pub(crate) fn read(world: &mut World, read: Result<Option<Vec<u8>>>) {
             "The scripts' saves don't read: {error:#}; the scripts start without them"
         ),
     }
-}
-
-/// Takes what `world`'s scripts asked of the run since it was last taken.
-pub(crate) fn take_asked(world: &mut World) -> Asked {
-    (world.resource_mut::<Asked>()).map_or_else(Asked::default, std::mem::take)
 }
 
 /// Warns `script.bad_saves` that `error` kept the saves from the disk.
