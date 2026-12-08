@@ -1652,8 +1652,14 @@ fn ungranted(capability: &str, what: &str) -> String {
 ///
 /// A tick's `script.error` names this error as its `cause`.
 fn denied(capability: &str, what: &str) -> mlua::Error {
-    let message = ungranted(capability, what);
-    mlua::Error::external(Error::new("mod.ungranted", message))
+    fail("mod.ungranted", ungranted(capability, what))
+}
+
+/// The engine's error of `code` saying `message`, which a script's call fails with.
+///
+/// [`script_error`] writes it as `[code] message`.
+fn fail(code: &'static str, message: impl Into<String>) -> mlua::Error {
+    mlua::Error::external(Error::new(code, message))
 }
 
 /// Runs `f` on what the functions Luau calls reach; they run only as scripts run or load.

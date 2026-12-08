@@ -17,7 +17,7 @@ use tracing::warn;
 
 use super::entities::{self, argument};
 use super::events::lua_of;
-use super::{Shared, hooks, room, shared};
+use super::{Shared, fail, hooks, room, shared};
 use crate::World;
 use crate::ecs::{FIELD_BYTES, Saved, VALUE_BYTES};
 use crate::grant::Capability;
@@ -275,10 +275,7 @@ fn fits(name: &str, held: Size, old: Size, size: Size) -> mlua::Result<()> {
         return Ok(());
     };
     let message = format!("saving `{name}` would take the saves to {past}");
-    Err(mlua::Error::external(Error::new(
-        "script.bad_argument",
-        message,
-    )))
+    Err(fail("script.bad_argument", message))
 }
 
 /// `gg.load(name)`: a new table of save `name`, as the last `gg.save` of it left it, or nil.
@@ -570,7 +567,7 @@ impl<'s> Reader<'s> {
     /// The `script.bad_argument` error that the save `what`.
     fn bad(&self, what: &str) -> mlua::Error {
         let message = format!("save `{}` {what}", self.name);
-        mlua::Error::external(Error::new("script.bad_argument", message))
+        fail("script.bad_argument", message)
     }
 
     /// The `script.bad_argument` error that the save nests past [`DEPTH`].

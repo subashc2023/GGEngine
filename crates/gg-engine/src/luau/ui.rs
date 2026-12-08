@@ -7,7 +7,6 @@
 //!   which every run of the tick reads alike.
 //! - A mod neither sets nor reads a UI, because no grant reaches its game's UIs.
 
-use std::fmt::Display;
 use std::sync::Arc;
 
 use gg_core::math::Vec4;
@@ -16,7 +15,7 @@ use mlua::{FromLuaMulti, Function, Lua, Table, Value as Lua_};
 use super::action::player_of;
 use super::api::text_of;
 use super::entities::{self, argument};
-use super::{Shared, shared, shown};
+use super::{Shared, fail, shared, shown};
 use crate::World;
 use crate::player_input::UiChange;
 use crate::{UiData, UiKey};
@@ -175,7 +174,7 @@ fn list(_: &Lua, (ui, name, items): (Lua_, Lua_, Lua_)) -> mlua::Result<()> {
         if len == 0 && !items.is_empty() {
             let message =
                 format!("{what} are an array, `{{ {{ key = 1 }} }}`, not a table by name");
-            return Err(bad(message));
+            return Err(fail("script.bad_argument", message));
         }
         let mut world = shared.world.borrow_mut();
         let mut sets = world.set_ui_for(shared.ui_player.get(), &ui);
@@ -273,7 +272,7 @@ fn data(value: &Lua_, what: impl FnOnce() -> String) -> mlua::Result<Given> {
                 "{} is nil, which a UI's data can't be: for no text or no image, set \"\"",
                 what()
             );
-            return Err(bad(message));
+            return Err(fail("script.bad_argument", message));
         }
         Lua_::Table(_) => {
             let message = format!(
@@ -281,7 +280,7 @@ fn data(value: &Lua_, what: impl FnOnce() -> String) -> mlua::Result<Given> {
                  list, and an item holds no other",
                 what()
             );
-            return Err(bad(message));
+            return Err(fail("script.bad_argument", message));
         }
         other => {
             let expected = "a number, a boolean, a string or a color, which is a vector";
@@ -306,7 +305,7 @@ fn whole(at: usize, key: &Lua_) -> mlua::Result<u64> {
                 "item {at} of `gg.ui.list` has no `key`: a whole number or a string that no other \
                  item of the list has, by which its nodes keep their state"
             );
-            return Err(bad(message));
+            return Err(fail("script.bad_argument", message));
         }
         ref other => {
             let what = format!("the `key` of item {at} of `gg.ui.list`");
@@ -317,14 +316,9 @@ fn whole(at: usize, key: &Lua_) -> mlua::Result<u64> {
         let message = format!(
             "the `key` of item {at} of `gg.ui.list` is a whole number from 0, not {number}"
         );
-        return Err(bad(message));
+        return Err(fail("script.bad_argument", message));
     }
     Ok(number as u64)
-}
-
-fn bad(message: impl Display) -> mlua::Error {
-    let message = message.to_string();
-    mlua::Error::external(gg_core::Error::new("script.bad_argument", message))
 }
 
 /// For [`may`]: the call sets a UI.
@@ -420,10 +414,7 @@ fn may(shared: &Shared, call: &str, reads: bool) -> mlua::Result<()> {
              reaches its game's UIs",
             held.name
         );
-        return Err(mlua::Error::external(gg_core::Error::new(
-            "mod.ungranted",
-            message,
-        )));
+        return Err(fail("mod.ungranted", message));
     }
     Ok(())
 }

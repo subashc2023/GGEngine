@@ -7,12 +7,11 @@
 //! allocates unless it spawns or fails. A mod's item, sleep and job count against the world's room
 //! before they're made ([`room`]).
 
-use gg_core::Error;
 use mlua::{Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{argument, entity_arg, ticking};
 use super::fields::handle;
-use super::{Shared, hooks, room, shared, ungranted};
+use super::{Shared, fail, hooks, room, shared, ungranted};
 use crate::ecs::ENTITY_BYTES;
 use crate::{Asleep, Belt, Entity, Job, Needs, World};
 
@@ -29,11 +28,6 @@ pub(super) fn install(lua: &Lua, gg: &Table) -> mlua::Result<()> {
     gg.raw_set("job_at", super::hooks::function(lua, job_at)?)?;
     gg.raw_set("need", super::hooks::function(lua, need)?)?;
     gg.raw_set("set_need", super::hooks::function(lua, set_need)?)
-}
-
-/// The error of `code` with `message`.
-fn fail(code: &'static str, message: String) -> mlua::Error {
-    mlua::Error::external(Error::new(code, message))
 }
 
 /// Fails with `mod.ungranted` unless the scripts may read `component` (`writes` false) or write it
@@ -223,8 +217,7 @@ fn post_job(
                             return Err(fail(
                                 "script.bad_option",
                                 "a job's options are `priority` and `work`, whole numbers, \
-                                 `touch` and `repeat`, booleans, and `grid`, an entity"
-                                    .to_owned(),
+                                 `touch` and `repeat`, booleans, and `grid`, an entity",
                             ));
                         }
                     }

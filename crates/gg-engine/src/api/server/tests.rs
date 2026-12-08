@@ -1654,17 +1654,13 @@ impl std::io::Write for Written {
 /// text field.
 #[test]
 fn a_note_is_logged_at_its_level_as_its_clients() {
-    use tracing_subscriber::layer::SubscriberExt;
-
     let written = Written::default();
     let writer = written.clone();
-    // Two dispatchers, for the reason `testing::logged` gives.
-    let _other = tracing::subscriber::set_default(tracing_subscriber::registry());
     let json = tracing_subscriber::fmt::layer()
         .json()
         .flatten_event(true)
         .with_writer(move || writer.clone());
-    let _logging = tracing::subscriber::set_default(tracing_subscriber::registry().with(json));
+    let _logged = crate::testing::logged_with(json);
     let warned = json!({"code": "gg.attach_changed", "level": "warn",
         "message": "A layer's attach changed", "fields": {"files": ["src/main.rs"]}});
     assert_eq!(note(&warned, "gg").as_deref(), Ok("{}"));

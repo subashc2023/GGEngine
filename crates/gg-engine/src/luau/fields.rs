@@ -13,7 +13,8 @@ use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_, Vector};
 use super::Scripts;
 use super::host::doc;
 use super::{
-    Declaring, Field, FieldRef, Loading, Shared, denied, entities, room, shared, shown, ungranted,
+    Declaring, Field, FieldRef, Loading, Shared, denied, entities, fail, room, shared, shown,
+    ungranted,
 };
 use crate::ecs::{ComponentId, Kind, declaring_bytes, text_bytes};
 use crate::reflect::{Ident, Reflect, Type, Types, Value};
@@ -29,18 +30,13 @@ pub(super) fn bits(data: LightUserData) -> u64 {
     data.0.addr() as u64
 }
 
-/// The error of `code` with `message`.
-fn fail(code: &'static str, message: String) -> mlua::Error {
-    mlua::Error::external(Error::new(code, message))
-}
-
 /// The entity `data` is.
 ///
 /// Fails with `reflect.wrong_kind` for a field's handle.
 pub(super) fn entity_of(data: LightUserData) -> mlua::Result<Entity> {
     Entity::from_bits(bits(data)).ok_or_else(|| {
         let message = "that's a field's handle, not an entity, whose fields it reaches";
-        fail("reflect.wrong_kind", message.to_owned())
+        fail("reflect.wrong_kind", message)
     })
 }
 
@@ -308,7 +304,7 @@ pub(super) fn component(lua: &Lua, name: LuaString) -> mlua::Result<Table> {
                 let error = Error::new("mod.ungranted", format!("{}: {message}", loading.shown()));
                 loading.refused = Some(error);
             }
-            return Err(mlua::Error::external(Error::new("mod.ungranted", message)));
+            return Err(fail("mod.ungranted", message));
         }
         let Some(id) = world.component_named(&name) else {
             let listed = (world.component_types())
@@ -735,14 +731,9 @@ pub(super) fn reaching(
     field: &FieldRef,
     error: &Error,
 ) -> mlua::Error {
-    mlua::Error::external(Error::new(
-        error.code(),
-        format!(
-            "can't reach `{}` of entity {}: {error:#}",
-            shown_field(field),
-            named(world, entity)
-        ),
-    ))
+    let (field, entity) = (shown_field(field), named(world, entity));
+    let message = format!("can't reach `{field}` of entity {entity}: {error:#}");
+    fail(error.code(), message)
 }
 
 /// `field` as errors name it, `Component.field`, each name by its first bytes, because a script

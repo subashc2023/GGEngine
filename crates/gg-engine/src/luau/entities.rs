@@ -31,7 +31,7 @@ use gg_core::{Error, Result};
 use mlua::{LightUserData, Lua, Table, Value as Lua_};
 
 use super::fields::{bits, handle, named, text_in, value_of};
-use super::{Field, Shared, finding, hooks, room, shared, shown, ungranted};
+use super::{Field, Shared, fail, finding, hooks, room, shared, shown, ungranted};
 use crate::ecs::{ComponentId, ENTITY_BYTES, Measured};
 use crate::grant::Capability;
 use crate::reflect::{Ident, Reflect, Type, Value, list};
@@ -89,8 +89,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                     return Err(fail(
                         "script.bad_option",
                         "a spawn's options are `parent`, an entity, and `prefab`, a prefab's ID or \
-                         path"
-                            .to_owned(),
+                         path",
                     ));
                 }
             }
@@ -144,7 +143,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
             let about = |error: Error| {
                 let name = shown(name.as_bytes());
                 let message = format!("can't spawn an entity with `{name}`: {error:#}");
-                mlua::Error::external(Error::new(error.code(), message))
+                fail(error.code(), message)
             };
             row.push((
                 name.clone().into(),
@@ -171,7 +170,7 @@ fn spawn(lua: &Lua, (components, options): (Lua_, Lua_)) -> mlua::Result<Lua_> {
                 format!(" under entity {}", named(&world, parent))
             });
             let message = format!("can't spawn an entity{under}: {error:#}");
-            mlua::Error::external(Error::new(error.code(), message))
+            fail(error.code(), message)
         })?;
         // What the spawn made past its count: a prefab's instance, whose entities are found only as
         // it spawns, the room its numbers call for, as a sand grid's size does, and the tables its
@@ -206,7 +205,7 @@ fn despawn(_: &Lua, entity: Lua_) -> mlua::Result<()> {
         let mut world = shared.world.borrow_mut();
         world.despawn(entity).map_err(|error| {
             let message = format!("can't despawn entity {}: {error:#}", named(&world, entity));
-            mlua::Error::external(Error::new(error.code(), message))
+            fail(error.code(), message)
         })
     })
 }
@@ -239,7 +238,7 @@ fn add(lua: &Lua, (entity, component, fields): (Lua_, Lua_, Lua_)) -> mlua::Resu
             let entity = named(world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't give entity {entity} a `{component}`: {error:#}");
-            mlua::Error::external(Error::new(error.code(), message))
+            fail(error.code(), message)
         };
         let value = made(&world, &component, &fields).map_err(|error| about(&world, error))?;
         let added = world.add_named(entity, &component, &value);
@@ -305,7 +304,7 @@ fn remove(lua: &Lua, (entity, component): (Lua_, Lua_)) -> mlua::Result<()> {
             let entity = named(&world, entity);
             let component = shown(component.as_bytes());
             let message = format!("can't take `{component}` away from entity {entity}: {error:#}");
-            mlua::Error::external(Error::new(error.code(), message))
+            fail(error.code(), message)
         })
     })
 }
@@ -324,15 +323,22 @@ fn alive(_: &Lua, entity: Lua_) -> mlua::Result<bool> {
     })
 }
 
-/// The error of `code` with `message`.
-fn fail(code: &'static str, message: String) -> mlua::Error {
-    mlua::Error::external(Error::new(code, message))
-}
-
 /// `script.bad_argument`: argument `what` is `got`, not `expected`.
 pub(super) fn argument(what: &str, expected: &str, got: &Lua_) -> mlua::Error {
     let message = format!("{what} is {expected}, not a {}", got.type_name());
     fail("script.bad_argument", message)
+}
+
+/// The number argument `what` is.
+///
+/// Fails with `script.bad_argument`, saying it's `expected`, for another kind. A caller checks the
+/// number's range itself, because each says why in its own words.
+pub(super) fn number_arg(what: &str, expected: &str, value: &Lua_) -> mlua::Result<f64> {
+    match *value {
+        Lua_::Number(x) => Ok(x),
+        Lua_::Integer(n) => Ok(n as f64),
+        _ => Err(argument(what, expected, value)),
+    }
 }
 
 /// The entity that argument `what`, `value`, is, like [`target`] reads it.
@@ -402,11 +408,11 @@ fn writes(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
 /// Fails with `ecs.no_entity` for `gg.entity` and `reflect.wrong_kind` for a field's handle.
 fn target(data: LightUserData) -> mlua::Result<Entity> {
     if bits(data) == 0 {
-        let message = "`gg.entity` is no entity, but a field's default of none".to_owned();
+        let message = "`gg.entity` is no entity, but a field's default of none";
         return Err(fail("ecs.no_entity", message));
     }
     Entity::from_bits(bits(data)).ok_or_else(|| {
-        let message = "that's a field's handle, not an entity".to_owned();
+        let message = "that's a field's handle, not an entity";
         fail("reflect.wrong_kind", message)
     })
 }

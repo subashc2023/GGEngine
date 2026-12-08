@@ -930,8 +930,8 @@ impl Context {
     /// the world's hash go as if the time hadn't passed. The world's sounds hold where they are and
     /// go on with it, and none starts meanwhile. Music and the interface's sounds play on. Rumbles
     /// stop ([`rumble`](Self::rumble)). Layers still get events and updates, and what they queue
-    /// waits for the next tick. The tool API's `step` still runs the ticks it asks for. A run in a
-    /// session never holds, because its other players play on.
+    /// waits for the next tick. The tool API's `step` and a held `input` still run the ticks they
+    /// ask for. A run in a session never holds, because its other players play on.
     /// The engine's [`FrontEnd`](crate::FrontEnd) holds it while its pause menu shows, so a game
     /// with one needn't.
     pub fn hold_world(&mut self, held: bool) {

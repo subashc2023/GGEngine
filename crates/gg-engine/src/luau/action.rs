@@ -15,7 +15,7 @@ use tracing::warn;
 
 use super::api::text_of;
 use super::entities::{self, argument};
-use super::{Shared, shared};
+use super::{Shared, fail, shared};
 #[cfg(doc)]
 use crate::Actions;
 
@@ -132,10 +132,7 @@ fn name(shared: &Shared, call: &str, action: &Lua_) -> mlua::Result<Arc<str>> {
              its game's input",
             held.name
         );
-        return Err(mlua::Error::external(gg_core::Error::new(
-            "mod.ungranted",
-            message,
-        )));
+        return Err(fail("mod.ungranted", message));
     }
     let action = match action {
         Lua_::String(name) => text_of(shared, name)?,

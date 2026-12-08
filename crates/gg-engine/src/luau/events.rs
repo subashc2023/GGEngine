@@ -11,7 +11,7 @@ use mlua::{LightUserData, Lua, LuaString, Table, Value as Lua_};
 
 use super::entities::{self, argument};
 use super::fields::{bits, handle, named, vector_of, vector3_of};
-use super::{Shared, room, shared, shown};
+use super::{Shared, fail, room, shared, shown};
 use crate::Entity;
 use crate::ecs::{FIELD_BYTES, SENT_BYTES, VALUE_BYTES};
 use crate::grant::Capability;
@@ -63,7 +63,7 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
                 shown(name.as_bytes()),
                 named(&world, entity)
             );
-            mlua::Error::external(gg_core::Error::new(error.code(), message))
+            fail(error.code(), message)
         })
     })
 }
@@ -73,8 +73,7 @@ fn send(_: &Lua, (entity, name, event, options): (Lua_, Lua_, Lua_, Lua_)) -> ml
 /// Fails with `script.bad_option` for another option, or an `after` that isn't a number of seconds
 /// from 0.
 fn delay(options: &Table) -> mlua::Result<f64> {
-    let bad =
-        |message: String| mlua::Error::external(gg_core::Error::new("script.bad_option", message));
+    let bad = |message: String| fail("script.bad_option", message);
     let mut after = 0.0;
     for pair in options.pairs::<Lua_, Lua_>() {
         let (key, value) = pair?;
@@ -175,8 +174,8 @@ fn fields_of(name: &str, table: &Table) -> mlua::Result<Value> {
 /// The entity `data` is, as an event's field.
 fn entity_in(data: LightUserData) -> mlua::Result<Entity> {
     Entity::from_bits(bits(data)).ok_or_else(|| {
-        let message = "an event's field is an entity, not a field's handle".to_owned();
-        mlua::Error::external(gg_core::Error::new("script.bad_argument", message))
+        let message = "an event's field is an entity, not a field's handle";
+        fail("script.bad_argument", message)
     })
 }
 

@@ -1484,7 +1484,7 @@ mod tests {
     /// whole.
     #[test]
     fn a_mod_named_past_128_bytes_is_refused_naming_it_by_its_first_bytes() {
-        let logged = lengths();
+        let logged = crate::testing::logged();
         let dir = Scratch::new("mods-names");
         let folder = dir.0.join("pathed");
         fs::create_dir_all(&folder).expect("a directory");
@@ -1529,9 +1529,7 @@ mod tests {
         let limits = Grant::parse(["read:Counter", "write:Counter"]).expect("a grant");
         let _mods = Mods::load_with(&mut cx, limits, &own);
         assert_eq!(names(&cx), [most]);
-        let events: Vec<(String, usize)> = logged.events.try_iter().collect();
-        let codes: Vec<&str> = (events.iter())
-            .map(|(code, _)| code.as_str())
+        let codes: Vec<String> = (logged.codes.try_iter())
             .filter(|code| !code.is_empty())
             .collect();
         // The installed mod is read first.
@@ -1547,7 +1545,7 @@ mod tests {
             "mod.dependency",
         ];
         assert_eq!(codes, refused);
-        let longest = events.iter().map(|&(_, bytes)| bytes).max();
+        let longest = logged.bytes.try_iter().max();
         assert!(
             longest.is_some_and(|bytes| bytes < 1 << 10),
             "{longest:?} bytes"
@@ -1606,65 +1604,6 @@ mod tests {
         let counter = cx.world().get::<Counter>(counters[0]).expect("a counter");
         let longest = counter.count;
         assert!(longest > 0 && longest < 1 << 10, "{longest} bytes");
-    }
-
-    /// The events logged on this thread while it's held, from [`lengths`].
-    ///
-    /// The receiver comes first, so the guards drop after it. The guard set later drops first.
-    struct Lengths {
-        events: std::sync::mpsc::Receiver<(String, usize)>,
-        _set: tracing::subscriber::DefaultGuard,
-        _other: tracing::subscriber::DefaultGuard,
-    }
-
-    /// Sends each event logged on this thread, while the returned [`Lengths`] is held, as its code,
-    /// empty if it has none, and the bytes of its fields' text together.
-    ///
-    /// It keeps two dispatchers, as [`crate::testing::logged`] does, for the same reason.
-    fn lengths() -> Lengths {
-        use tracing_subscriber::layer::SubscriberExt;
-
-        let other = tracing::subscriber::set_default(tracing_subscriber::registry());
-        let (sender, events) = std::sync::mpsc::channel();
-        let subscriber = tracing_subscriber::registry().with(Measuring(sender));
-        let set = tracing::subscriber::set_default(subscriber);
-        Lengths {
-            events,
-            _set: set,
-            _other: other,
-        }
-    }
-
-    /// Sends each event's code and the bytes of its fields' text.
-    struct Measuring(std::sync::mpsc::Sender<(String, usize)>);
-
-    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Measuring {
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
-            /// An event's code, and the bytes of its fields' text.
-            #[derive(Default)]
-            struct Text(String, usize);
-
-            impl tracing::field::Visit for Text {
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    if field.name() == "code" {
-                        value.clone_into(&mut self.0);
-                    }
-                    self.1 += value.len();
-                }
-
-                fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    self.1 += format!("{value:?}").len();
-                }
-            }
-
-            let mut text = Text::default();
-            event.record(&mut text);
-            let _ = self.0.send((text.0, text.1));
-        }
     }
 
     /// A data script that spends `spends` interrupts and adds the item `name`.

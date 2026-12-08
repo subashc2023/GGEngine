@@ -1060,12 +1060,10 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
-    use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
 
     use gg_core::math::{DVec3, Vec3};
-    use tracing_subscriber::layer::SubscriberExt;
 
     use super::super::client::{LATE, LEAD};
     use super::super::link::PROBE_BYTES;
@@ -1083,7 +1081,6 @@ mod tests {
     use crate::layer::Stack;
     use crate::main_loop::Stepper;
     use crate::reflect::Reflect;
-    use crate::testing::Codes;
     use crate::{
         AnimationParam, AnimationState, AnimationStates, BlendPoint, BodyType, BoxCollider3D,
         CapsuleCollider3D, CharacterController3D, Entity, Model, NavAgent, NavMeshVolume, Owner,
@@ -1881,9 +1878,7 @@ mod tests {
     #[test]
     fn clients_predict_their_own_player_and_correct_toward_the_server_s_world() {
         let _real_time = crate::testing::real_time();
-        let (codes, logged) = mpsc::channel();
-        let subscriber = tracing_subscriber::registry().with(Codes(codes));
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let logged = crate::testing::logged();
         let mut server = Node::new(
             &Net::Serve(crate::args::Listen::at("127.0.0.1:0")),
             Context::seeded(1),
@@ -1995,7 +1990,7 @@ mod tests {
             let near = |client: &mut Node| (client.client().lead - LEAD as f64).abs() < 1.0;
             clients.iter_mut().all(near)
         });
-        let codes: Vec<String> = logged.try_iter().collect();
+        let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = ["net.desync", "net.bad_command", "net.bad_state", "net.lost"];
         assert!(
             !codes.iter().any(|code| parted.contains(&code.as_str())),
@@ -2592,9 +2587,7 @@ mod tests {
         use crate::dirs::tests::Scratch;
 
         let _real_time = crate::testing::real_time();
-        let (codes, logged) = mpsc::channel();
-        let subscriber = tracing_subscriber::registry().with(Codes(codes));
-        let _logging = tracing::subscriber::set_default(subscriber);
+        let logged = crate::testing::logged();
         let dir = Scratch::new("server-cells");
         let root = project(&dir.0);
         let serve = Net::Serve(crate::args::Listen::at("127.0.0.1:0"));
@@ -2692,7 +2685,7 @@ mod tests {
         assert_eq!(state, Some(&CellState::default()));
         step(&mut server, &mut clients[..]);
         step(&mut server, &mut clients[..]);
-        let codes: Vec<String> = logged.try_iter().collect();
+        let codes: Vec<String> = logged.codes.try_iter().collect();
         let parted = [
             "net.desync",
             "net.bad_command",

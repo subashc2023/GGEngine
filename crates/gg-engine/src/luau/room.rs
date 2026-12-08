@@ -36,10 +36,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gg_core::Error;
-
-use super::Shared;
 use super::saves::Saves;
+use super::{Shared, fail};
 use crate::World;
 use crate::audio::Queue;
 use crate::ecs::Measured;
@@ -198,8 +196,7 @@ pub(crate) fn beside(world: &World) -> u64 {
 /// The `script.world_full` error of a call adding `bytes` to a world that measures `used` with
 /// what the run added, past `most`.
 fn full(bytes: u64, used: u64, most: u64) -> mlua::Error {
-    let message = full_text(bytes, used, most);
-    mlua::Error::external(Error::new("script.world_full", message))
+    fail("script.world_full", full_text(bytes, used, most))
 }
 
 fn full_text(bytes: u64, used: u64, most: u64) -> String {

@@ -4,7 +4,7 @@
 use gg_core::{Error, Result};
 use mlua::Lua;
 
-use super::{entities, shared};
+use super::{entities, fail, shared};
 use crate::ecs::{Saved, mix64};
 use crate::{Rng, World};
 
@@ -78,14 +78,13 @@ pub(super) fn random(_: &Lua, (m, n): (Option<f64>, Option<f64>)) -> mlua::Resul
             (Some(most), None) => (1, whole(most)?),
             (Some(least), Some(most)) => (whole(least)?, whole(most)?),
             (None, Some(_)) => {
-                return Err(fail(
-                    "`math.random`'s first bound is nil, beside a second".to_owned(),
-                ));
+                let message = "`math.random`'s first bound is nil, beside a second";
+                return Err(fail("script.bad_argument", message));
             }
         };
         if least > most {
             let message = format!("`math.random` draws from {least} to {most}, which hold none");
-            return Err(fail(message));
+            return Err(fail("script.bad_argument", message));
         }
         // Within 2^54 + 1, so it fits.
         let span = (most - least) as u64 + 1;
@@ -105,11 +104,7 @@ fn whole(number: f64) -> mlua::Result<i64> {
     }
     let message =
         format!("`math.random`'s bounds are whole numbers within 2^53 of 0, not {number}");
-    Err(fail(message))
-}
-
-fn fail(message: String) -> mlua::Error {
-    mlua::Error::external(Error::new("script.bad_argument", message))
+    Err(fail("script.bad_argument", message))
 }
 
 #[cfg(test)]

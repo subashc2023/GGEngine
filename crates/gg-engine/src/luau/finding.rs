@@ -14,7 +14,7 @@ use mlua::{Lua, Table, Value as Lua_};
 use super::api::text_of;
 use super::entities::argument;
 use super::fields::{bits, handle};
-use super::{Shared, hooks, shared, shown, ungranted};
+use super::{Shared, fail, hooks, shared, shown, ungranted};
 use crate::ecs::ComponentId;
 use crate::{Entity, EntityId, Name, World};
 
@@ -440,7 +440,7 @@ fn reads(shared: &Shared, component: &str, what: &str) -> mlua::Result<()> {
     let component = shown(component.as_bytes());
     let what = format!("{what} `{component}`");
     let message = ungranted(&format!("read:{component}"), &what);
-    Err(mlua::Error::external(Error::new("mod.ungranted", message)))
+    Err(fail("mod.ungranted", message))
 }
 
 /// Pays for the error for `component`, a type `world` lacks, before it's made
@@ -462,7 +462,7 @@ pub(super) fn pay_unknown(lua: &Lua, world: &World, component: &str) -> mlua::Re
 fn unknown(component: &str, error: &Error) -> mlua::Error {
     let component = shown(component.as_bytes());
     let message = format!("can't find the entities with `{component}`: {error:#}");
-    mlua::Error::external(Error::new(error.code(), message))
+    fail(error.code(), message)
 }
 
 #[cfg(test)]
