@@ -833,7 +833,8 @@ lines.
   - The cooker refuses ID files that a development run would warn of. So a package names assets the
     same way and replays recordings to every hash.
   - Cooking a project again gives the same bytes.
-- **Canonical text.** Scenes, prefabs, UIs, manifests and ID files are RON.
+- **Canonical text.** Scenes, prefabs, manifests and ID files are RON. UIs and themes are in gg-ui's
+  own language ([its root](crates/gg-ui/src/lib.rs)).
   - RON maps Rust's enums and tuples directly.
   - RON's trailing commas keep an added entry off its neighbors' lines.
   - The engine writes scenes itself, so their bytes depend on no library, line ending or Rust
@@ -2109,7 +2110,7 @@ Animation is gg-engine's `animation` module.
   - Rolls hash the step count, the tile's place and the rule's index. So runs roll alike on every
     platform, and rules draw nothing from the world's random numbers.
   - It's a grid of characters, so its scale is a map's, not millions of tiles: the flagship's
-    per-tile fields are [Simulation at scale](docs/PLAN.md#roadmap)'s.
+    per-tile fields are [Fields on tiles](docs/PLAN.md#roadmap)'s.
 - **Sand grids simulate a material per pixel.** A `Sand` is a grid of cells, each a byte naming
   one of its materials, and the materials as data: motion (static, powder, liquid or gas),
   density, flow, decay, reactions and color. `step_animation` steps each grid once a tick, after
@@ -3152,7 +3153,7 @@ The engine vendors Luau's C++, luau0-src, in
 | A game's UI | Our own, `gg-ui`, drawn on the canvas |
 | Text | Shaped by `harfrust`, drawn from distance fields by our own `gg-msdf`; Inter by default |
 | Development UI | egui, drawn by `gg-renderer`, with a dock of our own |
-| Project state | RON in a canonical form ([Project state](#project-state)) |
+| Project state | RON in a canonical form, and UIs and themes in `gg-ui`'s language ([Project state](#project-state)) |
 | ECS, navigation | Our own ([ECS](#ecs), [Navigation](#navigation)) |
 | Agent access | MCP and a command-line tool, both clients of the [tool API](#agents-and-tools) |
 | Shaders | Slang, compiled to SPIR-V by the Vulkan SDK's `slangc`, not linked in |

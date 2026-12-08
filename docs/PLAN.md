@@ -16,7 +16,7 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Phase 7, assets**: IDs beside files, renames, reloads, models in scenes (2026-11-01)
 - **Phase 8, text and sound**: fonts, a game's UI, sounds, music (2026-11-01)
 - **Phase 9, scripting**: Luau scripts, their debugger, mods, the hub, the showcase (2026-11-03)
-- **Phase 10, cooking and the player**: its milestones (2026-11-03); its Mac check is under Open
+- **Phase 10, cooking and the player**: its milestones (2026-11-03); its Linux check is under Open
 - **Phase 11, networking beyond lockstep**: desyncs named, SyncTest, rollback, a server (2026-11-04)
 - **Phase 12, render graph and PBR**: HDR, lights, IBL, cascaded shadows, Sponza (2026-11-04)
 - **Phase 13, GPU-driven rendering**: culling, meshlets, a visibility buffer, TAA (2026-11-06)
@@ -92,6 +92,9 @@ Each phase's milestones, and what each deferred, are in git history.
 - **Delve together**: two players online from its menu, each with a hero, a camera and a HUD of its
   own, a partner reviving the downed; the engine gained cameras owned by a player, `gg.ui.of` and
   presses by player (2026-12-02)
+- **2D games through time**, a showcase scene each: paths, dialogue, platforms, bullets, parallax,
+  hitboxes, flow fields, fog of war, a minimap, rewinding, carving, tile rules, isometric and lit
+  sprites, dug worlds, tile light, schedules, a platformer motor, hordes, HD-2D, sand (2026-12-03)
 - **The play area framed in the editor**: through the game's camera the view shows the game's
   window fitted and centered; Cmd+scroll or a pinch zooms about the cursor, and the readout fits it
   again (2026-12-03)
@@ -102,6 +105,9 @@ Each phase's milestones, and what each deferred, are in git history.
   spectrogram --against`, `gg fit-sound` and `gg refine-sound` bring a sound near a recording; the
   editor's spectrogram window plays, zooms, compares and paints sounds, and drags a sound file's
   lines; the Assets panel records (2026-12-03)
+- **Phase 23 so far, for Colony**: a million items and 100,000 machines ticking within 8 ms, drawn,
+  hashed, saved and joined at scale, in worlds made as explored, with colonists and mods
+  (2026-12-03); terrain, `gg art`, roofs and caves (2026-12-04); floors and footprints (2026-12-05)
 - **A game's UI as files, and the front end**: gg-ui's language of nodes, styles, states, motion and
   themes; from launch to exit, the engine's mark, a title over a live scene, menus, settings that all
   work, rebinding, a pause, credits; HDR output; sound output, window surfaces and gamepads of the
@@ -139,55 +145,6 @@ game's shipped builds through the rented relay.
 - swapchains rebuilt as windows resize;
 - on Wayland, whether the frame in flight after a maximize presents at its old size.
 
-**2D games through time** comes first, era by era, from the late 1980s. Each feature the engine
-grows gets a showcase scene, to try in the editor as it lands.
-
-- 2D paths round walls: done (2026-12-02), `paths.ron`.
-- Dialogue: done (2026-12-02), `talk.ron`. UI text wraps and types out, scripts focus a choice,
-  and conversations are Luau data.
-- Slopes, one-way and moving platforms: done (2026-12-02), `platforms.ron`. One-way boxes stop
-  only what lands on their top, characters and dynamic bodies alike, and characters drop through.
-- Thousands of short-lived bullets: done (2026-12-02), `bullets.ron`. Bullets are entities 2D
-  physics flies and sweeps without bodies, hits are events, and emitters fire rings, spirals and
-  aimed fans.
-- Parallax: done (2026-12-02), `parallax.ron`. `Parallax` layers draw shifted by a share of the
-  game's view and wrap endlessly; only drawing moves them.
-- Frame-exact hitboxes: done (2026-12-02), `hitboxes.ron`. Hurt and attack boxes are set per
-  flipbook cell and resolve in the fixed tick by entity ID, a hit per swing, with hit-stop.
-- Flow fields for many units: done (2026-12-02), `swarm.ron`. Agents heading for one destination
-  share a field marched over the navmesh, settle round it in a heap, and find neighbors by a grid.
-- Fog of war and a minimap: done (2026-12-02), `scout.ron`. `Sight`s explore a `FogOfWar` tile
-  map in the tick, `HideInFog` hides foes out of sight, and a `Minimap` draws the maps, fog,
-  markers and view in a corner.
-- Time rewound: done (2026-12-02), `rewind.ron`. A `Rewind` keeps the last seconds of ticks, and
-  `step_rewind` plays them back while its action is held.
-- Destructible terrain: done (2026-12-02), `artillery.ron`. `carve_tiles` and `gg.carve` cut
-  round craters out of tile maps, and physics rebuilds their colliders at the next step.
-- Deep simulation: done (2026-12-02), `fortress.ron`. `TileRules` make a tile map's characters
-  change and move by their neighbors, so fire, water, lava, steam and ash interact as data says.
-- Isometric sorting, sprites baked from 3D models and lit sprites: done (2026-12-02), `iso.ron`.
-  Blended draws sort along a tilted view, `Billboard`s stand facing it, and lit sprites shade by
-  the normal and surface sheets `gg-cook bake` draws of a glTF model.
-- Worlds dug through and light by tile: done (2026-12-03), `caves.ron`. `TileGen` makes a world
-  from a seed and saves as its generator, tile colliders rebuild by 32-tile chunk, maps draw only
-  what's in view, `gg.tile` and `gg.set_tile` dig and build, and `TileLight` floods light from the
-  sky, glowing tiles and `TileLamp`s, its sky colored by the clock's daylight.
-- Schedules: done (2026-12-03), `village.ron`. A `Clock` keeps the day, time, weekday, season and
-  daylight in the tick, and `Schedule`s walk NPCs to places by hour, weekday and season.
-- Movement's feel: done (2026-12-03), `climb.ron`. A `PlatformerMotor` gives coyote time, jump
-  buffering, apex hang, 8-way dashes, wall jumps, corner correction and a roll hitboxes skip, and
-  `MotorJuice` draws squash and afterimages.
-- Tens of thousands of foes: done (2026-12-03), `horde.ron`. `Swarmer2D` foes without bodies seek,
-  keep apart on a grid, take bullets', `Strike2D`s' and `gg.strike`'s hits, and drop `Pickup2D`s;
-  30,000 step in about 3 ms.
-- Sprites in a lit 3D world (HD-2D): done (2026-12-03), `diorama.ron`. Sprites with a `cutoff`
-  draw opaque, write depth and cast the sun's shadows, `snap` holds pixel art to whole texels, and
-  depth of field has a tilt-shift band.
-- Sand where every pixel falls: done (2026-12-03), `sand.ron`. A `Sand` grid's materials fall,
-  flow, burn and react as data says, in 64 by 64 chunks that sleep once settled. It is hashed and
-  saved, draws as a texture written where it changed, collides by chunk, and `gg.paint_sand`
-  paints it.
-
 What grows and what is frozen meanwhile is in [ARCHITECTURE.md's Goals](../ARCHITECTURE.md#goals).
 
 ## Roadmap
@@ -209,78 +166,14 @@ and machines, belts, pipes and power, in a world made chunk by chunk.
 - "Billions" is tiles and per-tile fields, never entities: a billion entities at 32 bytes is 32 GB.
   Items on a belt are gaps along its line, and pipes and power are networks, as in Factorio.
 
-Its milestones, in the order the scale probe set:
-
-1. **A scale probe**, done (2026-12-02): `scale_probe` times the world's costs and the example
-   `scale` draws it. At a million entities, ticks fit; drawing, the hash, snapshot files and
-   memory don't.
-2. **Drawing at scale**, done (2026-12-03): root sprites seen straight down are culled by chunk,
-   their quads built across threads and kept while still, and zoomed out they draw as a map.
-3. **Simulation at scale**, done (2026-12-03), `factory.ron`: `ChunkIndex` answers what's where,
-   `Asleep` rows skip ticks until woken, `Belt` lines hold items as gaps, and pipes and power solve
-   per network. A million items on lines with 100,000 machines tick in under 1 ms.
-4. **The world's state at scale**, done (2026-12-03): the world's hash recomputes only rows changed
-   since the last, snapshot files' worlds are bytes by column, and `World::memory` accounts for
-   every byte by table and component.
-5. **A world made as it's explored**, done (2026-12-03), `caves.ron`: a `TileWorld` makes its
-   chunks from the seed near what needs them and drops them far away, keeping and saving only
-   its edits, and `TileLight` lights it. Saves, hashes and joiners carry the edits, not the world.
-6. **Colonists**, done (2026-12-03), `colony.ron`: a `PathGrid` finds paths over regions then
-   tiles, remaking only changed chunks; rooms flood to doors; workers claim jobs one each by
-   priority; needs cost nothing until read.
-7. **Mods**, done (2026-12-03): mods' data stage declares items, recipes and machines, frozen
-   and digested in hellos; `Machine` crafts them; hooks hear crafts, arrivals and jobs, and
-   scripts reach lines, sleep, jobs and needs.
-8. **The whole at scale**, done (2026-12-03): one world holds all of it, timed by phase by
-   `flagship_probe`, and a lockstep joiner joins it mid-game.
-9. **The worst tick within 8 ms**, done (2026-12-03): machines rest in a field instead of moving
-   rows, the hash keeps a term per value and reads a line's items as one sum. On every core the
-   flagship's tick averages 4.1 ms, with 6.0 at worst; one thread's worst, 16.6 ms, is in
-   DEFECTS.md.
+Milestones 1 to 13, and 14's floors and footprints, are under Done.
 
 Its hooks, chosen 2026-12-03: a physical world, where heat, gas, liquid and fire live on every
 tile and act on materials, and mods written by players' own coding agents. What the engine still
 needs for them, each built as the game reaches it:
 
-10. **Terrain seen from above**, done (2026-12-04), `terrain.ron`: a `TerrainGen` makes biomes
-    from noise read as shares, rivers, ore patches and sites solved by wave function collapse, a
-    chunk at a time. Ground draws on the dual grid from 5 pieces a ground; levels step the land
-    with cliffs and ramps; decks carry bridges that boats pass under.
-11. **Art made first party**, done (2026-12-04): `gg art` drives Blender and the Craft apps, from a shell or through
-    `gg mcp`, and recipes in a game's repository rebuild on save ([Art](../ARCHITECTURE.md#art)).
-    It is written afresh from what ~/dev/3D and ~/dev/2D learned; they retire after it.
-    - Workers and looks, done (2026-12-04): `gg art up`, `ls`, `down`, `run` and `look`, also
-      `gg mcp`'s `art`; the library's core (edits, geometry nodes' inputs, UVs, Cycles' texture
-      bakes, glTF export); looks as RON in gg-api; Blender found by `gg setup`.
-    - Sheets in a look, done (2026-12-04): the baker draws in a look, framed by a tile or a
-      pivot, with shadow, glow and tint maps, packed with gutters and described in `.sheet`;
-      `gg art bake`, `lint`, `status` and `build`; recipes rebuilt under `gg run`.
-    - The terrain's kinds, done (2026-12-04): `gg`'s grounds as dual-grid sets periodic on a
-      torus, cliffs and ramps, rocks, trees and grass tufts, each baked and checked by the engine.
-    - 2D, done (2026-12-04): the Craft apps' tools pinned and installed by `gg setup`, run
-      headless by `gg art craft` and a recipe's Craft stage; `gg art pixel`'s passes (hard alpha,
-      an OKLab palette, outlines, posterized normals); textures kept exact as RGBA8 by `exact`.
-12. **Terrain baked from 3D at 64 px**, done (2026-12-04): every piece is a model drawn in the
-    `oblique` look at 64 pixels a tile, and terraces stand at their height.
-    - Sheets by their description, done (2026-12-04): a texture with a `.sheet` beside it loads its
-      normal and surface maps; tile maps' and worlds' cells lie inside their gutters, stand on
-      their tiles and draw lit; packages cook the description; a tile world draws what stands row
-      by row across its chunks.
-    - Levels raised, done (2026-12-04): a tile on level L draws L tiles up with its ground,
-      cliffs, ramp and objects; terraces in front hide what stands behind; `Stands` sprites draw
-      among them; `TileWorld::tile_seen` picks by levels.
-    - The art, done (2026-12-04): the showcase's `terrain` recipe bakes grounds, cliffs, ramps,
-      trees, ores, walls and the bridge's deck, climbing from its ends to a run on piers, into one
-      sheet in the legend's layout; grounds are `Dual` and draw their ground square alone; `gg`'s
-      walls, decks and turned copies.
-13. **Roofs and caves**, done (2026-12-04), `roofs.ron`: a `TerrainGen` winds caves through its
-    mountains to mouths at their edges; a `TileWorld`'s `roofs` draw a cave as its mountain and a
-    house as its roof, lifted over the cave or room a `Peeks` sprite stands in.
 14. **Building**, as RimWorld builds, with Stardew's buildings placed whole: what players build is
     the grid's, so paths, rooms, roofs and later fields read it.
-    - Floors and footprints, done (2026-12-04): a tile world's `floors` lay ground under walls
-      and furniture; buildings of several tiles are `Footprint` entities that block paths and
-      collide; `fits` and Luau's `gg.fits`, `gg.floor` and `gg.set_floor`.
     - The showcase's `building.ron`: a cabin and a workshop on floors, and a bed, a furnace and a
       storehouse placed whole by `scripts/builder.luau`. The art and the script are made; the
       scene and its three prefabs aren't.
@@ -305,18 +198,18 @@ needs for them, each built as the game reaches it:
 18. **Layers to dig into**, after the slice: a `TileWorld`, its fields and a `PathGrid` in
     depth, and a view that reads them.
 
-**2D games through time.** Each era's features land as showcase scenes, and each era's demo, a
-repository of its own, asks for what its games need. The engine's one-file demos in `games/` stay
-as templates and tests. The late 1980s are under Open.
+**2D games through time.** Each era's demo, a repository of its own, asks for what its games need.
+Each era's features are under Done, as showcase scenes. The engine's one-file demos in `games/`
+stay as templates and tests.
 
-| Era | Its games | What the engine grows |
-|---|---|---|
-| Late 1980s | Zelda, Mario, Dragon Quest, Gradius | 2D paths round walls; dialogue; slopes, one-way and moving platforms; thousands of bullets |
-| Early 1990s | Sonic, Super Metroid, Street Fighter II, Dune II, SimCity, Lemmings | Parallax, a minimap, frame-exact hitboxes, fog of war, flow fields for many units |
-| Late 1990s | Diablo, StarCraft, Fallout, Age of Empires | Isometric sorting; sprites baked from 3D models with normal maps, by the cooker; lit sprites |
-| 2000s | Worms, Dwarf Fortress, Braid | Destructible terrain, deep simulation, time rewound |
-| 2010s | Terraria, Stardew Valley, Celeste, Dead Cells, Vampire Survivors | Worlds dug through, light by tile, schedules, movement's feel, tens of thousands of foes |
-| 2020s | Octopath Traveler, Noita | Sprites in a lit 3D world (HD-2D), sand where every pixel falls |
+| Era | Its games |
+|---|---|
+| Late 1980s | Zelda, Mario, Dragon Quest, Gradius |
+| Early 1990s | Sonic, Super Metroid, Street Fighter II, Dune II, SimCity, Lemmings |
+| Late 1990s | Diablo, StarCraft, Fallout, Age of Empires |
+| 2000s | Worms, Dwarf Fortress, Braid |
+| 2010s | Terraria, Stardew Valley, Celeste, Dead Cells, Vampire Survivors |
+| 2020s | Octopath Traveler, Noita |
 
 **Text past Latin.** Glyphs baked as they're first used, fallback fonts and right-to-left text. It's
 what's left of replacing libraries: a study of every dependency (2026-12-07) keeps the rest, or has
